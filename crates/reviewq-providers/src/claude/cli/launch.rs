@@ -51,11 +51,14 @@ impl NativeLauncher for ClaudeCli {
             self.plugin_args(&mut command);
             command.arg("--").arg(input.prompt());
 
-            let ready = match progress
-                .record_claude_locator(self.profile.clone(), name.clone(), None)
-                .await
-            {
-                Ok(()) => progress.check().await,
+            // The locator is the last thing saved before the spawn, and only for a pending
+            // attempt, so an attempt without one never started a job.
+            let ready = match progress.check().await {
+                Ok(()) => {
+                    progress
+                        .record_claude_locator(self.profile.clone(), name.clone(), None)
+                        .await
+                }
                 Err(error) => Err(error),
             };
             if let Err(error) = ready {

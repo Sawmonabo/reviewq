@@ -2,7 +2,7 @@
 //! hands each reply frame to its caller and every other frame to the question and live
 //! caches. A request with a guard is checked beside that work, never in its way: a check reads
 //! the store or a transcript and waits its turn there, while the loop keeps reading frames and
-//! serving other requests, and the request is written the moment its check passes. A request
+//! taking plain requests, and the request is written the moment its check passes. A request
 //! is written only by its `write_by` and only while its caller has not withdrawn it.
 
 use std::collections::HashMap;
@@ -12,34 +12,58 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use reviewq_app::access::AppError;
-use reviewq_app::hosts::{QuestionAnswer, QuestionForm};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::super::live::Live;
 use super::super::questions::Questions;
 use super::{
-    AnswerError, AnswerRequest, CHECK_LIMIT, CallError, CommandRequest, DEADLINE, IDLE_TIME, Mark,
-    Pending, REQUEST_LIMIT, Rpc, Served, Socket, receive_frame, send,
+    AnswerError, AnswerRequest, CHECK_LIMIT, CallError, DEADLINE, Effect, Guarded, IDLE_TIME,
+    Inbox, PLAIN_LIMIT, Pending, Reply, Rpc, Served, Socket, receive_frame, send,
 };
 
-/// A request the loop took and has not written, while its guard is checked. Kept apart from
-/// the check, so a loop that ends first still tells its caller that nothing was sent.
-enum Held {
-    Rpc(Box<Rpc>),
-    Answer {
-        form: QuestionForm,
-        write_by: Instant,
-        mark: Mark,
-        reply: oneshot::Sender<Result<QuestionForm, AnswerError>>,
-    },
+/// The request that opened a session.
+pub(super) enum First {
+    Plain(Rpc),
+    Guarded(Box<(Rpc, Effect)>),
 }
 
-/// One guard check in flight. It ends with the key of its held request, the answer to send
-/// when there is one, and what the guard said, or `None` when the request's `write_by` came
-/// first.
-type Check<'a> = BoxFuture<'a, (u64, Option<QuestionAnswer>, Option<Result<(), AppError>>)>;
+impl First {
+    pub(super) fn reply(&self) -> &oneshot::Sender<Result<Reply, CallError>> {
+        match self {
+            Self::Plain(request) => &request.reply,
+            Self::Guarded(guarded) => &guarded.0.reply,
+        }
+    }
+
+    pub(super) fn into_reply(self) -> oneshot::Sender<Result<Reply, CallError>> {
+        match self {
+            Self::Plain(request) => request.reply,
+            Self::Guarded(guarded) => guarded.0.reply,
+        }
+    }
+}
+
+/// How a guard check ended.
+enum Outcome {
+    Passed,
+    Refused(AppError),
+    /// The request's `write_by` came first.
+    Late,
+    /// Its caller stopped waiting, so its place is free and nothing is written.
+    Gone,
+}
+
+/// A request whose check ended, without its guard.
+enum Checked {
+    Rpc(Rpc),
+    Answer(Box<AnswerRequest>),
+}
+
+/// One guard check in flight. It owns its request, so a loop that ends first drops it, and
+/// its caller, whose mark was never taken for a write, reads that nothing was sent.
+type Check<'a> = BoxFuture<'a, (Checked, Outcome)>;
 
 /// The loop's state for one daemon session.
 struct Work<'a> {
@@ -49,9 +73,7 @@ struct Work<'a> {
     /// Written requests waiting for their reply, by request ID, each until `DEADLINE` after
     /// it was written.
     pending: HashMap<u64, Pending>,
-    held: HashMap<u64, Held>,
     checks: FuturesUnordered<Check<'a>>,
-    next_key: u64,
 }
 
 /// Serves one daemon session from its `first` request until the socket fails, every
@@ -60,8 +82,8 @@ struct Work<'a> {
 /// as `BeforeSend`.
 pub(super) async fn run(
     socket: &mut Socket,
-    first: Rpc,
-    commands: &mut mpsc::Receiver<CommandRequest>,
+    first: First,
+    inbox: &mut Inbox,
     questions: &Mutex<Questions>,
     live: &Live,
     session: &Arc<Served>,
@@ -72,25 +94,28 @@ pub(super) async fn run(
         questions,
         id,
         pending: HashMap::new(),
-        held: HashMap::new(),
         checks: FuturesUnordered::new(),
-        next_key: 0,
     };
-    if work.take(CommandRequest::Rpc(first)).await.is_ok() {
-        work.serve(commands, live, session).await;
+    let opened = match first {
+        First::Plain(request) => work.write(request, true).await,
+        First::Guarded(guarded) => {
+            let (request, guard) = *guarded;
+            work.take(Guarded::Rpc(request, guard));
+            Ok(())
+        }
+    };
+    if opened.is_ok() {
+        work.serve(inbox, live, session).await;
     }
     work.end();
 }
 
 impl<'a> Work<'a> {
-    async fn serve(
-        &mut self,
-        commands: &mut mpsc::Receiver<CommandRequest>,
-        live: &Live,
-        session: &Arc<Served>,
-    ) {
+    async fn serve(&mut self, inbox: &mut Inbox, live: &Live, session: &Arc<Served>) {
         let mut last_activity = Instant::now();
         loop {
+            // A request whose caller is gone needs no reply and holds no place.
+            self.pending.retain(|_, item| !item.reply.is_closed());
             let (question_active, question_deadline) = self
                 .questions
                 .lock()
@@ -108,19 +133,27 @@ impl<'a> Work<'a> {
                 (Some(value), None) | (None, Some(value)) => value,
                 (None, None) => last_activity + IDLE_TIME,
             };
-            // A check counts apart from the requests waiting for a reply, so slow checks
-            // never keep a plain request from being written.
-            let room = self.pending.len() < REQUEST_LIMIT && self.held.len() < CHECK_LIMIT;
+            // Plain and guarded requests have places of their own, so checks that wait long
+            // never keep a plain request from being taken. A guarded request holds its place
+            // from its check until its reply.
+            let plain = self.pending.values().filter(|item| item.plain).count();
+            let plain_room = plain < PLAIN_LIMIT;
+            let check_room = self.checks.len() + self.pending.len() - plain < CHECK_LIMIT;
             let checking = !self.checks.is_empty();
             tokio::select! {
-                work = commands.recv(), if room => {
+                request = inbox.plain.recv(), if plain_room => {
                     last_activity = Instant::now();
-                    let Some(work) = work else { break };
-                    if self.take(work).await.is_err() { break; }
+                    let Some(request) = request else { break };
+                    if self.write(request, true).await.is_err() { break; }
                 }
-                Some((key, answer, checked)) = self.checks.next(), if checking => {
+                request = inbox.guarded.recv(), if check_room => {
                     last_activity = Instant::now();
-                    if self.checked(key, answer, checked).await.is_err() { break; }
+                    let Some(request) = request else { break };
+                    self.take(request);
+                }
+                Some((request, outcome)) = self.checks.next(), if checking => {
+                    last_activity = Instant::now();
+                    if self.checked(request, outcome).await.is_err() { break; }
                 }
                 event = receive_frame(self.socket) => {
                     last_activity = Instant::now();
@@ -141,8 +174,8 @@ impl<'a> Work<'a> {
                 }
                 () = sleep_until(wake) => {
                     let now = Instant::now();
-                    self.pending.retain(|_, item| !item.reply.is_closed() && item.deadline > now);
-                    if self.pending.is_empty() && self.held.is_empty() && !question_active
+                    self.pending.retain(|_, item| item.deadline > now);
+                    if self.pending.is_empty() && self.checks.is_empty() && !question_active
                         && now >= last_activity + IDLE_TIME
                     {
                         if !live.active() { break; }
@@ -153,109 +186,74 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Starts on one queued request. One with a guard is held while the guard is checked,
-    /// as is every answer, until the request's `write_by`; any other is written at once.
-    /// `Err` when a write failed, which ends the session.
-    async fn take(&mut self, work: CommandRequest) -> Result<(), ()> {
-        let key = self.next_key;
+    /// Starts the check of one guarded request or answer. The check ends at the request's
+    /// `write_by`, or as soon as its caller stops waiting.
+    fn take(&mut self, request: Guarded) {
         let questions = self.questions;
-        let check: Check<'a> = match work {
-            CommandRequest::Rpc(mut request) => {
-                if request.reply.is_closed() {
-                    return Ok(());
-                }
-                let Some(guard) = request.guard.take() else {
-                    return self.write(request).await;
-                };
+        let check: Check<'a> = match request {
+            Guarded::Rpc(mut request, guard) => Box::pin(async move {
                 let write_by = request.write_by;
-                self.held.insert(key, Held::Rpc(Box::new(request)));
-                Box::pin(async move {
-                    let checked = timeout_at(write_by, guard.check(questions)).await;
-                    (key, None, checked.ok())
-                })
-            }
-            CommandRequest::Answer(AnswerRequest {
-                answer,
-                form,
-                write_by,
-                mark,
-                reply,
-            }) => {
-                if reply.is_closed() {
-                    return Ok(());
-                }
-                let held = Held::Answer {
-                    form,
-                    write_by,
-                    mark,
-                    reply,
+                let outcome = tokio::select! {
+                    () = request.reply.closed() => Outcome::Gone,
+                    checked = timeout_at(write_by, guard.check(questions)) => outcome(checked),
                 };
-                self.held.insert(key, held);
-                Box::pin(async move {
-                    let checked = timeout_at(write_by, answer.check()).await;
-                    (key, Some(answer), checked.ok())
-                })
-            }
+                (Checked::Rpc(request), outcome)
+            }),
+            Guarded::Answer(mut request) => Box::pin(async move {
+                let AnswerRequest {
+                    answer,
+                    reply,
+                    write_by,
+                    ..
+                } = &mut request;
+                let outcome = tokio::select! {
+                    () = reply.closed() => Outcome::Gone,
+                    checked = timeout_at(*write_by, answer.check()) => outcome(checked),
+                };
+                (Checked::Answer(Box::new(request)), outcome)
+            }),
         };
-        self.next_key = key.wrapping_add(1);
         self.checks.push(check);
-        Ok(())
     }
 
-    /// Finishes the held request `key` once its check ended: writes it when the check
-    /// passed, and otherwise tells its caller that nothing was sent, `Denied` when the guard
-    /// refused and `BeforeSend` with `Busy` when its `write_by` came first.
-    async fn checked(
-        &mut self,
-        key: u64,
-        answer: Option<QuestionAnswer>,
-        checked: Option<Result<(), AppError>>,
-    ) -> Result<(), ()> {
-        match self.held.remove(&key) {
-            Some(Held::Rpc(request)) => match checked {
-                Some(Ok(())) => self.write(*request).await,
-                Some(Err(error)) => {
-                    let _ = request.reply.send(Err(CallError::Denied(error)));
-                    Ok(())
-                }
-                None => {
-                    let _ = request
-                        .reply
-                        .send(Err(CallError::BeforeSend(AppError::Busy)));
-                    Ok(())
-                }
-            },
-            Some(Held::Answer {
-                form,
-                write_by,
-                mark,
-                reply,
-            }) => match (answer, checked) {
-                (Some(answer), Some(Ok(()))) => {
-                    self.answer(answer, form, write_by, &mark, reply).await
-                }
-                _ => {
-                    let _ = reply.send(Err(AnswerError::BeforeSend));
-                    Ok(())
-                }
-            },
-            None => Ok(()),
+    /// Finishes a request once its check ended: writes it when the check passed, and
+    /// otherwise tells its caller that nothing was sent, `Denied` when the guard refused and
+    /// `BeforeSend` with `Busy` when its `write_by` came first.
+    async fn checked(&mut self, request: Checked, outcome: Outcome) -> Result<(), ()> {
+        match (request, outcome) {
+            (_, Outcome::Gone) => Ok(()),
+            (Checked::Rpc(request), Outcome::Passed) => self.write(request, false).await,
+            (Checked::Rpc(request), Outcome::Refused(error)) => {
+                let _ = request.reply.send(Err(CallError::Denied(error)));
+                Ok(())
+            }
+            (Checked::Rpc(request), Outcome::Late) => {
+                let _ = request
+                    .reply
+                    .send(Err(CallError::BeforeSend(AppError::Busy)));
+                Ok(())
+            }
+            (Checked::Answer(answer), Outcome::Passed) => self.answer(*answer).await,
+            (Checked::Answer(answer), _) => {
+                let _ = answer.reply.send(Err(AnswerError::BeforeSend));
+                Ok(())
+            }
         }
     }
 
     /// Writes `request` and waits for its reply until `DEADLINE` after the write, unless its
-    /// `write_by` passed or its caller withdrew it. `Err` when the write failed, which leaves
-    /// the request `Uncertain` and ends the session.
-    async fn write(&mut self, request: Rpc) -> Result<(), ()> {
-        if request.reply.is_closed() {
-            return Ok(());
-        }
+    /// `write_by` passed or its caller withdrew it. `plain` says whether it holds one of the
+    /// plain places. `Err` when the write failed, which leaves the request `Uncertain` and
+    /// ends the session.
+    async fn write(&mut self, request: Rpc, plain: bool) -> Result<(), ()> {
         if Instant::now() >= request.write_by {
             let _ = request
                 .reply
                 .send(Err(CallError::BeforeSend(AppError::Busy)));
             return Ok(());
         }
+        // The one step that decides a write: a caller that withdrew first, or whose future
+        // was dropped, keeps its request unwritten.
         if !request.mark.write() {
             return Ok(());
         }
@@ -271,6 +269,7 @@ impl<'a> Work<'a> {
             Pending {
                 reply: request.reply,
                 deadline: Instant::now() + DEADLINE,
+                plain,
             },
         );
         Ok(())
@@ -279,17 +278,14 @@ impl<'a> Work<'a> {
     /// Sends an answer whose check passed, when the question cache still has the question
     /// open for it, its `write_by` has not passed and its caller has not withdrawn it. `Err`
     /// when the write failed, which ends the session.
-    async fn answer(
-        &mut self,
-        answer: QuestionAnswer,
-        form: QuestionForm,
-        write_by: Instant,
-        mark: &Mark,
-        reply: oneshot::Sender<Result<QuestionForm, AnswerError>>,
-    ) -> Result<(), ()> {
-        if reply.is_closed() {
-            return Ok(());
-        }
+    async fn answer(&mut self, request: AnswerRequest) -> Result<(), ()> {
+        let AnswerRequest {
+            answer,
+            form,
+            write_by,
+            mark,
+            reply,
+        } = request;
         if Instant::now() >= write_by {
             let _ = reply.send(Err(AnswerError::BeforeSend));
             return Ok(());
@@ -320,23 +316,20 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Answers every request the session still has: `Uncertain` for one written, whose reply
-    /// did not come, and `BeforeSend` for one held for its check.
+    /// Answers every written request whose reply did not come as `Uncertain`. A request
+    /// still being checked is dropped with its check, unwritten, which its caller reads as
+    /// `BeforeSend`.
     fn end(self) {
         for (_, item) in self.pending {
             let _ = item.reply.send(Err(CallError::Uncertain));
         }
-        for (_, held) in self.held {
-            match held {
-                Held::Rpc(request) => {
-                    let _ = request
-                        .reply
-                        .send(Err(CallError::BeforeSend(AppError::Unavailable)));
-                }
-                Held::Answer { reply, .. } => {
-                    let _ = reply.send(Err(AnswerError::BeforeSend));
-                }
-            }
-        }
+    }
+}
+
+fn outcome(checked: Result<Result<(), AppError>, tokio::time::error::Elapsed>) -> Outcome {
+    match checked {
+        Ok(Ok(())) => Outcome::Passed,
+        Ok(Err(error)) => Outcome::Refused(error),
+        Err(_) => Outcome::Late,
     }
 }

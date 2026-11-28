@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use reviewq_domain::identity::{
     DeliveryId, NativeSessionId, ReviewId, RunId, SessionKey, SubmissionId,
@@ -9,6 +8,7 @@ use reviewq_domain::session::{AbsolutePath, HostProvider, LeadTarget};
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
 use crate::hosts::{HostProof, ObservedInput};
+use crate::record::until_recorded;
 
 use super::LaunchInput;
 
@@ -20,6 +20,7 @@ pub enum LaunchState {
     Uncertain,
 }
 
+#[derive(Clone)]
 pub struct LaunchReceipt {
     pub id: DeliveryId,
     pub review: ReviewId,
@@ -132,12 +133,13 @@ pub trait NativeLauncher: Send + Sync {
         progress: LaunchProgress,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NativeLaunchResult> + Send + '_>>;
 
+    /// What the conversation `target` shows of the launch attempt `id`.
     fn reconcile(
         &self,
         _target: LeadTarget,
         _id: DeliveryId,
-    ) -> AppFuture<'_, Option<ObservedInput>> {
-        Box::pin(async { Ok(None) })
+    ) -> AppFuture<'_, LaunchReadback<ObservedInput>> {
+        Box::pin(async { Ok(LaunchReadback::Unknown) })
     }
 
     fn reconcile_job(
@@ -233,51 +235,25 @@ pub enum NativeLaunchResult {
     /// Nothing was sent to the host because ReviewQ was busy. The attempt is withdrawn, so
     /// the same submission can start it again, and the caller reads `Busy`.
     NotStarted,
+    /// The review never reached the host: no conversation was made, or the one made never got
+    /// the review's first turn. The attempt ends rejected and lets go of any conversation,
+    /// which stays registered as a run of the review, and the review can be launched again.
+    NeverStarted,
 }
 
-/// The launch attempts of this process whose outcome the store does not hold yet: `None`
-/// while the host works on one, and the host's result once recording it failed, as a store
-/// that stays full can make it. The one owner of whether a pending attempt is in flight: a
-/// replay of its submission records what is kept here, so it never waits for a restart.
-static UNRECORDED: LazyLock<Mutex<HashMap<DeliveryId, Option<NativeLaunchResult>>>> =
-    LazyLock::new(Default::default);
-
-/// Keeps one attempt in `UNRECORDED` until its outcome is recorded. Dropped before then, as
-/// when recording fails, it leaves the host's result there, or `Uncertain` when the host did
-/// not return.
-struct Flight {
-    id: DeliveryId,
-    result: Option<NativeLaunchResult>,
-    recorded: bool,
+/// What the host's own record shows of an attempt whose outcome ReviewQ does not know.
+pub enum LaunchReadback<T> {
+    /// The review started, as `T` shows.
+    Started(T),
+    /// The conversation shows the review never started in it.
+    NeverStarted,
+    /// The host cannot tell now.
+    Unknown,
 }
 
-impl Flight {
-    fn start(id: DeliveryId) -> Self {
-        if let Ok(mut unrecorded) = UNRECORDED.lock() {
-            unrecorded.insert(id.clone(), None);
-        }
-        Self {
-            id,
-            result: None,
-            recorded: false,
-        }
-    }
-}
-
-impl Drop for Flight {
-    fn drop(&mut self) {
-        let Ok(mut unrecorded) = UNRECORDED.lock() else {
-            return;
-        };
-        if self.recorded {
-            unrecorded.remove(&self.id);
-        } else {
-            let result = self.result.unwrap_or(NativeLaunchResult::Uncertain);
-            unrecorded.insert(self.id.clone(), Some(result));
-        }
-    }
-}
-
+/// Starts the attempt `id` on `host` and records how it ended. The record is made by
+/// `until_recorded`, so neither a caller that stops waiting nor a busy store can leave the
+/// attempt pending while the service runs.
 pub async fn run_launch(
     store: Arc<dyn LaunchStore>,
     host: Arc<dyn NativeLauncher>,
@@ -286,7 +262,6 @@ pub async fn run_launch(
     created_at_ms: i64,
     input: LaunchInput,
 ) -> Result<Snapshot<LaunchReceipt>, AppError> {
-    let mut flight = Flight::start(id.clone());
     let progress = LaunchProgress {
         store: store.clone(),
         actor,
@@ -294,10 +269,12 @@ pub async fn run_launch(
         created_at_ms,
     };
     let result = host.launch(input, progress).await;
-    flight.result = Some(result);
-    let recorded = record(store.as_ref(), id, result).await;
-    flight.recorded = recorded.is_ok();
-    recorded?.ok_or(AppError::Busy)
+    let recorded = until_recorded(move || {
+        let store = store.clone();
+        let id = id.clone();
+        async move { record(store.as_ref(), id, result).await }
+    });
+    recorded.await?.ok_or(AppError::Busy)
 }
 
 /// Records the host's `result` for the attempt `id`: its receipt, or `None` when the host
@@ -316,34 +293,4 @@ async fn record(
         result => result,
     };
     store.finish_launch(id, result).await.map(Some)
-}
-
-/// What a replay of a submission finds: the stored attempt `found`, or `None` when the attempt
-/// was withdrawn and the submission starts again. A pending attempt this process ran without
-/// recording its outcome gets that outcome recorded now; one still in flight, or that this
-/// process never ran, stays as it is.
-pub async fn resume_launch(
-    store: &dyn LaunchStore,
-    found: Snapshot<LaunchReceipt>,
-) -> Result<Option<Snapshot<LaunchReceipt>>, AppError> {
-    if found.value.state != LaunchState::Pending {
-        return Ok(Some(found));
-    }
-    let id = found.value.id.clone();
-    let taken = UNRECORDED.lock().ok().and_then(|mut unrecorded| {
-        let result = (*unrecorded.get(&id)?)?;
-        unrecorded.insert(id.clone(), None);
-        Some(result)
-    });
-    let Some(result) = taken else {
-        return Ok(Some(found));
-    };
-    let mut flight = Flight {
-        id: id.clone(),
-        result: Some(result),
-        recorded: false,
-    };
-    let recorded = record(store, id, result).await;
-    flight.recorded = recorded.is_ok();
-    recorded
 }

@@ -160,7 +160,6 @@ pub(super) async fn execute(
             Some(digest),
         )
         .await?
-        && let Some(found) = app::resume_launch(entry.store.as_ref(), found).await?
     {
         return reconcile(entry, actor, found).await;
     }
@@ -258,7 +257,20 @@ pub(super) fn project_receipt(receipt: app::LaunchReceipt) -> Result<dto::Receip
     })
 }
 
+/// The saved attempt `receipt`, with what the host can prove of an uncertain one recorded. A
+/// store or host that cannot answer now leaves the attempt as it was saved, so a reply about
+/// a saved attempt is never an error, and `busy` from a start always means nothing was saved.
 pub(super) async fn reconcile(
+    entry: &Entry,
+    actor: Actor,
+    receipt: Snapshot<app::LaunchReceipt>,
+) -> Result<Snapshot<app::LaunchReceipt>, AppError> {
+    Ok(prove(entry, actor, receipt.clone())
+        .await
+        .unwrap_or(receipt))
+}
+
+async fn prove(
     entry: &Entry,
     actor: Actor,
     receipt: Snapshot<app::LaunchReceipt>,
@@ -318,8 +330,29 @@ pub(super) async fn reconcile(
     }) else {
         return Ok(receipt);
     };
-    let Ok(Some(input)) = host.reconcile(target.clone(), value.id.clone()).await else {
-        return Ok(receipt);
+    let input = match host.reconcile(target.clone(), value.id.clone()).await {
+        Ok(app::LaunchReadback::Started(input)) => input,
+        // The conversation shows the review never started, so the attempt ends rejected and
+        // the review can be launched again. A first turn sent just before the attempt became
+        // uncertain may not show yet, so the conversation is trusted only once the longest
+        // wait has passed since then.
+        Ok(app::LaunchReadback::NeverStarted)
+            if std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|now| {
+                    now.as_millis()
+                        >= u128::try_from(value.updated_at_ms).unwrap_or(u128::MAX)
+                            + reviewq_app::wait::LONGEST.as_millis()
+                }) =>
+        {
+            return entry
+                .store
+                .finish_launch(value.id.clone(), app::NativeLaunchResult::NeverStarted)
+                .await;
+        }
+        Ok(app::LaunchReadback::NeverStarted | app::LaunchReadback::Unknown) | Err(_) => {
+            return Ok(receipt);
+        }
     };
     let current = entry
         .store

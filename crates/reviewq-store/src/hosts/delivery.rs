@@ -27,7 +27,14 @@ use reviewq_domain::identity::{DeliveryFence, DeliveryId, NativeTurnId, Revision
 use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
-const CLAIM_MS: i64 = 90_000;
+/// How long a claim holds its delivery. Its owner records the outcome even after the service
+/// cut the attempt at `DELIVERY_LIMIT`, and that write may wait `wait::LONGEST` for room, so
+/// the lease outlasts both and no other claim takes the delivery before the outcome lands.
+const CLAIM_MS: i64 = 120_000;
+const _: () = assert!(
+    CLAIM_MS as u128
+        > reviewq_app::hosts::DELIVERY_LIMIT.as_millis() + reviewq_app::wait::LONGEST.as_millis()
+);
 const INPUT_OBSERVATION_MS: i64 = 8_000;
 pub(super) const AWAITING_NATIVE_INPUT: &str = "awaiting_native_input";
 const RECEIPT_COLUMNS: &str =
@@ -39,6 +46,9 @@ const RECEIPT_JOIN: &str =
     "messages d JOIN runs r ON r.run_id=d.run_id
      JOIN mutation_receipts m ON m.actor_key=d.actor_key AND m.operation=d.operation AND m.submission_id=d.submission_id
      LEFT JOIN outbox o ON o.delivery_id=d.message_id";
+/// Deliveries due in order within each session. A queued message waits behind one still being
+/// sent. In a Codex session it does not wait behind an uncertain one, which is only ever read
+/// back and never sent again, so what follows cannot overtake it.
 pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.message_id=o.delivery_id
     JOIN sessions s ON s.run_id=m.run_id AND s.session_key=m.session_key
     WHERE s.provider=?1 AND NOT EXISTS (
@@ -46,7 +56,8 @@ pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.messa
         WHERE prior.run_id=m.run_id AND prior.session_key=m.session_key
           AND prior.message_id<>m.message_id
           AND prior.state IN ('queued','dispatching','uncertain')
-          AND ((prior.state<>'queued' AND m.state='queued')
+          AND ((prior.state<>'queued' AND m.state='queued'
+                AND (prior.state='dispatching' OR s.provider<>'codex'))
             OR (prior.state='queued' AND m.state='queued'
                 AND prior.purpose IN ('user','report_feedback') AND m.purpose NOT IN ('user','report_feedback'))
             OR ((prior.state='queued')=(m.state='queued')
@@ -218,6 +229,18 @@ pub(super) fn claim(
                 dispatch_work(&tx.sql, &delivery, target.target())?,
             )
         }
+        // A Codex attempt cut off before its send was authorized sent nothing, as after a
+        // restart, so it is dispatched again rather than read back.
+        RecoverableDeliveryState::Dispatching
+            if target.binding().identity().provider() == HostProvider::Codex
+                && !send_authorized(&tx.sql, &delivery_id)? =>
+        {
+            (
+                ClaimKind::Dispatch,
+                prior,
+                dispatch_work(&tx.sql, &delivery, target.target())?,
+            )
+        }
         RecoverableDeliveryState::Dispatching | RecoverableDeliveryState::Uncertain => (
             ClaimKind::Reconcile,
             prior,
@@ -229,7 +252,8 @@ pub(super) fn claim(
     };
     let fence = delivery.fence.checked_add(1).ok_or(AppError::Internal)?;
     let changed = tx.sql.execute(
-        "UPDATE outbox SET fence=?3, claim_kind=?4, due_at_ms=?5
+        "UPDATE outbox SET fence=?3, claim_kind=?4, due_at_ms=?5,
+           sent_fence=CASE WHEN ?4='dispatch' THEN NULL ELSE sent_fence END
          WHERE delivery_id=?1 AND fence=?2",
         params![
             delivery_id.as_str(),
@@ -308,6 +332,24 @@ fn grant_current(connection: &Connection, delivery: &Delivery) -> Result<bool, S
         |_| Ok(()),
     ).optional()?;
     Ok(current.is_some())
+}
+
+/// Whether the latest dispatch attempt of `delivery` was authorized to reach the host.
+fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT sent_fence IS NOT NULL FROM outbox WHERE delivery_id=?1",
+        [delivery.as_str()],
+        |row| row.get(0),
+    )?)
+}
+
+/// Notes, just before the native send, that the claim's attempt may reach the host.
+pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE outbox SET sent_fence=?2 WHERE delivery_id=?1 AND fence=?2",
+        params![claim.delivery_id.as_str(), claim.fence.as_sqlite_integer()],
+    )?;
+    Ok(())
 }
 
 pub(super) fn authorize_dispatch(

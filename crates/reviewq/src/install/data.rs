@@ -47,8 +47,8 @@ const RECORD: &str = "install.json";
 /// that holds it deletes it, after everything else.
 const STATE: &[Name] = &[
     Name::Exact(RECORD),
-    Name::Exact("codex-hooks.json"),
-    Name::Exact("codex-trust-note.json"),
+    Name::Exact(super::codex_hook::OWNERSHIP),
+    Name::Exact(super::codex_hook::SERVICE_NOTE),
 ];
 /// Interrupted atomic writes and link swaps, in any of the three folders.
 const TEMPORARY: &[Name] = &[
@@ -453,8 +453,8 @@ mod tests {
             data.join("checkout-grants/grant.lock"),
             data.join(".reviewq-write.x1"),
             state.join("install.json"),
-            state.join("codex-hooks.json"),
-            state.join("codex-trust-note.json"),
+            state.join(super::super::codex_hook::OWNERSHIP),
+            state.join(super::super::codex_hook::SERVICE_NOTE),
         ];
         for file in &owned {
             fs::create_dir_all(file.parent().unwrap()).unwrap();

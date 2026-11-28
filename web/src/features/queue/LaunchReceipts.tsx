@@ -10,6 +10,7 @@ import {
   pendingLaunches,
   settleLaunchReceipt,
   settleLaunchRefusal,
+  startWasBusy,
   watchPendingLaunches,
 } from "./pending-launches";
 
@@ -80,10 +81,12 @@ export function LaunchReceiptCard({
       if (!controller.signal.aborted) resolved(receipt);
       else settleLaunchReceipt(receipt);
     } catch (error) {
-      if (retry && settleLaunchRefusal(item, error)) setRefused(true);
+      // A busy service saved nothing, so the same submission can be retried again.
+      const busyStart = retry && startWasBusy(error);
+      if (retry && !busyStart && settleLaunchRefusal(item, error)) setRefused(true);
       if (!controller.signal.aborted) {
         const noReceipt = !retry && error instanceof ApiResponseError && error.code === "not_found";
-        setMissing(noReceipt);
+        setMissing(noReceipt || busyStart);
         if (noReceipt && !item.request) onNoReceipt?.();
         setNotice(
           noReceipt

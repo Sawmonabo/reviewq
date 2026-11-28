@@ -14,8 +14,8 @@ use crate::queue::{MergeRequestState, ReviewSource};
 
 mod effects;
 pub use effects::{
-    ClaudeLaunchLocator, LaunchClaim, LaunchProgress, LaunchReceipt, LaunchState, LaunchStore,
-    NativeLaunchResult, NativeLauncher, NativeLaunchers, ObservedLaunchSettings, resume_launch,
+    ClaudeLaunchLocator, LaunchClaim, LaunchProgress, LaunchReadback, LaunchReceipt, LaunchState,
+    LaunchStore, NativeLaunchResult, NativeLauncher, NativeLaunchers, ObservedLaunchSettings,
     run_launch,
 };
 

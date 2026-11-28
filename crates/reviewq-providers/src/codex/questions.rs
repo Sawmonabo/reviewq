@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::{AppError, AppFuture};
@@ -8,6 +9,7 @@ use reviewq_app::hosts::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
     QuestionReceipt, QuestionStatus, QuestionsPort,
 };
+use reviewq_app::record::until_recorded;
 use reviewq_domain::identity::NativeSessionId;
 use reviewq_domain::session::HostProvider;
 use serde::Deserialize;
@@ -145,6 +147,9 @@ impl QuestionsPort for Codex {
     }
 
     fn answer_question(&self, answer: QuestionAnswer) -> AppFuture<'_, QuestionForm> {
+        // One deadline for the whole answer: the answer must be written by then, the waits for
+        // a place, for the reservation and for its check included.
+        let write_by = tokio::time::Instant::now() + reviewq_app::wait::LONGEST;
         Box::pin(async move {
             if answer.identity().profile() != &self.profile
                 || answer.identity().provider() != HostProvider::Codex
@@ -213,34 +218,70 @@ impl QuestionsPort for Codex {
                 digest: (!secret).then_some(digest),
             };
             // A full queue waits its turn; one that stays full refuses before anything is
-            // reserved, so it never settles an answer that was not tried.
-            let slot = self.connection.answer_slot().await?;
-            let receipt = match answer.reserve(attempted).await? {
-                QuestionAdmission::Existing(receipt) => {
-                    return self.receipt_form(&answer.access, receipt);
+            // reserved, so it never settles an answer that was not tried. From the reservation
+            // on, the answer runs in a task of its own that its caller only waits for, so a
+            // caller that stops waiting never leaves a reserved answer unsettled.
+            let slot = self.connection.answer_slot(write_by).await?;
+            let answered = tokio::spawn(answer_in_slot(slot, answer, form, attempted));
+            match answered.await.map_err(|_| AppError::Unavailable)?? {
+                Answered::Existing(existing) => {
+                    let (access, receipt) = *existing;
+                    self.receipt_form(&access, receipt)
                 }
-                QuestionAdmission::Reserved(receipt) => receipt,
-            };
-            let access = answer.access.clone();
-            match slot.answer(answer, form.clone()).await {
-                Ok(current) if current.state == QuestionStatus::Submitting => Ok(current),
-                Ok(current) => {
-                    if current.state == QuestionStatus::Unavailable {
-                        access.settle(&receipt, QuestionStatus::Unavailable).await?;
-                    }
-                    Ok(current)
-                }
-                Err(failure) => {
-                    let state = match failure {
-                        AnswerError::BeforeSend => QuestionStatus::Unavailable,
-                        AnswerError::Uncertain => QuestionStatus::Uncertain,
-                    };
-                    access.settle(&receipt, state).await?;
-                    Ok(QuestionForm { state, ..form })
-                }
+                Answered::Form(form) => Ok(form),
             }
         })
     }
+}
+
+/// How an answer sent in its slot ended.
+enum Answered {
+    /// Another request reserved this submission first.
+    Existing(Box<(QuestionAccess, QuestionReceipt)>),
+    Form(QuestionForm),
+}
+
+/// Reserves `attempted`, sends the answer in `slot` and settles the reservation when the
+/// answer was not sent or may have been. The settle is made by `until_recorded`, so a busy
+/// store never leaves the question locked by an attempt that is over.
+async fn answer_in_slot(
+    slot: super::connection::AnswerSlot,
+    answer: QuestionAnswer,
+    form: QuestionForm,
+    attempted: QuestionReceipt,
+) -> Result<Answered, AppError> {
+    let receipt = match answer.reserve(attempted).await? {
+        QuestionAdmission::Existing(receipt) => {
+            return Ok(Answered::Existing(Box::new((
+                answer.access.clone(),
+                receipt,
+            ))));
+        }
+        QuestionAdmission::Reserved(receipt) => receipt,
+    };
+    let access = answer.access.clone();
+    let (settled, current) = match slot.answer(answer, form.clone()).await {
+        Ok(current) if current.state == QuestionStatus::Unavailable => {
+            (Some(QuestionStatus::Unavailable), current)
+        }
+        Ok(current) => (None, current),
+        Err(failure) => {
+            let state = match failure {
+                AnswerError::BeforeSend => QuestionStatus::Unavailable,
+                AnswerError::Uncertain => QuestionStatus::Uncertain,
+            };
+            (Some(state), QuestionForm { state, ..form })
+        }
+    };
+    if let Some(state) = settled {
+        let receipt = Arc::new(receipt);
+        until_recorded(move || {
+            let (access, receipt) = (access.clone(), receipt.clone());
+            async move { access.settle(&receipt, state).await }
+        })
+        .await?;
+    }
+    Ok(Answered::Form(current))
 }
 
 impl Codex {
@@ -331,6 +372,9 @@ fn display_status(durable: QuestionStatus, live: Option<QuestionStatus>) -> Ques
             QuestionStatus::Closed
         }
         (QuestionStatus::Submitting, _) => QuestionStatus::Uncertain,
+        // Codex still waits for an answer, so the uncertain one never reached it, and the
+        // question takes a new one.
+        (QuestionStatus::Uncertain, Some(QuestionStatus::Pending)) => QuestionStatus::Pending,
         (durable, _) => durable,
     }
 }

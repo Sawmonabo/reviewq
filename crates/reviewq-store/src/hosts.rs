@@ -32,10 +32,19 @@ pub(crate) mod questions;
 pub(crate) mod recovery;
 
 impl SqliteStore {
-    /// Reopens claims left by the previous exclusive profile owner for read-only reconciliation.
+    /// Reopens claims left by the previous exclusive profile owner: read-only reconciliation
+    /// for an attempt that may have reached the host, and a new dispatch for one that provably
+    /// did not. Answers it left reserved become uncertain.
     pub async fn recover_delivery_claims(&self) -> Result<(), StoreError> {
         self.write(|tx| {
             tx.sql.execute("UPDATE managed_interrupts SET state='uncertain' WHERE state='reserved'",[])?;
+            // No answer is still being sent after a restart. One left reserved may have been
+            // sent, and a question the host still shows waiting takes a new answer in its place.
+            tx.sql.execute(
+                "UPDATE question_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
+                 WHERE state='submitting'",
+                [now_ms()?],
+            )?;
             let recovered = tx.sql.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
                  WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM claude_deliveries WHERE finished_kind IS NULL)",
@@ -180,9 +189,12 @@ impl LeadStore for SqliteStore {
 
     fn authorize_dispatch(&self, claim: DeliveryClaim) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            self.read(move |tx| delivery::authorize_dispatch(tx, claim))
-                .await
-                .map_err(StoreError::app)
+            self.write(move |tx| {
+                delivery::authorize_dispatch(&tx.sql, claim.clone())?;
+                delivery::mark_sent(&tx.sql, &claim)
+            })
+            .await
+            .map_err(StoreError::app)
         })
     }
 
@@ -192,9 +204,12 @@ impl LeadStore for SqliteStore {
         pending_threads: Vec<NativeSessionId>,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            self.read(move |db| delivery::authorize_followup_dispatch(db, claim, pending_threads))
-                .await
-                .map_err(StoreError::app)
+            self.write(move |tx| {
+                delivery::authorize_followup_dispatch(&tx.sql, claim.clone(), pending_threads)?;
+                delivery::mark_sent(&tx.sql, &claim)
+            })
+            .await
+            .map_err(StoreError::app)
         })
     }
 

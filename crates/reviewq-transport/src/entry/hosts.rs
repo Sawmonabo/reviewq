@@ -276,19 +276,22 @@ async fn codex_hooks_notice(
     if !trusted {
         return Some(HooksNotice::Pending);
     }
-    let shown = host.hooks_live(thread.clone()).await;
-    restart_owed(shown, entry.codex_hook_reports.contains(&thread)).then_some(HooksNotice::Restart)
+    // A hook that reported from the conversation shows that the hooks run there, so the
+    // daemon is not asked.
+    if entry.codex_hook_reports.contains(&thread) {
+        return None;
+    }
+    restart_owed(host.hooks_live(thread).await).then_some(HooksNotice::Restart)
 }
 
 /// Whether trusted hooks call for the restart notice in a conversation the daemon showed as
-/// `shown`: never once a hook has `reported` from it, as one that ran there shows.
-fn restart_owed(shown: Result<LiveHooks, AppError>, reported: bool) -> bool {
-    let lacking = match shown {
+/// `shown`, from which no hook has reported.
+fn restart_owed(shown: Result<LiveHooks, AppError>) -> bool {
+    match shown {
         Ok(LiveHooks::NotRunning) => true,
         Ok(LiveHooks::Unconfirmed { predates_trust }) => predates_trust,
         Ok(LiveHooks::Running) | Err(_) => false,
-    };
-    lacking && !reported
+    }
 }
 
 /// The Codex conversations a ReviewQ hook has reported from since the service started, so a

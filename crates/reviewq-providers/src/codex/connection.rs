@@ -33,29 +33,41 @@ pub(super) use served::{Reply, Served};
 use super::live::Live;
 use super::questions::Questions;
 
-const REQUEST_LIMIT: usize = 8;
+/// How many plain requests, those without a guard, may wait for their reply at once. Guarded
+/// requests have `CHECK_LIMIT` places of their own, so at most `PLAIN_LIMIT + CHECK_LIMIT`
+/// written requests wait for a reply at once.
+const PLAIN_LIMIT: usize = 8;
 const DISCOVERY_LIMIT: u64 = 16 * 1024;
 pub(super) const FRAME_LIMIT: usize = 2 * 1024 * 1024;
 /// How long a written request waits for its reply, and how long one write may take.
 const DEADLINE: Duration = Duration::from_secs(5);
-/// How many requests may wait for their guard check at once. Fewer callers send guarded
-/// requests than this, so in practice it never stops the loop: up to four deliveries, four
-/// launches and four answers, each one request at a time.
+/// How many guarded requests and answers may be in the loop at once, from their check to
+/// their reply. One whose caller is gone gives its place up at once. While every place is
+/// taken, a guarded request waits for one until its `write_by`, and plain requests are still
+/// taken and written.
 const CHECK_LIMIT: usize = 16;
 const IDLE_TIME: Duration = Duration::from_secs(60);
 
 type Socket = WebSocketStream<UnixStream>;
 
 pub(super) struct Connection {
-    sender: mpsc::Sender<CommandRequest>,
+    plain: mpsc::Sender<Rpc>,
+    guarded: mpsc::Sender<Guarded>,
     questions: Arc<Mutex<Questions>>,
     pub(super) live: Arc<Live>,
     reach: Arc<Mutex<Reach>>,
     served: Arc<Mutex<Option<Arc<Served>>>>,
 }
 
-enum CommandRequest {
-    Rpc(Rpc),
+/// The loop's two queues: plain requests, and those written only once their check passes.
+struct Inbox {
+    plain: mpsc::Receiver<Rpc>,
+    guarded: mpsc::Receiver<Guarded>,
+}
+
+/// A queued request that is written only once its check passes.
+enum Guarded {
+    Rpc(Rpc, Effect),
     Answer(AnswerRequest),
 }
 
@@ -65,7 +77,6 @@ enum CommandRequest {
 struct Rpc {
     method: &'static str,
     params: Value,
-    guard: Option<Effect>,
     write_by: Instant,
     mark: Mark,
     reply: oneshot::Sender<Result<Reply, CallError>>,
@@ -117,6 +128,17 @@ impl Mark {
     }
 }
 
+/// A caller's hold on its request's `Mark`. Dropped with the caller's future, it withdraws a
+/// request not yet written, so the loop never writes a request nobody waits for; one already
+/// written stays written, and its dropped caller reports nothing.
+struct Withdraw(Mark);
+
+impl Drop for Withdraw {
+    fn drop(&mut self) {
+        self.0.withdraw();
+    }
+}
+
 /// How long a caller waits for the loop's answer: the loop writes a request by `write_by` or
 /// answers it unsent, a write takes at most `DEADLINE`, and so does the wait for its reply.
 fn answer_by(write_by: Instant) -> Instant {
@@ -126,6 +148,8 @@ fn answer_by(write_by: Instant) -> Instant {
 struct Pending {
     reply: oneshot::Sender<Result<Reply, CallError>>,
     deadline: Instant,
+    /// Whether it holds one of the `PLAIN_LIMIT` places.
+    plain: bool,
 }
 
 enum Effect {
@@ -220,7 +244,8 @@ struct Initialized {
 
 impl Connection {
     pub(super) fn new(executable: PathBuf, profile: PathBuf, owner: u32) -> Self {
-        let (sender, commands) = mpsc::channel(REQUEST_LIMIT);
+        let (plain, plain_commands) = mpsc::channel(PLAIN_LIMIT);
+        let (guarded, guarded_commands) = mpsc::channel(CHECK_LIMIT);
         let daemon = Daemon {
             executable,
             profile,
@@ -231,14 +256,18 @@ impl Connection {
         let reach = Arc::new(Mutex::new(Reach::Unknown));
         let served = Arc::new(Mutex::new(None));
         tokio::spawn(daemon.run(
-            commands,
+            Inbox {
+                plain: plain_commands,
+                guarded: guarded_commands,
+            },
             questions.clone(),
             live.clone(),
             reach.clone(),
             served.clone(),
         ));
         Self {
-            sender,
+            plain,
+            guarded,
             questions,
             live,
             reach,
@@ -267,14 +296,12 @@ impl Connection {
             .list(thread, request))
     }
 
-    /// Holds a place in the command queue for one answer, waiting its turn while a burst
-    /// fills it. The answer must be written within `wait::LONGEST` of this call, this wait,
-    /// its reservation and its guard check included. Taken before the answer is reserved, so
-    /// a queue that stays full refuses the answer as `Busy` with nothing reserved and nothing
-    /// to settle.
-    pub(super) async fn answer_slot(&self) -> Result<AnswerSlot<'_>, AppError> {
-        let write_by = Instant::now() + wait::LONGEST;
-        match timeout_at(write_by, self.sender.reserve()).await {
+    /// Holds a place in the queue of guarded requests for one answer, waiting its turn while a
+    /// burst fills it. The answer must be written by `write_by`, this wait, its reservation
+    /// and its check included. Taken before the answer is reserved, so a queue that stays full
+    /// refuses the answer as `Busy` with nothing reserved and nothing to settle.
+    pub(super) async fn answer_slot(&self, write_by: Instant) -> Result<AnswerSlot, AppError> {
+        match timeout_at(write_by, self.guarded.clone().reserve_owned()).await {
             Ok(Ok(permit)) => Ok(AnswerSlot { permit, write_by }),
             Ok(Err(_)) => Err(AppError::Unavailable),
             Err(_) => Err(AppError::Busy),
@@ -338,15 +365,18 @@ impl Connection {
         self.call("turn/interrupt", params, None).await.map(|_| ())
     }
 
+    /// Sends one request of a launch, checked against the attempt first, and written only by
+    /// `write_by` when there is one.
     pub(super) async fn launch<T: DeserializeOwned>(
         &self,
         method: &'static str,
         params: Value,
         guard: LaunchProgress,
+        write_by: Option<Instant>,
     ) -> Result<T, CallError> {
-        let value = self
-            .call(method, params, Some(Effect::Launch(guard)))
-            .await?;
+        let effect = Some(Effect::Launch(guard));
+        let (frame, _) = self.round_trip(method, params, effect, write_by).await?;
+        let value = rpc_result(frame).map_err(CallError::Remote)?;
         serde_json::from_value(value).map_err(|_| CallError::Uncertain)
     }
 
@@ -375,39 +405,46 @@ impl Connection {
         write_by: Option<Instant>,
     ) -> Result<Reply, CallError> {
         let write_by = write_by.unwrap_or_else(|| Instant::now() + wait::LONGEST);
-        let permit = match timeout_at(write_by, self.sender.reserve()).await {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) => return Err(CallError::BeforeSend(AppError::Unavailable)),
-            Err(_) => return Err(CallError::BeforeSend(AppError::Busy)),
-        };
         let (reply, receive) = oneshot::channel();
-        let mark = Mark::default();
-        permit.send(CommandRequest::Rpc(Rpc {
+        let mark = Withdraw(Mark::default());
+        let request = Rpc {
             method,
             params,
-            guard,
             write_by,
-            mark: mark.clone(),
+            mark: mark.0.clone(),
             reply,
-        }));
+        };
+        let queued = match guard {
+            Some(guard) => timeout_at(write_by, self.guarded.reserve())
+                .await
+                .map(|permit| permit.map(|permit| permit.send(Guarded::Rpc(request, guard)))),
+            None => timeout_at(write_by, self.plain.reserve())
+                .await
+                .map(|permit| permit.map(|permit| permit.send(request))),
+        };
+        match queued {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(CallError::BeforeSend(AppError::Unavailable)),
+            Err(_) => return Err(CallError::BeforeSend(AppError::Busy)),
+        }
         // A request the loop dropped or never reached is unsent unless the loop took it to
         // write; only then may it have been sent.
         match timeout_at(answer_by(write_by), receive).await {
             Ok(Ok(reply)) => reply,
-            Ok(Err(_)) if mark.withdraw() => Err(CallError::BeforeSend(AppError::Unavailable)),
-            Err(_) if mark.withdraw() => Err(CallError::BeforeSend(AppError::Busy)),
+            Ok(Err(_)) if mark.0.withdraw() => Err(CallError::BeforeSend(AppError::Unavailable)),
+            Err(_) if mark.0.withdraw() => Err(CallError::BeforeSend(AppError::Busy)),
             Ok(Err(_)) | Err(_) => Err(CallError::Uncertain),
         }
     }
 }
 
-/// A place held in a connection's command queue for one answer.
-pub(super) struct AnswerSlot<'a> {
-    permit: mpsc::Permit<'a, CommandRequest>,
+/// A place held in a connection's queue of guarded requests for one answer.
+pub(super) struct AnswerSlot {
+    permit: mpsc::OwnedPermit<Guarded>,
     write_by: Instant,
 }
 
-impl AnswerSlot<'_> {
+impl AnswerSlot {
     /// Sends `answer` in the place held and waits for whether the daemon took it. It must be
     /// written by the slot's `write_by`, its guard check included. The loop answers
     /// `BeforeSend` for an answer it never wrote and `Uncertain` for one whose write it
@@ -419,17 +456,17 @@ impl AnswerSlot<'_> {
     ) -> Result<QuestionForm, AnswerError> {
         let write_by = self.write_by;
         let (reply, result) = oneshot::channel();
-        let mark = Mark::default();
-        self.permit.send(CommandRequest::Answer(AnswerRequest {
+        let mark = Withdraw(Mark::default());
+        self.permit.send(Guarded::Answer(AnswerRequest {
             answer,
             form,
             write_by,
-            mark: mark.clone(),
+            mark: mark.0.clone(),
             reply,
         }));
         match timeout_at(answer_by(write_by), result).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) | Err(_) if mark.withdraw() => Err(AnswerError::BeforeSend),
+            Ok(Err(_)) | Err(_) if mark.0.withdraw() => Err(AnswerError::BeforeSend),
             Ok(Err(_)) | Err(_) => Err(AnswerError::Uncertain),
         }
     }
@@ -438,7 +475,7 @@ impl AnswerSlot<'_> {
 impl Daemon {
     async fn run(
         self,
-        mut commands: mpsc::Receiver<CommandRequest>,
+        mut inbox: Inbox,
         questions: Arc<Mutex<Questions>>,
         live: Arc<Live>,
         reach: Arc<Mutex<Reach>>,
@@ -446,15 +483,26 @@ impl Daemon {
     ) {
         let mut id = 1_u64;
         let mut sightings = Sightings::new();
-        while let Some(first) = commands.recv().await {
-            let request = match first {
-                CommandRequest::Rpc(request) => request,
-                CommandRequest::Answer(answer) => {
-                    let _ = answer.reply.send(Err(AnswerError::BeforeSend));
-                    continue;
-                }
+        loop {
+            // A session starts for the first request that needs one. An answer needs a question
+            // the open session showed, so one that comes with no session open is unsent.
+            let first = tokio::select! {
+                request = inbox.plain.recv() => match request {
+                    Some(request) => multiplex::First::Plain(request),
+                    None => break,
+                },
+                request = inbox.guarded.recv() => match request {
+                    Some(Guarded::Rpc(request, guard)) => {
+                        multiplex::First::Guarded(Box::new((request, guard)))
+                    }
+                    Some(Guarded::Answer(answer)) => {
+                        let _ = answer.reply.send(Err(AnswerError::BeforeSend));
+                        continue;
+                    }
+                    None => break,
+                },
             };
-            if request.reply.is_closed() {
+            if first.reply().is_closed() {
                 continue;
             }
             let connected = timeout(DEADLINE, async {
@@ -474,8 +522,8 @@ impl Daemon {
                 *current = reached;
             }
             let Ok((mut socket, home)) = connected else {
-                let _ = request
-                    .reply
+                let _ = first
+                    .into_reply()
                     .send(Err(CallError::BeforeSend(AppError::Unavailable)));
                 continue;
             };
@@ -485,8 +533,8 @@ impl Daemon {
             }
             multiplex::run(
                 &mut socket,
-                request,
-                &mut commands,
+                first,
+                &mut inbox,
                 &questions,
                 &live,
                 &session,

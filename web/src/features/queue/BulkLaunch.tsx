@@ -24,6 +24,7 @@ import type { PendingLaunch } from "./pending-launches";
 import {
   pendingLaunches,
   rememberPendingLaunch,
+  settleBusyStart,
   settleLaunchReceipt,
   settleLaunchRefusal,
   watchPendingLaunches,
@@ -306,7 +307,8 @@ function LaunchEditor({
           settleLaunchReceipt(receipt);
           setAttempts((known) => [...known, { request: item, receipt }]);
         } catch (error) {
-          const refused = settleLaunchRefusal(reference, error);
+          const refused =
+            settleLaunchRefusal(reference, error) || settleBusyStart(reference, error);
           setAttempts((known) => [
             ...known,
             { request: item, error: describeError(error), refused },

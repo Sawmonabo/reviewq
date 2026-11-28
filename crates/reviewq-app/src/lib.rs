@@ -14,6 +14,7 @@ pub mod ledger;
 pub mod notifications;
 pub mod queue;
 pub mod reading;
+pub mod record;
 pub mod reports;
 pub mod settings;
 pub mod sources;

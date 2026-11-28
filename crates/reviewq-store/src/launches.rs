@@ -335,6 +335,7 @@ impl LaunchStore for SqliteStore {
                     NativeLaunchResult::Confirmed => "confirmed",
                     NativeLaunchResult::Rejected => "rejected",
                     NativeLaunchResult::Uncertain => "uncertain",
+                    NativeLaunchResult::NeverStarted => "never-started",
                     // `withdraw_launch` takes an attempt that was never started.
                     NativeLaunchResult::NotStarted => return Err(AppError::InvalidRequest.into()),
                 };
@@ -344,9 +345,17 @@ impl LaunchStore for SqliteStore {
                         WHEN 'confirmed' THEN CASE WHEN run_id IS NULL OR (provider='codex' AND native_turn_id IS NULL)
                            THEN 'uncertain' ELSE 'confirmed' END
                         WHEN 'rejected' THEN CASE WHEN native_id IS NULL THEN 'rejected' ELSE 'uncertain' END
+                        WHEN 'never-started' THEN CASE WHEN native_turn_id IS NULL THEN 'rejected' ELSE 'uncertain' END
                         ELSE 'uncertain' END,
+                        -- A conversation the review never reached stays registered as a run of
+                        -- the review, as one the person opened would, and the attempt lets go of it.
+                        native_id=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE native_id END,
+                        profile=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE profile END,
+                        native_job_id=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE native_job_id END,
+                        run_id=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE run_id END,
+                        session_key=CASE WHEN ?2='never-started' AND native_turn_id IS NULL THEN NULL ELSE session_key END,
                         updated_at_ms=max(updated_at_ms,?3)
-                     WHERE id=?1 AND (state='pending' OR (state='uncertain' AND ?2='confirmed'))",
+                     WHERE id=?1 AND (state='pending' OR (state='uncertain' AND ?2 IN ('confirmed','never-started')))",
                     params![id.to_string(), state, time],
                 )?;
                 let value = receipt_by_id(&tx.sql, &id)?;
@@ -386,10 +395,23 @@ impl LaunchStore for SqliteStore {
     fn recover_launches(&self) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(|tx| {
-                if tx.sql.execute(
+                let time = now_ms()?;
+                // No launch outlives the process. One that never reached the host is rejected,
+                // so its review can be launched again: a Codex review's first turn is sent only
+                // once its run is registered, and a Claude job starts only once its locator is
+                // saved. Any other may have started and is left for the host to settle.
+                let rejected = tx.sql.execute(
+                    "UPDATE launch_attempts SET state='rejected',native_id=NULL,profile=NULL,
+                       native_job_id=NULL,updated_at_ms=max(updated_at_ms,?1)
+                     WHERE state='pending' AND native_turn_id IS NULL AND run_id IS NULL
+                       AND (provider='codex' OR json_extract(invocation,'$.claude') IS NULL)",
+                    [time],
+                )?;
+                let uncertain = tx.sql.execute(
                     "UPDATE launch_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
-                     WHERE state='pending'", [now_ms()?]
-                )? != 0 {
+                     WHERE state='pending'", [time]
+                )?;
+                if rejected + uncertain != 0 {
                     tx.emit(&[ResourceKey::Review(None)])?;
                 }
                 Ok(())

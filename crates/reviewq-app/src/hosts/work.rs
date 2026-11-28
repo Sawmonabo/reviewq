@@ -6,6 +6,7 @@ use tokio::time::Instant;
 
 use crate::access::{Actor, AppError};
 use crate::events::Snapshot;
+use crate::record::until_recorded;
 use crate::settings::RuntimeSources;
 use crate::workflow::{WorkflowBinding, WorkflowRequirement};
 
@@ -15,10 +16,11 @@ use super::{
 };
 
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
-/// service cuts `recover_delivery` at this time; the claim's lease (`CLAIM_MS` in the store,
-/// 90 seconds) is longer, so a cut attempt never overlaps the next. Within it the host must
-/// return its observation by `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for
-/// recording it; the host chooses how much of that it needs after the native submit.
+/// service cuts `recover_delivery` at this time. Within it the host must return its
+/// observation by `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for recording it;
+/// the host chooses how much of that it needs after the native submit. The record itself is
+/// made by `until_recorded`, which the cut does not stop, so the claim's lease (`CLAIM_MS` in
+/// the store) must outlast this limit and the store's own wait for room, `wait::LONGEST`.
 pub const DELIVERY_LIMIT: Duration = Duration::from_secs(60);
 /// The part of `DELIVERY_LIMIT` kept for recording the outcome after the host returns.
 const FINISH_RESERVE: Duration = Duration::from_secs(10);
@@ -211,7 +213,14 @@ pub async fn recover_delivery(
             .await
         }
     };
-    store.finish_delivery(claim, result).await?;
+    // The outcome is known now: it is recorded beside the service's cut of this attempt, so a
+    // `NotSubmitted` that waits for the store still returns the delivery to the queue.
+    until_recorded(move || {
+        let store = store.clone();
+        let (claim, result) = (claim.clone(), result.clone());
+        async move { store.finish_delivery(claim, result).await }
+    })
+    .await?;
     Ok(())
 }
 

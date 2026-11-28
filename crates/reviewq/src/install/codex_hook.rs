@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -14,9 +16,9 @@ use super::{Failure, Paths, paths};
 mod json;
 
 const TIMEOUT_SECONDS: u32 = 5;
-const OWNERSHIP: &str = "codex-hooks.json";
+pub(super) const OWNERSHIP: &str = "codex-hooks.json";
 /// The service's own record of when it last wrote Codex's trust in ReviewQ's hooks.
-const SERVICE_NOTE: &str = "codex-trust-note.json";
+pub(super) const SERVICE_NOTE: &str = "codex-trust-note.json";
 const MIXED: &str = "A hook group there runs ReviewQ's command beside other hooks.";
 
 /// A Codex hook event ReviewQ answers.
@@ -215,7 +217,8 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
 
 /// Records that ReviewQ wrote Codex's trust in its hooks no earlier than `at`, for every
 /// entry it owns. An entry keeps a later time it already holds, so a note that arrives late
-/// never moves the time back. The caller holds the installation lock.
+/// never moves the time back, unless that time is later than now. The caller holds the
+/// installation lock.
 pub(super) fn note_trusted(paths: &Paths, at: SystemTime) -> Result<(), Failure> {
     let sidecar = paths.state.join(OWNERSHIP);
     let Some(mut owned) = paths::read_json::<Vec<Registration>>(&sidecar)? else {
@@ -223,18 +226,41 @@ pub(super) fn note_trusted(paths: &Paths, at: SystemTime) -> Result<(), Failure>
     };
     let millis = u64::try_from(at.duration_since(UNIX_EPOCH)?.as_millis())?;
     for hook in &mut owned {
-        hook.trusted_at = hook.trusted_at.max(Some(millis));
+        if replaces(hook.trusted_at, millis) {
+            hook.trusted_at = Some(millis);
+        }
     }
     paths::write_json(&sidecar, &owned)
 }
 
-/// When ReviewQ last wrote Codex's trust in its hooks: the latest time the record or the
-/// service's note holds. `None` when neither holds one or can be read.
-fn trusted_at(paths: &Paths) -> Option<SystemTime> {
+/// When ReviewQ last wrote Codex's trust in its hooks: the latest time the record, the
+/// service's note or `noted`, the note this service is still writing, holds. `None` when none
+/// holds one or the record cannot be read. A time later than now was taken while the clock ran
+/// ahead and is left out, so it never stands for every later write.
+fn trusted_at(paths: &Paths, noted: Option<u64>) -> Option<SystemTime> {
     let owned = paths::read_json::<Vec<Registration>>(&paths.state.join(OWNERSHIP)).ok()??;
-    let recorded = owned.iter().filter_map(|hook| hook.trusted_at).max();
-    let millis = recorded.max(service_note(paths))?;
+    let now = now_millis()?;
+    let millis = owned
+        .iter()
+        .filter_map(|hook| hook.trusted_at)
+        .chain(service_note(paths))
+        .chain(noted)
+        .filter(|&millis| millis <= now)
+        .max()?;
     UNIX_EPOCH.checked_add(Duration::from_millis(millis))
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_millis() -> Option<u64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
+}
+
+/// Whether the trust time `millis` takes the place of `stored`: one it holds that is earlier,
+/// or later than now, as a time taken while the clock ran ahead is. Kept, such a time would
+/// stand for every later write until the clock caught up.
+fn replaces(stored: Option<u64>, millis: u64) -> bool {
+    stored.is_none_or(|stored| stored < millis || now_millis().is_none_or(|now| stored > now))
 }
 
 /// The latest trust time the service noted, in milliseconds since the Unix epoch.
@@ -254,15 +280,23 @@ fn remove_service_note(paths: &Paths) -> Result<(), Failure> {
 /// its own, which nothing else writes, so it needs no installation lock and records at once,
 /// even while an install holds that lock and is about to stop the service; that install may
 /// find the hooks already trusted by the service and record nothing. The note counts only
-/// while ReviewQ owns hooks: removing the last of them removes it too.
+/// while ReviewQ owns hooks: removing the last of them removes it too. Called on the
+/// service's async threads, the writer hands the file's write and sync to a blocking thread,
+/// and the reader counts the latest time noted at once, before that write lands.
 pub(crate) fn trust_record(
     paths: Paths,
 ) -> (
     impl Fn() -> Option<SystemTime> + Send + Sync + 'static,
     impl Fn(SystemTime) + Send + Sync + 'static,
 ) {
-    let reader = paths.clone();
-    let read = move || trusted_at(&reader);
+    let latest = Arc::new(AtomicU64::new(0));
+    let (reader, noted) = (paths.clone(), latest.clone());
+    let read = move || {
+        let noted = noted.load(Ordering::Acquire);
+        trusted_at(&reader, (noted != 0).then_some(noted))
+    };
+    // One write at a time, so a slower write of an earlier time never lands last.
+    let writing = Arc::new(Mutex::new(()));
     // A time that could not be written stays as it was, which can only keep a notice away.
     let note = move |at: SystemTime| {
         let Some(millis) = at
@@ -272,10 +306,21 @@ pub(crate) fn trust_record(
         else {
             return;
         };
-        if service_note(&paths).is_some_and(|noted| noted >= millis) {
-            return;
+        let _ = latest.try_update(Ordering::AcqRel, Ordering::Acquire, |noted| {
+            replaces((noted != 0).then_some(noted), millis).then_some(millis)
+        });
+        let (paths, writing) = (paths.clone(), writing.clone());
+        let write = move || {
+            let Ok(_writing) = writing.lock() else { return };
+            if !replaces(service_note(&paths), millis) {
+                return;
+            }
+            let _ = paths::write_json(&paths.state.join(SERVICE_NOTE), &millis);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(write)),
+            Err(_) => write(),
         }
-        let _ = paths::write_json(&paths.state.join(SERVICE_NOTE), &millis);
     };
     (read, note)
 }
@@ -452,24 +497,24 @@ mod tests {
             [(Event::Stop, true), (Event::SessionStart, true)]
         );
         // The trust time an approval records survives a reconcile that changes nothing.
-        assert_eq!(trusted_at(&paths), None);
+        assert_eq!(trusted_at(&paths, None), None);
         let approved = UNIX_EPOCH + Duration::from_millis(1_795_852_133_147);
         note_trusted(&paths, approved)?;
         reconcile(&paths, true)?;
         assert_eq!(fs::read(&file)?, created);
-        assert_eq!(trusted_at(&paths), Some(approved));
+        assert_eq!(trusted_at(&paths, None), Some(approved));
         // A late note of an earlier write never moves the time back. The service's note while
         // an install holds the lock, about to stop that service, counts at once, and goes
         // with the last hook.
         note_trusted(&paths, approved - Duration::from_secs(60))?;
-        assert_eq!(trusted_at(&paths), Some(approved));
+        assert_eq!(trusted_at(&paths, None), Some(approved));
         fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700))?;
         let later = approved + Duration::from_secs(60);
         let (_, note) = trust_record(paths.clone());
         let held = paths.lock()?;
         note(later);
         note(approved);
-        assert_eq!(trusted_at(&paths), Some(later));
+        assert_eq!(trusted_at(&paths, None), Some(later));
         drop(held);
         reconcile(&paths, false)?;
         assert!(!file.try_exists()? && !sidecar.try_exists()?);

@@ -168,10 +168,24 @@ async fn exercise(db: &Path, backup: &Path, inputs: &Path) -> Result<(), Box<dyn
     assert_eq!(store.backup(absolute(backup)).await?, *store.identity());
 
     let id = first.value.delivery_id;
-    let before = store
+    let unsent = store
         .claim_delivery(id.clone(), RecoverableDeliveryState::Queued)
         .await?
         .unwrap();
+    store.close(SqliteStore::CLOSE_DEADLINE).await?;
+    // A claim cut off before its send was authorized sent nothing, so it is dispatched again.
+    let store = SqliteStore::open(absolute(db)).await?;
+    store.recover_delivery_claims().await?;
+    let before = store
+        .claim_delivery(id.clone(), RecoverableDeliveryState::Dispatching)
+        .await?
+        .unwrap();
+    assert!(matches!(before.work, DeliveryWork::Dispatch { .. }));
+    assert_eq!(
+        store.authorize_dispatch(unsent).await,
+        Err(AppError::Conflict)
+    );
+    store.authorize_dispatch(before.clone()).await?;
     store.close(SqliteStore::CLOSE_DEADLINE).await?;
     let store = SqliteStore::open(absolute(db)).await?;
     store.recover_delivery_claims().await?;
@@ -215,6 +229,7 @@ async fn exercise(db: &Path, backup: &Path, inputs: &Path) -> Result<(), Box<dyn
         .claim_delivery(id.clone(), RecoverableDeliveryState::Queued)
         .await?
         .unwrap();
+    store.authorize_dispatch(dispatch.clone()).await?;
     assert_eq!(
         store
             .finish_delivery(dispatch, DeliveryObservation::Acknowledged)
@@ -249,7 +264,7 @@ async fn exercise(db: &Path, backup: &Path, inputs: &Path) -> Result<(), Box<dyn
     );
     store.close(WAIT).await?;
     println!(
-        "scoped pagination, duplicate admission, coherent backup, lost-reply recovery and acknowledged observation"
+        "scoped pagination, duplicate admission, coherent backup, unsent and lost-reply recovery and acknowledged observation"
     );
     Ok(())
 }

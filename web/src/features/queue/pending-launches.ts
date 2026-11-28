@@ -51,6 +51,18 @@ export function settleLaunchRefusal(attempt: PendingLaunch, error: unknown) {
   return false;
 }
 
+/** The service answers a start `busy` only when it saved nothing, so the submission can start again. */
+export function startWasBusy(error: unknown) {
+  return error instanceof ApiResponseError && error.code === "busy";
+}
+
+/** Forgets a launch the service was too busy to start; true when `error` says so. */
+export function settleBusyStart(attempt: PendingLaunch, error: unknown) {
+  if (!startWasBusy(error)) return false;
+  forget(attempt.reviewId, attempt.submissionId);
+  return true;
+}
+
 function forget(reviewId: string, submissionId: string) {
   if (pending.get(reviewId)?.submissionId !== submissionId) return;
   pending.delete(reviewId);

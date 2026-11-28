@@ -13,7 +13,8 @@ use super::{Connection, DEADLINE, Effect, home_owner};
 
 /// A guard whose check is slow, as a store read waiting its turn is, no longer stops the
 /// loop: calls queued after it are written and answered meanwhile, and it is written once
-/// its check passes, even after longer than a reply may take. The synthetic daemon lives in a private folder; no Codex runs.
+/// its check passes, even after longer than a reply may take. The synthetic daemon lives in a
+/// private folder; no Codex runs.
 #[tokio::test]
 async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
     let root = tempfile::tempdir().unwrap();
@@ -60,9 +61,13 @@ async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
         for _ in 0..3 {
             assert!(connection.call("plain", json!({}), None).await.is_ok());
         }
-        // A check may outlast a written request's own wait for its reply.
-        tokio::time::sleep(DEADLINE + Duration::from_secs(1)).await;
+        // A check may outlast a written request's own wait for its reply. The clock is
+        // moved, not waited on, and only once the session is open, so its socket and the
+        // discovery child run in real time.
+        tokio::time::pause();
+        tokio::time::advance(DEADLINE + Duration::from_secs(1)).await;
         release.send(()).unwrap();
+        tokio::time::resume();
     };
     let (guarded, ()) = tokio::time::timeout(Duration::from_secs(12), async {
         tokio::join!(guarded, others)
