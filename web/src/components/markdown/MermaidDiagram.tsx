@@ -39,7 +39,6 @@ export default function MermaidDiagram({
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [drawing, setDrawing] = useState<Drawing>();
   const [failedSource, setFailedSource] = useState<string>();
-  const [sourceOpen, setSourceOpen] = useState<boolean>();
   const figure = useRef<HTMLElement>(null);
   const rendering = useRef<Rendering | undefined>(undefined);
   if (drawing?.source === source && drawing.provisional && !provisional)
@@ -155,13 +154,13 @@ export default function MermaidDiagram({
   const failed = !eligible || failedSource === source;
   const idle = eligible && !displayed && !failed;
   const lastPreview = displayed && displayed.source !== source && failed && !provisional;
-  const openSource =
-    sourceOpen ?? ((!displayed && (failed || provisional)) || Boolean(lastPreview));
+  // The text stands in only where no drawing shows the source as written.
+  const written = (!displayed && (failed || provisional)) || lastPreview;
   return (
     <figure ref={figure} className="mermaid-figure" aria-labelledby={`diagram-caption-${id}`}>
       <figcaption id={`diagram-caption-${id}`}>
         <span>
-          Diagram<small className="diagram-hint">Drag to pan · Ctrl/⌘ + scroll to zoom</small>
+          Diagram<small className="diagram-hint">Drag to pan · Scroll to zoom</small>
         </span>
         {size && (
           <div className="diagram-controls" aria-label="Diagram zoom">
@@ -236,17 +235,7 @@ export default function MermaidDiagram({
           The final source could not be rendered. The drawing is the last valid preview.
         </p>
       )}
-      <details className="diagram-source" open={openSource}>
-        <summary
-          onClick={(event) => {
-            event.preventDefault();
-            setSourceOpen(!openSource);
-          }}
-        >
-          Diagram source
-        </summary>
-        <pre>{source}</pre>
-      </details>
+      {written && <pre className="diagram-source">{source}</pre>}
     </figure>
   );
 }

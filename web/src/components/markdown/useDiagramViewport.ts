@@ -4,9 +4,33 @@ import type { KeyboardEvent, PointerEvent } from "react";
 type Size = { readonly width: number; readonly height: number };
 type Point = { readonly clientX: number; readonly clientY: number };
 
-const STEP = 0.01;
+const BUTTON_ZOOM = 1.25;
 const MAX_ZOOM = 3;
 const OVERLAY_SCROLLBAR_PIXELS = 12;
+// d3-zoom's wheel scale: one 100-pixel notch zooms by 2 ** 0.2, about 15%.
+const WHEEL_ZOOM = [0.002, 0.05, 1] as const;
+const WHEEL_ZOOM_LIMIT = 0.5;
+// Chromium ends a wheel scroll sequence after this long without a wheel event.
+const WHEEL_GESTURE_MS = 500;
+const WHEEL_POINTER_SLOP = 8;
+
+// The wheel gesture in progress anywhere on the page: wheel events close in time with the
+// pointer held still. `origin` is what the pointer was over when it began, so a diagram that
+// scrolls under the pointer mid-gesture can tell the reader's scroll from its own zoom.
+let gesture: { origin: EventTarget | null; x: number; y: number; at: number } | undefined;
+document.addEventListener(
+  "wheel",
+  ({ target, clientX: x, clientY: y, timeStamp: at }) => {
+    const last = gesture;
+    const held =
+      last !== undefined &&
+      at - last.at <= WHEEL_GESTURE_MS &&
+      Math.abs(x - last.x) <= WHEEL_POINTER_SLOP &&
+      Math.abs(y - last.y) <= WHEEL_POINTER_SLOP;
+    gesture = { origin: held ? last.origin : target, x, y, at };
+  },
+  { capture: true, passive: true },
+);
 
 export function useDiagramViewport(size: Size | undefined) {
   const frame = useRef<HTMLDivElement>(null);
@@ -118,11 +142,17 @@ export function useDiagramViewport(size: Size | undefined) {
     if (!automatic.current && canvas.current && size) apply(canvas.current, size, scale.current);
     measure();
   });
-  const wheel = useEffectEvent((event: WheelEvent) => {
-    if (!event.deltaY || !(event.ctrlKey || event.metaKey)) return;
+  const wheel = useEffectEvent((event: WheelEvent, viewport: HTMLElement) => {
+    const origin = gesture?.origin;
+    const began = origin instanceof Node && viewport.contains(origin);
+    // A gesture that began elsewhere is the reader scrolling past; a modifier always zooms.
+    if (!event.deltaY || !(began || event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
     event.stopPropagation();
-    zoomTo(scale.current - Math.sign(event.deltaY) * STEP, event);
+    // A trackpad pinch arrives as small Ctrl wheel deltas.
+    const delta = -event.deltaY * (WHEEL_ZOOM[event.deltaMode] ?? 1) * (event.ctrlKey ? 10 : 1);
+    const power = Math.max(-WHEEL_ZOOM_LIMIT, Math.min(WHEEL_ZOOM_LIMIT, delta));
+    zoomTo(scale.current * 2 ** power, event);
   });
   useLayoutEffect(() => {
     const node = frame.current;
@@ -133,7 +163,7 @@ export function useDiagramViewport(size: Size | undefined) {
     const observer = new ResizeObserver(() => resize());
     observer.observe(node);
     const onResize = () => resize();
-    const onWheel = (event: WheelEvent) => wheel(event);
+    const onWheel = (event: WheelEvent) => wheel(event, viewport);
     const onFrameScroll = () => showPan(node, target);
     const onSurfaceScroll = () => {
       const { scrollLeft, scrollTop } = target;
@@ -158,8 +188,8 @@ export function useDiagramViewport(size: Size | undefined) {
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "+" || event.key === "=") zoomTo(scale.current + STEP);
-    else if (event.key === "-") zoomTo(scale.current - STEP);
+    if (event.key === "+" || event.key === "=") zoomTo(scale.current * BUTTON_ZOOM);
+    else if (event.key === "-") zoomTo(scale.current / BUTTON_ZOOM);
     else if (event.key === "0") zoomTo(1);
     else {
       if (
@@ -220,8 +250,8 @@ export function useDiagramViewport(size: Size | undefined) {
     touchPan,
     toggleTouchPan: () => setTouchPan((active) => !active),
     fit,
-    zoomIn: () => zoomTo(scale.current + STEP),
-    zoomOut: () => zoomTo(scale.current - STEP),
+    zoomIn: () => zoomTo(scale.current * BUTTON_ZOOM),
+    zoomOut: () => zoomTo(scale.current / BUTTON_ZOOM),
     reset: () => zoomTo(1),
     onKeyDown,
     gestures: {
