@@ -176,13 +176,13 @@ impl Display for SourceProblem {
                 "Save the Jira site as https:// and the host, with nothing after the host, such as https://team.atlassian.net.",
             ),
             Self::WrongAddress(Service::GitLab) => output.write_str(
-                "A request to the saved GitLab address came back with a redirect or a web page instead of GitLab's data. Open that address in a browser and save the address GitLab's own pages end up on, with nothing after the host. If that is already the saved address, something in front of GitLab answered: check the VPN, proxy or allow-list this machine uses.",
+                "The saved GitLab address answered with a web page or a redirect, not GitLab's data. Check the address in Settings, then the VPN or proxy this machine uses.",
             ),
             Self::WrongAddress(Service::Jira) => output.write_str(
-                "A request to the saved Jira site came back with a redirect or a web page instead of Jira Cloud's data. Open that address in a browser and save the address your Jira Cloud site ends up on, such as https://team.atlassian.net; ReviewQ reads Jira Cloud only. If that is already the saved address, something in front of Jira answered: check the VPN, proxy or allow-list this machine uses.",
+                "The saved Jira site answered with a web page or a redirect, not Jira's data. Check the site in Settings (a Jira Cloud site, such as https://team.atlassian.net), then the VPN or proxy this machine uses.",
             ),
             Self::GatewayPage => output.write_str(
-                "A request to Atlassian's API gateway, which a scoped Jira token reads through, came back with a redirect or a web page instead of Jira's data. Try again later; if it keeps happening, check the VPN, proxy or allow-list this machine uses.",
+                "Atlassian's API gateway answered with a web page or a redirect, not Jira's data. Try again later; if it keeps happening, check the VPN or proxy this machine uses.",
             ),
             Self::Refused(service) => write!(
                 output,
