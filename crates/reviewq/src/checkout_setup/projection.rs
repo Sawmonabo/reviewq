@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::files::{Changes, Edit, Existing, read, read_limited};
+use super::files::{Changes, Edit, Existing, read, read_limited, read_written};
 use super::git::{self, Checkout};
 use super::{Failure, Unfinished, claude, codex};
 use serde::{Deserialize, Serialize};
@@ -78,11 +78,35 @@ impl Inventory {
         Ok(ready)
     }
 
-    /// Whether the records say ReviewQ wrote a skill with this digest in the checkout.
-    fn wrote_skill(&self, digest: [u8; 32]) -> bool {
-        self.entries.iter().any(
-            |entry| matches!(entry, Owned::Skill { digest: written, .. } if *written == digest),
-        )
+    /// Records ReviewQ's setup in each of `worktrees` that `git worktree move` took to a
+    /// folder the records do not name: a Codex table its marker, a recorded URL and the
+    /// bearer prove, and beside it a skill with bytes the records say ReviewQ wrote in the
+    /// checkout. Equal bytes alone prove nothing, so a skill with no such table beside it is
+    /// not taken.
+    pub(super) fn adopt_moved(&mut self, worktrees: &[PathBuf], bearer: &str) {
+        for root in worktrees {
+            let config = Owned::Codex {
+                file: root.join(CODEX[0]),
+            };
+            let proven = !self.entries.contains(&config)
+                && read_written(config.file())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|file| codex::holds(&file.bytes, &self.urls, bearer));
+            if !proven {
+                continue;
+            }
+            self.entries.insert(config);
+            let file = root.join(CODEX[1]);
+            let Ok(Some(skill)) = read_written(&file) else {
+                continue;
+            };
+            let digest: [u8; 32] = Sha256::digest(&skill.bytes).into();
+            let written = |entry: &Owned| matches!(entry, Owned::Skill { digest: written, .. } if *written == digest);
+            if self.entries.iter().any(written) {
+                self.entries.insert(Owned::Skill { file, digest });
+            }
+        }
     }
 
     /// Whether everything recorded names only the address `url`.
@@ -190,9 +214,8 @@ impl Plan {
             let file = root.join(CODEX[0]);
             let owned = Owned::Codex { file: file.clone() };
             if let Some(before) = setup.read(&file) {
-                // A table is ReviewQ's by its marker, a recorded URL and this checkout's
-                // bearer, in whichever folder its worktree stands now: `git worktree move`
-                // takes the file to one the records do not name.
+                // A table with ReviewQ's marker in a file the records do not name, after
+                // `adopt_moved`, is one this checkout's bearer does not prove.
                 let recorded = previous.entries.contains(&owned);
                 match codex::edit(before.as_ref(), &previous.urls, bearer, Some(url)) {
                     Ok(bytes) => {
@@ -431,19 +454,17 @@ impl Setup<'_> {
             .any(|entry| matches!(entry, Owned::Skill { file: path, .. } if *path == file));
         let digest: [u8; 32] = Sha256::digest(skill).into();
         if let Some(existing) = &before {
-            // The bytes the records say ReviewQ wrote in this checkout are its skill in
-            // whichever worktree holds them: `git worktree move` takes the file to a folder
-            // the records do not name.
-            let written = self
-                .previous
-                .wrote_skill(Sha256::digest(&existing.bytes).into());
             if existing.bytes == skill {
-                if recorded || written {
+                // Equal bytes alone prove nothing: a copy the user made holds them too.
+                if recorded {
                     self.current.entries.insert(Owned::Skill { file, digest });
                 }
                 return;
             }
-            if !written {
+            if !self.previous.entries.contains(&Owned::Skill {
+                file: file.clone(),
+                digest: Sha256::digest(&existing.bytes).into(),
+            }) {
                 let cause = if recorded {
                     "the skill ReviewQ wrote there was changed by hand"
                 } else {

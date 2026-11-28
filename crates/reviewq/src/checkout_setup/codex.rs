@@ -93,19 +93,28 @@ pub(super) fn edit(
     }
     let written = styled(text, document.to_string(), false);
     // What holds the bearer must read back as ReviewQ's own table, so it can be removed.
-    let proven = written.parse::<DocumentMut>().ok().and_then(|document| {
-        let servers = document.get("mcp_servers")?.as_table()?;
-        let table = servers.get("reviewq")?.as_table()?;
-        Some(ours(
-            table,
-            &BTreeSet::from([url.to_owned()]),
-            &authorization,
-        ))
-    });
-    match proven {
-        Some(true) => Ok(Some(written.into_bytes())),
-        _ => Err(Refusal::Unprovable),
+    if holds(
+        written.as_bytes(),
+        &BTreeSet::from([url.to_owned()]),
+        bearer,
+    ) {
+        Ok(Some(written.into_bytes()))
+    } else {
+        Err(Refusal::Unprovable)
     }
+}
+
+/// Whether the Codex config `bytes` holds the table ReviewQ wrote for this bearer at one of
+/// the `owned` URLs.
+pub(super) fn holds(bytes: &[u8], owned: &BTreeSet<String>, bearer: &str) -> bool {
+    let document = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| text.parse::<DocumentMut>().ok());
+    let table = document.as_ref().and_then(|document| {
+        let servers = document.get("mcp_servers")?.as_table()?;
+        servers.get("reviewq")?.as_table()
+    });
+    table.is_some_and(|table| ours(table, owned, &format!("Bearer {bearer}")))
 }
 
 /// Whether `table` is the one ReviewQ wrote: its marker above the header, a URL in `owned`,

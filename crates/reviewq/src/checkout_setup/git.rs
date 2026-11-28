@@ -91,6 +91,26 @@ pub(super) async fn discover(directory: Option<&Path>) -> Result<Checkout, Failu
     })
 }
 
+/// The worktrees Git lists for the repository whose Git folder is `common` that still belong
+/// to it. None when Git cannot list them, as when the repository is gone.
+pub(super) async fn worktrees(common: &Path) -> Vec<PathBuf> {
+    let Ok(locations) = answer(common, &["worktree", "list", "--porcelain", "-z"]).await else {
+        return Vec::new();
+    };
+    let mut members = Vec::new();
+    let listed = locations
+        .split(|byte| *byte == 0)
+        .filter_map(|line| line.strip_prefix(b"worktree "));
+    for value in listed.take(MAX_WORKTREES) {
+        if let Ok(root) = path(value)
+            && belongs(&root, common).await.unwrap_or(false)
+        {
+            members.push(root);
+        }
+    }
+    members
+}
+
 pub(super) async fn common_directory(directory: Option<&Path>) -> Result<PathBuf, Failure> {
     repo_path(&selected(directory)?, "--git-common-dir").await
 }

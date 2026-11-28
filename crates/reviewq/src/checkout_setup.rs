@@ -220,12 +220,14 @@ async fn prepare(
 ) -> Result<Prepared, Failure> {
     projection::require_untracked(&checkout, claude.as_deref()).await?;
     let key = files::credential(profile, &checkout.common)?;
+    let bearer = URL_SAFE_NO_PAD.encode(key);
     let inventory = files::inventory(profile, &checkout.common)?;
-    let previous = projection::Inventory::load(&inventory)?;
+    let mut previous = projection::Inventory::load(&inventory)?;
+    previous.adopt_moved(&checkout.worktrees, &bearer);
     let plan = projection::Plan::new(
         &checkout,
         url,
-        &URL_SAFE_NO_PAD.encode(key),
+        &bearer,
         claude.as_deref(),
         previous,
         &projection::skill(profile, again)?,
@@ -334,16 +336,14 @@ fn refused(refusal: Option<Failure>, project: ProjectId) -> String {
 async fn clean_owned(profile: &Path, common: &Path, again: &str) -> Result<(), Failure> {
     let hooks = hooks::cleanup(profile, common, again);
     let inventory = files::inventory(profile, common)?;
-    let previous = projection::Inventory::load(&inventory)?;
+    let mut previous = projection::Inventory::load(&inventory)?;
     let key = files::existing_credential(profile, common)?;
-    let cleaned = previous
-        .cleanup(
-            &inventory,
-            common,
-            &key.map_or_else(String::new, |key| URL_SAFE_NO_PAD.encode(key)),
-            again,
-        )
-        .await;
+    let bearer = key.map_or_else(String::new, |key| URL_SAFE_NO_PAD.encode(key));
+    // A worktree moved since the last setup still holds the key this cleanup withdraws.
+    if key.is_some() {
+        previous.adopt_moved(&git::worktrees(common).await, &bearer);
+    }
+    let cleaned = previous.cleanup(&inventory, common, &bearer, again).await;
     if cleaned.is_ok() {
         files::forget(profile, common)?;
     }
@@ -559,7 +559,8 @@ mod tests {
     /// `git worktree move` takes ReviewQ's files to a folder the records do not name. They are
     /// still ReviewQ's, by the table's bearer and the skill's recorded bytes. Setup must give
     /// them the new address there, rather than stop the whole checkout on them and leave every
-    /// file at an address nothing answers, and cleanup must remove them.
+    /// file at an address nothing answers, and cleanup must remove them. A copy of the skill
+    /// the user made in another worktree has the same bytes and is not ReviewQ's: it stays.
     #[tokio::test]
     async fn a_moved_worktree_keeps_its_setup() -> Result<(), Failure> {
         let scratch = tempfile::tempdir()?;
@@ -571,6 +572,7 @@ mod tests {
         git(&repo, &["worktree", "add", "-q", "../linked"]);
         let config = root.join("moved/.codex/config.toml");
         let skill = root.join("moved/.agents/skills/reviewq-manage/SKILL.md");
+        let copy = root.join("copied/.agents/skills/reviewq-manage/SKILL.md");
         for url in ["http://[::1]:10/mcp", "http://localhost:9/mcp"] {
             let checkout = git::discover(Some(&repo)).await?;
             let lock = files::hold(&profile, &checkout.common)?;
@@ -582,12 +584,27 @@ mod tests {
             changes.finish()?;
             if !config.exists() {
                 git(&repo, &["worktree", "move", "../linked", "../moved"]);
+                git(&repo, &["worktree", "add", "-q", "../copied"]);
+                std::fs::create_dir_all(copy.parent().ok_or("no folder")?)?;
+                std::fs::copy(&skill, &copy)?;
             }
             assert!(std::fs::read_to_string(&config)?.contains(url));
         }
+        // Cleanup finds a worktree moved since the last setup as well.
+        git(&repo, &["worktree", "move", "../moved", "../again"]);
         let common = git::discover(Some(&repo)).await?.common;
         clean_owned(&profile, &common, SETUP_AGAIN).await?;
-        assert!(!config.exists() && !skill.exists());
+        let left = |file: &Path| {
+            root.join(
+                file.strip_prefix(&root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace("moved", "again"),
+            )
+        };
+        assert!(!left(&config).exists() && !left(&skill).exists());
+        assert!(copy.exists());
         Ok(())
     }
 
