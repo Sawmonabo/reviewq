@@ -92,6 +92,11 @@ impl Codex {
         }
         // A new thread reads Codex's config from disk, so ReviewQ's hooks are trusted first.
         let _ = self.approve_own_hooks().await;
+        // Until the first turn is written, nothing of the review has reached Codex, so every
+        // failure before it ends "never started" and the review can be launched again. A
+        // conversation Codex made meanwhile holds no turn and is harmless: one left unknown
+        // stays empty, and one registered stays a run of the review, as one the person opened
+        // would.
         let mut params = json!({"cwd":input.checkout.root.as_path(),"ephemeral":false});
         if let Some(model) = &input.model {
             params["model"] = json!(model);
@@ -118,23 +123,25 @@ impl Codex {
             Err(CallError::BeforeSend(_) | CallError::Denied(_)) => {
                 return NativeLaunchResult::Rejected;
             }
-            Err(_) => return NativeLaunchResult::Uncertain,
+            Err(CallError::Remote(_) | CallError::Uncertain) => {
+                return NativeLaunchResult::NeverStarted;
+            }
         };
         let Ok(native) = thread.id.parse() else {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         };
         let Ok(proof) = self.proof(thread, native).await else {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         };
         if proof.binding.cwd() != &input.checkout.root || cwd != input.checkout.root.as_path() {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         }
         let observed = ObservedLaunchSettings {
             model: model.clone(),
             effort: reasoning_effort.clone(),
         };
         let Ok(lead) = progress.register(proof, Some(observed)).await else {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         };
         if model.is_empty()
             || input
@@ -146,7 +153,7 @@ impl Codex {
                 .as_ref()
                 .is_some_and(|expected| reasoning_effort.as_ref() != Some(expected))
         {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         }
         let native = lead.binding().identity().native_id();
         let name: String = format!(
@@ -174,14 +181,14 @@ impl Codex {
             .await
             .is_ok_and(|thread| matches!(thread.status, ThreadStatus::Idle))
         {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         }
         if !self
             .turns(native.as_str(), None, true, 1, false)
             .await
             .is_ok_and(|page| page.data.is_empty())
         {
-            return NativeLaunchResult::Uncertain;
+            return NativeLaunchResult::NeverStarted;
         }
         let delivery = progress.id();
         let mut items = vec![json!({"type":"text","text":input.prompt(),"text_elements":[]})];
@@ -248,9 +255,12 @@ impl Codex {
         }
     }
 
-    /// Whether the conversation of `lead` is idle and holds no turn at all, so the review's
-    /// first turn never reached it. A conversation Codex cannot read, or that holds any turn,
-    /// tells nothing.
+    /// Whether the conversation of `lead` holds no turn at all, so the review's first turn
+    /// never reached it: one idle, or not loaded since Codex restarted, that lists no turn.
+    /// Codex 0.172 lists the turns of a saved conversation without loading it. A conversation
+    /// Codex cannot read, including one it has no record of, or that holds any turn, tells
+    /// nothing: when Codex first saves a conversation is not settled, so a missing record is
+    /// never taken to mean the turn did not arrive.
     async fn never_turned(&self, lead: &LeadTarget) -> bool {
         let identity = lead.binding().identity();
         if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
@@ -259,7 +269,7 @@ impl Codex {
         let Ok(thread) = self.read_thread(identity.native_id()).await else {
             return false;
         };
-        matches!(thread.status, ThreadStatus::Idle)
+        matches!(thread.status, ThreadStatus::Idle | ThreadStatus::NotLoaded)
             && self
                 .turns(&thread.id, None, false, 1, false)
                 .await

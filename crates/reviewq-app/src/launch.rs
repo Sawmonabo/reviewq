@@ -13,11 +13,13 @@ use crate::ledger::readback::append_rule;
 use crate::queue::{MergeRequestState, ReviewSource};
 
 mod effects;
+mod readback;
 pub use effects::{
-    ClaudeLaunchLocator, LaunchClaim, LaunchProgress, LaunchReadback, LaunchReceipt, LaunchState,
-    LaunchStore, NativeLaunchResult, NativeLauncher, NativeLaunchers, ObservedLaunchSettings,
-    run_launch,
+    ClaudeLaunchLocator, LaunchClaim, LaunchProgress, LaunchReadback, LaunchReceipt, LaunchStart,
+    LaunchState, LaunchStore, NativeLaunchResult, NativeLauncher, NativeLaunchers,
+    ObservedLaunchSettings, start_launch,
 };
+pub use readback::NeverStartedReads;
 
 pub trait NativeModelReader: Send + Sync {
     fn models(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeModel>>;

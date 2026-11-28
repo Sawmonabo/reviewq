@@ -222,19 +222,23 @@ fn reserve(
     if receipt.state != QuestionStatus::Submitting || key.anchor.generation.len() != 64 {
         return Err(AppError::InvalidRequest.into());
     }
-    // Answers are reserved only for a question the host still shows waiting, which no earlier
-    // answer reached: one that had would have closed it. So an earlier answer left uncertain,
-    // as by a restart while it was sent, gives way to this one.
-    tx.sql.execute(
-        "UPDATE question_attempts SET state='unavailable',updated_at_ms=?4
-         WHERE session_key=?1 AND native_turn_id=?2 AND native_item_id=?3 AND state='uncertain'",
+    // One answer at a time is sent, and none once an answer is known to have arrived or the
+    // question to have closed. An earlier answer left uncertain, as by a restart while it was
+    // sent, gives way to this one, as the host still shows the question waiting, but keeps its
+    // state: it may have arrived, and its transcript proof can still record it answered.
+    let settled: bool = tx.sql.query_row(
+        "SELECT EXISTS(SELECT 1 FROM question_attempts WHERE session_key=?1 AND native_turn_id=?2
+           AND native_item_id=?3 AND state IN ('answered','closed'))",
         params![
             session.target.session_key().as_str(),
             key.turn.as_str(),
-            key.item.as_str(),
-            now_ms()?
+            key.item.as_str()
         ],
+        |row| row.get(0),
     )?;
+    if settled {
+        return Err(AppError::Conflict.into());
+    }
     let inserted = tx.sql.execute(
         "INSERT INTO question_attempts(session_key,request_id,native_turn_id,native_item_id,
              source_generation,source_position,blocking,actor_key,submission_id,answer_digest,state,updated_at_ms,attempt_id)

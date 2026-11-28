@@ -177,21 +177,20 @@ pub(super) async fn execute(
     {
         return Err(AppError::StaleRevision);
     }
-    let (id, created_at_ms) = match entry
-        .store
-        .claim_launch(actor.clone(), input.clone(), submission, digest)
-        .await?
+    match app::start_launch(
+        entry.store.clone(),
+        host,
+        actor.clone(),
+        input,
+        submission,
+        digest,
+        slot,
+    )
+    .await?
     {
-        app::LaunchClaim::Existing(found) => return reconcile(entry, actor, *found).await,
-        app::LaunchClaim::Admitted { id, created_at_ms } => (id, created_at_ms),
-    };
-    let store = entry.store.clone();
-    tokio::spawn(async move {
-        let _slot = slot;
-        app::run_launch(store, host, actor, id, created_at_ms, input).await
-    })
-    .await
-    .map_err(|_| AppError::Internal)?
+        app::LaunchStart::Existing(found) => reconcile(entry, actor, found).await,
+        app::LaunchStart::Finished(receipt) => Ok(receipt),
+    }
 }
 
 pub(super) async fn receipt(
@@ -307,8 +306,13 @@ async fn prove(
             result => result,
         };
     }
+    // A Codex review's first turn is sent only once its run is registered, and the run is let
+    // go only when the attempt ends rejected, so an attempt without one never reached Codex.
     if value.run.is_none() {
-        return Ok(receipt);
+        return entry
+            .store
+            .finish_launch(value.id.clone(), app::NativeLaunchResult::NeverStarted)
+            .await;
     }
     if value.observed_input.is_some() {
         return entry
@@ -330,29 +334,21 @@ async fn prove(
     }) else {
         return Ok(receipt);
     };
-    let input = match host.reconcile(target.clone(), value.id.clone()).await {
+    let input = match entry
+        .never_started
+        .read(host.as_ref(), target.clone(), value.id.clone())
+        .await
+    {
         Ok(app::LaunchReadback::Started(input)) => input,
-        // The conversation shows the review never started, so the attempt ends rejected and
-        // the review can be launched again. A first turn sent just before the attempt became
-        // uncertain may not show yet, so the conversation is trusted only once the longest
-        // wait has passed since then.
-        Ok(app::LaunchReadback::NeverStarted)
-            if std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .is_ok_and(|now| {
-                    now.as_millis()
-                        >= u128::try_from(value.updated_at_ms).unwrap_or(u128::MAX)
-                            + reviewq_app::wait::LONGEST.as_millis()
-                }) =>
-        {
+        // Two reads `wait::LONGEST` apart showed the review never started, so the attempt ends
+        // rejected and the review can be launched again. After the first, it stays uncertain.
+        Ok(app::LaunchReadback::NeverStarted) => {
             return entry
                 .store
                 .finish_launch(value.id.clone(), app::NativeLaunchResult::NeverStarted)
                 .await;
         }
-        Ok(app::LaunchReadback::NeverStarted | app::LaunchReadback::Unknown) | Err(_) => {
-            return Ok(receipt);
-        }
+        Ok(app::LaunchReadback::Unknown) | Err(_) => return Ok(receipt),
     };
     let current = entry
         .store

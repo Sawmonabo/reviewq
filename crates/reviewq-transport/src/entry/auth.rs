@@ -50,7 +50,8 @@ impl Auth {
     /// path and query on the browser's own origin, built from the endpoint, never from the
     /// request. The browser's API answers only there, so a page opened at `localhost` or
     /// `[::1]` moves instead of loading and failing. `None` for the browser's own address,
-    /// the API, `/mcp` and anything but `GET` or `HEAD`.
+    /// the API, `/mcp`, a target that is not a path, such as `*`, and anything but `GET` or
+    /// `HEAD`.
     pub(super) fn page_elsewhere(
         &self,
         method: &Method,
@@ -58,7 +59,8 @@ impl Auth {
         headers: &HeaderMap,
     ) -> Option<String> {
         let path = uri.path();
-        if !matches!(*method, Method::GET | Method::HEAD)
+        if !path.starts_with('/')
+            || !matches!(*method, Method::GET | Method::HEAD)
             || path == "/mcp"
             || path.starts_with("/api/")
             || value(headers, "host") == Some(&self.browser_host)

@@ -52,16 +52,12 @@ impl NativeLauncher for ClaudeCli {
             command.arg("--").arg(input.prompt());
 
             // The locator is the last thing saved before the spawn, and only for a pending
-            // attempt, so an attempt without one never started a job.
-            let ready = match progress.check().await {
-                Ok(()) => {
-                    progress
-                        .record_claude_locator(self.profile.clone(), name.clone(), None)
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(error) = ready {
+            // attempt that is still current when it is written, so an attempt without one
+            // never started a job, and the spawn follows a check made just before it.
+            if let Err(error) = progress
+                .record_claude_locator(self.profile.clone(), name.clone(), None)
+                .await
+            {
                 return unstarted(error);
             }
             let Ok(mut child) = command.spawn() else {

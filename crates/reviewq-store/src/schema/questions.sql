@@ -15,9 +15,11 @@ CREATE TABLE question_attempts (
     UNIQUE (actor_key, submission_id)
 ) STRICT, WITHOUT ROWID;
 
-CREATE UNIQUE INDEX question_one_live_attempt
+-- One answer in flight per question; `reserve` refuses one after an answer arrived or the
+-- question closed, and lets one follow an uncertain answer, which keeps its state.
+CREATE UNIQUE INDEX question_one_answer_in_flight
     ON question_attempts(session_key, native_turn_id, native_item_id)
-    WHERE state<>'unavailable';
+    WHERE state='submitting';
 
 CREATE TABLE question_receipt_heads (
     session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE,

@@ -151,6 +151,8 @@ pub(super) struct Entry {
     models: NativeModels,
     launchers: NativeLaunchers,
     launch_slots: Arc<Semaphore>,
+    /// The first "never started" read of each uncertain launch, for the two-read rule.
+    never_started: reviewq_app::launch::NeverStartedReads,
     refresh_wakeup: Notify,
     sprint_load: tokio::sync::Mutex<()>,
     archive_metadata: workspace::ArchiveCache,
@@ -246,6 +248,7 @@ pub fn router(
         models: runtime.models,
         launchers: runtime.launchers,
         launch_slots: Arc::new(Semaphore::new(if runtime.launches_allowed { 4 } else { 0 })),
+        never_started: reviewq_app::launch::NeverStartedReads::default(),
         refresh_wakeup: Notify::new(),
         sprint_load: tokio::sync::Mutex::new(()),
         archive_metadata: workspace::ArchiveCache::default(),

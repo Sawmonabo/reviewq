@@ -195,6 +195,15 @@ impl QuestionsPort for Codex {
                 }
             }
             let path = thread.path.ok_or(AppError::Unavailable)?;
+            // An earlier answer left uncertain may have arrived although Codex still shows the
+            // question waiting. Its transcript proof runs first, so one that arrived is
+            // recorded answered, and the store then refuses to reserve this one.
+            for mut earlier in answer.access.attempts(Some(form.request.clone())).await? {
+                if earlier.state == QuestionStatus::Uncertain && earlier.matches(&form) {
+                    self.reconcile_question(&answer.access, &mut earlier, path.clone())
+                        .await?;
+                }
+            }
             let anchor = crate::history::codex_question_opening(
                 session.clone(),
                 path,
@@ -372,8 +381,8 @@ fn display_status(durable: QuestionStatus, live: Option<QuestionStatus>) -> Ques
             QuestionStatus::Closed
         }
         (QuestionStatus::Submitting, _) => QuestionStatus::Uncertain,
-        // Codex still waits for an answer, so the uncertain one never reached it, and the
-        // question takes a new one.
+        // Codex still shows the question waiting, so it takes a new answer; the uncertain one
+        // keeps its own record until its transcript proof settles it.
         (QuestionStatus::Uncertain, Some(QuestionStatus::Pending)) => QuestionStatus::Pending,
         (durable, _) => durable,
     }

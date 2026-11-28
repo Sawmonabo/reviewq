@@ -76,6 +76,9 @@ pub trait LaunchStore: Send + Sync {
 
     fn check_launch(&self, actor: Actor, id: DeliveryId) -> AppFuture<'_, ()>;
 
+    /// Saves the private locator of the pending Claude attempt `id`. Without `job`, the save
+    /// made just before the spawn, it also checks the attempt as `check_launch` does, in the
+    /// same transaction, so the spawn that follows never rests on an older check.
     fn record_claude_locator(
         &self,
         actor: Actor,
@@ -251,10 +254,47 @@ pub enum LaunchReadback<T> {
     Unknown,
 }
 
+/// How `start_launch` ended.
+pub enum LaunchStart {
+    /// The submission was saved before; its receipt, as saved.
+    Existing(Snapshot<LaunchReceipt>),
+    /// A new attempt was admitted and ran to this recorded end.
+    Finished(Snapshot<LaunchReceipt>),
+}
+
+/// Claims the launch of `input` as `submission` and runs it on `host` to a recorded end, in a
+/// task of its own that holds `hold` until then. The claim is made in that task because the
+/// store still makes a write whose caller stopped waiting for it: a caller that leaves, even
+/// while the claim waits for room, never leaves an admitted attempt that nothing runs.
+pub async fn start_launch(
+    store: Arc<dyn LaunchStore>,
+    host: Arc<dyn NativeLauncher>,
+    actor: Actor,
+    input: LaunchInput,
+    submission: SubmissionId,
+    digest: [u8; 32],
+    hold: impl Send + 'static,
+) -> Result<LaunchStart, AppError> {
+    tokio::spawn(async move {
+        let _hold = hold;
+        let claim = store
+            .claim_launch(actor.clone(), input.clone(), submission, digest)
+            .await?;
+        Ok(match claim {
+            LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
+            LaunchClaim::Admitted { id, created_at_ms } => LaunchStart::Finished(
+                run_launch(store, host, actor, id, created_at_ms, input).await?,
+            ),
+        })
+    })
+    .await
+    .map_err(|_| AppError::Internal)?
+}
+
 /// Starts the attempt `id` on `host` and records how it ended. The record is made by
 /// `until_recorded`, so neither a caller that stops waiting nor a busy store can leave the
 /// attempt pending while the service runs.
-pub async fn run_launch(
+async fn run_launch(
     store: Arc<dyn LaunchStore>,
     host: Arc<dyn NativeLauncher>,
     actor: Actor,

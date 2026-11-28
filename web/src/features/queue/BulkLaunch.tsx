@@ -22,9 +22,10 @@ import { defaultLaunchSkill, launchSkills } from "./launch-skills";
 import { RegistrationGuide } from "./RegistrationGuide";
 import type { PendingLaunch } from "./pending-launches";
 import {
+  holdsNewLaunch,
   pendingLaunches,
   rememberPendingLaunch,
-  settleBusyStart,
+  resumedSubmission,
   settleLaunchReceipt,
   settleLaunchRefusal,
   watchPendingLaunches,
@@ -35,7 +36,7 @@ import "./launch.css";
 type Attempt = {
   readonly request: RunStartRequest;
   readonly receipt?: Receipt;
-  readonly error?: string;
+  readonly error?: unknown;
   readonly refused?: boolean;
 };
 type Props = {
@@ -102,8 +103,7 @@ function LaunchEditor({
   const confirmedEarlier = prior.some(
     ({ receipt }) => receipt.state === "confirmed" && receipt.runId,
   );
-  const blocked =
-    confirmedEarlier || earlier.some((item) => item.request || !noReceipt.has(item.submissionId));
+  const blocked = confirmedEarlier || earlier.some((item) => holdsNewLaunch(item, noReceipt));
 
   const request = useRef<AbortController | undefined>(undefined);
   const register = mode === "register";
@@ -279,7 +279,7 @@ function LaunchEditor({
     try {
       for (const preview of currentPreview) {
         const previous = earlier.find((item) => item.reviewId === preview.reviewId);
-        if (previous && (previous.request || !noReceipt.has(previous.submissionId))) continue;
+        if (previous && holdsNewLaunch(previous, noReceipt)) continue;
         const item: RunStartRequest = {
           reviewId: preview.reviewId,
           provider: preview.provider,
@@ -289,7 +289,7 @@ function LaunchEditor({
           model: preview.model,
           effort: preview.effort,
           context: preview.context,
-          submissionId: previous?.submissionId ?? crypto.randomUUID(),
+          submissionId: resumedSubmission(previous) ?? crypto.randomUUID(),
         };
         const reference: PendingLaunch = {
           reviewId: item.reviewId,
@@ -307,12 +307,9 @@ function LaunchEditor({
           settleLaunchReceipt(receipt);
           setAttempts((known) => [...known, { request: item, receipt }]);
         } catch (error) {
-          const refused =
-            settleLaunchRefusal(reference, error) || settleBusyStart(reference, error);
-          setAttempts((known) => [
-            ...known,
-            { request: item, error: describeError(error), refused },
-          ]);
+          // A busy start keeps its card, which offers to retry the same submission.
+          const refused = settleLaunchRefusal(reference, error);
+          setAttempts((known) => [...known, { request: item, error, refused }]);
         }
       }
     } finally {
@@ -776,7 +773,7 @@ function LaunchEditor({
           };
           return attempt.refused ? (
             <Notice key={item.submissionId}>
-              {item.title} · {attempt.error}
+              {item.title} · {describeError(attempt.error)}
             </Notice>
           ) : (
             <LaunchReceiptCard
@@ -784,7 +781,7 @@ function LaunchEditor({
               item={item}
               onOpen={onOpen}
               initialReceipt={attempt.receipt}
-              initialNotice={attempt.error}
+              initialError={attempt.error}
             />
           );
         })}

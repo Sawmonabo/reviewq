@@ -10,9 +10,11 @@ import {
   pendingLaunches,
   settleLaunchReceipt,
   settleLaunchRefusal,
+  startReceiptCheck,
   startWasBusy,
   watchPendingLaunches,
 } from "./pending-launches";
+import { useSecondReceiptCheck } from "./useSecondReceiptCheck";
 
 type Open = (review: string, run: string) => void;
 
@@ -43,27 +45,36 @@ export function LaunchReceiptCard({
   onReceipt,
   onNoReceipt,
   initialReceipt,
-  initialNotice,
+  initialError,
 }: {
   readonly item: PendingLaunch;
   readonly onOpen: Open;
   readonly onReceipt?: (receipt: Receipt) => void;
   readonly onNoReceipt?: () => void;
   readonly initialReceipt?: Receipt | undefined;
-  readonly initialNotice?: string | undefined;
+  /** How the start that made this card failed, if it did. */
+  readonly initialError?: unknown;
 }) {
   const [result, setResult] = useState(initialReceipt);
-  const [notice, setNotice] = useState(initialNotice);
+  const [notice, setNotice] = useState(() =>
+    initialError === undefined ? undefined : describeError(initialError),
+  );
   const [busy, setBusy] = useState(false);
-  const [missing, setMissing] = useState(false);
+  // A busy service saved nothing, so the same submission can be retried.
+  const [missing, setMissing] = useState(() => startWasBusy(initialError));
   const [refused, setRefused] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => request.current?.abort(), []);
+  useSecondReceiptCheck(item.submissionId, busy, () => {
+    if (request.current) return false;
+    void reconcile(false);
+    return true;
+  });
 
-  function resolved(receipt: Receipt) {
+  function resolved(receipt: Receipt, settle: (receipt: Receipt) => void) {
     setMissing(false);
     onReceipt?.(receipt);
-    settleLaunchReceipt(receipt);
+    settle(receipt);
     setResult(receipt);
   }
 
@@ -73,13 +84,14 @@ export function LaunchReceiptCard({
     request.current = controller;
     setBusy(true);
     setNotice(undefined);
+    const settle = retry ? settleLaunchReceipt : startReceiptCheck();
     try {
       const receipt =
         retry && item.request
           ? await startRun(item.request)
           : await launchReceipt(item.reviewId, item.submissionId, controller.signal);
-      if (!controller.signal.aborted) resolved(receipt);
-      else settleLaunchReceipt(receipt);
+      if (!controller.signal.aborted) resolved(receipt, settle);
+      else settle(receipt);
     } catch (error) {
       // A busy service saved nothing, so the same submission can be retried again.
       const busyStart = retry && startWasBusy(error);

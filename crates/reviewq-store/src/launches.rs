@@ -164,6 +164,7 @@ impl LaunchStore for SqliteStore {
             if let Some(job) = &job {
                 validate_job(job)?;
             }
+            let before_spawn = job.is_none();
             let locator = serde_json::to_string(&StoredClaudeLocator {
                 profile: bytes(&profile).to_vec(),
                 name,
@@ -171,6 +172,12 @@ impl LaunchStore for SqliteStore {
             })
             .map_err(|_| AppError::Internal)?;
             self.write(move |tx| {
+                // The first save, made just before the spawn, checks the attempt is still
+                // current in its own transaction: this write may wait for room long after any
+                // earlier check, and the spawn must not follow a stale one.
+                if before_spawn {
+                    check(&tx.sql, &actor, &id)?;
+                }
                 // Keep the private CLI parameters with the existing immutable request.
                 // The native identity columns remain empty until roster readback.
                 let changed = tx.sql.execute(
