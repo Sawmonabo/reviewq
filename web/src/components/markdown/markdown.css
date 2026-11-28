@@ -36,12 +36,21 @@
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 5px;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Only code keeps its line ends. A quote's stand between its paragraphs, where keeping them
+   draws a blank line above and below the text. */
+.prose pre,
+.prose-source,
+.mermaid-figure pre {
+  white-space: pre-wrap;
 }
 .prose blockquote {
   border-inline-start: 2px solid var(--focus);
   margin-inline: 0;
+}
+.prose blockquote > :last-child {
+  margin-bottom: 0;
 }
 .prose a {
   text-decoration: underline;
