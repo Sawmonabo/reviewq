@@ -556,6 +556,41 @@ mod tests {
         Ok(())
     }
 
+    /// `git worktree move` takes ReviewQ's files to a folder the records do not name. They are
+    /// still ReviewQ's, by the table's bearer and the skill's recorded bytes. Setup must give
+    /// them the new address there, rather than stop the whole checkout on them and leave every
+    /// file at an address nothing answers, and cleanup must remove them.
+    #[tokio::test]
+    async fn a_moved_worktree_keeps_its_setup() -> Result<(), Failure> {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path().canonicalize()?;
+        let (profile, repo) = (root.join("profile"), root.join("repo"));
+        std::fs::create_dir(&profile)?;
+        git(&root, &["init", "-q", "repo"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        git(&repo, &["worktree", "add", "-q", "../linked"]);
+        let config = root.join("moved/.codex/config.toml");
+        let skill = root.join("moved/.agents/skills/reviewq-manage/SKILL.md");
+        for url in ["http://[::1]:10/mcp", "http://localhost:9/mcp"] {
+            let checkout = git::discover(Some(&repo)).await?;
+            let lock = files::hold(&profile, &checkout.common)?;
+            let mut changes = prepare(&profile, checkout, url, None, lock, SETUP_AGAIN).await?;
+            changes
+                .plan
+                .apply(&changes.inventory, &changes.checkout, None)
+                .await?;
+            changes.finish()?;
+            if !config.exists() {
+                git(&repo, &["worktree", "move", "../linked", "../moved"]);
+            }
+            assert!(std::fs::read_to_string(&config)?.contains(url));
+        }
+        let common = git::discover(Some(&repo)).await?.common;
+        clean_owned(&profile, &common, SETUP_AGAIN).await?;
+        assert!(!config.exists() && !skill.exists());
+        Ok(())
+    }
+
     /// Entries ReviewQ wrote at an earlier MCP address, `http://127.0.0.1:<base>/mcp` or
     /// `http://[::1]:<base + 1>/mcp`, are still ReviewQ's. Setup must rewrite them to the
     /// `localhost` address, in every worktree and in Claude's config, and cleanup must remove

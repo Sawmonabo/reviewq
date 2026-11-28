@@ -286,8 +286,10 @@ pub(crate) async fn logs() -> Result<(), Failure> {
             "--lines",
             "100",
             "--no-pager",
+            // Each line carries its time, so earlier stops and starts do not read as one loop.
+            "--no-hostname",
             "--output",
-            "cat",
+            "short",
         ],
         false,
     )

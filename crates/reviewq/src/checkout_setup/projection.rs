@@ -78,6 +78,13 @@ impl Inventory {
         Ok(ready)
     }
 
+    /// Whether the records say ReviewQ wrote a skill with this digest in the checkout.
+    fn wrote_skill(&self, digest: [u8; 32]) -> bool {
+        self.entries.iter().any(
+            |entry| matches!(entry, Owned::Skill { digest: written, .. } if *written == digest),
+        )
+    }
+
     /// Whether everything recorded names only the address `url`.
     pub(super) fn addressed(&self, url: &str) -> bool {
         self.urls.len() == 1 && self.urls.contains(url)
@@ -183,17 +190,18 @@ impl Plan {
             let file = root.join(CODEX[0]);
             let owned = Owned::Codex { file: file.clone() };
             if let Some(before) = setup.read(&file) {
-                let ours = previous.entries.contains(&owned);
-                let empty = BTreeSet::new();
-                let urls = if ours { &previous.urls } else { &empty };
-                match codex::edit(before.as_ref(), urls, bearer, Some(url)) {
+                // A table is ReviewQ's by its marker, a recorded URL and this checkout's
+                // bearer, in whichever folder its worktree stands now: `git worktree move`
+                // takes the file to one the records do not name.
+                let recorded = previous.entries.contains(&owned);
+                match codex::edit(before.as_ref(), &previous.urls, bearer, Some(url)) {
                     Ok(bytes) => {
                         let bytes = bytes.ok_or("Codex setup produced no entry.")?;
                         setup.current.entries.insert(owned);
                         setup.edits.push(Edit::new(file, before, bytes, true));
                     }
                     Err(refusal) => {
-                        let (cause, step) = refusal.words(ours);
+                        let (cause, step) = refusal.words(recorded);
                         setup.left.unchanged(&file, &cause, step);
                     }
                 }
@@ -416,24 +424,27 @@ impl Setup<'_> {
         let Some(before) = self.read(&file) else {
             return;
         };
-        let owned = self
+        let recorded = self
             .previous
             .entries
             .iter()
-            .find(|entry| matches!(entry, Owned::Skill { file: path, .. } if *path == file));
+            .any(|entry| matches!(entry, Owned::Skill { file: path, .. } if *path == file));
         let digest: [u8; 32] = Sha256::digest(skill).into();
         if let Some(existing) = &before {
+            // The bytes the records say ReviewQ wrote in this checkout are its skill in
+            // whichever worktree holds them: `git worktree move` takes the file to a folder
+            // the records do not name.
+            let written = self
+                .previous
+                .wrote_skill(Sha256::digest(&existing.bytes).into());
             if existing.bytes == skill {
-                if owned.is_some() {
+                if recorded || written {
                     self.current.entries.insert(Owned::Skill { file, digest });
                 }
                 return;
             }
-            if !self.previous.entries.contains(&Owned::Skill {
-                file: file.clone(),
-                digest: Sha256::digest(&existing.bytes).into(),
-            }) {
-                let cause = if owned.is_some() {
+            if !written {
+                let cause = if recorded {
                     "the skill ReviewQ wrote there was changed by hand"
                 } else {
                     "it is a file ReviewQ did not write"
