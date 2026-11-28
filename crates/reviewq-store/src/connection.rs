@@ -109,7 +109,16 @@ impl SqliteStore {
 
     /// Verifies a stopped existing profile without mutating the database or its sidecars.
     pub async fn probe(path: AbsolutePath) -> Result<StoreIdentity, StoreError> {
-        tokio::task::spawn_blocking(move || database::probe(&path))
+        tokio::task::spawn_blocking(move || database::probe(&path, database::Depth::Supported))
+            .await
+            .map_err(|_| AppError::Internal)?
+    }
+
+    /// Reads whose store a stopped existing profile holds, whatever build made it, without
+    /// mutating the database or its sidecars. For handing a profile back to the build that
+    /// made it, which verifies its own schema when it opens the store.
+    pub async fn probe_identity(path: AbsolutePath) -> Result<StoreIdentity, StoreError> {
+        tokio::task::spawn_blocking(move || database::probe(&path, database::Depth::Identity))
             .await
             .map_err(|_| AppError::Internal)?
     }

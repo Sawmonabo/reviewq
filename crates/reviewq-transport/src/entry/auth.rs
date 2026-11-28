@@ -39,8 +39,12 @@ impl Auth {
 
     pub(super) fn allowed_host(&self, headers: &HeaderMap) -> bool {
         let host = value(headers, "host");
-        host.is_some_and(|host| self.hosts.iter().any(|allowed| allowed == host))
-            && headers.get_all(header::HOST).iter().count() == 1
+        // A host name compares without case, as HTTP defines it.
+        host.is_some_and(|host| {
+            self.hosts
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(host))
+        }) && headers.get_all(header::HOST).iter().count() == 1
             && headers.get_all(header::ORIGIN).iter().count() <= 1
             && (!headers.contains_key(header::ORIGIN)
                 || value(headers, "origin") == Some(&self.origin))

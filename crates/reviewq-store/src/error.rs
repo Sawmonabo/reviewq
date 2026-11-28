@@ -12,6 +12,10 @@ pub struct StoreError(#[from] Problem);
 enum Problem {
     #[error("store path {path:?}: {reason}")]
     Path { path: PathBuf, reason: &'static str },
+    #[error(
+        "store path {0:?}: a different ReviewQ build made this data, and this build cannot read it"
+    )]
+    OtherBuild(PathBuf),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -29,6 +33,15 @@ impl StoreError {
         .into()
     }
 
+    pub(crate) fn other_build(path: &Path) -> Self {
+        Problem::OtherBuild(path.into()).into()
+    }
+
+    /// Whether the store is sound but its schema is another build's.
+    pub fn is_other_build(&self) -> bool {
+        matches!(self.0, Problem::OtherBuild(_))
+    }
+
     pub(crate) fn app(self) -> AppError {
         match self.0 {
             Problem::App(error) => error,
@@ -38,7 +51,7 @@ impl StoreError {
                 }
                 _ => AppError::Internal,
             },
-            Problem::Io(_) | Problem::Path { .. } => AppError::Internal,
+            Problem::Io(_) | Problem::Path { .. } | Problem::OtherBuild(_) => AppError::Internal,
         }
     }
 

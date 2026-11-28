@@ -370,7 +370,16 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         Ok(identity) => identity,
         Err(error) => {
             if let Some(previous) = old {
-                rollback(&paths, previous, previous_unit, &pending, &mut inventory).await?;
+                // The activation stays recorded when the previous release cannot be put
+                // back, so running the same install again retries both steps.
+                if let Err(restore) =
+                    rollback(&paths, previous, previous_unit, &pending, &mut inventory).await
+                {
+                    return Err(format!(
+                        "{error} Restoring the previous release also failed: {restore} Run the same install again to retry."
+                    )
+                    .into());
+                }
                 inventory.pending = None;
                 paths::write_json(&journal(&paths), &inventory)?;
                 if pending.was_running {
@@ -386,6 +395,14 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                     .map_err(|cleanup| format!("{error} ReviewQ restored the previous release, but candidate cleanup was interrupted: {cleanup}"))?;
                 paths::write_json(&journal(&paths), &inventory)?;
                 report_preserved(preserved);
+                let running = if pending.was_running {
+                    ", and it is running again"
+                } else {
+                    ""
+                };
+                return Err(
+                    format!("{error} ReviewQ restored the previous release{running}.").into(),
+                );
             }
             return Err(error);
         }
@@ -616,7 +633,10 @@ async fn rollback(
         .store_id
         .as_deref()
         .ok_or("The previous installation has no verified store identity.")?;
-    if probe(paths, previous.store).await?.as_deref() != Some(expected_store) {
+    // Only whose store it is: the new release may be the reason this one is coming back, as
+    // when it cannot read data the previous release made, and the previous release verifies
+    // its own store when it starts.
+    if stored(paths, previous.store, false).await?.as_deref() != Some(expected_store) {
         return Err("The previous installation's retained store is missing or changed.".into());
     }
     files::set(paths, Some(&pending.next), previous, &unit)?;
@@ -695,13 +715,34 @@ fn verified_unit(paths: &Paths, release: &Release, bundle: &Bundle) -> Result<Ve
     Err("The previous service unit no longer matches its installation.".into())
 }
 
+/// The identity of the stopped profile's store, which must be one this build opens. `None`
+/// when the profile has no store.
 async fn probe(paths: &Paths, expected: i64) -> Result<Option<String>, Failure> {
+    stored(paths, expected, true).await
+}
+
+/// The identity of the stopped profile's store. `supported` also requires it to be one this
+/// build opens; without it the store may be another build's, known only by its identity.
+async fn stored(paths: &Paths, expected: i64, supported: bool) -> Result<Option<String>, Failure> {
     let database = paths.profile.join("reviewq.sqlite3");
     match database.symlink_metadata() {
         Ok(_) => {
-            let identity = SqliteStore::probe(AbsolutePath::from_canonical(database.clone())?)
-                .await
-                .map_err(|error| format!("Cannot verify {} ({error}).", database.display()))?;
+            let path = AbsolutePath::from_canonical(database.clone())?;
+            let identity = if supported {
+                SqliteStore::probe(path).await
+            } else {
+                SqliteStore::probe_identity(path).await
+            }
+            .map_err(|error| {
+                let file = database.display();
+                if error.is_other_build() {
+                    format!(
+                        "This build cannot read ReviewQ's data at {file}: a different build made it. To start fresh on this build, run `reviewq uninstall`, move that file away, then install again."
+                    )
+                } else {
+                    format!("Cannot verify {file} ({error}).")
+                }
+            })?;
             if identity.format != expected {
                 return Err(format!("Unsupported store format at {}.", database.display()).into());
             }

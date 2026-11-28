@@ -82,7 +82,7 @@ pub(super) fn open_profile(
     profile.try_lock()?;
     let identity = match profile.file("")? {
         Some(database) => {
-            let identity = inspect_existing(&profile, database)?;
+            let identity = inspect_existing(&profile, database, Depth::Supported)?;
             staging::reclaim(&profile)?;
             identity
         }
@@ -121,7 +121,7 @@ pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, 
         return Ok(None);
     }
     let identity = match profile.file("")? {
-        Some(database) => Some(inspect_existing(&profile, database)?),
+        Some(database) => Some(inspect_existing(&profile, database, Depth::Supported)?),
         None => None,
     };
     Ok(Some(StoppedStore {
@@ -130,13 +130,23 @@ pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, 
     }))
 }
 
-pub(super) fn probe(path: &AbsolutePath) -> Result<StoreIdentity, StoreError> {
+/// How much of an existing profile an inspection requires.
+#[derive(Clone, Copy)]
+pub(super) enum Depth {
+    /// The store this build opens: its format, its exact schema and a sound file.
+    Supported,
+    /// Only whose store it is. Another build may have made it, with a schema this build cannot
+    /// check, and that build verifies its own store when it opens it.
+    Identity,
+}
+
+pub(super) fn probe(path: &AbsolutePath, depth: Depth) -> Result<StoreIdentity, StoreError> {
     let profile = Profile::resolve(path)?;
     profile.try_lock()?;
     let database = profile
         .file("")?
         .ok_or_else(|| StoreError::path(profile.path(), "database file does not exist"))?;
-    inspect_existing(&profile, database)
+    inspect_existing(&profile, database, depth)
 }
 
 fn configure(connection: &Connection, read_only: bool) -> Result<(), StoreError> {
@@ -192,7 +202,11 @@ fn initialize(profile: &Profile) -> Result<StoreIdentity, StoreError> {
     Ok(identity)
 }
 
-fn inspect_existing(profile: &Profile, mut database: File) -> Result<StoreIdentity, StoreError> {
+fn inspect_existing(
+    profile: &Profile,
+    mut database: File,
+    depth: Depth,
+) -> Result<StoreIdentity, StoreError> {
     let original = profile.path();
     let mut wal = profile.file("-wal")?;
     let shm = profile.file("-shm")?;
@@ -240,7 +254,7 @@ fn inspect_existing(profile: &Profile, mut database: File) -> Result<StoreIdenti
             READ_FLAGS | OpenFlags::SQLITE_OPEN_URI,
         )?;
         if !wal_is_retained {
-            return verify(&base, original);
+            return verify(&base, original, depth);
         }
         let mut retained = wal.take().expect("retained WAL");
         wal::verify_header(&mut retained, &header, original)?;
@@ -253,7 +267,7 @@ fn inspect_existing(profile: &Profile, mut database: File) -> Result<StoreIdenti
         copy_stable(database, &stage.database)?;
         copy_stable(retained, &stage.wal())?;
         let connection = Connection::open_with_flags(&stage.database, READ_FLAGS)?;
-        let recovered = verify(&connection, original)?;
+        let recovered = verify(&connection, original, depth)?;
         if recovered.store_id != base_id {
             return Err(StoreError::path(
                 original,
@@ -309,23 +323,27 @@ fn table_definitions(connection: &Connection) -> Result<Vec<SchemaEntry>, StoreE
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn verify(connection: &Connection, path: &Path) -> Result<StoreIdentity, StoreError> {
+fn verify(connection: &Connection, path: &Path, depth: Depth) -> Result<StoreIdentity, StoreError> {
     configure(connection, true)?;
     let application_id = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
     if application_id != APPLICATION_ID {
         return Err(StoreError::path(path, "unsupported SQLite application ID"));
     }
     let format = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if matches!(depth, Depth::Identity) {
+        return Ok(StoreIdentity {
+            application_id,
+            format,
+            store_id: read_store_id(connection, path)?,
+        });
+    }
     if format != FORMAT_ID {
         return Err(StoreError::path(path, "unsupported SQLite format version"));
     }
     let expected = Connection::open_in_memory()?;
     expected.execute_batch(SCHEMA)?;
     if table_definitions(connection)? != table_definitions(&expected)? {
-        return Err(StoreError::path(
-            path,
-            "SQLite schema does not match the current build",
-        ));
+        return Err(StoreError::other_build(path));
     }
     let result = connection.query_row("PRAGMA integrity_check(1)", [], |row| {
         row.get::<_, String>(0)
@@ -395,7 +413,7 @@ pub(super) fn backup_database(
         }
     }
     target.pragma_update(None, "journal_mode", "DELETE")?;
-    let identity = verify(&target, profile.path())?;
+    let identity = verify(&target, profile.path(), Depth::Supported)?;
     drop(target);
     staged_file.sync_all()?;
     profile.publish(&stage.database)?;

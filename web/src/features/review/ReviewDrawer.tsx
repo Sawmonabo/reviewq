@@ -34,6 +34,7 @@ import {
   safeUrl,
 } from "../../lib/presentation";
 import AgentPanel from "./AgentPanel";
+import { sessionStatus } from "./session-status";
 import { ReviewOverviewPane } from "./ReviewOverviewPane";
 import { ReviewAttention } from "./ReviewAttention";
 import Changes from "./changes/Changes";
@@ -825,7 +826,7 @@ function DrawerSummary({
       <div className="drawer-meta">
         {(earlierFailure || nativeState) && (
           <span className="drawer-state badge" title="Last reported native status">
-            {earlierFailure ? "Failed earlier" : readable(nativeState || "")}
+            {earlierFailure ? "Failed earlier" : sessionStatus(nativeState || "")}
           </span>
         )}
         <span>Native subagent conversation and result</span>
@@ -837,7 +838,7 @@ function DrawerSummary({
       {state && <span className={`drawer-state badge ${state[1]}`}>{state[0]}</span>}
       {nativeState && (
         <span className="drawer-state badge" title="Last reported native status">
-          {readable(nativeState)}
+          {sessionStatus(nativeState)}
         </span>
       )}
       <span>

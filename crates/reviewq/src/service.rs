@@ -203,7 +203,7 @@ pub(crate) async fn ready(
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(
-                "The verified ReviewQ service did not become ready. Inspect reviewq logs.".into(),
+                "ReviewQ did not become ready in 15 seconds. Run `reviewq logs` to see why.".into(),
             );
         }
         tokio::time::sleep(Duration::from_millis(125)).await;
@@ -235,7 +235,7 @@ async fn ensure_running(paths: &Paths, record: &install::Release) -> Result<(), 
         // The user manager logs why a start failed, and `reviewq logs` shows it.
         switch("start")
             .await
-            .map_err(|_| "The ReviewQ service did not start. Inspect reviewq logs.")?;
+            .map_err(|_| "ReviewQ did not start. Run `reviewq logs` to see why.")?;
     }
     ready(
         paths,

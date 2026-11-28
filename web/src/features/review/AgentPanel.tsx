@@ -9,6 +9,7 @@ import { Notice } from "../../components/PanelState";
 import { useResource } from "../../hooks/useResource";
 import type { DraftStore } from "../../lib/drafts";
 import { formatActivityTime, formatTime, readable } from "../../lib/presentation";
+import { sessionStatus } from "./session-status";
 import { deliveryLabels, pendingDelivery } from "./delivery-labels";
 import { ReportedPlan } from "./ReportedPlan";
 import { ProviderMark } from "./transcript/ProviderMark";
@@ -336,18 +337,6 @@ function SessionPicker({
       )}
     </details>
   );
-}
-
-function sessionStatus(status: string) {
-  const labels: Readonly<Record<string, string>> = {
-    needs_input: "Awaiting input",
-    not_loaded: "Not available",
-    unknown: "Not available",
-    report_ready: "Response ready",
-    system_error: "Failed",
-    running: "Working",
-  };
-  return labels[status] ?? readable(status);
 }
 
 function useSessionMenu() {
