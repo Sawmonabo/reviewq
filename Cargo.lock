@@ -1970,6 +1970,7 @@ dependencies = [
 name = "reviewq-app"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "html5ever",
  "icu_casemap",
  "markdown",

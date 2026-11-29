@@ -24,7 +24,7 @@ use crate::workspace::ConfiguredProject;
 const KEY: &str = "RQ-41";
 /// The watermark the stored history had before the lookup.
 const STORED: i64 = 1_700_000_000_000;
-/// GitLab's clock while the lookup reads it.
+/// GitLab's clock when it answers the open pass's first read.
 const NOW: i64 = STORED + 10_000;
 
 fn project() -> ConfiguredProject {
@@ -110,18 +110,22 @@ impl ProjectHistoryStore for Store {
             Ok(HistoryStart {
                 settings: Revision::ZERO,
                 watermark,
+                // Every scan here reads to the end.
+                resume: None,
             })
         })
     }
 
     fn save_project_history(&self, _: ConfiguredProject, page: HistoryPage) -> AppFuture<'_, ()> {
         let mut stored = self.0.lock().expect("the store");
-        let reaches = match (page.from, stored.0) {
-            (None, _) => true,
-            (Some(from), known) => known.is_some_and(|known| known >= from),
-        };
+        let reaches = page.from.is_none() || stored.0.is_some();
         if reaches {
-            stored.0 = Some(stored.0.unwrap_or(i64::MIN).max(page.watermark));
+            if page
+                .from
+                .is_none_or(|from| stored.0.is_none_or(|known| known >= from))
+            {
+                stored.0 = Some(stored.0.unwrap_or(i64::MIN).max(page.watermark));
+            }
             for row in page.rows {
                 if row.closed && row.keys.contains(&key()) {
                     stored.1.insert(row.iid.get(), row.updated_at_ms);
@@ -178,7 +182,7 @@ impl ReviewSourceReader for GitLab {
         Box::pin(async move {
             Ok(OpenListing {
                 reviews,
-                listed_at_ms: NOW,
+                listed_at_ms: Some(NOW),
             })
         })
     }
@@ -200,6 +204,13 @@ impl ReviewSourceReader for GitLab {
             held.retain(|held| held.iid != later.iid);
             held.push(later);
         }
+        let next = seek
+            .next(
+                changed.iter().map(|held| (held.updated_at_ms, held.iid)),
+                None,
+                None,
+            )
+            .expect("rows in order");
         let rows = changed
             .into_iter()
             .map(|held| ProjectHistoryRow {
@@ -219,9 +230,14 @@ impl ReviewSourceReader for GitLab {
             Ok(ProjectHistoryPage {
                 rows,
                 more: false,
-                read_at_ms: NOW,
+                next,
             })
         })
+    }
+
+    fn project_latest_update(&self, _: ConfiguredProject) -> AppFuture<'_, Option<i64>> {
+        let newest = self.held().iter().map(|held| held.updated_at_ms).max();
+        Box::pin(async move { Ok(newest) })
     }
 
     fn verify_history_candidates(
@@ -453,8 +469,9 @@ async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_histor
         assert_eq!(found(resolved), 5);
     }
     let stored = store.0.lock().expect("the store");
-    // The scan counts as seen only what changed a minute before GitLab's clock at its start.
-    assert_eq!(stored.0, Some(NOW - 60_000));
+    // The scan counts as seen only what changed a minute before the newest update its one page
+    // held, as GitLab made the page at a clock past that update.
+    assert_eq!(stored.0, Some(STORED - 60_000));
     assert_eq!(stored.1.keys().copied().collect::<Vec<_>>(), [5]);
 }
 

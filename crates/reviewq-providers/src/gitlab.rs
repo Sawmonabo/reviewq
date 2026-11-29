@@ -6,7 +6,7 @@ use reviewq_app::queue::{MergeRequestState, ReviewAuthor, ReviewSource};
 use reviewq_app::settings::SourceLease;
 use reviewq_app::sources::{
     AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
-    UnverifiedTrack, WorkflowSnapshot,
+    UnverifiedTrack, UpdateSeek, WorkflowSnapshot,
 };
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{GitLabOrigin, GitSha, MrIdentity, ProjectId, TicketKey};
@@ -128,9 +128,24 @@ impl ReviewSourceReader for GitLab {
     fn project_history_page(
         &self,
         project: ConfiguredProject,
-        seek: reviewq_app::sources::UpdateSeek,
+        seek: UpdateSeek,
     ) -> AppFuture<'_, reviewq_app::sources::ProjectHistoryPage> {
         Box::pin(self.history_page(project, seek))
+    }
+
+    fn project_latest_update(&self, project: ConfiguredProject) -> AppFuture<'_, Option<i64>> {
+        Box::pin(async move {
+            if project.origin != self.identity {
+                return Err(AppError::InvalidRequest);
+            }
+            let page = self
+                .merge_request_page(project.project_id, 1, 1, "all", Listing::Updated)
+                .await?;
+            page.rows
+                .first()
+                .map(MergeRequest::updated_at_ms)
+                .transpose()
+        })
     }
 
     fn verify_history_candidates(
@@ -166,6 +181,8 @@ enum Listing {
     /// Oldest update first, from a time inclusive when given, read as
     /// [`reviewq_app::sources::UpdateSeek`] says.
     UpdatedFrom(Option<i64>),
+    /// Newest update first.
+    Updated,
 }
 
 /// One page of a merge request list.
@@ -174,14 +191,8 @@ struct MergeRequestPage {
     more: bool,
     /// GitLab's clock when it answered, from the `Date` header, when it sent a valid one.
     answered_at_ms: Option<i64>,
-}
-
-impl MergeRequestPage {
-    /// GitLab's clock when it answered. Every HTTP server with a clock sends it, so an answer
-    /// without one is not GitLab's.
-    fn answered_at_ms(&self) -> Result<i64, AppError> {
-        self.answered_at_ms.ok_or(AppError::Unavailable)
-    }
+    /// [`UpdateSeek::smaller`] as this read left it, before the rows of this page are counted.
+    smaller: Option<(u32, u32)>,
 }
 
 #[derive(Deserialize)]
@@ -347,11 +358,16 @@ impl GitLab {
     pub async fn list_reviews(&self, project_id: ProjectId) -> Result<Vec<ReviewSource>, AppError> {
         let project = self.project(project_id).await?;
         let mut reviews = Vec::new();
+        let mut smaller = None;
         loop {
             let skip = u32::try_from(reviews.len()).map_err(|_| AppError::PayloadTooLarge)?;
             let page = self
-                .merge_request_rows(project_id, "all", Listing::Created, skip)
+                .merge_request_rows(project_id, "all", Listing::Created, skip, smaller)
                 .await?;
+            let read = u32::try_from(page.rows.len()).unwrap_or(u32::MAX);
+            smaller = page
+                .smaller
+                .map(|(size, left)| (size, left.saturating_sub(read)));
             for row in page.rows {
                 reviews.push(self.review(project_id, &project.path_with_namespace, row)?);
             }
@@ -364,28 +380,81 @@ impl GitLab {
         }
     }
 
+    /// The page `seek` points at of the merge requests of `project` listed as `state`, oldest
+    /// update first, and where the read after it starts, as [`UpdateSeek`] says: in counted
+    /// mode it also reads the one row before the page, after the page.
+    async fn seek_rows(
+        &self,
+        project: ProjectId,
+        state: &str,
+        seek: UpdateSeek,
+    ) -> Result<(MergeRequestPage, UpdateSeek), AppError> {
+        let order = Listing::UpdatedFrom(seek.since());
+        let page = self
+            .merge_request_rows(project, state, order, seek.skip(), seek.smaller())
+            .await?;
+        let at_boundary = match seek.boundary() {
+            Some((offset, _)) => self
+                .merge_request_page(project, offset + 1, 1, state, order)
+                .await?
+                .rows
+                .first()
+                .map(|row| row.iid),
+            None => None,
+        };
+        let rows = page
+            .rows
+            .iter()
+            .map(|row| Ok((row.updated_at_ms()?, row.iid)))
+            .collect::<Result<Vec<_>, AppError>>()?;
+        let next = seek.next(rows, at_boundary, page.smaller)?;
+        let more = page.more || seek.moved(at_boundary);
+        Ok((MergeRequestPage { more, ..page }, next))
+    }
+
     /// The merge requests of `project` listed as `state` in `order`, after the first `skip`.
     /// It reads the largest of [`PAGE_SIZES`] that `skip` is a whole number of pages of, and a
     /// smaller one when that page is past the body limit, so every reader of a list, the
-    /// refresh's included, gets past a page of very large merge requests.
+    /// refresh's included, gets past a page of very large merge requests. `smaller` keeps the
+    /// smaller size only until the read has passed the rows the page too large would have held,
+    /// and then goes up one size, so one very large merge request slows only the rows around
+    /// it: it costs one page of 100 refused, at most one of 20, and 20 rows read one at a time,
+    /// and the read is back at pages of 100 within 100 rows. Where every page of 100 is too
+    /// large, each 100 rows cost one refused page and about six of 20; where every page of 20
+    /// is too large too, each row costs about three requests, as a one-row page from just
+    /// before the last update read holds that row again.
     async fn merge_request_rows(
         &self,
         project: ProjectId,
         state: &str,
         order: Listing,
         skip: u32,
+        smaller: Option<(u32, u32)>,
     ) -> Result<MergeRequestPage, AppError> {
+        let mut smaller = match smaller {
+            // Past what the page too large held: one size up, for the rest of what a page of
+            // that size would hold from where the smaller one was refused.
+            Some((size, 0)) => PAGE_SIZES
+                .iter()
+                .position(|known| *known == size)
+                .and_then(|index| index.checked_sub(1))
+                .map(|index| (PAGE_SIZES[index], PAGE_SIZES[index] - size)),
+            kept => kept,
+        };
+        let below = smaller.map_or(u32::MAX, |(size, _)| size);
         let mut sizes = PAGE_SIZES
             .into_iter()
-            .filter(|size| skip.is_multiple_of(*size))
+            .filter(|size| *size < below && skip.is_multiple_of(*size))
             .peekable();
         while let Some(size) = sizes.next() {
             match self
                 .merge_request_page(project, skip / size + 1, size, state, order)
                 .await
             {
-                Err(AppError::PayloadTooLarge) if sizes.peek().is_some() => continue,
-                read => return read,
+                Err(AppError::PayloadTooLarge) if sizes.peek().is_some() => {
+                    smaller = Some((size, size));
+                }
+                read => return read.map(|page| MergeRequestPage { smaller, ..page }),
             }
         }
         Err(AppError::PayloadTooLarge)
@@ -405,6 +474,11 @@ impl GitLab {
             .append_pair("per_page", &size.to_string())
             .append_pair("scope", "all")
             .append_pair("state", state);
+        if let Listing::Updated = order {
+            url.query_pairs_mut()
+                .append_pair("order_by", "updated_at")
+                .append_pair("sort", "desc");
+        }
         if let Listing::UpdatedFrom(since) = order {
             url.query_pairs_mut()
                 .append_pair("order_by", "updated_at")
@@ -457,6 +531,7 @@ impl GitLab {
             rows,
             more,
             answered_at_ms,
+            smaller: None,
         })
     }
 

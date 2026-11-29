@@ -63,13 +63,15 @@ pub trait ReviewSourceReader: ChangeSource {
         keys: Vec<TicketKey>,
     ) -> AppFuture<'_, OpenListing>;
     /// The page `seek` points at of the merge requests of `project` in every state, oldest
-    /// update first, with GitLab's clock when it answered. A page too large to read is read
+    /// update first, and where the read after it starts. A page too large to read is read
     /// again in smaller pages, so no merge request blocks the read.
     fn project_history_page(
         &self,
         project: ConfiguredProject,
         seek: UpdateSeek,
     ) -> AppFuture<'_, ProjectHistoryPage>;
+    /// The newest update of any merge request of `project`, or `None` while it has none.
+    fn project_latest_update(&self, project: ConfiguredProject) -> AppFuture<'_, Option<i64>>;
     /// Reads each candidate in its current state and keeps those whose title or source branch
     /// still names one of its keys, with the keys it names. A candidate GitLab no longer has
     /// is left out.

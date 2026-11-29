@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures-util = { version = "0.3.32", default-features = false, features = ["std"] }
 html5ever = "=0.40.1"
 icu_casemap = "=2.4.0"
 markdown = "=1.0.0"

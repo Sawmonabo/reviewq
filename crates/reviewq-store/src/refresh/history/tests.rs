@@ -24,10 +24,11 @@ fn row(iid: u64, updated_at_ms: i64, closed: bool, ticket: &str) -> ProjectHisto
 }
 
 /// Two scans of one project can save pages in any order, so a page never undoes a newer one,
-/// brings back a merge request a newer one removed, or moves the watermark back; a page that no longer joins the stored history, or one
-/// read under other settings, is refused.
+/// brings back a merge request a newer one removed, or moves the watermark back. A scan that
+/// resumed past the watermark saves its rows but leaves the watermark, and a page read from a
+/// time into a cleared history, or one read under other settings, is refused.
 #[test]
-fn saved_pages_keep_the_newest_update_and_refuse_a_gap() {
+fn saved_pages_keep_the_newest_update_and_join_up() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -53,7 +54,7 @@ fn saved_pages_keep_the_newest_update_and_refuse_a_gap() {
         };
         let start = store.project_history_start(project.clone()).await.unwrap();
         assert_eq!(start.watermark, None);
-        let save = |from, rows, watermark| {
+        let save = |from, rows, watermark, resume| {
             store.save_project_history(
                 project.clone(),
                 HistoryPage {
@@ -61,6 +62,7 @@ fn saved_pages_keep_the_newest_update_and_refuse_a_gap() {
                     from,
                     rows,
                     watermark,
+                    resume,
                 },
             )
         };
@@ -79,47 +81,71 @@ fn saved_pages_keep_the_newest_update_and_refuse_a_gap() {
                     .collect::<Vec<_>>()
             }
         };
-        let watermark = || async {
-            store
-                .project_history_start(project.clone())
-                .await
-                .unwrap()
-                .watermark
+        let position = || async {
+            let start = store.project_history_start(project.clone()).await.unwrap();
+            (start.watermark, start.resume)
         };
 
         save(
             None,
             vec![row(1, 1_000, true, "RQ-1"), row(2, 2_000, true, "RQ-2")],
             2_000,
+            None,
         )
         .await
         .unwrap();
         assert_eq!(holding("RQ-1").await, [1]);
 
         // A slower scan saves an older read of !1 after: the newer one stays.
-        save(Some(400), vec![row(1, 500, true, "RQ-9")], 500)
+        save(Some(400), vec![row(1, 500, true, "RQ-9")], 500, None)
             .await
             .unwrap();
         assert_eq!(holding("RQ-1").await, [1]);
         assert_eq!(holding("RQ-9").await, Vec::<u64>::new());
-        assert_eq!(watermark().await, Some(2_000));
+        assert_eq!(position().await, (Some(2_000), None));
 
         // !1 reopened later: the history no longer holds it.
-        save(Some(1_940), vec![row(1, 3_000, false, "RQ-1")], 3_000)
-            .await
-            .unwrap();
+        save(
+            Some(1_940),
+            vec![row(1, 3_000, false, "RQ-1")],
+            3_000,
+            Some(2_999),
+        )
+        .await
+        .unwrap();
         assert_eq!(holding("RQ-1").await, Vec::<u64>::new());
-        assert_eq!(watermark().await, Some(3_000));
+        assert_eq!(position().await, (Some(3_000), Some(2_999)));
 
         // A slower scan that read !1 before it reopened saves after: it stays out.
-        save(Some(400), vec![row(1, 1_000, true, "RQ-1")], 1_000)
-            .await
-            .unwrap();
+        save(
+            Some(400),
+            vec![row(1, 1_000, true, "RQ-1")],
+            1_000,
+            Some(2_999),
+        )
+        .await
+        .unwrap();
         assert_eq!(holding("RQ-1").await, Vec::<u64>::new());
 
-        // A page read from past the watermark would leave a gap.
+        // A scan that resumed past the watermark read to the end: its rows are kept, but what
+        // it skipped is not proven read, so the watermark stays and the next scan starts there.
+        save(Some(3_001), vec![row(3, 3_500, true, "RQ-3")], 3_500, None)
+            .await
+            .unwrap();
+        assert_eq!(holding("RQ-3").await, [3]);
+        assert_eq!(position().await, (Some(3_000), None));
+
+        // A history cleared since a scan began takes no page read from a time.
+        store
+            .write(|tx| {
+                tx.sql
+                    .execute("UPDATE source_history_projects SET valid=0", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
         assert!(matches!(
-            save(Some(3_001), vec![row(3, 3_500, true, "RQ-3")], 3_500).await,
+            save(Some(3_000), vec![row(3, 3_500, true, "RQ-3")], 3_500, None).await,
             Err(AppError::Conflict)
         ));
         store
@@ -133,10 +159,9 @@ fn saved_pages_keep_the_newest_update_and_refuse_a_gap() {
             .await
             .unwrap();
         assert!(matches!(
-            save(Some(2_940), vec![row(3, 3_500, true, "RQ-3")], 3_500).await,
+            save(None, vec![row(3, 3_500, true, "RQ-3")], 3_500, None).await,
             Err(AppError::StaleRevision)
         ));
-        assert_eq!(watermark().await, Some(3_000));
-        assert_eq!(holding("RQ-2").await, [2]);
+        assert_eq!(position().await, (None, None));
     });
 }

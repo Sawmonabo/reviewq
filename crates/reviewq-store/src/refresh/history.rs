@@ -17,9 +17,11 @@ impl ProjectHistoryStore for SqliteStore {
     fn project_history_start(&self, project: ConfiguredProject) -> AppFuture<'_, HistoryStart> {
         Box::pin(async move {
             self.read(move |db| {
+                let (watermark, resume) = position(db, &project)?.unzip();
                 Ok(HistoryStart {
                     settings: settings_revision(db)?,
-                    watermark: watermark(db, &project)?,
+                    watermark,
+                    resume: resume.flatten(),
                 })
             })
             .await
@@ -51,7 +53,7 @@ impl ProjectHistoryStore for SqliteStore {
                 if !changes(&tx.sql, &project, &page)? {
                     return Ok(());
                 }
-                let prior = advance(&tx.sql, &project, page.watermark)?;
+                let prior = advance(&tx.sql, &project, &page)?;
                 for row in &page.rows {
                     if !unchanged(&tx.sql, &project, row, prior)? {
                         apply(&tx.sql, &project, row)?;
@@ -74,7 +76,7 @@ impl ProjectHistoryStore for SqliteStore {
                 return Err(AppError::PayloadTooLarge);
             }
             self.read(move |db| {
-                if watermark(db, &project)?.is_none() {
+                if position(db, &project)?.is_none() {
                     return Ok(None);
                 }
                 candidates(db, project, keys).map(Some)
@@ -87,26 +89,23 @@ impl ProjectHistoryStore for SqliteStore {
 
 /// Refuses `page` as [`ProjectHistoryStore::save_project_history`] says, and otherwise says
 /// whether saving it changes the stored history: whether there is none yet, the page moves the
-/// watermark forward, or one of its rows is not [`unchanged`].
+/// watermark forward or changes where the next scan resumes, or one of its rows is not
+/// [`unchanged`].
 fn changes(
     db: &Connection,
     project: &ConfiguredProject,
     page: &HistoryPage,
 ) -> Result<bool, StoreError> {
     check(db, page.settings, project)?;
-    let known = watermark(db, project)?;
-    // A page read from a time extends the stored history only while that history reaches the
-    // time: one cleared since needs a scan from the start, or the merge requests changed in
-    // between would be missing from it.
-    if let Some(from) = page.from
-        && known.is_none_or(|known| known < from)
-    {
-        return Err(AppError::Conflict.into());
-    }
-    let Some(known) = known else {
+    let Some((known, resume)) = position(db, project)? else {
+        // A page read from a time extends only a valid history: one cleared since needs a scan
+        // from the start, or the merge requests changed in between would be missing from it.
+        if page.from.is_some() {
+            return Err(AppError::Conflict.into());
+        }
         return Ok(true);
     };
-    if page.watermark > known {
+    if resume != page.resume || moves(page, known) {
         return Ok(true);
     }
     for row in &page.rows {
@@ -122,13 +121,16 @@ fn changes(
 /// the same moment, or none of it where the row would add none. The history holds closed and
 /// merged merge requests only, so an open row adds nothing and removes an older stored one.
 ///
-/// A closed row from before the watermark that the history does not hold was superseded. A
-/// scan moves the watermark past a time only once it has read the list there and its first
-/// read came more than the scan's minute of overlap after that time, when every update stamped
-/// then shows. So that scan saw this merge request as updated then or later and saved that
-/// state, and the history no longer holding the row means a newer read found it open. Saving
-/// the row would bring back a closed state that newer read removed. A row at the watermark
-/// itself may be one that no read has counted yet, so it is saved.
+/// A closed row from before the watermark that the history does not hold was superseded. The
+/// history holds the newest state of every merge request last updated before its watermark: a
+/// scan moves the watermark past a time only when it began within the stored history, read
+/// the list past that time, and GitLab made each page it counts more than a minute of overlap
+/// after it, by when every update stamped then shows. So a merge request last updated before the watermark is held
+/// in its newest state, closed, or left out as open, and one last updated after it has a newer
+/// state than the row. Either way the row is not its newest state, and saving it would bring
+/// back a closed state that a newer read removed. A row at or after the watermark may be one
+/// no read has counted yet, so it is saved; a stale one there is removed again by the scan
+/// that reads the newer update, which is at or after the watermark too.
 fn unchanged(
     db: &Connection,
     project: &ConfiguredProject,
@@ -167,14 +169,22 @@ fn unchanged(
     })
 }
 
-/// Moves the watermark of `project` forward to `next`, and answers the one it had before, or
-/// `None` when its history was not valid: that history is then replaced whole.
+/// Whether `page` moves the stored watermark `known` forward: its scan began within the stored
+/// history, from its oldest update or from no later than `known`, so what it read joins what
+/// is stored, and it reaches further.
+fn moves(page: &HistoryPage, known: i64) -> bool {
+    page.watermark > known && page.from.is_none_or(|from| from <= known)
+}
+
+/// Saves where the next scan of `project` resumes, moves the watermark forward as [`moves`]
+/// says, and answers the watermark it had before, or `None` when its history was not valid:
+/// that history is then replaced whole.
 fn advance(
     db: &Connection,
     project: &ConfiguredProject,
-    next: i64,
+    page: &HistoryPage,
 ) -> Result<Option<i64>, StoreError> {
-    let prior = watermark(db, project)?;
+    let prior = position(db, project)?.map(|(known, _)| known);
     let args = params![
         project.origin.as_str(),
         project.project_id.as_sqlite_integer()
@@ -185,14 +195,20 @@ fn advance(
             args,
         )?;
     }
+    let watermark = match prior {
+        Some(known) if !moves(page, known) => known,
+        _ => page.watermark,
+    };
     db.execute(
-        "INSERT INTO source_history_projects VALUES(?1,?2,?3,1)
-         ON CONFLICT(origin,project_id) DO UPDATE SET watermark_ms=excluded.watermark_ms
-         WHERE watermark_ms<excluded.watermark_ms",
+        "INSERT INTO source_history_projects(origin,project_id,watermark_ms,valid,resume_ms)
+         VALUES(?1,?2,?3,1,?4)
+         ON CONFLICT(origin,project_id)
+         DO UPDATE SET watermark_ms=excluded.watermark_ms,resume_ms=excluded.resume_ms",
         params![
             project.origin.as_str(),
             project.project_id.as_sqlite_integer(),
-            next
+            watermark,
+            page.resume
         ],
     )?;
     Ok(prior)
@@ -278,16 +294,21 @@ fn candidates(
     Ok(matching)
 }
 
-fn watermark(db: &Connection, project: &ConfiguredProject) -> Result<Option<i64>, StoreError> {
+/// The watermark of `project`'s history and where its next scan resumes, or `None` while it
+/// holds no valid history.
+fn position(
+    db: &Connection,
+    project: &ConfiguredProject,
+) -> Result<Option<(i64, Option<i64>)>, StoreError> {
     Ok(db
         .query_row(
-            "SELECT watermark_ms FROM source_history_projects
+            "SELECT watermark_ms,resume_ms FROM source_history_projects
          WHERE (origin,project_id,valid)=(?1,?2,1)",
             params![
                 project.origin.as_str(),
                 project.project_id.as_sqlite_integer(),
             ],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
 }

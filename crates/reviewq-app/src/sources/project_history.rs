@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviewq_domain::identity::{MergeRequestIid, Revision, TicketKey};
 
@@ -10,30 +12,53 @@ use super::{MatchedReview, ReviewSourceReader};
 
 /// As many pages as one read of what changed takes. Each page of a saved scan is saved as it
 /// is read, so a project with more changes than this is brought up to date by the scans after.
-const HISTORY_PAGES: u32 = 2_000;
+pub(super) const HISTORY_PAGES: u32 = 2_000;
+
+/// As many pages as a refresh reads of a project's history when none of its tickets needs it,
+/// so keeping the history current never holds the queue back.
+const SPARE_PAGES: u32 = 20;
 
 /// How long a change GitLab stamped may take to show in its lists: GitLab stamps an update when
-/// it begins to save it, so a list read in that time may not hold it yet. A read counts as seen
-/// only what changed this long before GitLab's own clock at its start, so local clock skew does
-/// not matter.
+/// it begins to save it, so a list read in that time may not hold it yet.
 const OVERLAP_MS: i64 = 60_000;
 
+/// The overlap of the open pass's read of what changed when GitLab's answer had no `Date`, and
+/// ReviewQ's own clock, which may be off from GitLab's, stands in for it.
+const LOCAL_OVERLAP_MS: i64 = 10 * 60_000;
+
 /// Where the next read of a merge request list starts, when GitLab lists it oldest update
-/// first from a time. Each read asks for the rows from just before the newest update the last
-/// read held, not for the next page number: a merge request updated or closed mid-read leaves
-/// its place in the list, and with page numbers the row after it would slide onto a page
-/// already read and be skipped. Only rows of one moment, more than a page holds, are passed
-/// over by count, as no later start would read past them.
+/// first from a time and newest ID first within one moment. Each read asks for the rows from
+/// just before the newest update the last read held, not for the next page number: a merge
+/// request updated or closed mid-read leaves its place in the list, and with page numbers the
+/// row after it would slide onto a page already read and be skipped.
+///
+/// Rows of one moment that more than a page holds are passed over by count. A row of the
+/// counted ones that leaves the moment, or one that joins it, moves the rows after it, so each
+/// read in counted mode also reads the one row before where it started: when that row is not
+/// the last one read, the count no longer holds and the moment is read again from its start.
+/// Each such repeat needs a row to leave the moment, which a row does once as its update time
+/// only grows, or to join it, which only an update GitLab stamped then and is still saving
+/// does, so the repeats end.
 #[derive(Clone, Copy, Debug)]
 pub struct UpdateSeek {
     since: Option<i64>,
     skip: u32,
+    /// The IID of the last row read in counted mode.
+    last: Option<u64>,
+    /// After a page past the body limit: the size of that page, and how many more rows the
+    /// read passes in smaller pages before it asks for that size again.
+    smaller: Option<(u32, u32)>,
 }
 
 impl UpdateSeek {
     /// A read from `since`, or from the oldest update.
     pub fn new(since: Option<i64>) -> Self {
-        Self { since, skip: 0 }
+        Self {
+            since,
+            skip: 0,
+            last: None,
+            smaller: None,
+        }
     }
 
     /// The time the next read starts from, inclusive.
@@ -46,28 +71,73 @@ impl UpdateSeek {
         self.skip
     }
 
-    /// Moves on past rows read from here, given their update times in list order. Rows out of
-    /// order, or with one from before where they were asked to start, are not the list that was
-    /// asked for: `Conflict`.
-    pub fn advance(&mut self, updated: impl IntoIterator<Item = i64>) -> Result<(), AppError> {
+    /// The size of the page that was past the body limit, and how many more rows the read
+    /// passes in smaller pages before it asks for that size again.
+    pub fn smaller(&self) -> Option<(u32, u32)> {
+        self.smaller
+    }
+
+    /// The offset of the row the reader reads after its page in counted mode, and the IID that
+    /// row must have.
+    pub fn boundary(&self) -> Option<(u32, u64)> {
+        let last = self.last?;
+        Some((self.skip.checked_sub(1)?, last))
+    }
+
+    /// Whether `at_boundary`, the IID read at [`Self::boundary`] after the page, shows the rows
+    /// counted have moved: the moment is then read again, so the read is not at its end yet.
+    pub fn moved(&self, at_boundary: Option<u64>) -> bool {
+        self.boundary()
+            .is_some_and(|(_, iid)| at_boundary != Some(iid))
+    }
+
+    /// Where the read after one from here starts, given its rows' update times and IIDs in list
+    /// order, the IID found at [`Self::boundary`] after them, and [`Self::smaller`] as the reader
+    /// left it for this page. Rows out of order, or with one from before where they were asked
+    /// to start, are not the list that was asked for: `Conflict`.
+    pub fn next(
+        self,
+        rows: impl IntoIterator<Item = (i64, u64)>,
+        at_boundary: Option<u64>,
+        smaller: Option<(u32, u32)>,
+    ) -> Result<Self, AppError> {
         let mut newest = None;
+        let mut last = None;
         let mut read = 0_u32;
-        for at in updated {
+        // Rows not read before: a page from just before the last read's newest update holds
+        // that update's rows again.
+        let mut fresh = 0_u32;
+        for (at, iid) in rows {
             if at < newest.or(self.since).unwrap_or(i64::MIN) {
                 return Err(AppError::Conflict);
             }
             newest = Some(at);
+            last = Some(iid);
             read = read.saturating_add(1);
+            if self.skip > 0 || self.since.is_none_or(|since| at > since.saturating_add(1)) {
+                fresh = fresh.saturating_add(1);
+            }
+        }
+        let smaller = smaller.map(|(size, left)| (size, left.saturating_sub(fresh)));
+        if self.moved(at_boundary) {
+            return Ok(Self {
+                smaller,
+                ..Self::new(self.since)
+            });
         }
         // A millisecond before, so a row GitLab shows rounded up is read again, not skipped.
-        match newest.map(|at| at.saturating_sub(1)) {
-            Some(next) if self.since.is_none_or(|since| next > since) => {
-                self.since = Some(next);
-                self.skip = 0;
-            }
-            _ => self.skip = self.skip.saturating_add(read),
-        }
-        Ok(())
+        Ok(match newest.map(|at| at.saturating_sub(1)) {
+            Some(next) if self.since.is_none_or(|since| next > since) => Self {
+                smaller,
+                ..Self::new(Some(next))
+            },
+            _ => Self {
+                since: self.since,
+                skip: self.skip.saturating_add(read),
+                last: last.or(self.last),
+                smaller,
+            },
+        })
     }
 }
 
@@ -84,15 +154,15 @@ pub struct ProjectHistoryRow {
 pub struct ProjectHistoryPage {
     pub rows: Vec<ProjectHistoryRow>,
     pub more: bool,
-    /// GitLab's own clock when it answered, from the answer's `Date` header.
-    pub read_at_ms: i64,
+    /// Where the read after this one starts.
+    pub next: UpdateSeek,
 }
 
 /// What a ticket's open pass read: the open merge requests that name one of its tickets, and
-/// GitLab's clock when it answered the first read of its lists.
+/// GitLab's clock when it answered the first read of its lists, when it sent a `Date`.
 pub struct OpenListing {
     pub reviews: Vec<MatchedReview>,
-    pub listed_at_ms: i64,
+    pub listed_at_ms: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -108,20 +178,25 @@ pub struct HistoryCandidate {
 pub struct HistoryStart {
     /// The settings the scan saves under: a page read under other settings is refused.
     pub settings: Revision,
-    /// The history holds every change updated before this time, as last read: the next scan
-    /// starts here. `None` while it holds no valid history.
+    /// The history holds the newest state of every merge request last updated before this
+    /// time. `None` while it holds no valid history.
     pub watermark: Option<i64>,
+    /// Where the last scan stopped before it read to the end, when it did: the next scan goes
+    /// on from there. `None` after a scan that read to the end.
+    pub resume: Option<i64>,
 }
 
 /// One page of a scan to save.
 pub struct HistoryPage {
     pub settings: Revision,
-    /// The watermark the scan's earlier pages reached, which the stored history must reach for
-    /// this page to extend it, or `None` for a scan from the oldest update.
+    /// Where the scan began, or `None` for a scan from the oldest update. Only a scan that began
+    /// within the stored history moves its watermark.
     pub from: Option<i64>,
     pub rows: Vec<ProjectHistoryRow>,
-    /// The watermark the scan reaches with this page: the stored one moves forward to it.
+    /// The watermark the scan reaches with this page.
     pub watermark: i64,
+    /// Where the scan stops if it stops after this page, or `None` once it has read to the end.
+    pub resume: Option<i64>,
 }
 
 /// The stored history of closed and merged merge requests that ticket lookups and the queue
@@ -131,12 +206,13 @@ pub trait ProjectHistoryStore: Send + Sync {
     /// Where `project`'s stored history stands. It only reads.
     fn project_history_start(&self, project: ConfiguredProject) -> AppFuture<'_, HistoryStart>;
 
-    /// Saves one page in one write and moves the history's watermark forward, and makes no
-    /// write when the page holds nothing the history lacks. A closed row from before the stored
-    /// watermark that the history does not hold was superseded by a newer read, so it stays
-    /// out. `StaleRevision` when the settings changed or `project` is no longer configured, and
-    /// `Conflict` when the stored history no longer reaches the page's `from`: it was cleared
-    /// since, and a scan from the start must rebuild it.
+    /// Saves one page and where the scan would resume in one write, and makes no write when the
+    /// page changes nothing stored. The watermark moves forward to the page's only when the
+    /// scan began within the stored history, so what both scans read joins up. A closed row
+    /// from before the stored watermark that the history does not hold was superseded by a
+    /// newer read, so it stays out. `StaleRevision` when the settings changed or `project` is no
+    /// longer configured, and `Conflict` for a page read from a time while the stored history
+    /// is not valid: it was cleared since, and a scan from the start must rebuild it.
     fn save_project_history(
         &self,
         project: ConfiguredProject,
@@ -158,7 +234,7 @@ pub trait ProjectHistoryStore: Send + Sync {
 /// that moved between the reads of the two lists, and is in neither, is among what changed
 /// since the first read began. Those changes are read once, unsaved, and an open merge
 /// request among them that names a key but was not listed is read again and included. More
-/// changes than [`HISTORY_PAGES`] hold in that minute are `PayloadTooLarge`.
+/// changes than [`HISTORY_PAGES`] hold in that time are `PayloadTooLarge`.
 pub(super) async fn open_matches(
     source: &dyn ReviewSourceReader,
     project: &ConfiguredProject,
@@ -167,8 +243,12 @@ pub(super) async fn open_matches(
     let watch: HashSet<_> = keys.iter().cloned().collect();
     let listing = source.ticket_reviews(project.clone(), keys).await?;
     let mut open = listing.reviews;
+    let since = match listing.listed_at_ms {
+        Some(listed_at) => listed_at.saturating_sub(OVERLAP_MS),
+        None => local_now_ms()?.saturating_sub(LOCAL_OVERLAP_MS),
+    };
     let mut changes = Changes::new(&watch);
-    let mut seek = UpdateSeek::new(Some(listing.listed_at_ms.saturating_sub(OVERLAP_MS)));
+    let mut seek = UpdateSeek::new(Some(since));
     for _ in 0..HISTORY_PAGES {
         if !changes.read(source, project, &mut seek).await?.more {
             for listed in &open {
@@ -189,9 +269,27 @@ pub(super) async fn open_matches(
     Err(AppError::PayloadTooLarge)
 }
 
+/// ReviewQ's own clock, which stands in for GitLab's when its answer has no `Date`. That is
+/// written to the service log once.
+fn local_now_ms() -> Result<i64, AppError> {
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if !TOLD.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "GitLab answered without a Date header, so ticket lookups read the open merge \
+             requests' changes from ten minutes before ReviewQ's own clock."
+        );
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| AppError::Internal)?;
+    i64::try_from(now.as_millis()).map_err(|_| AppError::Internal)
+}
+
 /// The refresh's closed pass for the `keys` its open pass matched none of: the merge requests
 /// of `project` that name one of them, from its stored history brought up to date first by
-/// [`catch_up`]. One found open there is open now too, and is answered as it is.
+/// [`catch_up`]. One found open there is open now too, and is answered as it is. With no key
+/// left the answer needs no history, so the refresh only moves it on by [`SPARE_PAGES`] and
+/// publishes whatever that read does: a failure there is written to the service log.
 pub(super) async fn closed_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
@@ -199,10 +297,17 @@ pub(super) async fn closed_matches(
     keys: Vec<TicketKey>,
     settings: Revision,
 ) -> Result<Vec<MatchedReview>, AppError> {
-    let mut found = catch_up(store, source, project, Some(settings), &keys).await?;
     if keys.is_empty() {
-        return Ok(found);
+        if let Err(error) = catch_up(store, source, project, Some(settings), &[], SPARE_PAGES).await
+        {
+            eprintln!(
+                "The refresh left the history of GitLab project {} as it stood: {error}",
+                project.project_id.get()
+            );
+        }
+        return Ok(Vec::new());
     }
+    let mut found = catch_up(store, source, project, Some(settings), &keys, HISTORY_PAGES).await?;
     let candidates = store
         .project_history_candidates(project.clone(), keys)
         .await?
@@ -223,48 +328,82 @@ pub(super) async fn closed_matches(
 }
 
 /// Brings the stored history of `project` up to date, oldest change first, and saves each page
-/// as it is read. A scan goes on from where the last one stopped. What a page reads within
-/// [`OVERLAP_MS`] of GitLab's clock at the scan's first read is not yet counted as seen, so the
-/// next scan reads it again. `settings`, when given, is the settings revision the caller read
-/// its projects under.
+/// as it is read. `settings`, when given, is the settings revision the caller read its
+/// projects under.
+///
+/// The stored watermark keeps one promise: the history holds the newest state of every merge
+/// request last updated before it. GitLab stamps an update when it begins to save it, so a
+/// list may not yet hold one stamped up to [`OVERLAP_MS`] before GitLab's clock when it made
+/// the list. A scan therefore counts as seen only what is before where its next read starts
+/// and also more than that long before an update an answer held that came back before every
+/// page counted was asked for: GitLab made each of those pages at a clock past that update,
+/// so each holds every row of its part of the list stamped that long before it. That rests on
+/// the order of the requests alone, not on any clock. A scan of one page counts on its own
+/// newest update, as GitLab made the page after it. A scan whose first page has more after it
+/// reads the project's newest update, and then reads again from its start, so the count is
+/// held back neither by GitLab's clock nor to a minute behind where it stopped; that first
+/// page is read twice. A scan that stopped before the end resumes where it stopped, without
+/// the overlap, but only a scan that began within the stored history moves the watermark, so
+/// the next scan after one that read to the end reads the overlap again.
 ///
 /// It runs before a closed pass for `keys`, which no merge request the open pass listed names,
 /// and answers the merge requests the scan read open naming one of them, in their current
 /// state. One still open was reopened after the open pass ran, which the closed pass would miss
 /// as the history no longer holds it as closed. One closed since the scan read it is not in the
-/// history yet. It is `Unfinished` once it has read [`HISTORY_PAGES`]: what it read is saved,
-/// so the next scan goes on from there.
+/// history yet. It is `Unfinished` once it has read `pages`: what it read is saved, so the next
+/// scan goes on from there.
 pub(super) async fn catch_up(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
     project: &ConfiguredProject,
     settings: Option<Revision>,
     keys: &[TicketKey],
+    pages: u32,
 ) -> Result<Vec<MatchedReview>, AppError> {
     let start = store.project_history_start(project.clone()).await?;
     if settings.is_some_and(|settings| settings != start.settings) {
         return Err(AppError::StaleRevision);
     }
+    let from = start.watermark.map(|watermark| {
+        start
+            .resume
+            .map_or(watermark, |resume| resume.max(watermark))
+    });
     let watch: HashSet<_> = keys.iter().cloned().collect();
     let mut changes = Changes::new(&watch);
-    let mut seek = UpdateSeek::new(start.watermark);
-    let mut reached = start.watermark;
-    let mut first_read = None;
-    for _ in 0..HISTORY_PAGES {
+    let mut seek = UpdateSeek::new(from);
+    // The newest update of the project and of the first page, once read, which came back
+    // before every page read since was asked for; until then a page counts on itself only.
+    let mut bound = None::<Option<i64>>;
+    for _ in 0..pages {
         let observed = changes.read(source, project, &mut seek).await?;
-        let seen = first_read
-            .get_or_insert(observed.read_at_ms)
-            .saturating_sub(OVERLAP_MS);
-        // Seen: what changed before where the next read starts and more than a minute before the
-        // scan's first read. A project with no merge request at all has nothing to read again.
-        let next = seek.since().map_or(0, |since| since.min(seen));
+        let own = observed.rows.iter().map(|row| row.updated_at_ms).max();
+        // The first page of several is read again once the project's newest update is known,
+        // and not saved: saved, where it ends would be stored as where the next scan resumes
+        // while the watermark stays behind it, should this scan stop before its next save.
+        if bound.is_none() && observed.more {
+            bound = Some(own.max(source.project_latest_update(project.clone()).await?));
+            seek = UpdateSeek {
+                smaller: seek.smaller,
+                ..UpdateSeek::new(from)
+            };
+            continue;
+        }
+        let watermark = match bound.unwrap_or(own) {
+            Some(newest) => {
+                let seen = newest.saturating_sub(OVERLAP_MS);
+                seek.since().map_or(seen, |since| since.min(seen))
+            }
+            // An empty page counts nothing new as seen.
+            None => from.unwrap_or(0),
+        };
         let page = HistoryPage {
             settings: start.settings,
-            from: reached,
+            from,
             rows: observed.rows,
-            watermark: reached.map_or(next, |reached| reached.max(next)),
+            watermark,
+            resume: if observed.more { seek.since() } else { None },
         };
-        reached = Some(page.watermark);
         store.save_project_history(project.clone(), page).await?;
         if !observed.more {
             return changes.verify(source, project).await;
@@ -296,7 +435,7 @@ impl<'a> Changes<'a> {
         seek: &mut UpdateSeek,
     ) -> Result<ProjectHistoryPage, AppError> {
         let observed = source.project_history_page(project.clone(), *seek).await?;
-        seek.advance(observed.rows.iter().map(|row| row.updated_at_ms))?;
+        *seek = observed.next;
         for row in &observed.rows {
             let named: Vec<_> = row
                 .keys

@@ -235,7 +235,7 @@ pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
             ErrorCode::RangeNotSatisfiable,
         ),
         AppError::Busy => (StatusCode::TOO_MANY_REQUESTS, ErrorCode::Busy),
-        AppError::Unavailable | AppError::Unfinished => {
+        AppError::Unavailable | AppError::Unfinished | AppError::LookupTooSlow => {
             (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable)
         }
         AppError::Source(problem) => source_status(problem),
@@ -249,7 +249,10 @@ pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
                 code,
                 message: error.to_string(),
                 retryable: match error {
-                    AppError::Busy | AppError::Unavailable | AppError::Unfinished => true,
+                    AppError::Busy
+                    | AppError::Unavailable
+                    | AppError::Unfinished
+                    | AppError::LookupTooSlow => true,
                     AppError::Source(problem) => source_retryable(problem),
                     _ => false,
                 },

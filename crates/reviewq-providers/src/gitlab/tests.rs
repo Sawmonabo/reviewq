@@ -35,16 +35,23 @@ async fn serve(answers: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// A page of 100 merge requests with descriptions near GitLab's 1 MB limit is past the body
 /// limit, and every later read would ask for the same page: the list is read in pages of 20
-/// instead, and GitLab's clock is read from its answer.
+/// instead, until the read has passed the 100 rows that page held, and GitLab's clock is read
+/// from its answer. Once past them, the read asks for pages of 100 again.
 #[tokio::test]
 async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
-    let row = r#"[{"id":31,"project_id":7,"iid":3,"title":"RQ-41 Export","state":"merged","updated_at":"2026-11-01T00:00:00.000Z","source_branch":"rq-41"}]"#;
+    let row = concat!(
+        r#"[{"id":31,"project_id":7,"iid":3,"title":"RQ-41 Export","state":"merged","#,
+        r#""updated_at":"2026-11-01T00:00:00.000Z","source_branch":"rq-41"}]"#
+    );
+    let json = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n";
+    let rows = format!(
+        "{json}date: Sun, 01 Nov 2026 00:00:00 GMT\r\ncontent-length: {}\r\n\r\n{row}",
+        row.len()
+    );
     let (origin, requests) = serve(vec![
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 9437184\r\nconnection: close\r\n\r\n".into(),
-        format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ndate: Sun, 01 Nov 2026 00:00:00 GMT\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{row}",
-            row.len()
-        ),
+        format!("{json}content-length: 9437184\r\n\r\n"),
+        rows.clone(),
+        rows,
     ])
     .await;
     let profile = tempfile::tempdir().unwrap();
@@ -57,13 +64,26 @@ async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
     .unwrap();
     let project = ProjectId::try_from(7_u64).unwrap();
     let page = gitlab
-        .merge_request_rows(project, "all", Listing::UpdatedFrom(None), 0)
+        .merge_request_rows(project, "all", Listing::UpdatedFrom(None), 0, None)
         .await
         .unwrap();
     assert_eq!(page.rows.len(), 1);
     assert!(!page.more);
     assert_eq!(page.answered_at_ms, Some(1_793_491_200_000));
+    assert_eq!(page.smaller, Some((100, 100)));
+    let past = gitlab
+        .merge_request_rows(
+            project,
+            "all",
+            Listing::UpdatedFrom(None),
+            0,
+            Some((100, 0)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(past.smaller, None);
     let requests = requests.lock().unwrap();
     assert!(requests[0].contains("page=1&per_page=100&"), "{requests:?}");
     assert!(requests[1].contains("page=1&per_page=20&"), "{requests:?}");
+    assert!(requests[2].contains("page=1&per_page=100&"), "{requests:?}");
 }

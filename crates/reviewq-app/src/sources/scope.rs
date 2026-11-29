@@ -149,7 +149,8 @@ pub(super) async fn collect(
                 boards.retain(|board| !open.contains(&(*board, key.clone())));
                 !boards.is_empty()
             });
-            // Run with no key left too, so every refresh keeps the stored history current.
+            // Run with no key left too: that moves the stored history on a little, so lookups
+            // find it nearer current, and never holds the refresh back.
             for found in super::project_history::closed_matches(
                 store,
                 gitlab,

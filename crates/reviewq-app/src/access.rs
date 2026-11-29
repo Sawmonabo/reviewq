@@ -108,6 +108,10 @@ pub enum AppError {
     /// done. What it read is saved, so the same request goes on from there. On the wire it is
     /// `unavailable` and retryable, in its own sentence.
     Unfinished,
+    /// A ticket lookup ran out of time while it read the open merge requests of every
+    /// configured project, which it keeps none of. On the wire it is `unavailable` and
+    /// retryable, in its own sentence.
+    LookupTooSlow,
     /// A problem with GitLab or Jira that the person can act on, in its own sentence.
     Source(SourceProblem),
     Internal,
@@ -292,6 +296,9 @@ impl Display for AppError {
             Self::Unavailable => "ReviewQ could not complete this request.",
             Self::Unfinished => {
                 "ReviewQ has not finished reading GitLab for this request. What it read is saved, so repeat the same request to go on."
+            }
+            Self::LookupTooSlow => {
+                "ReviewQ could not read the open merge requests of every configured GitLab project in time, and keeps none of that read, so the same request may take as long again. If it does, name the merge request by its URL or its project path and number instead."
             }
             Self::Source(problem) => return problem.fmt(output),
             Self::Internal => "internal service error",

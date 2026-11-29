@@ -3,6 +3,7 @@ CREATE TABLE source_history_projects (
     project_id INTEGER NOT NULL,
     watermark_ms INTEGER NOT NULL,
     valid INTEGER NOT NULL CHECK(valid IN (0,1)),
+    resume_ms INTEGER,
     PRIMARY KEY(origin, project_id)
 ) STRICT, WITHOUT ROWID;
 
