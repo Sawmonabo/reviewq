@@ -123,24 +123,24 @@ fn asked(question: &str, when: &str) -> String {
 
 /// The closing call `pass` owes, as an instruction: `call submit_review with …`. A full
 /// review needs a verdict, the reviewed commit and the required sections saved; a
-/// selected-thread check needs one assessment per selected discussion.
+/// selected-thread check needs one assessment per selected discussion. Either needs a proposed
+/// comment on each finding still open.
 fn closing_call(pass: &OpenPass) -> String {
     let submit = Tool::SubmitReview.as_str();
-    match pass.kind {
+    let needs = match pass.kind {
         PassKind::FullReview => format!(
-            "call {submit} with your verdict and the reviewed commit, with {} saved",
+            "your verdict and the reviewed commit, with {} saved",
             required::named(&required::REQUIRED_NOTES).unwrap_or_default()
         ),
         PassKind::SelectedThreads => {
             match pass.batch.as_ref().map(|batch| batch.discussion_ids.len()) {
-                Some(1) => {
-                    format!("call {submit} with one assessment for the selected discussion")
+                Some(1) => "one assessment for the selected discussion".to_owned(),
+                Some(count) => {
+                    format!("one assessment for each of the {count} selected discussions")
                 }
-                Some(count) => format!(
-                    "call {submit} with one assessment for each of the {count} selected discussions"
-                ),
-                None => format!("call {submit} with one assessment for each selected discussion"),
+                None => "one assessment for each selected discussion".to_owned(),
             }
         }
-    }
+    };
+    format!("call {submit} with {needs} and a proposedComment on each finding still open")
 }

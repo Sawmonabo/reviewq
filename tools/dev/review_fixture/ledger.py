@@ -66,6 +66,7 @@ def worked(head):
             "The retry builds a fresh idempotency key after the first insert commits.",
             "A lost acknowledgement creates a duplicate invoice.",
             "Replaying the request after a dropped reply inserted two rows.",
+            proposedComment="Reuse the stored idempotency key when the request is retried.",
             locations=[{"path": "src/invoices.rs", "line": 74}])),
         call("save_finding", finding(
             "`retry_key` is rebuilt on every attempt", "P1", True, "quality",
@@ -78,7 +79,8 @@ def worked(head):
             "Two retry paths build separate keys", "P1", True, "functional",
             "The sync and async paths each build their own key.",
             "A retry on the other path writes a second invoice.",
-            "Both paths call `new_key`.", locations=[{"path": "src/retry.rs", "line": 30}])),
+            "Both paths call `new_key`.", proposedComment="Share one key between the sync and async paths.",
+            locations=[{"path": "src/retry.rs", "line": 30}])),
         call("save_section", note("title", "Retry invoice writes without duplicates")),
         call("save_section", note("summary", "Adds a retry loop around invoice writes so a dropped acknowledgement "
                                             "no longer fails the request.\n\nThe retry reuses the request's idempotency key.")),
@@ -138,6 +140,7 @@ def reader(head):
             "The parser accepts incomplete input", "P1", True, "functional",
             f"The parser accepts {QUOTE} before checking that input is complete.",
             "An empty instruction reaches the review step.", "A replayed empty instruction was accepted.",
+            proposedComment="Reject an incomplete instruction before the review step reads it.",
             details="> The original instruction remains visible in the terminal.\n\n"
                     "```mermaid\nflowchart LR\n  Input --> Parse --> Check --> Result\n```")),
         *closing_notes("rationale"),
@@ -187,29 +190,29 @@ def specimens(head):
                   for head, count in [opening.get(section, ("", 2520))]]
     line_over = [call("save_finding", finding(
         "Locations in long Unicode paths", "P3", False, "quality", "Every path is long.", "The line is long.",
-        "The location line exceeds 16 KiB.",
+        "The location line exceeds 16 KiB.", proposedComment="Shorten these paths.",
         locations=[{"path": "🧪" * 200 + str(i)} for i in range(8)]))]
     edges = "\n".join(f"  N{i} --> N{i + 1}" for i in range(650))
     edges_over = [call("save_finding", finding(
         "A diagram with 650 edges", "P3", False, "quality", "The flow has many steps.", "It is hard to read.",
-        "The diagram below has 650 edges.", details=f"```mermaid\nflowchart LR\n{edges}\n```"))]
+        "The diagram below has 650 edges.", proposedComment="Split the diagram into smaller steps.", details=f"```mermaid\nflowchart LR\n{edges}\n```"))]
     labels = ("  %% " + "diagram label " * 42 + "\n") * 55
     characters_over = [call("save_section", note("verification", f"```mermaid\nflowchart LR\n{labels}  A --> B\n```"))]
     emphasis = " ".join(["*a*"] * 2047)
     nodes_over = [call("save_finding", finding(
         f"Dense emphasis {i}", "P3", False, "quality", "Many inline nodes follow.", "The tree is large.",
-        "Each line holds about 2,000 emphasis nodes.", details=f"{emphasis}\n{emphasis}")) for i in range(6)]
+        "Each line holds about 2,000 emphasis nodes.", proposedComment="Trim the emphasis.", details=f"{emphasis}\n{emphasis}")) for i in range(6)]
     depth_over = [call("save_finding", finding(
         "A deeply nested quote", "P3", False, "quality", "The quote nests deeply.", "The tree is deep.",
-        "The quote below nests 130 levels.", details="> " * 130 + "deep"))]
-    # The windowed reader needs the display index inside 512 blocks, about six per card, so the
+        "The quote below nests 130 levels.", proposedComment="Flatten the quote.", details="> " * 130 + "deep"))]
+    # The windowed reader needs the display index inside 512 blocks, about eight per card, so the
     # windowed specimens reach their size with few long cards. `specimen-blocks` keeps 200 short
     # cards, which cross the block budget and open in the full reader.
     blocks_over = [call("save_finding", finding(
         f"Short finding {i:03d}", "P3", False, "quality",
         f"Finding {i} reads a short paragraph about the parser's handling of one input. " * 2,
         "A reader checks that every card is reachable.", f"Observed while reading input {i}.",
-        locations=[{"path": f"src/parser/input_{i:03d}.rs", "line": i + 1}])) for i in range(200)]
+        proposedComment=f"Handle input {i} in the parser.", locations=[{"path": f"src/parser/input_{i:03d}.rs", "line": i + 1}])) for i in range(200)]
     def long_cards(count):
         def prose(i, sentence):
             return " ".join(sentence.format(i=i, step=step) for step in range(1, 11))
@@ -218,7 +221,7 @@ def specimens(head):
             prose(i, "Step {step} of input {i} passes through the tokenizer, the parser and the checker."),
             prose(i, "A reader of card {i} scrolls past step {step} and expects the next card to load."),
             prose(i, "Reading input {i} at step {step} returned the same tokens on every replay."),
-            locations=[{"path": f"src/parser/input_{i:02d}.rs", "line": i + 1}])) for i in range(count)]
+            proposedComment=f"Check input {i} once before the parser reads it.", locations=[{"path": f"src/parser/input_{i:02d}.rs", "line": i + 1}])) for i in range(count)]
     # Below 64 KiB a version opens windowed only when it changes findings: a first version
     # of 12 cards stays whole, and the update that settles one card crosses 24 KiB with a change.
     changes = closing(head, "REPORT-CHANGES-TAIL", long_cards(12))
@@ -275,11 +278,11 @@ def ledger_plans(reviews, sessions):
 # fixed; receipts, digests and the checked time differ on every run.
 LEDGER_VERSIONS = {
     "quiet": [
-        {"bytes": 3162, "lines": 103, "max_line_bytes": 251, "code_points": 3145, "findings": 3},
+        {"bytes": 3389, "lines": 111, "max_line_bytes": 251, "code_points": 3368, "findings": 3},
         {"bytes": 4423, "lines": 129, "max_line_bytes": 251, "code_points": 4394, "findings": 3},
     ],
     "reader-report": [
-        {"bytes": 1702, "lines": 73, "max_line_bytes": 111, "code_points": 1690, "findings": 1,
+        {"bytes": 1820, "lines": 77, "max_line_bytes": 111, "code_points": 1806, "findings": 1,
          "marker": {"text": "**one** &amp; two 🧪", "scalar": 1129, "byte": 1138}},
         {"bytes": 1539, "lines": 60, "max_line_bytes": 213, "code_points": 1532, "findings": 0},
     ],
@@ -292,37 +295,37 @@ LEDGER_VERSIONS = {
          "marker": {"text": "REPORT-LINES-TAIL", "scalar": 131752, "byte": 131758}},
     ],
     "specimen-line": [
-        {"bytes": 27766, "lines": 68, "max_line_bytes": 26340, "code_points": 22957, "findings": 1,
-         "marker": {"text": "REPORT-LINE-TAIL", "scalar": 22940, "byte": 27749}},
+        {"bytes": 28634, "lines": 72, "max_line_bytes": 26340, "code_points": 23223, "findings": 1,
+         "marker": {"text": "REPORT-LINE-TAIL", "scalar": 23206, "byte": 28617}},
     ],
     "specimen-edges": [
-        {"bytes": 11635, "lines": 720, "max_line_bytes": 111, "code_points": 11626, "findings": 1,
-         "marker": {"text": "REPORT-EDGES-TAIL", "scalar": 11608, "byte": 11617}},
+        {"bytes": 11725, "lines": 724, "max_line_bytes": 111, "code_points": 11714, "findings": 1,
+         "marker": {"text": "REPORT-EDGES-TAIL", "scalar": 11696, "byte": 11707}},
     ],
     "specimen-characters": [
         {"bytes": 33870, "lines": 116, "max_line_bytes": 593, "code_points": 33864, "findings": 0,
          "marker": {"text": "REPORT-CHARACTERS-TAIL", "scalar": 33841, "byte": 33847}},
     ],
     "specimen-nodes": [
-        {"bytes": 100699, "lines": 134, "max_line_bytes": 8187, "code_points": 100675, "findings": 6,
-         "marker": {"text": "REPORT-NODES-TAIL", "scalar": 100657, "byte": 100681}},
+        {"bytes": 101125, "lines": 158, "max_line_bytes": 8187, "code_points": 101089, "findings": 6,
+         "marker": {"text": "REPORT-NODES-TAIL", "scalar": 101071, "byte": 101107}},
     ],
     "specimen-depth": [
-        {"bytes": 1685, "lines": 68, "max_line_bytes": 264, "code_points": 1676, "findings": 1,
-         "marker": {"text": "REPORT-DEPTH-TAIL", "scalar": 1658, "byte": 1667}},
+        {"bytes": 1756, "lines": 72, "max_line_bytes": 264, "code_points": 1745, "findings": 1,
+         "marker": {"text": "REPORT-DEPTH-TAIL", "scalar": 1727, "byte": 1738}},
     ],
     "specimen-windowed": [
-        {"bytes": 70156, "lines": 392, "max_line_bytes": 781, "code_points": 70066, "findings": 28,
-         "marker": {"text": "REPORT-WINDOWED-TAIL", "scalar": 70045, "byte": 70135}},
+        {"bytes": 73189, "lines": 504, "max_line_bytes": 781, "code_points": 73043, "findings": 28,
+         "marker": {"text": "REPORT-WINDOWED-TAIL", "scalar": 73022, "byte": 73168}},
     ],
     "specimen-changes": [
-        {"bytes": 30587, "lines": 200, "max_line_bytes": 781, "code_points": 30545, "findings": 12,
-         "marker": {"text": "REPORT-CHANGES-TAIL", "scalar": 30525, "byte": 30567}},
-        {"bytes": 28384, "lines": 190, "max_line_bytes": 781, "code_points": 28344, "findings": 11,
-         "marker": {"text": "REPORT-CHANGES-TAIL", "scalar": 28324, "byte": 28364}},
+        {"bytes": 31876, "lines": 248, "max_line_bytes": 781, "code_points": 31810, "findings": 12,
+         "marker": {"text": "REPORT-CHANGES-TAIL", "scalar": 31790, "byte": 31856}},
+        {"bytes": 29566, "lines": 234, "max_line_bytes": 781, "code_points": 29504, "findings": 11,
+         "marker": {"text": "REPORT-CHANGES-TAIL", "scalar": 29484, "byte": 29546}},
     ],
     "specimen-blocks": [
-        {"bytes": 100585, "lines": 2456, "max_line_bytes": 167, "code_points": 99979, "findings": 200,
-         "marker": {"text": "REPORT-BLOCKS-TAIL", "scalar": 99960, "byte": 100566}},
+        {"bytes": 119367, "lines": 3256, "max_line_bytes": 167, "code_points": 118361, "findings": 200,
+         "marker": {"text": "REPORT-BLOCKS-TAIL", "scalar": 118342, "byte": 119348}},
     ],
 }

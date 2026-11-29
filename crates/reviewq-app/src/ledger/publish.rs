@@ -9,7 +9,7 @@ use std::fmt::{self, Display, Formatter, Write as _};
 use reviewq_domain::identity::{GitSha, ReceiptId, ReportHash, Revision, RunId};
 use reviewq_domain::ledger::{
     ClosingError, ClosingFacts, FailureKind, Settlement, Tool, VersionKind, VersionState,
-    closing_kind, settle as settlement, untouched_findings,
+    closing_kind, settle as settlement,
 };
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
@@ -61,22 +61,23 @@ fn kept_changing_for_agent() -> String {
 
 /// Closes the run's review for the lead and publishes, from a snapshot read in one short
 /// transaction and committed conditionally; nothing is held open while composing. A repeat of
-/// an answered call returns its acknowledgement. A new call that repeats the lead's last
-/// closing call with nothing changed answers that acknowledgement again, and a call that would
-/// only repeat the current version as an update answers `unchanged` with that version; each
-/// publishes nothing but is stored as the lead's accepted closing call, under the same
-/// conditional commit, so the next full review starts after it. After a publish it builds the
-/// display index.
+/// an answered call returns its acknowledgement. Once every finding still open has a proposed
+/// comment, a new call that repeats the lead's last closing call with nothing changed answers
+/// that acknowledgement again, and a call that would only repeat the current version as an
+/// update answers `unchanged` with that version; each publishes nothing but is stored as the
+/// lead's accepted closing call, under the same conditional commit, so the next full review
+/// starts after it. After a publish it builds the display index.
 ///
 /// Fails with `InvalidFields` for anything the lead corrects in its turn: a missing verdict
 /// or revision, `fullReview` or assessments that do not fit the open pass, a revision other
 /// than the selected-thread batch's, a first version or full review without every required
 /// note (`required`), an open finding with no proposed comment, findings a full review left
-/// untouched, assessments that do not cover the batch, or text over 4 MiB. Every other refusal is also one root field
-/// error worded for the agent: after recording `closing_refused` when the run's workspace,
-/// settings or follow-up binding changed; for a child or an unattributed call,
-/// which records nothing; and when the records kept changing through three recomposes. Calls
-/// for different runs may run at once; a call that loses a race on its own run recomposes.
+/// untouched, assessments that do not cover the batch, or text over 4 MiB. Every other
+/// refusal is also one root field error worded for the agent: after recording
+/// `closing_refused` when the run's workspace, settings or follow-up binding changed; for a
+/// child or an unattributed call, which records nothing; and when the records kept changing
+/// through three recomposes. Calls for different runs may run at once; a call that loses a
+/// race on its own run recomposes.
 pub async fn submit_review(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
@@ -114,10 +115,17 @@ async fn close(
             }
             ClosingRead::Current(closing) => *closing,
         };
-        let prepared = match repeated(&closing, input).or_else(|| restates_current(&closing, input))
-        {
+        // The comment check runs before the two answers without a version: settling may have
+        // published a finding with no comment, and the user may have stopped withholding one
+        // since the last closing call, and neither moves what those answers compare.
+        let uncommented = required::uncommented_error(&closing.snapshot.findings);
+        let answer = match uncommented {
+            Some(_) => None,
+            None => repeated(&closing, input).or_else(|| restates_current(&closing, input)),
+        };
+        let prepared = match answer {
             Some(answer) => answered(closing, answer),
-            None => prepare_closing(closing, input)?,
+            None => prepare_closing(closing, input, uncommented)?,
         };
         match store.commit_publish(prepared.commit).await {
             Ok(PublishOutcome::Published(receipt)) => {
@@ -170,11 +178,21 @@ async fn settle_run(
     match settlement(candidate.facts) {
         Settlement::Nothing => Ok(()),
         Settlement::Unfinished => {
+            // A missing comment refuses every closing call, so the reason names how many lack
+            // one. Settling records this once per ledger sequence, so the extra read is rare; a
+            // run whose snapshot cannot be read gives the reason without that count.
+            let uncommented = store
+                .update_snapshot(candidate.run.clone())
+                .await
+                .map_or(0, |snapshot| {
+                    required::uncommented(&snapshot.findings).len()
+                });
             store
                 .record_failure(FailureRecord {
                     reason: unfinished_reason(
                         candidate.active_findings,
                         candidate.full_review_notes,
+                        uncommented,
                     ),
                     run: candidate.run,
                     pass: candidate.pass,
@@ -262,21 +280,32 @@ async fn update_failed(
 }
 
 /// Why the open pass is unfinished. A refused closing call leaves the pass open too, so the
-/// reason says no closing call was accepted, and names the required notes a full review still
-/// lacks, the usual cause of such a refusal.
-fn unfinished_reason(findings: u32, full_review_notes: Option<Vec<NoteSection>>) -> String {
+/// reason says no closing call was accepted, and names the usual causes of such a refusal: the
+/// required notes a full review still lacks and the `uncommented` findings still open with no
+/// proposed comment.
+fn unfinished_reason(
+    findings: u32,
+    full_review_notes: Option<Vec<NoteSection>>,
+    uncommented: usize,
+) -> String {
     let mut reason = format!(
         "The lead's last turn ended without closing the review: no {} or {} call in that turn was accepted. {}.",
         Tool::SubmitReview.as_str(),
         Tool::WaitForUser.as_str(),
         capitalized(&findings_saved(findings))
     );
-    if let Some(notes) =
-        full_review_notes.and_then(|notes| required::named(&required::missing(notes)))
-    {
+    let notes = full_review_notes.and_then(|notes| required::named(&required::missing(notes)));
+    let comments = match uncommented {
+        0 => None,
+        1 => Some("a proposed comment on 1 finding still open".to_owned()),
+        count => Some(format!("proposed comments on {count} findings still open")),
+    };
+    let owed: Vec<_> = notes.into_iter().chain(comments).collect();
+    if !owed.is_empty() {
         let _ = write!(
             reason,
-            " The review still needs {notes} before it can publish."
+            " The review still needs {} before it can publish.",
+            owed.join(" and ")
         );
     }
     reason.push_str(" What is saved stays unpublished until the lead submits the review.");
@@ -373,31 +402,42 @@ fn restates_version(summary: &ReportSummary, input: &SubmitReview) -> bool {
             .is_none_or(|revision| *revision == parent_reviewed(summary))
 }
 
-/// Runs the closing checks and composes the version the call publishes, or decides that a
-/// selected-thread pass completes `unchanged` without one.
+/// Runs the closing checks, with `uncommented`, the comment error `close` already found, and
+/// composes the version the call publishes, or decides that a selected-thread pass completes
+/// `unchanged` without one.
 fn prepare_closing(
     closing: ClosingSnapshot,
     input: &SubmitReview,
+    uncommented: Option<FieldError>,
 ) -> Result<PreparedClosing, AppError> {
     let ClosingSnapshot {
         caller, snapshot, ..
     } = closing;
-    let kind = closing_kind(ClosingFacts {
+    let facts = ClosingFacts {
         has_version: snapshot.parent.is_some(),
         pass: snapshot.pass.as_ref().map(|pass| pass.kind),
         verdict: input.verdict.is_some(),
         revision: input.revision.is_some(),
         full_review: input.full_review,
         assessments: !input.assessments.is_empty(),
-    })
-    .map_err(|errors| AppError::InvalidFields(errors.into_iter().map(closing_error).collect()))?;
-    // The single errors come first, so the transport's cap on the list never drops one.
-    let uncommented = required::uncommented_error(&snapshot.findings);
+    };
+    // A call refused for its shape still hears about a missing comment, so a repeat of
+    // assessments after their pass closed does not hide it.
+    let kind = match closing_kind(facts) {
+        Ok(kind) => kind,
+        Err(errors) => {
+            let errors = errors.into_iter().map(closing_error).chain(uncommented);
+            return Err(AppError::InvalidFields(errors.collect()));
+        }
+    };
+    // The order matches the transport's sort by message, which decides what its cap keeps:
+    // the notes error (`A full review…`) and the comment error (`Each finding…`) sort before
+    // every untouched-finding error (`F-…`), so the cap never drops either.
     let errors: Vec<_> = match kind {
-        VersionKind::FullReview => missing_notes_error(&snapshot)
+        VersionKind::FullReview => required::missing_notes_error(&snapshot)
             .into_iter()
             .chain(uncommented)
-            .chain(untouched_errors(&snapshot))
+            .chain(required::untouched_errors(&snapshot))
             .collect(),
         VersionKind::SelectedThreads => uncommented
             .into_iter()
@@ -497,65 +537,6 @@ fn closing_error(error: ClosingError) -> FieldError {
             "A full review, which includes the first version of a review, needs the reviewed revision: {\"sha\":\"<full SHA>\"}, or {\"sha\":null,\"reason\":\"…\"} when it is unknown.",
         ),
     }
-}
-
-/// One error naming every required note a first version or a full review lacks. Only the
-/// lead's closing call checks this. A required note cannot be removed once saved, so every
-/// later version, an update or a selected-thread result, holds them as well.
-fn missing_notes_error(snapshot: &LedgerSnapshot) -> Option<FieldError> {
-    let missing = required::missing(snapshot.notes.iter().map(|note| note.key.section()));
-    let names = required::named(&missing)?;
-    let (verb, each) = if missing.len() == 1 {
-        ("is", "it")
-    } else {
-        ("are", "each")
-    };
-    Some(FieldError::new(
-        "",
-        format!(
-            "A full review, which includes the first version of a review, needs {names}, which {verb} not saved yet. Save {each} with {}, then call {} again. Everything already saved is kept.",
-            Tool::SaveSection.as_str(),
-            Tool::SubmitReview.as_str(),
-        ),
-    ))
-}
-
-/// One error per active finding of the current version that a full review neither changed
-/// nor assessed, naming its ID and title.
-fn untouched_errors(snapshot: &LedgerSnapshot) -> Vec<FieldError> {
-    let parent_active: Vec<_> = snapshot
-        .findings
-        .iter()
-        .filter(|finding| finding.parent.is_some())
-        .map(|finding| finding.record.id)
-        .collect();
-    let touched: Vec<_> = snapshot
-        .findings
-        .iter()
-        .filter(|finding| finding.touched)
-        .map(|finding| finding.record.id)
-        .collect();
-    untouched_findings(&parent_active, &touched)
-        .into_iter()
-        .filter_map(|id| {
-            snapshot
-                .findings
-                .iter()
-                .find(|finding| finding.record.id == id)
-        })
-        .map(|finding| {
-            FieldError::new(
-                "",
-                format!(
-                    "{} \"{}\" is on the current version but this review neither changed it nor set its outcome. Set what became of it with {}, or change it with {}.",
-                    finding.record.id,
-                    finding.record.fields.title,
-                    Tool::SetFindingOutcome.as_str(),
-                    Tool::SaveFinding.as_str()
-                ),
-            )
-        })
-        .collect()
 }
 
 /// A selected-thread pass reviews the frozen batch's checked SHA, so a stated revision must

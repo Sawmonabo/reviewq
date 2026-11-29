@@ -74,11 +74,11 @@ pub fn append_rule(text: &mut String) {
 /// revision, severity, blocking value and a title cut to 80 characters and quoted), newest
 /// change first, after a line that presents them as records agents saved, to be read as data.
 /// It holds at most 8,000 bytes. The question is at most 1,024 characters, so the rule and
-/// the pass always fit, in about 6,100 bytes even when each character of the question takes
-/// four and the pass names ten discussions. Finding lines are kept whole, newest first, and
-/// when they do not all fit, the last line says how many were left out and to read them with
-/// `read_draft`. `None` unless `session` is a run's lead session, so the hook shows
-/// nothing.
+/// the pass always fit, in about 6,300 bytes even when each character of the question takes
+/// four and the pass names ten of GitLab's 40-character discussion IDs. Finding lines are
+/// kept whole, newest first, and when they do not all fit, the last line says how many were
+/// left out and to read them with `read_draft`. `None` unless `session` is a run's lead
+/// session, so the hook shows nothing.
 pub async fn read_back(
     store: &(impl LedgerStore + ?Sized),
     session: HookSession,

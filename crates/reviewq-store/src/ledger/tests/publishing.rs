@@ -209,6 +209,19 @@ fn publish_is_conditional() {
         activity(&store, "idle").await;
         settle_due(&store).await.unwrap();
         assert_eq!(versions(&store).await, ["full_review", "update"]);
+        // That update shows F-02 with no proposed comment, so even a call that would only
+        // restate it is refused.
+        let uncommented = "Each finding still open needs a proposed comment before the review is submitted. Please draft one for the finding listed at the end with save_finding: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call submit_review again. Everything already saved is kept. Still without one: F-02.";
+        let Err(AppError::InvalidFields(errors)) = restate(&store, "close-restating").await else {
+            panic!("a missing comment is a field error");
+        };
+        assert_eq!(
+            errors
+                .iter()
+                .map(|error| &*error.message)
+                .collect::<Vec<_>>(),
+            [uncommented]
+        );
         // A full review is refused, keeping every record, until the sections it needs are saved
         // and every finding still open has a proposed comment.
         let Err(AppError::InvalidFields(errors)) =
@@ -223,7 +236,7 @@ fn publish_is_conditional() {
                 .collect::<Vec<_>>(),
             [
                 "A full review, which includes the first version of a review, needs the rationale, flow, changes and verification sections, which are not saved yet. Save each with save_section, then call submit_review again. Everything already saved is kept.",
-                "F-02 \"Refund skips the ledger lock\" is still open with no proposed comment. Please draft one for it with save_finding: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call submit_review again. Everything already saved is kept."
+                uncommented,
             ]
         );
         let comment = FindingPatch {
@@ -255,13 +268,7 @@ fn publish_is_conditional() {
         // review starts, also for a full review whose snapshot was read before it.
         assess(&store, "assess-1-equal", 2).await;
         let racing = closing(&store, "close-racing").await;
-        let input = SubmitReview {
-            verdict: None,
-            revision: None,
-            full_review: false,
-            assessments: Vec::new(),
-        };
-        let answered = submit_review(&store, call("close-answered"), input).await;
+        let answered = restate(&store, "close-answered").await;
         assert_eq!(answered.unwrap().receipt, closed.receipt);
         let raced = store.commit_publish(full_review(racing)).await;
         assert_eq!(raced.unwrap(), PublishOutcome::Stale);
@@ -448,6 +455,17 @@ async fn finish_full_review(store: &SqliteStore, id: &str) -> Result<SubmitRecei
         verdict: Some(Verdict::RequestChanges),
         revision: Some(RevisionEvidence::Exact(SHA.parse().unwrap())),
         full_review: true,
+        assessments: Vec::new(),
+    };
+    submit_review(store, call(id), input).await
+}
+
+/// The lead's `submit_review` with no input, which restates the current version.
+async fn restate(store: &SqliteStore, id: &str) -> Result<SubmitReceipt, AppError> {
+    let input = SubmitReview {
+        verdict: None,
+        revision: None,
+        full_review: false,
         assessments: Vec::new(),
     };
     submit_review(store, call(id), input).await
