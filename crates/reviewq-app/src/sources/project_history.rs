@@ -5,8 +5,8 @@ use crate::workspace::ConfiguredProject;
 
 use super::{MatchedReview, RefreshAttempt, ReviewSourceReader};
 
-const HISTORY_PAGES: u32 = 2_000;
-const OVERLAP_MS: i64 = 60_000;
+pub(super) const HISTORY_PAGES: u32 = 2_000;
+pub(super) const OVERLAP_MS: i64 = 60_000;
 
 pub struct ProjectHistoryRow {
     pub iid: MergeRequestIid,
@@ -25,6 +25,14 @@ pub struct ProjectHistoryPage {
 pub struct HistoryCandidate {
     pub iid: MergeRequestIid,
     pub keys: Vec<TicketKey>,
+}
+
+/// What the last finished history scan of one project knows about one ticket.
+pub struct TicketHistory {
+    /// The newest update that scan had seen.
+    pub watermark_ms: i64,
+    /// The closed and merged merge requests that named the ticket then.
+    pub iids: Vec<MergeRequestIid>,
 }
 
 pub trait ProjectHistoryStore: Send + Sync {
@@ -56,6 +64,14 @@ pub trait ProjectHistoryStore: Send + Sync {
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
     ) -> AppFuture<'_, Vec<HistoryCandidate>>;
+
+    /// What the last finished scan of `project` knows about `key`, or `None` while the project
+    /// has no valid scan. It only reads, so it needs no refresh attempt.
+    fn ticket_history(
+        &self,
+        project: ConfiguredProject,
+        key: TicketKey,
+    ) -> AppFuture<'_, Option<TicketHistory>>;
 }
 
 pub(super) async fn closed_matches(

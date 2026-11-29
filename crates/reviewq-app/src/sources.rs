@@ -12,9 +12,10 @@ use crate::workspace::{ConfiguredProject, WorkspaceStore};
 
 mod project_history;
 mod scope;
+mod ticket_target;
 mod tickets;
 pub use project_history::{
-    HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ProjectHistoryStore,
+    HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ProjectHistoryStore, TicketHistory,
 };
 pub(crate) use scope::issues as scoped_issues;
 pub use scope::{MatchedReview, ScopedIssue, ScopedMatch, ScopedSprint, SourceObservation};
@@ -68,23 +69,38 @@ pub trait ReviewSourceReader: ChangeSource {
         candidates: Vec<HistoryCandidate>,
     ) -> AppFuture<'_, Vec<MatchedReview>>;
 
-    /// Resolves a user-supplied URL, project/IID or unique ticket in configured projects.
+    /// The closed and merged merge requests of `project` that GitLab's own search finds
+    /// naming `key`. Quick for a project of any size, but the search reads titles and
+    /// descriptions only, so one that names the ticket in its branch alone is missing.
+    fn searched_history(
+        &self,
+        project: ConfiguredProject,
+        key: TicketKey,
+    ) -> AppFuture<'_, Vec<ReviewSource>>;
+
+    /// Reads the merge request at `address` in one of the configured `projects`.
     fn resolve(
         &self,
         projects: Vec<ConfiguredProject>,
-        target: String,
-    ) -> AppFuture<'_, ReviewResolution>;
+        address: MergeRequestAddress,
+    ) -> AppFuture<'_, ReviewSource>;
 
-    /// Reads the merge request a `resolve` target names from its text alone, with no provider
-    /// call, or `None` for a ticket key. Fails as `resolve` does on the same text:
+    /// Reads what a user-supplied target names from its text alone, with no provider call.
     /// `InvalidRequest` when malformed, `NotFound` for a URL at another origin.
-    fn address(&self, target: &str) -> Result<Option<MergeRequestAddress>, AppError>;
+    fn named(&self, target: &str) -> Result<ReviewTarget, AppError>;
 
     /// How long GitLab's rate limit still asks ReviewQ to wait, or zero.
     fn rate_pause(&self) -> std::time::Duration;
 }
 
+/// What the text of a user-supplied target names.
+pub enum ReviewTarget {
+    MergeRequest(MergeRequestAddress),
+    Ticket(TicketKey),
+}
+
 /// The merge request with this IID in the project at exactly this path on this origin.
+#[derive(Clone)]
 pub struct MergeRequestAddress {
     pub origin: GitLabOrigin,
     pub project_path: String,
@@ -96,21 +112,26 @@ pub enum ReviewResolution {
     Ambiguous(Vec<String>),
 }
 
-/// Finds the review `target` names: for a URL or project/IID, the stored review whose path
+/// Finds the review `target` names. For a URL or project/IID: the stored review whose path
 /// was current at the last successful refresh, when there is one, otherwise what `source`
-/// resolves in `projects`. A ticket always goes to `source`.
+/// reads in `projects`. For a ticket: its one open merge request, or its one closed or merged
+/// one when none is open.
 pub async fn resolve_review(
-    store: &(impl ReviewLookup + ?Sized),
+    store: &(impl ReviewLookup + ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
     projects: Vec<ConfiguredProject>,
     target: String,
 ) -> Result<ReviewResolution, AppError> {
-    if let Some(address) = source.address(&target)?
-        && let Some(review) = store.known_review(address).await?
-    {
-        return Ok(ReviewResolution::Found(review));
+    match source.named(&target)? {
+        ReviewTarget::Ticket(key) => ticket_target::resolve(store, source, projects, key).await,
+        ReviewTarget::MergeRequest(address) => {
+            let review = match store.known_review(address.clone()).await? {
+                Some(review) => review,
+                None => source.resolve(projects, address).await?,
+            };
+            Ok(ReviewResolution::Found(review))
+        }
     }
-    source.resolve(projects, target).await
 }
 
 /// A board-filtered Jira issue with provider-verified fields.

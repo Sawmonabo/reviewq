@@ -4,10 +4,10 @@ use percent_encoding::percent_decode_str;
 use reviewq_app::access::AppError;
 use reviewq_app::queue::{MergeRequestState, ReviewSource};
 use reviewq_app::sources::{
-    AuthenticatedReviewHead, MergeRequestAddress, ReviewResolution, UnverifiedTrack,
+    AuthenticatedReviewHead, MergeRequestAddress, ReviewTarget, UnverifiedTrack,
 };
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::{MergeRequestIid, MrIdentity, ProjectId};
+use reviewq_domain::identity::{MergeRequestIid, MrIdentity, ProjectId, TicketKey};
 use serde::Deserialize;
 use url::Url;
 
@@ -15,18 +15,10 @@ use super::{
     GitLab, MAX_PROVIDER_PAGES, METADATA_LIMIT, MergeRequest, Project, merge_request_state,
 };
 
-const MAX_CANDIDATES: usize = 20;
-
 enum Target<'a> {
     Web(Url),
     Project { path: &'a str, iid: MergeRequestIid },
     Ticket(String),
-}
-
-#[derive(Default)]
-struct Matches {
-    open: Vec<ReviewSource>,
-    historical: Vec<ReviewSource>,
 }
 
 #[derive(Deserialize)]
@@ -93,81 +85,76 @@ impl GitLab {
         })
     }
 
-    pub(super) fn target_address(
-        &self,
-        target: &str,
-    ) -> Result<Option<MergeRequestAddress>, AppError> {
-        Ok(match self.named(target)? {
-            Named::MergeRequest(address) => Some(address),
-            Named::Ticket(_) => None,
-        })
-    }
-
     /// Checks and reads a `resolve` target without a provider call.
-    fn named(&self, target: &str) -> Result<Named, AppError> {
+    pub(super) fn named(&self, target: &str) -> Result<ReviewTarget, AppError> {
         if target.len() > 2_048 || target.is_empty() || target.trim() != target {
             return Err(AppError::InvalidRequest);
         }
         let (path, iid) = match Target::parse(target)? {
-            Target::Ticket(key) => return Ok(Named::Ticket(key)),
+            Target::Ticket(key) => {
+                let key = key.parse().map_err(|_| AppError::InvalidRequest)?;
+                return Ok(ReviewTarget::Ticket(key));
+            }
             Target::Web(url) => {
                 let (path, iid) = self.web_address(&url)?;
                 (path.into_owned(), iid)
             }
             Target::Project { path, iid } => (path.to_owned(), iid),
         };
-        Ok(Named::MergeRequest(MergeRequestAddress {
+        Ok(ReviewTarget::MergeRequest(MergeRequestAddress {
             origin: self.identity.clone(),
             project_path: path,
             iid,
         }))
     }
 
-    pub(super) async fn resolve_target(
+    pub(super) async fn read_address(
         &self,
         projects: Vec<ConfiguredProject>,
-        target: String,
-    ) -> Result<ReviewResolution, AppError> {
-        let named = self.named(&target)?;
-        let projects: Vec<_> = projects
+        address: MergeRequestAddress,
+    ) -> Result<ReviewSource, AppError> {
+        if address.origin != self.identity {
+            return Err(AppError::NotFound);
+        }
+        let projects = projects
             .into_iter()
             .filter(|project| project.origin == self.identity)
             .map(|project| project.project_id)
             .collect();
-        match named {
-            Named::Ticket(key) => {
-                let mut found = Matches::default();
-                for project in projects {
-                    let metadata = self.project(project).await?;
-                    self.match_ticket(project, &metadata.path_with_namespace, &key, &mut found)
-                        .await?;
-                }
-                found.resolve()
-            }
-            Named::MergeRequest(address) => {
-                let path = address.project_path;
-                let (id, row) = self.direct_row(projects, &path, address.iid).await?;
-                self.review(id, &path, row).map(ReviewResolution::Found)
-            }
-        }
+        let path = address.project_path;
+        let (id, row) = self.direct_row(projects, &path, address.iid).await?;
+        self.review(id, &path, row)
     }
 
-    async fn match_ticket(
+    /// The closed and merged merge requests GitLab's own search finds for `key`, kept when
+    /// the title or source branch names it exactly. One call answers for a project of any
+    /// size, but the search reads titles and descriptions only: a merge request that names
+    /// the ticket in its branch alone is not among them.
+    pub(super) async fn searched_history(
         &self,
-        project: ProjectId,
-        path: &str,
-        key: &str,
-        found: &mut Matches,
-    ) -> Result<(), AppError> {
+        project: ConfiguredProject,
+        key: TicketKey,
+    ) -> Result<Vec<ReviewSource>, AppError> {
+        if project.origin != self.identity {
+            return Err(AppError::InvalidRequest);
+        }
+        let id = project.project_id;
+        let path = self.project(id).await?.path_with_namespace;
+        let mut found = Vec::new();
         for page in 1..=MAX_PROVIDER_PAGES {
-            let (rows, more) = self.merge_requests(project, page, "all").await?;
+            let (rows, more) = self
+                .merge_request_page(id, page, "all", false, None, Some(key.as_str()))
+                .await?;
             for row in rows {
-                if contains_key(&row.title, key) || contains_key(&row.source_branch, key) {
-                    found.add(self.review(project, path, row)?);
+                let named = [&row.title, &row.source_branch]
+                    .into_iter()
+                    .any(|field| contains_key(field, key.as_str()));
+                if named && merge_request_state(&row.state)? != MergeRequestState::Open {
+                    found.push(self.review(id, &path, row)?);
                 }
             }
             if !more {
-                return Ok(());
+                return Ok(found);
             }
         }
         Err(AppError::PayloadTooLarge)
@@ -269,48 +256,6 @@ impl GitLab {
             .map_err(|_| AppError::InvalidRequest)?;
         Ok((path, iid.parse().map_err(|_| AppError::InvalidRequest)?))
     }
-}
-
-impl Matches {
-    fn add(&mut self, candidate: ReviewSource) {
-        let group = if candidate.state == MergeRequestState::Open {
-            &mut self.open
-        } else {
-            &mut self.historical
-        };
-        if group.len() < MAX_CANDIDATES
-            && !group.iter().any(|row| row.identity == candidate.identity)
-        {
-            group.push(candidate);
-        }
-    }
-
-    fn resolve(self) -> Result<ReviewResolution, AppError> {
-        let mut candidates = if self.open.is_empty() {
-            self.historical
-        } else {
-            self.open
-        };
-        if candidates.len() == 1 {
-            return candidates
-                .pop()
-                .map(ReviewResolution::Found)
-                .ok_or(AppError::NotFound);
-        }
-        if candidates.is_empty() {
-            return Err(AppError::NotFound);
-        }
-        let urls = candidates
-            .iter()
-            .map(ReviewSource::web_url)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ReviewResolution::Ambiguous(urls))
-    }
-}
-
-enum Named {
-    MergeRequest(MergeRequestAddress),
-    Ticket(String),
 }
 
 /// The current full path of the row's project, from its `references.full`

@@ -12,7 +12,7 @@ use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
 use crate::history::{HistorySession, NativeHistoryPage, NativePosition};
 use crate::queue::{ReviewLookup, ReviewSource};
-use crate::sources::{ReviewResolution, ReviewSourceReader, resolve_review};
+use crate::sources::{ProjectHistoryStore, ReviewResolution, ReviewSourceReader, resolve_review};
 use crate::workspace::WorkspaceStore;
 
 mod claude;
@@ -302,7 +302,7 @@ pub enum NativeLink {
 
 /// Registers a verified Codex conversation in the current configured review scope.
 pub async fn link_codex(
-    store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ?Sized),
+    store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
     host: &dyn NativeHost,
     native_id: NativeSessionId,
@@ -319,7 +319,7 @@ pub async fn link_codex(
 /// app already holds for `target` when it holds exactly one, otherwise to what the source
 /// resolves.
 pub async fn link_proven(
-    store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ?Sized),
+    store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
     proof: HostProof,
     target: String,

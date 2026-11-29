@@ -5,8 +5,8 @@ use reviewq_app::access::{AppError, AppFuture, Service};
 use reviewq_app::queue::{MergeRequestState, ReviewAuthor, ReviewSource};
 use reviewq_app::settings::SourceLease;
 use reviewq_app::sources::{
-    AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewResolution,
-    ReviewSourceReader, UnverifiedTrack, WorkflowSnapshot,
+    AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
+    UnverifiedTrack, WorkflowSnapshot,
 };
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{GitLabOrigin, GitSha, MrIdentity, ProjectId, TicketKey};
@@ -135,16 +135,24 @@ impl ReviewSourceReader for GitLab {
         Box::pin(self.history_candidates(project, candidates))
     }
 
+    fn searched_history(
+        &self,
+        project: ConfiguredProject,
+        key: TicketKey,
+    ) -> AppFuture<'_, Vec<ReviewSource>> {
+        Box::pin(self.searched_history(project, key))
+    }
+
     fn resolve(
         &self,
         projects: Vec<ConfiguredProject>,
-        target: String,
-    ) -> AppFuture<'_, ReviewResolution> {
-        Box::pin(self.resolve_target(projects, target))
+        address: MergeRequestAddress,
+    ) -> AppFuture<'_, ReviewSource> {
+        Box::pin(self.read_address(projects, address))
     }
 
-    fn address(&self, target: &str) -> Result<Option<MergeRequestAddress>, AppError> {
-        self.target_address(target)
+    fn named(&self, target: &str) -> Result<ReviewTarget, AppError> {
+        self.named(target)
     }
 
     fn rate_pause(&self) -> std::time::Duration {
@@ -291,7 +299,7 @@ impl GitLab {
         page: u32,
         state: &str,
     ) -> Result<(Vec<MergeRequest>, bool), AppError> {
-        self.merge_request_page(project, page, state, false, None)
+        self.merge_request_page(project, page, state, false, None, None)
             .await
     }
 
@@ -302,6 +310,7 @@ impl GitLab {
         state: &str,
         history: bool,
         since: Option<i64>,
+        search: Option<&str>,
     ) -> Result<(Vec<MergeRequest>, bool), AppError> {
         let mut url = self.url(&format!("api/v4/projects/{project}/merge_requests"))?;
         url.query_pairs_mut()
@@ -309,6 +318,9 @@ impl GitLab {
             .append_pair("per_page", "100")
             .append_pair("scope", "all")
             .append_pair("state", state);
+        if let Some(text) = search {
+            url.query_pairs_mut().append_pair("search", text);
+        }
         if history {
             url.query_pairs_mut()
                 .append_pair("order_by", "updated_at")

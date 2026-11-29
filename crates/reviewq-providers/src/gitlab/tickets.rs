@@ -120,7 +120,7 @@ impl GitLab {
             return Err(AppError::InvalidRequest);
         }
         let (rows, more) = self
-            .merge_request_page(project.project_id, page, "all", true, since)
+            .merge_request_page(project.project_id, page, "all", true, since, None)
             .await?;
         let rows = rows
             .into_iter()

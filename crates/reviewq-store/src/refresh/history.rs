@@ -1,7 +1,7 @@
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::sources::{
     HistoryCandidate, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow, ProjectHistoryStore,
-    RefreshAttempt,
+    RefreshAttempt, TicketHistory,
 };
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{MergeRequestIid, TicketKey};
@@ -116,6 +116,27 @@ impl ProjectHistoryStore for SqliteStore {
                     return Err(AppError::StaleRevision.into());
                 }
                 candidates(db, project, keys)
+            })
+            .await
+            .map_err(StoreError::app)
+        })
+    }
+
+    fn ticket_history(
+        &self,
+        project: ConfiguredProject,
+        key: TicketKey,
+    ) -> AppFuture<'_, Option<TicketHistory>> {
+        Box::pin(async move {
+            self.read(move |db| {
+                let Some(watermark_ms) = watermark(db, &project)? else {
+                    return Ok(None);
+                };
+                let iids = candidates(db, project, vec![key])?
+                    .into_iter()
+                    .map(|candidate| candidate.iid)
+                    .collect();
+                Ok(Some(TicketHistory { watermark_ms, iids }))
             })
             .await
             .map_err(StoreError::app)
