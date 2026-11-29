@@ -283,6 +283,13 @@ impl Plugin {
     }
 }
 
+/// ReviewQ's plugin among the installed ones of Codex's JSON plugin list `listed`.
+fn listed_plugin(listed: &str) -> Result<Option<Plugin>, Failure> {
+    let installed =
+        entries(listed, "installed").ok_or("Codex's plugin list is not the JSON ReviewQ reads.")?;
+    entry(installed, "pluginId", PLUGIN)
+}
+
 impl Codex<'_> {
     async fn call(&self, args: &[&str]) -> Result<Ran, Failure> {
         let mut command = Command::new(self.executable);
@@ -357,11 +364,20 @@ impl Codex<'_> {
         Err(format!("Codex failed {}", failed.join("; ")).into())
     }
 
+    /// ReviewQ's plugin as Codex lists it, asked for ReviewQ's marketplace alone: Codex's
+    /// full list also reads its remote marketplaces and waits on them, however long they
+    /// take. A Codex without that option answers from the full list.
     async fn plugin(&self) -> Result<Option<Plugin>, Failure> {
-        let listed = self.must(&["plugin", "list", "--json"]).await?;
-        let installed = entries(&listed, "installed")
-            .ok_or("Codex's plugin list is not the JSON ReviewQ reads.")?;
-        entry(installed, "pluginId", PLUGIN)
+        let own = ["plugin", "list", "--json", "--marketplace", MARKETPLACE];
+        match self.must(&own).await {
+            Ok(listed) => listed_plugin(&listed),
+            Err(_) => self.plugin_in_any().await,
+        }
+    }
+
+    /// The same from Codex's full list, which still names a plugin whose marketplace is gone.
+    async fn plugin_in_any(&self) -> Result<Option<Plugin>, Failure> {
+        listed_plugin(&self.must(&["plugin", "list", "--json"]).await?)
     }
 }
 
@@ -539,7 +555,7 @@ async fn retire(
         // asked first whether it is. A list that fails does not settle it, so the removal is
         // tried then too; only the removal's own failure is returned.
         (Some(codex), Ok(Listing::Absent)) => {
-            if !matches!(codex.plugin().await, Ok(None)) {
+            if !matches!(codex.plugin_in_any().await, Ok(None)) {
                 codex.must(&["plugin", "remove", PLUGIN]).await?;
             }
         }
