@@ -157,7 +157,10 @@ pub struct RunLaunchDetails {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum State {
     /// In ReviewQ's line of launches, or being checked once it has its slot: no attempt is
-    /// saved yet. The line is saved, so a restart enters it again.
+    /// saved yet. The line is saved, so a restart enters it again, and a launch waiting to try
+    /// again after ReviewQ, the host or GitLab was busy or unreachable stays here. It reads
+    /// `Queued` here for the few seconds a launch holds its slot and is checked, which
+    /// `start_review` and `get_review` tell an agent as "Starting".
     Queued,
     Pending,
     Confirmed,

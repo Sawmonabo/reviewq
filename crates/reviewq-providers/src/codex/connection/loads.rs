@@ -35,17 +35,21 @@ const QUIET: Duration = Duration::from_secs(5);
 /// and Codex reports the server failed once that passes; the rest is for the report to come.
 const TOOLS_LIMIT: Duration = Duration::from_secs(35);
 
-/// How long a resumed conversation whose tools failed is held back from deliveries. Codex
-/// unloads a conversation no connection subscribes to after its `thread_unload_delay`, 60
-/// seconds by default, and only a load starts its MCP servers again.
-const LEFT_FOR: Duration = Duration::from_secs(90);
+/// The longest a resumed conversation whose tools failed is held back from deliveries while
+/// Codex still shows it loaded. Codex unloads a conversation no connection subscribes to after
+/// its `thread_unload_delay`, which the owner can set longer, and keeps one loaded while the
+/// owner's own Codex has it open; only a load starts its MCP servers again. Past this the hold
+/// ends with one line in the journal, so a conversation kept loaded elsewhere is not held
+/// forever.
+const HELD_AT_MOST: Duration = Duration::from_secs(30 * 60);
 
 /// How long letting go of a conversation may wait to be written.
 const LET_GO_LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Loads {
     places: Semaphore,
-    /// Resumed conversations whose tools failed, with when they were let go.
+    /// Resumed conversations whose tools failed, with when they were let go, until Codex is
+    /// seen to have unloaded them or a later resume brought their tools.
     left: Mutex<HashMap<String, Instant>>,
 }
 
@@ -100,6 +104,11 @@ impl Connection {
             )
             .await
             .map_err(CallError::app)?;
+        if !matches!(tools, Tools::Failed(_))
+            && let Ok(mut left) = self.loads.left.lock()
+        {
+            left.remove(thread);
+        }
         match tools {
             Tools::Ready => {}
             Tools::Unreported(reason) => eprintln!(
@@ -119,15 +128,27 @@ impl Connection {
         Ok(resumed)
     }
 
-    /// Whether `thread` was resumed with its tools failed and may still be loaded so: a
-    /// delivery waits until Codex unloaded it and it can be resumed again.
-    pub(in crate::codex) fn left_without_tools(&self, thread: &str) -> bool {
+    /// Whether `thread`, which Codex just showed `loaded` or not, was resumed with its tools
+    /// failed and is still loaded so: a delivery then waits until Codex unloaded it and it can
+    /// be resumed again. Seen unloaded, it is held no more.
+    pub(in crate::codex) fn held_without_tools(&self, thread: &str, loaded: bool) -> bool {
         let Ok(mut left) = self.loads.left.lock() else {
             return false;
         };
-        let now = Instant::now();
-        left.retain(|_, at| now.duration_since(*at) < LEFT_FOR);
-        left.contains_key(thread)
+        let Some(at) = left.get(thread) else {
+            return false;
+        };
+        if loaded && at.elapsed() < HELD_AT_MOST {
+            return true;
+        }
+        if loaded {
+            eprintln!(
+                "Conversation {thread} is still loaded without ReviewQ's tools after {} minutes; deliveries go to it again.",
+                HELD_AT_MOST.as_secs() / 60
+            );
+        }
+        left.remove(thread);
+        false
     }
 
     /// Lets go of the conversation `thread`: once no connection subscribes to it, Codex

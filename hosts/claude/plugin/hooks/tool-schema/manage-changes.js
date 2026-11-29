@@ -140,7 +140,7 @@ export const manageChanges = [
     "waitMs": 85000
   },
   {
-    "description": "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting. When other launches fill every slot, or its launch is still starting near the call's time limit, it returns with a status saying so and the launch goes on by itself; check it with get_review and launchSubmissionId.",
+    "description": "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting. When other launches fill every slot, its launch is still starting near the call's time limit, or a repeat finds it already starting, it returns with a status saying so and the launch goes on by itself; check it with get_review and launchSubmissionId.",
     "inputSchema": {
       "$defs": {
         "GitShaDto": {

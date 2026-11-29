@@ -29,7 +29,7 @@ import {
   rememberPendingLaunch,
   resumedSubmission,
   settleLaunchReceipt,
-  settleLaunchRefusal,
+  settleStartFailure,
   watchPendingLaunches,
 } from "./pending-launches";
 import type { LaunchMode, LaunchTarget } from "./types";
@@ -316,8 +316,8 @@ function LaunchEditor({
             settleLaunchReceipt(receipt);
             setAttempts((known) => [...known, { request: item, receipt }]);
           } catch (error) {
-            // A busy start keeps its row, which offers to retry the same submission.
-            const refused = settleLaunchRefusal(reference, error);
+            // A start the service did not take is sent again by itself; its row reads Queued.
+            const refused = settleStartFailure(reference, error);
             setAttempts((known) => [...known, { request: item, error, refused }]);
           }
         }),

@@ -19,7 +19,7 @@ pub use effects::{
     LaunchRecord, LaunchRequest, LaunchStart, LaunchState, LaunchStore, NativeLaunchResult,
     NativeLauncher, NativeLaunchers, ObservedLaunchSettings, QueuedLaunch,
 };
-pub use effects::{Entered, InLine, LaunchLine, Stage as LaunchStage};
+pub use effects::{Entered, InLine, LaunchLine, Stage as LaunchStage, passing};
 pub use readback::NeverStartedReads;
 
 pub trait NativeModelReader: Send + Sync {
@@ -52,6 +52,7 @@ pub struct NativeModel {
     pub efforts: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct LaunchSelection {
     pub invocation: Option<InvocationDraft>,
     pub context: Option<String>,
@@ -59,6 +60,7 @@ pub struct LaunchSelection {
     pub effort: Option<String>,
 }
 
+#[derive(Clone)]
 pub enum InvocationDraft {
     Skill {
         name: String,

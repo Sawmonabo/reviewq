@@ -153,9 +153,10 @@ impl Codex {
         };
         // A conversation resumed here whose tools failed stays loaded without them until
         // Codex unloads it, so a delivery waits for that and resumes it again.
-        if !matches!(thread.status, ThreadStatus::NotLoaded)
-            && self.connection.left_without_tools(&thread.id)
-        {
+        if self.connection.held_without_tools(
+            &thread.id,
+            !matches!(thread.status, ThreadStatus::NotLoaded),
+        ) {
             return Err(DeliveryObservation::NotSubmitted);
         }
         if matches!(thread.status, ThreadStatus::NotLoaded) {

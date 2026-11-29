@@ -10811,7 +10811,7 @@
         },
         {
           "const": "queued",
-          "description": "In ReviewQ's line of launches, or being checked once it has its slot: no attempt is\nsaved yet. The line is saved, so a restart enters it again.",
+          "description": "In ReviewQ's line of launches, or being checked once it has its slot: no attempt is\nsaved yet. The line is saved, so a restart enters it again, and a launch waiting to try\nagain after ReviewQ, the host or GitLab was busy or unreachable stays here. It reads\n`Queued` here for the few seconds a launch holds its slot and is checked, which\n`start_review` and `get_review` tell an agent as \"Starting\".",
           "type": "string"
         }
       ]

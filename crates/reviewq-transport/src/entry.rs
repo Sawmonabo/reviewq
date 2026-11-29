@@ -253,7 +253,10 @@ pub fn router(
         launchers: runtime.launchers,
         // A line whose slots allow no launch refuses one at once instead of holding it for a
         // slot that never frees.
-        launches: reviewq_app::launch::LaunchLine::new(runtime.launches_allowed),
+        launches: reviewq_app::launch::LaunchLine::new(
+            runtime.launches_allowed,
+            runtime.shutdown.clone(),
+        ),
         never_started: reviewq_app::launch::NeverStartedReads::default(),
         refresh_wakeup: Notify::new(),
         sprint_load: tokio::sync::Mutex::new(()),

@@ -244,19 +244,24 @@ pub(super) async fn execute(
         return Err(AppError::Forbidden);
     }
     let host = entry.launchers.select(provider)?;
-    let preparer = Preparer::new(entry);
+    let preparer = Arc::new(Preparer::new(entry));
     let (reader, lined) = (actor.clone(), review.clone());
-    let prepare = async move {
-        let prepared = preparer.load(reader, review, provider).await?;
-        let input = prepared.value.select(selection)?;
-        if expected_revision.is_some_and(|revision| revision != input.settings)
-            || expected_sha
-                .as_ref()
-                .is_some_and(|sha| &input.source.head_sha != sha)
-        {
-            return Err(AppError::StaleRevision);
+    // Prepared afresh for each try the line makes, so a later one checks the MR as it is then.
+    let prepare = move || {
+        let (preparer, reader, review) = (preparer.clone(), reader.clone(), review.clone());
+        let (selection, expected_sha) = (selection.clone(), expected_sha.clone());
+        async move {
+            let prepared = preparer.load(reader, review, provider).await?;
+            let input = prepared.value.select(selection)?;
+            if expected_revision.is_some_and(|revision| revision != input.settings)
+                || expected_sha
+                    .as_ref()
+                    .is_some_and(|sha| &input.source.head_sha != sha)
+            {
+                return Err(AppError::StaleRevision);
+            }
+            Ok(input)
         }
-        Ok(input)
     };
     let request = app::LaunchRequest {
         review: lined,

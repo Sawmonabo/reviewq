@@ -80,8 +80,8 @@ pub(super) async fn list(store: &SqliteStore) -> Result<Vec<QueuedLaunch>, AppEr
     store
         .read(|db| {
             let mut query = db.prepare(
-                "SELECT actor, submission_id, review_id, request_digest, door, request,
-                   entered_at_ms FROM launch_queue ORDER BY entered_at_ms, submission_id",
+                "SELECT actor, submission_id, review_id, request_digest, door, request
+                 FROM launch_queue ORDER BY entered_at_ms, submission_id",
             )?;
             let mut rows = query.query([])?;
             let mut found = Vec::new();
@@ -108,7 +108,6 @@ pub(super) async fn list(store: &SqliteStore) -> Result<Vec<QueuedLaunch>, AppEr
                         door,
                         request: row.get(5)?,
                     },
-                    entered_at_ms: row.get(6)?,
                 });
             }
             Ok(found)

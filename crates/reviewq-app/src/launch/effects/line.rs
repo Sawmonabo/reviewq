@@ -2,11 +2,14 @@
 //! the service alone paces them. A launch is never refused for waiting, and a repeat of a
 //! launch still in line joins it instead of starting another. Each launch is saved in the
 //! store's line before it waits and leaves it only at its end, so a restart enters it again.
+//! A launch that fails for a passing reason before anything reached the host never ends for
+//! it: it gives its slot back, waits, and asks for one again, for as long as it takes.
 
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use reviewq_domain::identity::{ReviewId, SubmissionId};
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
@@ -15,7 +18,7 @@ use tokio::sync::{SemaphorePermit, watch};
 use super::{
     LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,
 };
-use crate::access::{Actor, ActorScope, AppError};
+use crate::access::{Actor, ActorScope, AppError, SourceProblem};
 
 /// How many launches run at once. A Codex launch holds its slot until ReviewQ's tools
 /// connected in its new conversation, so ReviewQ's own launches have at most this many new
@@ -29,7 +32,44 @@ pub(super) const SLOTS: usize = 8;
 /// How many launches that ended unsaved are remembered, so a later read can say why.
 const FAILURES_KEPT: usize = 256;
 
+/// How long a launch that failed for a passing reason first waits before it asks for a slot
+/// again; each later wait doubles, up to `LAST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_secs(2);
+const LAST_PAUSE: Duration = Duration::from_secs(60);
+
+/// Whether a launch that failed with `error` before anything reached the host can start if it
+/// tries again unchanged: ReviewQ, the host or GitLab was busy or unreachable for now. These
+/// are the errors the service answers as retryable. Any other is final: a retry of the same
+/// request cannot change it.
+pub fn passing(error: &AppError) -> bool {
+    matches!(
+        error,
+        AppError::Busy
+            | AppError::Unavailable
+            | AppError::Unfinished
+            | AppError::LookupTooSlow
+            | AppError::Source(
+                SourceProblem::Wait(..) | SourceProblem::GatewayPage | SourceProblem::BotCheck(_)
+            )
+    )
+}
+
 type Key = (ActorScope, SubmissionId);
+
+/// How a try of a launch failed: before anything reached the host, so trying again cannot
+/// start it twice, or after, when only its saved attempt can tell.
+enum Failure {
+    Unstarted(AppError),
+    Reached(AppError),
+}
+
+impl Failure {
+    fn error(self) -> AppError {
+        match self {
+            Self::Unstarted(error) | Self::Reached(error) => error,
+        }
+    }
+}
 
 /// Where a launch is, from entering the line to its end.
 #[derive(Clone)]
@@ -39,7 +79,8 @@ pub enum Stage {
     /// Holding a slot: it is checked, saved as an attempt and started.
     Running,
     /// Ended. A failure is kept for `FAILURES_KEPT` later failures; nothing was saved then
-    /// unless the store shows the attempt.
+    /// unless the store shows the attempt. A launch that waits to try again after a passing
+    /// failure is `Queued` meanwhile: that never ends it.
     Ended(Box<Result<LaunchStart, AppError>>),
 }
 
@@ -70,6 +111,9 @@ pub struct LaunchLine {
     /// leaves both, so a repeat either joins a launch with its saved place or starts anew
     /// after both are gone.
     door: Arc<tokio::sync::Mutex<()>>,
+    /// True once the service is stopping. A launch that ends then keeps its saved place, so
+    /// the next start enters it again, and one still waiting for a slot ends at once.
+    stopping: watch::Receiver<bool>,
 }
 
 /// A slot taken at once, or the wait for one, already in line.
@@ -87,7 +131,8 @@ pub struct Entered {
 
 impl LaunchLine {
     /// A line of `SLOTS`, or, when `open` is false, one that refuses every launch at once.
-    pub fn new(open: bool) -> Self {
+    /// `stopping` turns true when the service begins to stop, before its store closes.
+    pub fn new(open: bool, stopping: watch::Receiver<bool>) -> Self {
         let slots = Arc::new(Semaphore::new(SLOTS));
         if !open {
             slots.close();
@@ -96,6 +141,7 @@ impl LaunchLine {
             slots,
             places: Arc::default(),
             door: Arc::default(),
+            stopping,
         }
     }
 
@@ -130,15 +176,19 @@ impl LaunchLine {
     /// it runs and its creation time is when it began to run. A caller that stops waiting
     /// leaves it to run. A repeat of the same request while it has not ended joins it and
     /// starts nothing; one with another request is the store's `Conflict`; one after an
-    /// unsaved end starts it again. Closed slots refuse it with nothing saved.
-    pub async fn enter(
+    /// unsaved end starts it again. Closed slots refuse it with nothing saved. `prepare` is
+    /// called for each try, so one after a passing failure checks the MR again.
+    pub async fn enter<F>(
         &self,
         store: Arc<dyn LaunchStore>,
         host: Arc<dyn NativeLauncher>,
         actor: Actor,
         request: LaunchRequest,
-        prepare: impl Future<Output = Result<LaunchInput, AppError>> + Send + 'static,
-    ) -> Result<Entered, AppError> {
+        prepare: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Result<Entered, AppError>
+    where
+        F: Future<Output = Result<LaunchInput, AppError>> + Send + 'static,
+    {
         // Saved and placed in a task of its own: the save goes on once sent, so a caller that
         // stops waiting must not leave a launch saved in line with no place in it.
         let line = self.clone();
@@ -147,14 +197,17 @@ impl LaunchLine {
             .map_err(|_| AppError::Internal)?
     }
 
-    async fn admit(
+    async fn admit<F>(
         self,
         store: Arc<dyn LaunchStore>,
         host: Arc<dyn NativeLauncher>,
         actor: Actor,
         request: LaunchRequest,
-        prepare: impl Future<Output = Result<LaunchInput, AppError>> + Send + 'static,
-    ) -> Result<Entered, AppError> {
+        prepare: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Result<Entered, AppError>
+    where
+        F: Future<Output = Result<LaunchInput, AppError>> + Send + 'static,
+    {
         let door = self.door.clone().lock_owned().await;
         if self.slots.is_closed() {
             return Err(AppError::Unavailable);
@@ -175,33 +228,81 @@ impl LaunchLine {
             key,
             place: Some(place),
         };
-        let door = self.door.clone();
+        let (door, slots, mut stopping) =
+            (self.door.clone(), self.slots.clone(), self.stopping.clone());
         tokio::spawn(async move {
             let LaunchRequest {
                 submission, digest, ..
             } = request;
-            let (claimer, leaving) = (actor.clone(), submission.clone());
-            let launch_store = store.clone();
-            let result = run(slot, &end, async move {
-                let input = prepare.await?;
-                let claim = launch_store
-                    .claim_launch(claimer.clone(), input.clone(), submission, digest)
-                    .await?;
-                Ok(match claim {
-                    LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
-                    LaunchClaim::Admitted { id, created_at_ms } => LaunchStart::Finished(
-                        run_launch(launch_store, host, claimer, id, created_at_ms, input).await?,
-                    ),
+            let (mut slot, mut pause, mut waited) = (slot, FIRST_PAUSE, false);
+            let result = loop {
+                let (claimer, claimed) = (actor.clone(), submission.clone());
+                let (launch_store, host) = (store.clone(), host.clone());
+                let prepared = prepare();
+                let result = run(slot, &end, &mut stopping, async move {
+                    let input = prepared.await.map_err(Failure::Unstarted)?;
+                    let claim = launch_store
+                        .claim_launch(claimer.clone(), input.clone(), claimed, digest)
+                        .await
+                        .map_err(Failure::Unstarted)?;
+                    Ok(match claim {
+                        LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
+                        LaunchClaim::Admitted { id, created_at_ms } => LaunchStart::Finished(
+                            run_launch(launch_store, host, claimer, id, created_at_ms, input)
+                                .await
+                                // `Busy` is how it answers an attempt the host never started,
+                                // which it withdrew; any other failure may have reached it.
+                                .map_err(|error| match error {
+                                    AppError::Busy => Failure::Unstarted(error),
+                                    error => Failure::Reached(error),
+                                })?,
+                        ),
+                    })
                 })
-            })
-            .await;
+                .await;
+                // A passing failure before the host saved nothing, so the launch gives its slot
+                // back, waits, and asks for one again behind the launches in line, still in
+                // line itself, until it gets going or the service stops.
+                let error = match result {
+                    Err(Failure::Unstarted(error)) if passing(&error) && !*stopping.borrow() => {
+                        error
+                    }
+                    result => break result.map_err(Failure::error),
+                };
+                if !waited {
+                    eprintln!(
+                        "Launch {submission} could not start yet ({error}); it waits in line and tries again by itself."
+                    );
+                    waited = true;
+                }
+                end.queued();
+                if unless_stopping(&mut stopping, tokio::time::sleep(pause))
+                    .await
+                    .is_none()
+                {
+                    break Err(error);
+                }
+                pause = (pause * 2).min(LAST_PAUSE);
+                slot = Slot::Waiting(Box::pin(slots.clone().acquire_owned()));
+            };
+            if waited && !*stopping.borrow() {
+                eprintln!("Launch {submission} no longer waits.");
+            }
             // The line's record changes first and the saved line second, so a read that
-            // misses the attempt finds the launch in one of them.
+            // misses the attempt finds the launch in one of them. A launch that ends while the
+            // service stops keeps its saved place, for the next start to enter it again.
             let _door = door.lock().await;
             end.finish(result);
-            if store.dequeue_launch(actor, leaving.clone()).await.is_err() {
+            if *stopping.borrow() {
+                return;
+            }
+            if store
+                .dequeue_launch(actor, submission.clone())
+                .await
+                .is_err()
+            {
                 eprintln!(
-                    "Launch {leaving} ended but stays in ReviewQ's saved line; the next start enters it again."
+                    "Launch {submission} ended but stays in ReviewQ's saved line; the next start enters it again."
                 );
             }
         });
@@ -255,18 +356,45 @@ enum Placed {
     New(Arc<Place>, Slot, Entered),
 }
 
-/// Waits for its slot unless `slot` already holds one, then runs `launch` holding it.
+/// Waits for its slot unless `slot` already holds one, then runs `launch` holding it. A
+/// launch still waiting when the service begins to stop ends `Unavailable` without running.
 async fn run(
     slot: Slot,
     end: &End,
-    launch: impl Future<Output = Result<LaunchStart, AppError>>,
-) -> Result<LaunchStart, AppError> {
+    stopping: &mut watch::Receiver<bool>,
+    launch: impl Future<Output = Result<LaunchStart, Failure>>,
+) -> Result<LaunchStart, Failure> {
+    let unstarted = || Failure::Unstarted(AppError::Unavailable);
     let _slot = match slot {
         Slot::Held(slot) => slot,
-        Slot::Waiting(waiting) => waiting.await.map_err(|_| AppError::Unavailable)?,
+        Slot::Waiting(waiting) => unless_stopping(stopping, waiting)
+            .await
+            .ok_or_else(unstarted)?
+            .map_err(|_| unstarted())?,
     };
     end.running();
     launch.await
+}
+
+/// What `work` gives, or `None` once the service begins to stop first. A sender gone, as in a
+/// line nothing stops, never counts as stopping.
+async fn unless_stopping<T>(
+    stopping: &mut watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut stopped = std::pin::pin!(async {
+        if stopping.wait_for(|stopping| *stopping).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    });
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(value) = work.as_mut().poll(context) {
+            return Poll::Ready(Some(value));
+        }
+        stopped.as_mut().poll(context).map(|()| None)
+    })
+    .await
 }
 
 /// Ends a launch's place: a saved end leaves the line, since the store answers for it from
@@ -283,6 +411,13 @@ impl End {
     fn running(&self) {
         if let Some(place) = &self.place {
             place.stage.send_replace(Stage::Running);
+        }
+    }
+
+    /// Back in line, waiting to try again.
+    fn queued(&self) {
+        if let Some(place) = &self.place {
+            place.stage.send_replace(Stage::Queued);
         }
     }
 

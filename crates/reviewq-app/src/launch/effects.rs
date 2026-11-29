@@ -13,7 +13,7 @@ use crate::record::until_recorded;
 use super::LaunchInput;
 
 mod line;
-pub use line::{Entered, InLine, LaunchLine, Stage};
+pub use line::{Entered, InLine, LaunchLine, Stage, passing};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchState {
@@ -80,7 +80,6 @@ pub struct LaunchRequest {
 pub struct QueuedLaunch {
     pub actor: Actor,
     pub request: LaunchRequest,
-    pub entered_at_ms: i64,
 }
 
 /// What the store holds of a submission: its attempt, or else its place in line.
@@ -299,8 +298,9 @@ pub enum NativeLaunchResult {
     Confirmed,
     Rejected,
     Uncertain,
-    /// Nothing was sent to the host because ReviewQ was busy. The attempt is withdrawn, so
-    /// the same submission can start it again, and the caller reads `Busy`.
+    /// Nothing was sent to the host: ReviewQ was busy, or could not reach the host. The
+    /// attempt is withdrawn, so the same submission can start it again, and the caller reads
+    /// `Busy`, which the line waits out.
     NotStarted,
     /// The review never reached the host: no conversation was made, or the one made never got
     /// the review's first turn. The attempt ends rejected and lets go of any conversation,

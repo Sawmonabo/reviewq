@@ -2,6 +2,7 @@
 //! found saved in line.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
@@ -95,10 +96,18 @@ pub(in crate::entry) async fn find(
     )
 }
 
+/// How long `resume_saved` first waits before another round, after one that left launches it
+/// could not enter for a passing reason; each later wait doubles, up to `LAST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_secs(2);
+const LAST_PAUSE: Duration = Duration::from_secs(60);
+
 /// Once the service is operational, enters again, in the order they first entered, the
 /// launches a restart found saved in line, each rebuilt from its saved request as its door
-/// reads a new one. A launch that cannot be rebuilt or entered leaves the saved line with one
-/// line in the journal, so none stays queued forever.
+/// reads a new one. One refused for good leaves the saved line with one line in the journal:
+/// it cannot be rebuilt, or entering it failed as no retry changes (`app::passing` says which).
+/// One refused for a passing reason, such as a busy store, stays saved and is entered in a
+/// later round, and so is the whole line when it cannot be read, until every one is in line.
+/// A launch entered already in an earlier round is joined, which starts nothing.
 pub(in crate::entry) async fn resume_saved(
     entry: Arc<Entry>,
     mut startup: watch::Receiver<StartupState>,
@@ -110,29 +119,58 @@ pub(in crate::entry) async fn resume_saved(
     {
         return;
     }
-    let saved = match entry.store.queued_launches().await {
-        Ok(saved) => saved,
-        Err(error) => {
-            eprintln!("ReviewQ could not read its saved line of launches: {error}.");
+    let (mut pause, mut waited) = (FIRST_PAUSE, false);
+    loop {
+        let left = match entry.store.queued_launches().await {
+            Ok(saved) => Ok(enter_saved(&entry, saved).await),
+            Err(error) => Err(error),
+        };
+        if left.as_ref().is_ok_and(|left| *left == 0) {
+            if waited {
+                eprintln!("Every launch saved in line is in line again.");
+            }
             return;
         }
-    };
-    for app::QueuedLaunch { actor, request, .. } in saved {
+        if !waited {
+            match left {
+                Ok(left) => eprintln!(
+                    "{left} launches saved in line could not enter it again yet; ReviewQ tries again by itself."
+                ),
+                Err(error) => eprintln!(
+                    "ReviewQ could not read its saved line of launches yet ({error}); it tries again by itself."
+                ),
+            }
+            waited = true;
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(LAST_PAUSE);
+    }
+}
+
+/// Enters each of `saved` again and returns how many stay saved for a later round.
+async fn enter_saved(entry: &Entry, saved: Vec<app::QueuedLaunch>) -> usize {
+    let mut left = 0;
+    for app::QueuedLaunch { actor, request } in saved {
         let submission = request.submission.clone();
         let entered = match rebuild(&request) {
-            Ok(command) => execute(&entry, actor.clone(), command).await,
+            Ok(command) => execute(entry, actor.clone(), command).await,
             Err(error) => Err(error),
         };
         let reason = match entered {
             Ok(Started::Lined(_)) => continue,
             Ok(Started::Saved(_)) => "its attempt was saved already".to_owned(),
+            Err(error) if app::passing(&error) => {
+                left += 1;
+                continue;
+            }
             Err(error) => error.to_string(),
         };
         eprintln!("Launch {submission} saved in line was not entered again ({reason}).");
         if entry.store.dequeue_launch(actor, submission).await.is_err() {
-            eprintln!("It stays in the saved line until the next start.");
+            left += 1;
         }
     }
+    left
 }
 
 /// The command `request` was saved for, read as its door reads a new request.

@@ -37,7 +37,7 @@ pub(super) async fn start(
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
     if let Some(found) = entry
         .store
-        .launch_receipt(actor.clone(), None, submission, Some(digest))
+        .launch_receipt(actor.clone(), None, submission.clone(), Some(digest))
         .await?
     {
         let stored = launch::reconcile(entry, actor, found).await?;
@@ -58,10 +58,18 @@ pub(super) async fn start(
     };
     let stage = Unsaved::of(entered.stage(), entered.since_ms());
     if entered.own() || matches!(entered.stage(), LaunchStage::Ended(_)) {
-        let since = entered.since_ms();
+        let (reader, since) = (actor.clone(), entered.since_ms());
         match timeout_at(until - ANSWER_MARGIN, launch::ended(entry, actor, entered)).await {
             Ok(stored) => return launch_output(entry, stored?.value),
-            Err(_) => return Ok(unsaved_output(entry, &review, Unsaved::Starting(since))),
+            // Where it is at the cut: back in line after a passing failure, or starting, as
+            // one that just saved its attempt and left the line is.
+            Err(_) => {
+                let now = entry.launches.stage(&reader, &review, &submission);
+                let unsaved = now.map_or(Unsaved::Starting(since), |now| {
+                    Unsaved::of(now.stage, now.since_ms)
+                });
+                return Ok(unsaved_output(entry, &review, unsaved));
+            }
         }
     }
     Ok(unsaved_output(entry, &review, stage))
@@ -117,7 +125,7 @@ pub(super) fn unsaved_status(unsaved: Unsaved) -> String {
     }
 }
 
-const LAUNCH_QUEUED: &str = "Queued. ReviewQ starts it by itself when a slot frees. Check it with get_review, launchSubmissionId set to this submissionId.";
+const LAUNCH_QUEUED: &str = "Queued. ReviewQ starts it by itself when a slot frees, waiting out a busy or unreachable host or GitLab. Check it with get_review, launchSubmissionId set to this submissionId.";
 const LAUNCH_STARTING: &str =
     "Starting. Check it with get_review, launchSubmissionId set to this submissionId.";
 const LAUNCH_UNKNOWN: &str = "ReviewQ has no launch for this submissionId.";

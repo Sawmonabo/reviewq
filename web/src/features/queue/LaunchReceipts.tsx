@@ -2,12 +2,12 @@ import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } fro
 import { ApiResponseError } from "../../api/client";
 import type { RunStartRequest } from "../../api/generated/contracts";
 import type { Receipt } from "../../api/generated/contracts/launch";
-import { launchReceipt, startRun } from "../../api/launch";
+import { launchReceipt } from "../../api/launch";
 import { Modal } from "../../components/Modal";
 import { Empty } from "../../components/PanelState";
-import { describeError } from "../../lib/presentation";
 import type { LaunchStatus } from "./LaunchRows";
 import {
+  launchReason,
   LaunchRefusalRow,
   LaunchRow,
   LaunchRows,
@@ -17,11 +17,11 @@ import {
 } from "./LaunchRows";
 import type { PendingLaunch } from "./pending-launches";
 import {
+  deliveryOf,
+  dropLaunch,
   pendingLaunches,
-  settleLaunchReceipt,
   settleLaunchRefusal,
   startReceiptCheck,
-  startWasBusy,
   watchPendingLaunches,
 } from "./pending-launches";
 import type { LaunchTarget } from "./types";
@@ -32,8 +32,12 @@ type Open = (review: string, run: string) => void;
 /** How often a card reads the receipt of a launch still in line or starting. */
 const FOLLOW_MS = 2000;
 
-/** The short reason a row shows when the service has no record of its launch. */
-const NO_RECEIPT = "No saved receipt";
+/**
+ * How often a card reads again the receipt of an uncertain launch while the tab is shown, which
+ * the service settles against the host's own record: 5 s, doubling to 60 s.
+ */
+const UNCERTAIN_FIRST_MS = 5000;
+const UNCERTAIN_LAST_MS = 60_000;
 
 export function LaunchReceipts({
   onOpen,
@@ -114,7 +118,6 @@ export function StartedLaunches({
               item={item}
               onOpen={onOpen}
               initialReceipt={attempt.receipt}
-              initialError={attempt.error}
               onStatus={report}
             />
           );
@@ -123,13 +126,17 @@ export function StartedLaunches({
   );
 }
 
+/**
+ * One launch's row, which follows its receipt until the outcome is known. A start the service
+ * has not accepted yet reads Queued while this tab sends it again; a launch the service has no
+ * record of and this tab cannot send is dropped with no row.
+ */
 export function LaunchReceiptCard({
   item,
   onOpen,
   onReceipt,
   onNoReceipt,
   initialReceipt,
-  initialError,
   onStatus,
 }: {
   readonly item: PendingLaunch;
@@ -139,36 +146,33 @@ export function LaunchReceiptCard({
   readonly onReceipt?: (receipt: Receipt) => void;
   readonly onNoReceipt?: () => void;
   readonly initialReceipt?: Receipt | undefined;
-  /** How the start that made this card failed, if it did. */
-  readonly initialError?: unknown;
 }) {
   const [result, setResult] = useState(initialReceipt);
-  const [notice, setNotice] = useState(() =>
-    initialError === undefined ? undefined : describeError(initialError),
-  );
   const [busy, setBusy] = useState(false);
-  // A busy service saved nothing, so the same submission can be retried.
-  const [missing, setMissing] = useState(() => startWasBusy(initialError));
-  // Why the service refused this launch, which then saved nothing.
-  const [refusal, setRefusal] = useState<LaunchStatus>();
-  const refused = refusal !== undefined;
+  // The service has no record of it and this tab cannot send it.
+  const [missing, setMissing] = useState(false);
+  // Why the service refused this launch for good, as this row or the tab's resend heard it.
+  const [ownRefusal, setRefusal] = useState<{ readonly error: unknown }>();
+  const delivery = useSyncExternalStore(watchPendingLaunches, () => deliveryOf(item.submissionId));
+  const undelivered = delivery === "undelivered";
+  const refusal = ownRefusal ?? (typeof delivery === "object" ? delivery : undefined);
   const request = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => request.current?.abort(), []);
   useSecondReceiptCheck(item.submissionId, busy, () => {
     if (request.current) return false;
-    void reconcile(false);
+    void reconcile();
     return true;
   });
   // A launch in line or starting is followed until its outcome is known; so is one this card
-  // has not read yet, such as after a reload.
-  const following =
-    !refused &&
-    !missing &&
-    (result === undefined
-      ? initialError === undefined
-      : result.state === "queued" || result.state === "pending");
-  const followNow = useEffectEvent(follow);
+  // has not read yet, such as after a reload, once the service has it.
   const unread = result === undefined;
+  const following =
+    !refusal &&
+    !missing &&
+    !undelivered &&
+    (unread || result.state === "queued" || result.state === "pending");
+  const uncertain = !refusal && result?.state === "uncertain";
+  const followNow = useEffectEvent(follow);
   useEffect(() => {
     if (!following) return;
     let stopped = false;
@@ -183,38 +187,54 @@ export function LaunchReceiptCard({
       clearTimeout(timer);
     };
   }, [following, unread]);
+  useEffect(() => {
+    if (!uncertain) return;
+    let stopped = false;
+    let delay = UNCERTAIN_FIRST_MS;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      if (!document.hidden) await followNow();
+      delay = Math.min(delay * 2, UNCERTAIN_LAST_MS);
+      if (!stopped) timer = setTimeout(() => void tick(), delay);
+    };
+    timer = setTimeout(() => void tick(), delay);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [uncertain]);
 
   function resolved(receipt: Receipt, settle: (receipt: Receipt) => void) {
-    setMissing(false);
     onReceipt?.(receipt);
     settle(receipt);
     setResult(receipt);
   }
 
-  async function reconcile(retry: boolean) {
-    if (request.current || (retry && (!missing || !item.request))) return;
+  /** What a read that failed with `error` means once its answer is final for this launch. */
+  function heard(error: ApiResponseError) {
+    if (error.code === "not_found") {
+      // Still being sent by this tab, it is undelivered rather than missing.
+      if (deliveryOf(item.submissionId) === "undelivered") return;
+      dropLaunch(item);
+      setMissing(true);
+      onNoReceipt?.();
+    } else if (settleLaunchRefusal(item, error)) setRefusal({ error });
+  }
+
+  /** Check: one read of the receipt now. */
+  async function reconcile() {
+    if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
-    setNotice(undefined);
-    const settle = retry ? settleLaunchReceipt : startReceiptCheck();
+    const settle = startReceiptCheck();
     try {
-      const receipt =
-        retry && item.request
-          ? await startRun(item.request)
-          : await launchReceipt(item.reviewId, item.submissionId, controller.signal);
+      const receipt = await launchReceipt(item.reviewId, item.submissionId, controller.signal);
       if (!controller.signal.aborted) resolved(receipt, settle);
       else settle(receipt);
     } catch (error) {
-      // A busy service saved nothing, so the same submission can be retried again.
-      const busyStart = retry && startWasBusy(error);
-      if (retry && !busyStart && settleLaunchRefusal(item, error)) setRefusal(refusalStatus(error));
-      if (!controller.signal.aborted) {
-        const noReceipt = !retry && error instanceof ApiResponseError && error.code === "not_found";
-        setMissing(noReceipt || busyStart);
-        if (noReceipt && !item.request) onNoReceipt?.();
-        setNotice(noReceipt ? NO_RECEIPT : describeError(error));
-      }
+      if (!controller.signal.aborted && error instanceof ApiResponseError && !error.retryable)
+        heard(error);
     } finally {
       request.current = undefined;
       if (!controller.signal.aborted) setBusy(false);
@@ -222,9 +242,10 @@ export function LaunchReceiptCard({
   }
 
   /**
-   * One quiet read of the receipt, which a lost connection does not end. The service's answer
-   * is final for a launch seen in line or not read yet: no receipt, or the reason it ended
-   * unsaved. The service keeps its line across a restart, so nothing is sent again.
+   * One quiet read of the receipt, which a lost connection or a read the service answers as
+   * retryable does not end. Any other answer is final for a launch seen in line or not read
+   * yet: no record, or the reason it ended unsaved. The service keeps its line across a
+   * restart, so nothing is sent again from here.
    */
   async function follow() {
     if (request.current) return;
@@ -235,17 +256,10 @@ export function LaunchReceiptCard({
     try {
       const receipt = await launchReceipt(item.reviewId, item.submissionId, controller.signal);
       if (controller.signal.aborted) settle(receipt);
-      else {
-        setNotice(undefined);
-        resolved(receipt, settle);
-      }
+      else resolved(receipt, settle);
     } catch (error) {
-      if (controller.signal.aborted || !(error instanceof ApiResponseError) || !final) return;
-      const noReceipt = error.code === "not_found";
-      if (!noReceipt && settleLaunchRefusal(item, error)) setRefusal(refusalStatus(error));
-      else setMissing(true);
-      if (noReceipt && !item.request) onNoReceipt?.();
-      setNotice(noReceipt ? NO_RECEIPT : describeError(error));
+      if (controller.signal.aborted || !(error instanceof ApiResponseError)) return;
+      if (final && !error.retryable) heard(error);
     } finally {
       request.current = undefined;
     }
@@ -254,37 +268,32 @@ export function LaunchReceiptCard({
   const run = result?.state === "confirmed" ? result.runId : null;
   const status: LaunchStatus = run
     ? "running"
-    : (refusal ??
-      (result?.state === "rejected"
+    : refusal
+      ? refusalStatus(refusal.error)
+      : result?.state === "rejected"
         ? "rejected"
-        : missing
-          ? "unconfirmed"
-          : result === undefined
-            ? initialError === undefined
-              ? "checking"
-              : "unconfirmed"
-            : result.state === "pending"
-              ? "starting"
-              : result.state === "queued"
-                ? "queued"
-                : "unconfirmed"));
+        : result === undefined
+          ? undelivered
+            ? "queued"
+            : "checking"
+          : result.state === "pending"
+            ? "starting"
+            : result.state === "queued"
+              ? "queued"
+              : "unconfirmed";
   const report = useEffectEvent(() => onStatus?.(item.submissionId, status));
   useEffect(() => report(), [status]);
+  if (missing) return null;
   return (
     <LaunchRow
       item={item}
       status={status}
-      why={notice}
+      why={refusal && launchReason(refusal.error)}
       onOpen={run ? () => onOpen(item.reviewId, run) : undefined}
     >
-      {status === "unconfirmed" && !(missing && item.request) && (
-        <button type="button" disabled={busy} onClick={() => void reconcile(false)}>
+      {status === "unconfirmed" && (
+        <button type="button" disabled={busy} onClick={() => void reconcile()}>
           Check
-        </button>
-      )}
-      {status === "unconfirmed" && missing && item.request && (
-        <button type="button" disabled={busy} onClick={() => void reconcile(true)}>
-          Retry
         </button>
       )}
     </LaunchRow>

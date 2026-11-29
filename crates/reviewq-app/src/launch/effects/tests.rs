@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -201,12 +201,15 @@ impl NativeLauncher for Host {
 /// ones ahead take, instead of being refused for having waited: with launches that take longer
 /// than any call waits for its turn, the last of two slots' worth and one more starts after two
 /// rounds. A launch found in the saved line after a restart keeps its time there, a repeat of
-/// it joins it and starts nothing, and every launch leaves the saved line once it ended.
+/// it joins it and starts nothing, one that ReviewQ was too busy to prepare tries again and
+/// runs once, and every launch leaves the saved line once it ended.
 #[tokio::test(start_paused = true)]
 async fn launches_beyond_the_slots_start_when_one_frees() {
     let store = Arc::new(Store::default());
     let host = Arc::new(Host::default());
-    let line = LaunchLine::new(true);
+    let (_running, stopping) = tokio::sync::watch::channel(false);
+    let line = LaunchLine::new(true, stopping);
+    let busy_once = Arc::new(AtomicBool::new(true));
     let checkout = AbsolutePath::from_canonical("/checkout".into()).unwrap();
     let source = ReviewSource {
         identity: MrIdentity::new(
@@ -251,7 +254,17 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
                 door: LaunchDoor::Dashboard,
                 request: "{}".into(),
             },
-            std::future::ready(Ok::<_, AppError>(input.clone())),
+            {
+                let (input, busy_once) = (input.clone(), busy_once.clone());
+                move || {
+                    let busy = n == 0 && busy_once.swap(false, Ordering::SeqCst);
+                    std::future::ready(if busy {
+                        Err(AppError::Busy)
+                    } else {
+                        Ok(input.clone())
+                    })
+                }
+            },
         )
         .await
         .unwrap()
@@ -275,6 +288,7 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
         assert_eq!(receipt.value.state, LaunchState::Confirmed);
     }
     assert_eq!(host.most.load(Ordering::SeqCst), SLOTS);
+    assert!(!busy_once.load(Ordering::SeqCst));
     assert_eq!(store.claims.load(Ordering::SeqCst), total);
     assert_eq!(started.elapsed(), TAKES * 3);
     for _ in 0..100 {

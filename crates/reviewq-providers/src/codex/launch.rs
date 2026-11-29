@@ -242,9 +242,12 @@ impl Codex {
                 .await
             {
                 Ok(value) => value,
-                // Nothing was sent: a busy ReviewQ leaves the launch to be started again, and
-                // any other refusal ends it.
-                Err(CallError::BeforeSend(AppError::Busy) | CallError::Denied(AppError::Busy)) => {
+                // Nothing was sent: a busy ReviewQ, or a Codex daemon it could not reach, leaves
+                // the launch to be started again, and any other refusal ends it.
+                Err(
+                    CallError::BeforeSend(AppError::Busy | AppError::Unavailable)
+                    | CallError::Denied(AppError::Busy),
+                ) => {
                     return Err(NativeLaunchResult::NotStarted);
                 }
                 Err(CallError::BeforeSend(_) | CallError::Denied(_)) => {
