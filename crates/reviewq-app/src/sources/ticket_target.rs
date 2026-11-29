@@ -15,7 +15,7 @@ use crate::queue::{MergeRequestState, ReviewSource};
 use crate::workspace::ConfiguredProject;
 
 use super::project_history::{HISTORY_PAGES, catch_up, open_matches};
-use super::{ProjectHistoryStore, ReviewResolution, ReviewSourceReader};
+use super::{HistoryCandidate, ProjectHistoryStore, ReviewResolution, ReviewSourceReader};
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
 /// lookup reads at a time to confirm them: a ticket that a hundred closed merge requests name
@@ -24,14 +24,14 @@ const MAX_CANDIDATES: usize = 20;
 
 /// How long one lookup reads before it answers that it is not done. It is shorter than the
 /// 30 seconds a model's `get_review` call gets, so ReviewQ answers in its own words. History
-/// read until then is saved, so asking again goes on from there; the open pass before it saves
-/// nothing, so a lookup still in it when the time is up says so instead.
+/// saved with more still to read lets asking again go on from there, and the answer says so
+/// only when this lookup saved some.
 const LOOKUP_TIME: Duration = Duration::from_secs(20);
 
-/// As many projects as the open pass reads at once: as many as GitLab requests ReviewQ sends at
-/// a time, so the requests are always busy while a project's pass reads one thing, and more
-/// would only wait for them.
-const OPEN_PASSES: usize = 4;
+/// As many reads as a lookup runs at once, of projects or of candidates: as many as GitLab
+/// requests ReviewQ sends at a time, so the requests are always busy while one read waits on
+/// its answer, and more would only wait for them.
+const AT_ONCE: usize = 4;
 
 /// The ticket's one open merge request in `projects`, or its one closed or merged one when
 /// none is open. Several matches come back as their URLs, most recently updated first.
@@ -41,10 +41,10 @@ pub(super) async fn resolve(
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
 ) -> Result<ReviewResolution, AppError> {
-    let opened = AtomicBool::new(false);
-    let mut found = match timeout(LOOKUP_TIME, find(store, source, projects, &key, &opened)).await {
+    let saved = AtomicBool::new(false);
+    let mut found = match timeout(LOOKUP_TIME, find(store, source, projects, &key, &saved)).await {
         Ok(found) => found.map_err(retryable)?,
-        Err(_) if opened.load(Ordering::Relaxed) => return Err(AppError::Unfinished),
+        Err(_) if saved.load(Ordering::Relaxed) => return Err(AppError::Unfinished),
         Err(_) => return Err(AppError::LookupTooSlow),
     };
     // IIDs order the merge requests of one project only, so the answer orders by last update.
@@ -67,17 +67,17 @@ pub(super) async fn resolve(
 }
 
 /// The open merge requests that name `key`, or else the closed and merged ones. The open pass
-/// needs no stored history, so an open match answers at once; it reads the projects a few at
-/// a time and answers in their order. `opened` is set once it is done. GitLab's own search
-/// reads titles and descriptions only, so the closed ones come from the history the queue
-/// refresh stores, brought up to date first: a merge request that names the ticket in its
-/// source branch alone is found too.
+/// needs no stored history, so an open match answers at once. GitLab's own search reads titles
+/// and descriptions only, so the closed ones come from the history the queue refresh stores,
+/// brought up to date first: a merge request that names the ticket in its source branch alone
+/// is found too. Projects and candidates are read [`AT_ONCE`] at a time and answer in their
+/// order. `saved` is set once a project's history is saved with more still to read.
 async fn find(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
     projects: Vec<ConfiguredProject>,
     key: &TicketKey,
-    opened: &AtomicBool,
+    saved: &AtomicBool,
 ) -> Result<Vec<ReviewSource>, AppError> {
     // Built first and only then polled a few at a time: for a stream that builds them in a
     // closure, the compiler cannot prove the lookup's future may move between threads, as
@@ -86,64 +86,46 @@ async fn find(
         .iter()
         .map(|project| open_matches(source, project, vec![key.clone()]))
         .collect();
-    let passes: Vec<_> = stream::iter(passes).buffered(OPEN_PASSES).collect().await;
+    // Taken one at a time, so the first failure answers at once and drops the reads not
+    // started yet.
+    let mut passes = stream::iter(passes).buffered(AT_ONCE);
     let mut open = Vec::new();
-    for pass in passes {
+    while let Some(pass) = passes.next().await {
         open.extend(pass?.into_iter().map(|found| found.review));
     }
-    opened.store(true, Ordering::Relaxed);
     if !open.is_empty() {
         return Ok(open);
     }
+    let passes: Vec<_> = projects
+        .iter()
+        .map(|project| stored_matches(store, source, project, key, saved))
+        .collect();
+    let mut passes = stream::iter(passes).buffered(AT_ONCE).enumerate();
     let mut found = Vec::new();
     let mut stored = Vec::new();
-    for (index, project) in projects.iter().enumerate() {
-        let caught = catch_up(
-            store,
-            source,
-            project,
-            None,
-            slice::from_ref(key),
-            HISTORY_PAGES,
-        )
-        .await?;
-        let candidates = store
-            .project_history_candidates(project.clone(), vec![key.clone()])
-            .await?
-            // Cleared since this lookup brought it up to date; asking again rebuilds it.
-            .ok_or(AppError::Unfinished)?;
-        stored.extend(
-            candidates
-                .into_iter()
-                .filter(|candidate| {
-                    caught
-                        .iter()
-                        .all(|known| known.review.identity.iid() != candidate.iid)
-                })
-                .map(|candidate| (index, candidate)),
-        );
-        found.extend(caught.into_iter().map(|found| found.review));
+    while let Some((index, pass)) = passes.next().await {
+        let (caught, candidates) = pass?;
+        found.extend(caught);
+        stored.extend(candidates.into_iter().map(|candidate| (index, candidate)));
     }
     // Each candidate is one read at GitLab, so they are confirmed a batch at a time from the
-    // newest in every project, and no further once the answer has all it lists.
+    // newest in every project, and no further once the answer has all it lists. Each is
+    // checked on its own, so the reads of one batch fill the requests whatever projects they
+    // are of.
     stored.sort_by_key(|(_, candidate)| Reverse(candidate.updated_at_ms));
     for batch in stored.chunks(MAX_CANDIDATES) {
         if found.len() >= MAX_CANDIDATES {
             break;
         }
-        for (index, project) in projects.iter().enumerate() {
-            let mine: Vec<_> = batch
-                .iter()
-                .filter(|(of, _)| *of == index)
-                .map(|(_, candidate)| candidate.clone())
-                .collect();
-            if mine.is_empty() {
-                continue;
-            }
-            let verified = source
-                .verify_history_candidates(project.clone(), mine)
-                .await?;
-            found.extend(verified.into_iter().map(|matched| matched.review));
+        let checks: Vec<_> = batch
+            .iter()
+            .map(|(index, candidate)| {
+                source.verify_history_candidates(projects[*index].clone(), vec![candidate.clone()])
+            })
+            .collect();
+        let mut checks = stream::iter(checks).buffered(AT_ONCE);
+        while let Some(verified) = checks.next().await {
+            found.extend(verified?.into_iter().map(|matched| matched.review));
         }
     }
     // One reopened since the open pass ran is open now, and an open match is the answer.
@@ -154,6 +136,43 @@ async fn find(
         found.retain(|review| review.state == MergeRequestState::Open);
     }
     Ok(found)
+}
+
+/// The merge requests of `project` that name `key` as the scan bringing its history up to date
+/// read them open, and the stored closed ones naming it that the scan did not read open.
+async fn stored_matches(
+    store: &(impl ProjectHistoryStore + ?Sized),
+    source: &dyn ReviewSourceReader,
+    project: &ConfiguredProject,
+    key: &TicketKey,
+    saved: &AtomicBool,
+) -> Result<(Vec<ReviewSource>, Vec<HistoryCandidate>), AppError> {
+    let caught = catch_up(
+        store,
+        source,
+        project,
+        None,
+        slice::from_ref(key),
+        HISTORY_PAGES,
+        saved,
+    )
+    .await?;
+    let candidates = store
+        .project_history_candidates(project.clone(), vec![key.clone()])
+        .await?
+        // Cleared since this lookup brought it up to date; asking again rebuilds it.
+        .ok_or(AppError::Unfinished)?
+        .into_iter()
+        .filter(|candidate| {
+            caught
+                .iter()
+                .all(|known| known.review.identity.iid() != candidate.iid)
+        })
+        .collect();
+    Ok((
+        caught.into_iter().map(|found| found.review).collect(),
+        candidates,
+    ))
 }
 
 /// GitLab's list can move while a lookup reads it, and the stored history can be cleared while

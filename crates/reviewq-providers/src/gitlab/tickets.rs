@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use aho_corasick::AhoCorasick;
 use futures_util::future::try_join;
+use futures_util::stream::{self, StreamExt};
 use reviewq_app::access::AppError;
 use reviewq_app::queue::MergeRequestState;
 use reviewq_app::sources::{
@@ -14,6 +15,9 @@ use reviewq_domain::identity::{ProjectId, TicketKey};
 use super::{GitLab, lookup::key_boundaries, merge_request_state};
 
 const PAGE_LIMIT: u32 = 2_000;
+
+/// As many candidates as are read at once: as many requests as ReviewQ sends GitLab at a time.
+const CANDIDATE_READS: usize = 4;
 
 /// As many tickets as a refresh takes one merge request to name. A release whose title lists a
 /// whole sprint names a few dozen; this many is far past any real title and branch, and
@@ -224,11 +228,21 @@ impl GitLab {
             return Err(AppError::InvalidRequest);
         }
         let id = project.project_id;
+        // Read as many at a time as GitLab requests are sent at once, in their order. Built
+        // first and only then polled, so the future stays one that may move between threads.
+        let reads: Vec<_> = candidates
+            .iter()
+            .map(|candidate| self.merge_request(id, candidate.iid))
+            .collect();
+        let mut rows = stream::iter(reads)
+            .buffered(CANDIDATE_READS)
+            .zip(stream::iter(candidates));
         let mut verified = Vec::new();
-        for candidate in candidates {
-            let row = match self.merge_request(id, candidate.iid).await {
+        while let Some((row, candidate)) = rows.next().await {
+            let row = match row {
                 Ok(row) => row,
                 Err(AppError::NotFound) => continue,
+                // The first failure answers at once and drops the reads not started yet.
                 Err(error) => return Err(error),
             };
             let exact: Vec<_> = candidate

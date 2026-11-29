@@ -125,12 +125,13 @@ fn changes(
 /// history holds the newest state of every merge request last updated before its watermark: a
 /// scan moves the watermark past a time only when it began within the stored history, read
 /// the list past that time, and GitLab made each page it counts more than a minute of overlap
-/// after it, by when every update stamped then shows. So a merge request last updated before the watermark is held
-/// in its newest state, closed, or left out as open, and one last updated after it has a newer
-/// state than the row. Either way the row is not its newest state, and saving it would bring
-/// back a closed state that a newer read removed. A row at or after the watermark may be one
-/// no read has counted yet, so it is saved; a stale one there is removed again by the scan
-/// that reads the newer update, which is at or after the watermark too.
+/// after it, by when every update stamped then shows. So a merge request last updated before
+/// the watermark is held in its newest state, closed, or left out as open, and one last
+/// updated after it has a newer state than the row. Either way the row is not its newest
+/// state, and saving it would bring back a closed state that a newer read removed. A row at
+/// or after the watermark may be one no read has counted yet, so it is saved; a stale one
+/// there is removed again by the scan that reads the newer update, which is at or after the
+/// watermark too.
 fn unchanged(
     db: &Connection,
     project: &ConfiguredProject,

@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex};
 
+use reviewq_app::sources::UpdateSeek;
 use reviewq_domain::identity::ProjectId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::{GitLab, Listing};
+use super::GitLab;
 use crate::http::SourceNetwork;
 
 /// GitLab answers each request with the next of `answers`, a status line and headers; it
@@ -35,25 +36,39 @@ async fn serve(answers: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// A page of 100 merge requests with descriptions near GitLab's 1 MB limit is past the body
 /// limit, and every later read would ask for the same page: the list is read in pages of 20
-/// instead, until the read has passed the 100 rows that page held, and GitLab's clock is read
-/// from its answer. Once past them, the read asks for pages of 100 again.
+/// instead, until the read has passed the 100 rows that page held, and then in pages of 100
+/// again. Each page of 20 after the first holds the last row of the one before it again.
 #[tokio::test]
 async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
-    let row = concat!(
-        r#"[{"id":31,"project_id":7,"iid":3,"title":"RQ-41 Export","state":"merged","#,
-        r#""updated_at":"2026-11-01T00:00:00.000Z","source_branch":"rq-41"}]"#
-    );
     let json = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n";
-    let rows = format!(
-        "{json}date: Sun, 01 Nov 2026 00:00:00 GMT\r\ncontent-length: {}\r\n\r\n{row}",
-        row.len()
-    );
-    let (origin, requests) = serve(vec![
-        format!("{json}content-length: 9437184\r\n\r\n"),
-        rows.clone(),
-        rows,
-    ])
-    .await;
+    let page = |start: usize, len: usize, more: bool| {
+        let rows: Vec<_> = (start..start + len)
+            .map(|index| {
+                format!(
+                    concat!(
+                        r#"{{"id":{index},"project_id":7,"iid":{iid},"title":"RQ-41 Export","#,
+                        r#""state":"merged","#,
+                        r#""updated_at":"2026-11-01T00:{minute:02}:{second:02}Z","#,
+                        r#""source_branch":"rq-41"}}"#
+                    ),
+                    index = index + 1,
+                    iid = 1_000 - index,
+                    minute = index / 60,
+                    second = index % 60,
+                )
+            })
+            .collect();
+        let body = format!("[{}]", rows.join(","));
+        let next = if more { "x-next-page: 2\r\n" } else { "" };
+        format!(
+            "{json}date: Sun, 01 Nov 2026 00:00:00 GMT\r\n{next}content-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let mut answers = vec![format!("{json}content-length: 9437184\r\n\r\n")];
+    answers.extend((0..6).map(|read| page(read * 19, 20, true)));
+    answers.push(page(6 * 19, 1, false));
+    let (origin, requests) = serve(answers).await;
     let profile = tempfile::tempdir().unwrap();
     let gitlab = GitLab::new(
         &origin,
@@ -63,27 +78,30 @@ async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
     )
     .unwrap();
     let project = ProjectId::try_from(7_u64).unwrap();
-    let page = gitlab
-        .merge_request_rows(project, "all", Listing::UpdatedFrom(None), 0, None)
-        .await
-        .unwrap();
-    assert_eq!(page.rows.len(), 1);
-    assert!(!page.more);
-    assert_eq!(page.answered_at_ms, Some(1_793_491_200_000));
-    assert_eq!(page.smaller, Some((100, 100)));
-    let past = gitlab
-        .merge_request_rows(
-            project,
-            "all",
-            Listing::UpdatedFrom(None),
-            0,
-            Some((100, 0)),
-        )
-        .await
-        .unwrap();
-    assert_eq!(past.smaller, None);
-    let requests = requests.lock().unwrap();
-    assert!(requests[0].contains("page=1&per_page=100&"), "{requests:?}");
-    assert!(requests[1].contains("page=1&per_page=20&"), "{requests:?}");
-    assert!(requests[2].contains("page=1&per_page=100&"), "{requests:?}");
+    let mut seek = UpdateSeek::new(None);
+    let mut first = None;
+    loop {
+        let (page, next) = gitlab.seek_rows(project, "all", seek).await.unwrap();
+        first.get_or_insert(page.answered_at_ms);
+        seek = next;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(first, Some(Some(1_793_491_200_000)));
+    let sizes: Vec<_> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            line.split("per_page=")
+                .nth(1)
+                .unwrap()
+                .split('&')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(sizes, ["100", "20", "20", "20", "20", "20", "20", "100"]);
 }

@@ -289,7 +289,8 @@ fn local_now_ms() -> Result<i64, AppError> {
 /// of `project` that name one of them, from its stored history brought up to date first by
 /// [`catch_up`]. One found open there is open now too, and is answered as it is. With no key
 /// left the answer needs no history, so the refresh only moves it on by [`SPARE_PAGES`] and
-/// publishes whatever that read does: a failure there is written to the service log.
+/// publishes whatever that read does: one that stops short is progress, and any other failure
+/// there is written to the service log.
 pub(super) async fn closed_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
@@ -298,7 +299,18 @@ pub(super) async fn closed_matches(
     settings: Revision,
 ) -> Result<Vec<MatchedReview>, AppError> {
     if keys.is_empty() {
-        if let Err(error) = catch_up(store, source, project, Some(settings), &[], SPARE_PAGES).await
+        let read = catch_up(
+            store,
+            source,
+            project,
+            Some(settings),
+            &[],
+            SPARE_PAGES,
+            &AtomicBool::new(false),
+        )
+        .await;
+        if let Err(error) = read
+            && !matches!(error, AppError::Unfinished)
         {
             eprintln!(
                 "The refresh left the history of GitLab project {} as it stood: {error}",
@@ -307,7 +319,16 @@ pub(super) async fn closed_matches(
         }
         return Ok(Vec::new());
     }
-    let mut found = catch_up(store, source, project, Some(settings), &keys, HISTORY_PAGES).await?;
+    let mut found = catch_up(
+        store,
+        source,
+        project,
+        Some(settings),
+        &keys,
+        HISTORY_PAGES,
+        &AtomicBool::new(false),
+    )
+    .await?;
     let candidates = store
         .project_history_candidates(project.clone(), keys)
         .await?
@@ -351,7 +372,8 @@ pub(super) async fn closed_matches(
 /// state. One still open was reopened after the open pass ran, which the closed pass would miss
 /// as the history no longer holds it as closed. One closed since the scan read it is not in the
 /// history yet. It is `Unfinished` once it has read `pages`: what it read is saved, so the next
-/// scan goes on from there.
+/// scan goes on from there. It sets `saved` once it has saved a page with more after it, from
+/// where a scan cut short there goes on.
 pub(super) async fn catch_up(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
@@ -359,6 +381,7 @@ pub(super) async fn catch_up(
     settings: Option<Revision>,
     keys: &[TicketKey],
     pages: u32,
+    saved: &AtomicBool,
 ) -> Result<Vec<MatchedReview>, AppError> {
     let start = store.project_history_start(project.clone()).await?;
     if settings.is_some_and(|settings| settings != start.settings) {
@@ -397,16 +420,22 @@ pub(super) async fn catch_up(
             // An empty page counts nothing new as seen.
             None => from.unwrap_or(0),
         };
+        let resume = if observed.more { seek.since() } else { None };
         let page = HistoryPage {
             settings: start.settings,
             from,
             rows: observed.rows,
             watermark,
-            resume: if observed.more { seek.since() } else { None },
+            resume,
         };
         store.save_project_history(project.clone(), page).await?;
         if !observed.more {
             return changes.verify(source, project).await;
+        }
+        // Still counting through the moment the scan began at, it has saved nothing a scan
+        // after it would start further on from.
+        if resume > from {
+            saved.store(true, Ordering::Relaxed);
         }
     }
     Err(AppError::Unfinished)
