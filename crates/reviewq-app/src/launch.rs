@@ -18,7 +18,7 @@ pub use effects::{Blocked, Cause, Entered, InLine, LaunchLine, Stage as LaunchSt
 pub use effects::{
     ClaudeLaunchLocator, LaunchClaim, LaunchDoor, LaunchProgress, LaunchReadback, LaunchReceipt,
     LaunchRecord, LaunchRequest, LaunchStart, LaunchState, LaunchStore, NativeLaunchResult,
-    NativeLauncher, NativeLaunchers, ObservedLaunchSettings, QueuedLaunch,
+    NativeLauncher, NativeLaunchers, ObservedLaunchSettings, QueuedCancel, QueuedLaunch,
 };
 pub use readback::NeverStartedReads;
 

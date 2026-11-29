@@ -347,8 +347,8 @@ impl Connection {
     }
 
     /// Like `read`, for a catalogue a launch checks: an error Codex answered, other than the
-    /// ones `rpc_result` names, or a reply ReviewQ cannot read, is `Unusable`, since asking
-    /// again gets the same answer, such as a method a newer Codex no longer has.
+    /// ones `rpc_result` and `passing_error` name, or a reply ReviewQ cannot read, is
+    /// `Unusable`, since asking again gets the same answer, as for a method Codex dropped.
     pub(super) async fn read_catalogue<T: DeserializeOwned>(
         &self,
         method: &'static str,
@@ -359,6 +359,7 @@ impl Connection {
             .round_trip(method, params, None, write_by)
             .await
             .map_err(CallError::app)?;
+        super::catalog::passing_error(&frame).map_or(Ok(()), Err)?;
         let value = rpc_result(frame).map_err(|error| match error {
             AppError::Unavailable => AppError::Unusable(Part::Codex),
             error => error,

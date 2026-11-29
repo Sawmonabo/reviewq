@@ -6,7 +6,7 @@ use reviewq_app::hosts::{HostProof, ObservedInput, RegisterLead};
 use reviewq_app::launch::{
     ClaudeLaunchLocator, Invocation, LaunchClaim, LaunchDetails, LaunchInput, LaunchReceipt,
     LaunchRecord, LaunchRequest, LaunchState, LaunchStore, NativeLaunchResult,
-    ObservedLaunchSettings, QueuedLaunch,
+    ObservedLaunchSettings, QueuedCancel, QueuedLaunch,
 };
 use reviewq_app::queue::MergeRequestState;
 use reviewq_domain::identity::{
@@ -92,6 +92,10 @@ impl LaunchStore for SqliteStore {
                     previous(db, &actor, Some(&input.review), &submission, Some(digest))?
                 {
                     return Ok(LaunchClaim::Existing(Box::new(found)));
+                }
+                // One cancelled while it waited never starts, even when it got its slot first.
+                if queue::cancelled(db, &actor, &submission)? {
+                    return Err(AppError::Conflict.into());
                 }
                 let identity = identity_for_review(db, &input.review)?;
                 authorize(db, &actor, &input.review)?;
@@ -455,6 +459,14 @@ impl LaunchStore for SqliteStore {
 
     fn queue_launch(&self, actor: Actor, request: LaunchRequest) -> AppFuture<'_, i64> {
         Box::pin(queue::enter(self, actor, request))
+    }
+
+    fn cancel_queued_launch(
+        &self,
+        actor: Actor,
+        submission: SubmissionId,
+    ) -> AppFuture<'_, QueuedCancel> {
+        Box::pin(queue::cancel(self, actor, submission))
     }
 
     fn dequeue_launch(&self, actor: Actor, submission: SubmissionId) -> AppFuture<'_, ()> {

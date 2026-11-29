@@ -61,7 +61,13 @@ impl ReviewSourceReader for GitLab {
         checkout: reviewq_domain::settings::CheckoutBinding,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            let (observed, remote) = crate::checkout::verify_checkout(&checkout.root).await?;
+            // Git not answering in time is told apart from GitLab not answering.
+            let (observed, remote) = crate::checkout::verify_checkout(&checkout.root)
+                .await
+                .map_err(|error| match error {
+                    AppError::Unavailable => AppError::GitUnanswered,
+                    error => error,
+                })?;
             if observed != checkout {
                 return Err(AppError::Conflict);
             }

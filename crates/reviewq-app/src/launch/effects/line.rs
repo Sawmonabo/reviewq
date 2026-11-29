@@ -18,7 +18,10 @@ use reviewq_domain::session::HostProvider;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 use tokio::sync::{SemaphorePermit, watch};
 
-use super::{LaunchInput, LaunchRecord, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher};
+use super::{
+    LaunchInput, LaunchRecord, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher,
+    QueuedCancel,
+};
 use crate::access::{Actor, ActorScope, AppError, SourceProblem};
 
 mod gate;
@@ -35,7 +38,7 @@ use gate::Gates;
 /// dozens of processes starting together on one machine could break.
 pub(super) const SLOTS: usize = 8;
 
-/// How many launches that ended unsaved, and how many withdrawn submissions, are remembered.
+/// How many launches that ended unsaved are remembered.
 const FAILURES_KEPT: usize = 256;
 
 /// How long a launch may wait in line, from when it entered it, before it ends unstarted.
@@ -52,6 +55,7 @@ pub fn passing(error: &AppError) -> bool {
             | AppError::Unavailable
             | AppError::Unfinished
             | AppError::LookupTooSlow
+            | AppError::GitUnanswered
             | AppError::Source(
                 SourceProblem::Wait(..) | SourceProblem::GatewayPage | SourceProblem::BotCheck(_)
             )
@@ -120,20 +124,6 @@ pub struct InLine {
 struct Places {
     known: HashMap<Key, Arc<Place>>,
     failed: VecDeque<(Key, Arc<Place>)>,
-    /// Submissions withdrawn lately, which a later start of the same submission, such as a
-    /// start the page sent before it withdrew it, does not bring back.
-    withdrawn: VecDeque<Key>,
-}
-
-impl Places {
-    fn withdraw(&mut self, key: Key) {
-        if !self.withdrawn.contains(&key) {
-            self.withdrawn.push_back(key);
-        }
-        while self.withdrawn.len() > FAILURES_KEPT {
-            self.withdrawn.pop_front();
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -284,15 +274,7 @@ impl LaunchLine {
             launch.actor.scope().clone(),
             launch.request.submission.clone(),
         );
-        if self
-            .places
-            .lock()
-            .map_err(|_| AppError::Internal)?
-            .withdrawn
-            .contains(&key)
-        {
-            return Err(AppError::Conflict);
-        }
+        // A cancelled submission is refused here, by the store, which keeps it cancelled.
         let since_ms = launch
             .store
             .queue_launch(launch.actor.clone(), launch.request.clone())
@@ -366,9 +348,10 @@ impl LaunchLine {
     }
 
     /// Withdraws the launch `submission` of `actor` for `review` while it waits for a slot:
-    /// it leaves the line and the store's saved line, and a later start of the same
-    /// submission is refused. One holding a slot, saved as an attempt, or ended is the
-    /// `Conflict` its receipt explains; one never seen is `NotFound`.
+    /// the store cancels it first, which leaves it out of the saved line, refuses to claim it
+    /// and refuses a later start of the same submission, and then it leaves the line. One
+    /// holding a slot, saved as an attempt, or ended is the `Conflict` its receipt explains;
+    /// one never seen, or cancelled already, is `NotFound`.
     pub async fn withdraw(
         &self,
         store: &dyn LaunchStore,
@@ -378,54 +361,54 @@ impl LaunchLine {
     ) -> Result<(), AppError> {
         let _door = self.door.lock().await;
         let key = (actor.scope().clone(), submission.clone());
-        let found = {
-            let mut places = self.places.lock().map_err(|_| AppError::Internal)?;
-            match places.known.get(&key).cloned() {
-                Some(place) if &place.review != review => return Err(AppError::NotFound),
-                Some(place) => {
-                    // The one point a waiting launch is withdrawn or starts, so a slot given
-                    // at the same moment either runs it or finds it withdrawn.
-                    let withdrawn = place.stage.send_if_modified(|stage| {
-                        let waiting = matches!(stage, Stage::Queued(_));
-                        if waiting {
-                            *stage = Stage::Withdrawn;
-                        }
-                        waiting
-                    });
-                    if !withdrawn {
-                        return Err(AppError::Conflict);
-                    }
-                    remove(&mut places.known, &key, &place);
-                    places.withdraw(key.clone());
-                    true
-                }
-                None => false,
+        let place = self
+            .places
+            .lock()
+            .map_err(|_| AppError::Internal)?
+            .known
+            .get(&key)
+            .cloned();
+        match &place {
+            Some(place) if &place.review != review => return Err(AppError::NotFound),
+            Some(place) if !matches!(*place.stage.borrow(), Stage::Queued(_)) => {
+                return Err(AppError::Conflict);
             }
-        };
-        if !found {
-            match store
+            Some(_) => {}
+            None => match store
                 .launch_record(actor.clone(), Some(review.clone()), submission.clone())
                 .await?
             {
                 LaunchRecord::Saved(_) => return Err(AppError::Conflict),
                 // Saved in line and not entered again yet, as at startup.
                 LaunchRecord::Queued(_) => {}
-                _ => {
-                    self.places
-                        .lock()
-                        .map_err(|_| AppError::Internal)?
-                        .withdraw(key);
-                    return Err(AppError::NotFound);
-                }
-            }
-            self.places
-                .lock()
-                .map_err(|_| AppError::Internal)?
-                .withdraw(key);
+                LaunchRecord::Unknown => return Err(AppError::NotFound),
+            },
         }
-        store
-            .dequeue_launch(actor.clone(), submission.clone())
-            .await?;
+        // The saved state changes first, so a store that cannot save it leaves the launch as
+        // it was, and a launch given a slot meanwhile is refused at its claim.
+        match store
+            .cancel_queued_launch(actor.clone(), submission.clone())
+            .await?
+        {
+            QueuedCancel::Cancelled => {}
+            QueuedCancel::Claimed => return Err(AppError::Conflict),
+            QueuedCancel::Missing => return Err(AppError::NotFound),
+        }
+        if let Some(place) = place {
+            // The one point a waiting launch is withdrawn or starts. One that started first
+            // ends at its claim, which the store refuses, with nothing started.
+            let withdrawn = place.stage.send_if_modified(|stage| {
+                let waiting = matches!(stage, Stage::Queued(_));
+                if waiting {
+                    *stage = Stage::Withdrawn;
+                }
+                waiting
+            });
+            if withdrawn {
+                let mut places = self.places.lock().map_err(|_| AppError::Internal)?;
+                remove(&mut places.known, &key, &place);
+            }
+        }
         eprintln!("Launch {submission} was withdrawn from the line before it started.");
         Ok(())
     }

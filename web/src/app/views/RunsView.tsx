@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { RunCard, RunStage } from "../../api/generated/contracts";
 import { readArchive, readQueue, readQueueSync, readRuns } from "../../api/workspace";
 import { Icon } from "../../components/Icon";
@@ -34,6 +34,8 @@ export function RunsView({
   renderHeader,
   selectedReview,
   selecting,
+  checked,
+  onChecked: setChecked,
   onSelect,
   onReview,
   onLaunch,
@@ -42,6 +44,9 @@ export function RunsView({
   readonly renderHeader: (selection?: ReactNode) => ReactNode;
   readonly selectedReview?: string | undefined;
   readonly selecting: boolean;
+  /** The MRs ticked while selecting, which the workspace keeps. */
+  readonly checked: readonly string[];
+  readonly onChecked: Dispatch<SetStateAction<readonly string[]>>;
   readonly onSelect: (next: boolean) => void;
   readonly onReview: OpenReview;
   readonly onLaunch: Launch;
@@ -55,7 +60,6 @@ export function RunsView({
     return (typeof saved === "string" ? saved : storedText("archive.search")).slice(0, 200);
   });
   const [trail, setTrail] = useState<readonly string[]>([]);
-  const [checked, setChecked] = useState<readonly string[]>([]);
   const [questions, setQuestions] = useState(false);
   const [reason, setReason] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);

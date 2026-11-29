@@ -30,6 +30,7 @@ import {
   holdsNewLaunch,
   pendingLaunches,
   resumedSubmission,
+  startRequest,
   watchPendingLaunches,
 } from "./pending-launches";
 import type { LaunchMode, LaunchTarget } from "./types";
@@ -47,7 +48,7 @@ type Props = {
   readonly onOpen: (review: string, run: string) => void;
   /** A refused start whose options the form opens with. */
   readonly draft?: RunStartRequest | undefined;
-  /** Opens the form for a refused start's MR, from Pending launches. */
+  /** Opens the form for a refused start's MR alone, filled in with its options. */
   readonly onEdit?: Edit;
 };
 
@@ -78,6 +79,7 @@ function LaunchEditor({
   headerActions,
   onOpen,
   draft,
+  onEdit,
 }: Props) {
   const [targets, setTargets] = useState(initialTargets);
   const [provider, setProvider] = useState<HostProviderDto>(
@@ -302,25 +304,18 @@ function LaunchEditor({
       const sent = currentPreview.flatMap((preview) => {
         const previous = earlier.find((item) => item.reviewId === preview.reviewId);
         if (previous && holdsNewLaunch(previous, noReceipt)) return [];
-        const request: RunStartRequest = {
-          reviewId: preview.reviewId,
-          provider: preview.provider,
-          sourceSha: preview.sourceSha,
-          expectedSettingsRevision: preview.settingsRevision,
-          invocation: preview.invocation,
-          model: preview.model,
-          effort: preview.effort,
-          context: preview.context,
-          submissionId: resumedSubmission(previous) ?? crypto.randomUUID(),
-        };
+        const submissionId = resumedSubmission(previous) ?? crypto.randomUUID();
+        const request = startRequest(preview, submissionId);
         const target = targets.find((entry) => entry.reviewId === request.reviewId);
         return [
           {
             reviewId: request.reviewId,
-            submissionId: request.submissionId,
+            submissionId,
             request,
             title: target?.title ?? request.reviewId,
             label: target && targetLabel(target),
+            // Kept as typed, with `{ticket}`, for Edit.
+            ...(preview.invocation.kind === "skill" ? { args } : {}),
             sentAt: Date.now(),
           },
         ];
@@ -343,12 +338,12 @@ function LaunchEditor({
    * Retry from a refused row: the new start's row takes its place, among the panel's starts
    * when `started`, or else among the earlier launches.
    */
-  async function retry(
-    item: PendingLaunch & { readonly request: RunStartRequest },
-    started: boolean,
-  ) {
-    const attempt = await retryLaunch(item).catch(() => undefined);
-    if (!attempt) return;
+  function retry(item: PendingLaunch & { readonly request: RunStartRequest }, started: boolean) {
+    const attempt = retryLaunch(item);
+    if (!attempt) {
+      setNotice("A launch for this review still needs to be reconciled.");
+      return;
+    }
     if (!started) kept.replace(item.submissionId, attempt.item);
     else
       setAttempts((known) =>
@@ -359,6 +354,7 @@ function LaunchEditor({
   /** Edit from a refused row: back to the form for that MR, filled in with the start's options. */
   const edit: Edit = (request) => {
     const target = targets.find((value) => value.reviewId === request.reviewId);
+    if (target && onEdit) return onEdit(request, target);
     if (target) setTargets([target]);
     setProvider(request.provider);
     form.fill(request);
@@ -490,7 +486,7 @@ function LaunchEditor({
             attempts={attempts}
             targets={targets}
             onOpen={onOpen}
-            onRetry={(item) => void retry(item, true)}
+            onRetry={(item) => retry(item, true)}
             onEdit={edit}
             onGone={(id) =>
               setAttempts((known) => known.filter((value) => value.item.submissionId !== id))
@@ -514,7 +510,7 @@ function LaunchEditor({
                   }
                 }}
                 onGone={() => kept.drop(item.submissionId)}
-                onRetry={(value) => void retry(value, false)}
+                onRetry={(value) => retry(value, false)}
                 onEdit={edit}
               />
             ))}

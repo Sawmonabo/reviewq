@@ -235,9 +235,10 @@ pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
             ErrorCode::RangeNotSatisfiable,
         ),
         AppError::Busy => (StatusCode::TOO_MANY_REQUESTS, ErrorCode::Busy),
-        AppError::Unavailable | AppError::Unfinished | AppError::LookupTooSlow => {
-            (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable)
-        }
+        AppError::Unavailable
+        | AppError::Unfinished
+        | AppError::LookupTooSlow
+        | AppError::GitUnanswered => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
         AppError::Source(problem) => source_status(problem),
         AppError::Unusable(_) => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
         AppError::NotConnected => (StatusCode::PRECONDITION_FAILED, ErrorCode::NotConnected),
@@ -255,7 +256,8 @@ pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
                     AppError::Busy
                     | AppError::Unavailable
                     | AppError::Unfinished
-                    | AppError::LookupTooSlow => true,
+                    | AppError::LookupTooSlow
+                    | AppError::GitUnanswered => true,
                     AppError::Source(problem) => source_retryable(problem),
                     _ => false,
                 },

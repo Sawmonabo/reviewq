@@ -1,9 +1,14 @@
 //! One gate per agent host, so a host or GitLab that fails for a passing reason costs one
 //! try per wait, however many launches wait. A launch of the host that fails so closes its
-//! gate: the host's launches wait there, in the order they entered the line, holding no slot.
-//! When the wait ends the oldest tries alone; if it gets past the failure, every launch goes
-//! on in order, and otherwise the wait doubles, from `FIRST_PAUSE` to `LAST_PAUSE`. The other
-//! host's launches are not held.
+//! gate: the host's launches wait there, holding no slot, ordered by how often each failed and
+//! then by when it entered the line. When the wait ends the first one ready tries alone; if it
+//! gets past the failure, every launch goes on in order, and otherwise the wait doubles, from
+//! `FIRST_PAUSE` to `LAST_PAUSE`. A launch that failed waits its own pause too, from
+//! `FIRST_PAUSE` doubling to `LAST_PAUSE`, before it is ready again, and one that failed less
+//! often tries first, after at most `FIRST_PAUSE`: so a launch that keeps failing by itself,
+//! as for its own merge request, holds the others back for one short wait each time it fails,
+//! while an outage that fails every launch still costs one try per wait. The other host's
+//! launches are not held.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -11,12 +16,19 @@ use std::time::Duration;
 
 use reviewq_domain::session::HostProvider;
 use tokio::sync::{Semaphore, oneshot};
+use tokio::time::Instant;
 
 use super::{Cause, Place, Slot};
 use crate::access::AppError;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
+
+/// How long a launch that failed `failures` times in a row waits before it is ready again.
+pub(super) fn own_pause(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(5);
+    (FIRST_PAUSE * 2_u32.pow(doublings)).min(LAST_PAUSE)
+}
 
 pub(super) struct Gates {
     codex: Arc<Gate>,
@@ -63,6 +75,8 @@ struct State {
     /// Counts each closing and opening, so a timer or a probe of an earlier closing does
     /// nothing.
     episode: u64,
+    /// Counts each wait set, so only the timer of the latest one lets a launch try.
+    timers: u64,
     /// Breaks ties between launches that entered the line in the same millisecond.
     arrivals: u64,
 }
@@ -70,24 +84,34 @@ struct State {
 struct Closed {
     cause: Cause,
     pause: Duration,
+    /// When the current wait ends.
+    due: Instant,
+    /// How often the launch whose failure set the current wait had failed before it: one
+    /// that failed less often is let try after at most `FIRST_PAUSE`.
+    set_by: u32,
     /// One launch is trying.
     probing: bool,
-    waiting: BTreeMap<(i64, u64), Waiter>,
+    /// By how often each failed, when it entered the line, and arrival.
+    waiting: BTreeMap<(u32, i64, u64), Waiter>,
 }
 
 struct Waiter {
     go: oneshot::Sender<Go>,
     place: Arc<Place>,
+    /// When its own pause after its last failure ends.
+    ready: Instant,
 }
 
 /// A launch let through the gate: its slot, asked for in order, and whether it tries alone.
+/// A launch whose own pause has not ended gets `Slot::Gate`, to wait it out and come back.
 pub(super) struct Go {
     pub(super) slot: Slot,
     pub(super) probe: Option<Probe>,
 }
 
 /// The one launch trying while its gate is closed. Dropped without a report, as when it is
-/// withdrawn or its wait ends, it lets the next launch try at once.
+/// withdrawn, its wait ends, or it ends for a reason that says nothing of the failure, it lets
+/// the next launch try at once.
 pub(super) struct Probe {
     gate: Arc<Gate>,
     episode: u64,
@@ -108,9 +132,16 @@ impl Gate {
         state.closed.as_ref().map(|closed| closed.cause)
     }
 
-    /// Puts the launch at `place`, which entered the line at `since_ms`, in line at the gate
-    /// while it is closed, and answers when it goes on; `None` while the gate is open.
-    pub(super) fn wait(&self, since_ms: i64, place: &Arc<Place>) -> Option<oneshot::Receiver<Go>> {
+    /// Puts the launch at `place`, which entered the line at `since_ms` and failed `failures`
+    /// times in a row, its own pause ending at `ready`, in line at the gate while it is
+    /// closed, and answers when it goes on; `None` while the gate is open.
+    pub(super) fn wait(
+        self: &Arc<Self>,
+        failures: u32,
+        ready: Instant,
+        since_ms: i64,
+        place: &Arc<Place>,
+    ) -> Option<oneshot::Receiver<Go>> {
         let mut state = self.state.lock().ok()?;
         state.arrivals += 1;
         let arrival = state.arrivals;
@@ -118,18 +149,33 @@ impl Gate {
         let (go, gone) = oneshot::channel();
         place.waits_on(Some(closed.cause));
         closed.waiting.insert(
-            (since_ms, arrival),
+            (failures, since_ms, arrival),
             Waiter {
                 go,
                 place: place.clone(),
+                ready,
             },
         );
+        // One that failed less often than the launch that set the wait may be held by that
+        // launch's own trouble, so it tries soon.
+        let soon = Instant::now() + FIRST_PAUSE;
+        if !closed.probing && failures < closed.set_by && soon < closed.due {
+            closed.set_by = failures;
+            self.arm(&mut state, FIRST_PAUSE);
+        }
         Some(gone)
     }
 
-    /// A launch of this host failed for a passing reason, `error`, at a step that waits on
-    /// `cause`: the gate closes, or, after its probe failed, waits twice as long.
-    pub(super) fn failed(self: &Arc<Self>, probe: Option<Probe>, cause: Cause, error: &AppError) {
+    /// A launch of this host that had failed `failures` times in a row failed again for a
+    /// passing reason, `error`, at a step that waits on `cause`: the gate closes, or, after
+    /// its probe failed, waits twice as long, unless a launch that failed less often waits.
+    pub(super) fn failed(
+        self: &Arc<Self>,
+        probe: Option<Probe>,
+        failures: u32,
+        cause: Cause,
+        error: &AppError,
+    ) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -140,13 +186,23 @@ impl Gate {
         });
         let pause = match state.closed.as_mut() {
             Some(closed) if probed => {
-                closed.pause = (closed.pause * 2).min(LAST_PAUSE);
                 closed.probing = false;
                 closed.cause = cause;
                 for waiter in closed.waiting.values() {
                     waiter.place.waits_on(Some(cause));
                 }
-                closed.pause
+                let fresher = closed.waiting.keys().map(|key| key.0).min();
+                match fresher {
+                    Some(fresher) if fresher < failures => {
+                        closed.set_by = fresher;
+                        FIRST_PAUSE
+                    }
+                    _ => {
+                        closed.pause = (closed.pause * 2).min(LAST_PAUSE);
+                        closed.set_by = failures;
+                        closed.pause
+                    }
+                }
             }
             // A launch that began before the gate closed adds no wait.
             Some(_) => return,
@@ -155,6 +211,8 @@ impl Gate {
                 state.closed = Some(Closed {
                     cause,
                     pause: FIRST_PAUSE,
+                    due: Instant::now() + FIRST_PAUSE,
+                    set_by: failures,
                     probing: false,
                     waiting: BTreeMap::new(),
                 });
@@ -165,11 +223,7 @@ impl Gate {
                 FIRST_PAUSE
             }
         };
-        let (gate, episode) = (self.clone(), state.episode);
-        tokio::spawn(async move {
-            tokio::time::sleep(pause).await;
-            gate.release_probe(episode);
-        });
+        self.arm(&mut state, pause);
     }
 
     /// A launch of this host got past where a failure would hold it: the gate opens, and
@@ -192,16 +246,37 @@ impl Gate {
         let Some(closed) = state.closed.take() else {
             return;
         };
+        let now = Instant::now();
         for waiter in closed.waiting.into_values() {
-            waiter.place.waits_on(None);
-            let slot = Slot::ask(&self.slots);
+            let slot = if waiter.ready <= now {
+                waiter.place.waits_on(None);
+                Slot::ask(&self.slots)
+            } else {
+                Slot::Gate
+            };
             // One that stopped waiting meanwhile gives its turn back by dropping it.
             let _ = waiter.go.send(Go { slot, probe: None });
         }
     }
 
-    /// The wait of `episode` ended: the oldest launch still waiting tries alone, or the gate
-    /// opens when none waits.
+    /// Lets the first launch ready try once `pause` passed, unless a later wait replaces it.
+    fn arm(self: &Arc<Self>, state: &mut State, pause: Duration) {
+        state.timers += 1;
+        let (gate, episode, timer) = (self.clone(), state.episode, state.timers);
+        if let Some(closed) = state.closed.as_mut() {
+            closed.due = Instant::now() + pause;
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(pause).await;
+            let current = gate.state.lock().is_ok_and(|state| state.timers == timer);
+            if current {
+                gate.release_probe(episode);
+            }
+        });
+    }
+
+    /// The wait of `episode` ended: the first launch ready tries alone, the gate waits for
+    /// the first one's own pause when none is ready, and it opens when none waits.
     fn release_probe(self: &Arc<Self>, episode: u64) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -216,8 +291,23 @@ impl Gate {
             if closed.probing {
                 return;
             }
-            let Some((_, waiter)) = closed.waiting.pop_first() else {
+            if closed.waiting.is_empty() {
                 self.open(&mut state);
+                return;
+            }
+            let now = Instant::now();
+            let first = closed
+                .waiting
+                .iter()
+                .find(|(_, waiter)| waiter.ready <= now)
+                .map(|(key, _)| *key);
+            let Some(key) = first else {
+                let ready = closed.waiting.values().map(|waiter| waiter.ready).min();
+                let pause = ready.map_or(FIRST_PAUSE, |ready| ready - now);
+                self.arm(&mut state, pause);
+                return;
+            };
+            let Some(waiter) = closed.waiting.remove(&key) else {
                 return;
             };
             let go = Go {

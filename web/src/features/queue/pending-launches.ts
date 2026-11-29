@@ -1,8 +1,8 @@
 import { ApiResponseError } from "../../api/client";
 import type { RunStartRequest } from "../../api/generated/contracts";
-import type { Receipt } from "../../api/generated/contracts/launch";
+import type { Preview, Receipt } from "../../api/generated/contracts/launch";
 import { isRunStartRequest } from "../../api/generated/validators.mjs";
-import { cancelRun, startRun } from "../../api/launch";
+import { cancelRun, prepareRun, startRun } from "../../api/launch";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 
 export type PendingLaunch = {
@@ -18,6 +18,10 @@ export type PendingLaunch = {
    * missing only when the tab's storage was full.
    */
   readonly request?: RunStartRequest | undefined;
+  /** The skill arguments as they were typed, before the ticket was filled in. */
+  readonly args?: string | undefined;
+  /** Its start is prepared again, at the MR's current revision, before it is sent. */
+  readonly reprepare?: true;
   /** The service has the launch: any receipt answered, so its start is not sent again. */
   readonly delivered?: true;
   /** When this tab first sent the start, by `Date.now()`, which a reload keeps. */
@@ -30,6 +34,15 @@ export type PendingLaunch = {
    * launch no longer holds a new launch of the review in this tab; another tab was never held.
    */
   readonly released?: true;
+  /**
+   * The service refused it for good, with this code and message, at `refusedAt` by
+   * `Date.now()`: it stays listed with its options, for Retry and Edit, for `REFUSAL_KEPT_MS`,
+   * and holds no new launch of its review.
+   */
+  readonly refusal?: { readonly code: string; readonly message: string };
+  readonly refusedAt?: number;
+  /** Being cancelled: its start is not sent again, and the cancel is sent until answered. */
+  readonly cancelling?: true;
 };
 
 /**
@@ -46,20 +59,31 @@ const bookmark = "launch-receipts";
 /** The longest title and key saved, in characters, which keeps the saved list small. */
 const TITLE_LIMIT = 300;
 const LABEL_LIMIT = 64;
-/** How long the tab waits before it sends an undelivered start again: 1 s, doubling to 30 s. */
+/** The longest skill arguments saved, as the service accepts. */
+const ARGS_LIMIT = 16 * 1024;
+/** How long the tab waits before it sends a start or a cancel again: 1 s, doubling to 30 s. */
 const FIRST_RESEND_MS = 1000;
 const LAST_RESEND_MS = 30_000;
 /**
- * How long after it was first sent an undelivered start is dropped, quietly: the day the
- * service keeps a launch waiting in its line.
+ * How long after it was first sent an undelivered start ends, refused as not started within a
+ * day: the day the service keeps a launch waiting in its line.
  */
 const LONGEST_UNDELIVERED_MS = 24 * 60 * 60 * 1000;
+/** How long a refused launch stays listed after it was refused. */
+const REFUSAL_KEPT_MS = 24 * 60 * 60 * 1000;
+/** The refusal an undelivered start ends with after a day, as the service words its own. */
+const EXPIRED = {
+  code: "expired",
+  message: "The launch did not start within a day, so it left the line. Start it again.",
+};
+/** The refusal kept for a launch whose saved attempt was rejected. */
+const REJECTED = { code: "rejected", message: "The launch was rejected." };
 /**
  * Whether the service refused a launch for good: any error it answered as not retryable, as its
  * line ends a launch for no other. A receipt read's `not_found` means no record instead, which
  * its row handles first.
  */
-function finalRefusal(error: unknown) {
+function finalRefusal(error: unknown): error is ApiResponseError {
   return error instanceof ApiResponseError && !error.retryable;
 }
 const [pending, restoredAll] = restoreLocators();
@@ -73,11 +97,11 @@ const resends = new Map<
     timer?: ReturnType<typeof setTimeout> | undefined;
     /** Settles once the start on its way answers. */
     sending?: Promise<void> | undefined;
-    /** Being cancelled: never sent again. */
-    cancelled?: boolean;
   }
 >();
-/** Why the service refused a launch for good, by submission ID, once this tab heard it. */
+/** Each cancel being sent, by submission ID. */
+const cancels = new Map<string, Promise<"gone" | "started">>();
+/** Each refused launch's refusal as one object, by submission ID, so a reader sees it unchanged. */
 const refusals = new Map<string, { readonly error: unknown }>();
 
 export function pendingLaunches(): readonly PendingLaunch[] {
@@ -96,9 +120,12 @@ export function rememberPendingLaunch(value: PendingLaunch): boolean {
   if (
     existing &&
     !existing.released &&
+    !existing.refusal &&
     (existing.submissionId !== value.submissionId || !existing.delivered)
   )
     return false;
+  if (existing && existing.submissionId !== value.submissionId)
+    refusals.delete(existing.submissionId);
   pending.set(value.reviewId, value);
   publish();
   return true;
@@ -106,25 +133,64 @@ export function rememberPendingLaunch(value: PendingLaunch): boolean {
 
 /**
  * Whether the earlier launch `item` holds a new launch of its review: until its outcome is known,
- * unless the service has no receipt of a submission this tab cannot retry, or two receipt checks
- * the service's wait apart found it still uncertain.
+ * unless it was refused, the service has no receipt of a submission this tab cannot retry, or
+ * two receipt checks the service's wait apart found it still uncertain.
  */
 export function holdsNewLaunch(item: PendingLaunch, noReceipt: ReadonlySet<string>) {
-  return !item.released && (!item.delivered || !noReceipt.has(item.submissionId));
+  return !item.released && !item.refusal && (!item.delivered || !noReceipt.has(item.submissionId));
 }
 
 /** The submission a new launch of `previous`'s review reuses: its own, unless it no longer holds. */
 export function resumedSubmission(previous: PendingLaunch | undefined) {
-  return previous && !previous.released ? previous.submissionId : undefined;
+  return previous && !previous.released && !previous.refusal ? previous.submissionId : undefined;
+}
+
+/** The start request for `preview` under `submissionId`. */
+export function startRequest(preview: Preview, submissionId: string): RunStartRequest {
+  return {
+    reviewId: preview.reviewId,
+    provider: preview.provider,
+    sourceSha: preview.sourceSha,
+    expectedSettingsRevision: preview.settingsRevision,
+    invocation: preview.invocation,
+    model: preview.model,
+    effort: preview.effort,
+    context: preview.context,
+    submissionId,
+  };
+}
+
+/** The options of `item` as they were chosen, with the skill arguments as they were typed. */
+export function draftOf(item: PendingLaunch & { readonly request: RunStartRequest }) {
+  const { request, args } = item;
+  return request.invocation.kind === "skill" && args !== undefined
+    ? { ...request, invocation: { ...request.invocation, args } }
+    : request;
+}
+
+/**
+ * Queues the start of `item`, prepared again before it is sent: the tab prepares and sends it as
+ * it sends any undelivered start, so it reads Queued until the service has it, and is refused
+ * as a start is when its options are no longer valid. Says whether it was queued: not while
+ * another launch of its review holds a new one.
+ */
+export function queueStart(item: PendingLaunch & { readonly request: RunStartRequest }) {
+  if (!rememberPendingLaunch({ ...item, reprepare: true })) return false;
+  resendLater(item.submissionId, true);
+  return true;
 }
 
 /** Records a receipt of a launch: the service has it, so its start is not sent again. */
 export function settleLaunchReceipt(receipt: Receipt) {
-  if (receipt.state === "rejected" || (receipt.state === "confirmed" && receipt.runId)) {
+  const existing = pending.get(receipt.reviewId);
+  if (receipt.state === "confirmed" && receipt.runId) {
     forget(receipt.reviewId, receipt.submissionId);
     return;
   }
-  const existing = pending.get(receipt.reviewId);
+  if (receipt.state === "rejected" && existing?.submissionId === receipt.submissionId) {
+    refuse(existing, REJECTED);
+    return;
+  }
   if (existing?.submissionId !== receipt.submissionId || existing.delivered) return;
   pending.set(receipt.reviewId, { ...existing, delivered: true });
   publish();
@@ -171,20 +237,21 @@ export function delayUntil(due: number) {
   return Math.max(0, due - now());
 }
 
-/** Forgets a launch the service refused for a reason no retry changes, and says whether it did. */
+/**
+ * Records a launch the service refused for a reason no retry changes, kept listed with its
+ * options, and says whether it was refused so.
+ */
 export function settleLaunchRefusal(attempt: PendingLaunch, error: unknown) {
-  if (finalRefusal(error)) {
-    refusals.set(attempt.submissionId, { error });
-    forget(attempt.reviewId, attempt.submissionId);
-    return true;
-  }
-  return false;
+  if (!finalRefusal(error)) return false;
+  refusals.set(attempt.submissionId, { error });
+  refuse(attempt, { code: error.code, message: error.message });
+  return true;
 }
 
 /**
- * Records a start of `attempt` that failed: forgotten when refused for good, and otherwise sent
- * again later with the same submission, which the service starts once however often it comes.
- * Says whether it was refused.
+ * Records a start of `attempt` that failed: refused for good, or else sent again later with the
+ * same submission, which the service starts once however often it comes. Says whether it was
+ * refused.
  */
 export function settleStartFailure(attempt: PendingLaunch, error: unknown) {
   if (settleLaunchRefusal(attempt, error)) return true;
@@ -199,16 +266,26 @@ export function settleStartFailure(attempt: PendingLaunch, error: unknown) {
  * waits to be sent again, the final refusal it heard, or `undefined` once the service has it.
  */
 export function deliveryOf(submissionId: string) {
-  const refusal = refusals.get(submissionId);
-  if (refusal) return refusal;
-  return snapshot.some((item) => item.submissionId === submissionId && undelivered(item))
-    ? "undelivered"
-    : undefined;
+  const item = snapshot.find((value) => value.submissionId === submissionId);
+  const known = refusals.get(submissionId);
+  if (known) return known;
+  if (item?.refusal) {
+    const { code, message } = item.refusal;
+    const refusal = { error: new ApiResponseError(code, message, false) };
+    refusals.set(submissionId, refusal);
+    return refusal;
+  }
+  return item && undelivered(item) ? "undelivered" : undefined;
+}
+
+/** Whether the service may not have `item`'s start yet. */
+function undelivered(item: PendingLaunch) {
+  return !item.delivered && !item.refusal && item.request !== undefined;
 }
 
 /** Whether this tab still sends `item`'s start. */
-function undelivered(item: PendingLaunch) {
-  return !item.delivered && item.request !== undefined;
+function sending(item: PendingLaunch) {
+  return undelivered(item) && !item.cancelling;
 }
 
 /** Drops a launch the service has no record of and this tab cannot send, with no notice. */
@@ -219,71 +296,119 @@ export function dropLaunch(item: PendingLaunch) {
 /**
  * Cancels the launch `item` before it starts. A start this tab still sends is stopped, and one on
  * its way is let finish first, so the service is asked about every start it may have; the
- * service withdraws one still in line. Says `gone` once the service has nothing of it left to
- * start, so its row leaves the list and it no longer holds a new launch of its review, or
- * `started` when it got a slot first.
+ * service withdraws one still in line. The cancel is sent again, 1 s doubling to 30 s apart,
+ * across reloads, until the service answers it; one it refuses for good throws, still queued.
+ * Says `gone` once the service has nothing of it
+ * left to start, so its row leaves the list and it no longer holds a new launch of its review,
+ * or `started` when it got a slot first.
  */
-export async function cancelLaunch(item: PendingLaunch): Promise<"gone" | "started"> {
+export function cancelLaunch(item: PendingLaunch): Promise<"gone" | "started"> {
+  const running = cancels.get(item.submissionId);
+  if (running) return running;
+  const done = cancelUntilAnswered(item).finally(() => cancels.delete(item.submissionId));
+  cancels.set(item.submissionId, done);
+  return done;
+}
+
+async function cancelUntilAnswered(item: PendingLaunch): Promise<"gone" | "started"> {
+  mark(item, true);
   const state = resends.get(item.submissionId);
   if (state) {
     clearTimeout(state.timer);
     state.timer = undefined;
-    state.cancelled = true;
     await state.sending;
   }
-  const sent = snapshot.find((value) => value.submissionId === item.submissionId);
-  try {
-    await cancelRun(item.reviewId, item.submissionId);
-  } catch (error) {
-    if (error instanceof ApiResponseError && error.code === "conflict") {
-      if (state) state.cancelled = false;
-      return "started";
+  for (let delay = FIRST_RESEND_MS; ; delay = Math.min(delay * 2, LAST_RESEND_MS)) {
+    try {
+      await cancelRun(item.reviewId, item.submissionId);
+      break;
+    } catch (error) {
+      if (error instanceof ApiResponseError && error.code === "not_found") break;
+      if (error instanceof ApiResponseError && error.code === "conflict") {
+        mark(item, false);
+        resendLater(item.submissionId);
+        return "started";
+      }
+      // Refused for a reason no repeat changes, such as an expired session: it stays queued
+      // and the refusal is told.
+      if (finalRefusal(error)) {
+        mark(item, false);
+        resendLater(item.submissionId);
+        throw error;
+      }
     }
-    // Never received, the start is stopped here; one the service has must be withdrawn there.
-    if (!(error instanceof ApiResponseError && error.code === "not_found") && sent?.delivered) {
-      if (state) state.cancelled = false;
-      resendLater(item.submissionId);
-      throw error;
-    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   forget(item.reviewId, item.submissionId);
   return "gone";
 }
 
+/** Marks `item` as being cancelled, or no longer. */
+function mark(item: PendingLaunch, cancelling: boolean) {
+  const existing = pending.get(item.reviewId);
+  if (existing?.submissionId !== item.submissionId) return;
+  const rest = without(existing, "cancelling");
+  pending.set(item.reviewId, cancelling ? { ...rest, cancelling: true } : rest);
+  publish();
+}
+
+/** Keeps `item` listed as refused for good with `refusal`, unless a later launch replaced it. */
+function refuse(item: PendingLaunch, refusal: { code: string; message: string }) {
+  const existing = pending.get(item.reviewId);
+  if (existing && existing.submissionId !== item.submissionId && !existing.refusal) return;
+  const base = existing?.submissionId === item.submissionId ? existing : item;
+  const rest = without(base, "delivered", "cancelling", "reprepare");
+  pending.set(item.reviewId, { ...rest, refusal, refusedAt: Date.now() });
+  clearTimeout(resends.get(item.submissionId)?.timer);
+  resends.delete(item.submissionId);
+  publish();
+}
+
 /** Sends every undelivered start again now, unless one is already on its way or waiting. */
 function resendUndelivered() {
-  for (const item of snapshot) if (undelivered(item)) resendLater(item.submissionId, true);
+  for (const item of snapshot) if (sending(item)) resendLater(item.submissionId, true);
 }
 
 function resendLater(submissionId: string, soon = false) {
-  if (!snapshot.some((item) => item.submissionId === submissionId && undelivered(item))) return;
+  if (!snapshot.some((item) => item.submissionId === submissionId && sending(item))) return;
   const state = resends.get(submissionId) ?? { delay: FIRST_RESEND_MS };
   resends.set(submissionId, state);
-  if (state.timer !== undefined || state.sending || state.cancelled) return;
+  if (state.timer !== undefined || state.sending) return;
   state.timer = setTimeout(() => void resend(submissionId), soon ? 0 : state.delay);
 }
 
-/** Sends one undelivered start, while the tab is visible; one hidden waits to be shown. */
+/**
+ * Sends one undelivered start, while the tab is visible; one hidden waits to be shown. One to
+ * prepare again is prepared first, and saved as prepared.
+ */
 async function resend(submissionId: string) {
   const state = resends.get(submissionId);
   if (!state) return;
   state.timer = undefined;
   const item = snapshot.find((value) => value.submissionId === submissionId);
-  if (!item?.request || !undelivered(item) || state.cancelled) {
-    if (!state.cancelled) resends.delete(submissionId);
+  if (!item?.request || !sending(item)) {
+    resends.delete(submissionId);
     return;
   }
   if (Date.now() - item.sentAt > LONGEST_UNDELIVERED_MS) {
-    forget(item.reviewId, item.submissionId);
+    refuse(item, EXPIRED);
     return;
   }
   if (document.hidden) return;
-  const request = item.request;
   let finish = () => {};
   state.sending = new Promise<void>((resolve) => (finish = resolve));
   try {
+    let request = item.request;
+    if (item.reprepare) {
+      request = await prepared(request);
+      // Saved as prepared, unless it left the list or is being cancelled meanwhile.
+      const current = pending.get(item.reviewId);
+      if (current?.submissionId !== submissionId || current.cancelling) return;
+      pending.set(item.reviewId, { ...without(current, "reprepare"), request });
+      publish();
+    }
     settleLaunchReceipt(await startRun(request));
-    if (!state.cancelled) resends.delete(submissionId);
+    resends.delete(submissionId);
   } catch (error) {
     if (settleLaunchRefusal(item, error)) return;
     state.sending = undefined;
@@ -295,79 +420,155 @@ async function resend(submissionId: string) {
   }
 }
 
+/** `request` prepared again as the MR and settings are now, under the same submission. */
+async function prepared(request: RunStartRequest) {
+  const { reviewId, provider, invocation, context, model, effort } = request;
+  const preview = await prepareRun(
+    {
+      reviewId,
+      provider,
+      invocation,
+      ...(context == null ? {} : { context }),
+      ...(model == null ? {} : { model }),
+      ...(effort == null ? {} : { effort }),
+    },
+    new AbortController().signal,
+  );
+  return startRequest(preview, request.submissionId);
+}
+
 function forget(reviewId: string, submissionId: string) {
   if (pending.get(reviewId)?.submissionId !== submissionId) return;
   pending.delete(reviewId);
+  refusals.delete(submissionId);
   clearTimeout(resends.get(submissionId)?.timer);
   resends.delete(submissionId);
   publish();
 }
 
+/** Whether `item` was refused longer ago than a refused launch stays listed. */
+function stale(item: PendingLaunch) {
+  return item.refusedAt !== undefined && Date.now() - item.refusedAt > REFUSAL_KEPT_MS;
+}
+
 function publish() {
+  for (const [reviewId, item] of pending) if (stale(item)) pending.delete(reviewId);
   snapshot = [...pending.values()];
   const saved = (requests: boolean) =>
-    snapshot.map(({ reviewId, submissionId, title, label, request, delivered, sentAt }) => ({
-      reviewId,
-      submissionId,
-      title: [...title].slice(0, TITLE_LIMIT).join(""),
-      ...(label ? { label: [...label].slice(0, LABEL_LIMIT).join("") } : {}),
-      ...(request && (requests || !delivered) ? { request } : {}),
-      ...(delivered ? { delivered } : {}),
-      sentAt,
-    }));
-  // Should the tab's storage be full, delivered launches are kept without their options.
+    snapshot.map((item) => {
+      const { title, label, request, args, ...rest } = without(item, "uncertainSince", "released");
+      const options = requests || undelivered(item);
+      return {
+        ...rest,
+        title: [...title].slice(0, TITLE_LIMIT).join(""),
+        ...(label ? { label: [...label].slice(0, LABEL_LIMIT).join("") } : {}),
+        ...(request && options ? { request } : {}),
+        ...(args !== undefined && options ? { args } : {}),
+      };
+    });
+  // Should the tab's storage be full, launches the service has keep no options.
   if (!saveValue(bookmark, saved(true))) saveValue(bookmark, saved(false));
   for (const listener of listeners) listener();
 }
 
 /**
  * The launches saved by this tab before a reload, and whether every saved one was kept. One in
- * an earlier shape, such as with no title or no time sent, or an undelivered one sent more than
- * a day ago, is dropped.
+ * an earlier shape, such as with no title or no time sent, or one refused more than a day ago,
+ * is dropped, and an undelivered one sent more than a day ago is refused as not started.
  */
 function restoreLocators() {
   const references = new Map<string, PendingLaunch>();
   const values = savedValue(bookmark);
   if (!Array.isArray(values)) return [references, true] as const;
+  let changed = false;
   for (const item of values as unknown[]) {
-    if (typeof item !== "object" || !item || !("reviewId" in item) || !("submissionId" in item))
+    const restored = restoreLocator(item);
+    if (!restored) {
+      changed = true;
       continue;
-    const { reviewId, submissionId } = item;
-    if (
-      typeof reviewId !== "string" ||
-      !/^[^\p{Cc}]{1,256}$/u.test(reviewId) ||
-      typeof submissionId !== "string" ||
-      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(submissionId)
-    )
+    }
+    if (undelivered(restored) && Date.now() - restored.sentAt > LONGEST_UNDELIVERED_MS) {
+      const refusedAt = restored.sentAt + LONGEST_UNDELIVERED_MS;
+      const rest = without(restored, "cancelling", "reprepare");
+      const expired = { ...rest, refusal: EXPIRED, refusedAt };
+      changed = true;
+      if (!stale(expired)) references.set(expired.reviewId, expired);
       continue;
-    const title = "title" in item ? savedText(item.title, TITLE_LIMIT) : undefined;
-    const label = "label" in item ? savedText(item.label, LABEL_LIMIT) : undefined;
-    const sentAt = "sentAt" in item && Number.isSafeInteger(item.sentAt) ? item.sentAt : undefined;
-    const delivered = "delivered" in item && item.delivered === true ? true : undefined;
-    const request =
-      "request" in item &&
-      isRunStartRequest(item.request) &&
-      item.request.reviewId === reviewId &&
-      item.request.submissionId === submissionId
-        ? item.request
-        : undefined;
-    if (
-      title === undefined ||
-      typeof sentAt !== "number" ||
-      (!delivered && (!request || Date.now() - sentAt > LONGEST_UNDELIVERED_MS))
-    )
+    }
+    if (stale(restored)) {
+      changed = true;
       continue;
-    references.set(reviewId, {
-      reviewId,
-      submissionId,
-      title,
-      label,
-      request,
-      sentAt,
-      ...(delivered ? { delivered } : {}),
-    });
+    }
+    references.set(restored.reviewId, restored);
   }
-  return [references, references.size === values.length] as const;
+  return [references, !changed && references.size === values.length] as const;
+}
+
+/** One saved launch, when it is in the current shape. */
+function restoreLocator(item: unknown): PendingLaunch | undefined {
+  if (typeof item !== "object" || !item || !("reviewId" in item) || !("submissionId" in item))
+    return undefined;
+  const { reviewId, submissionId } = item;
+  if (
+    typeof reviewId !== "string" ||
+    !/^[^\p{Cc}]{1,256}$/u.test(reviewId) ||
+    typeof submissionId !== "string" ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(submissionId)
+  )
+    return undefined;
+  const field = (name: string) =>
+    name in item ? (item as Record<string, unknown>)[name] : undefined;
+  const title = savedText(field("title"), TITLE_LIMIT);
+  const label = savedText(field("label"), LABEL_LIMIT);
+  const sentAt = field("sentAt");
+  const refusedAt = field("refusedAt");
+  const args = field("args");
+  const refusal = field("refusal");
+  const request = field("request");
+  const valid =
+    isRunStartRequest(request) &&
+    request.reviewId === reviewId &&
+    request.submissionId === submissionId
+      ? request
+      : undefined;
+  const saved =
+    typeof refusal === "object" &&
+    refusal !== null &&
+    "code" in refusal &&
+    "message" in refusal &&
+    typeof refusal.code === "string" &&
+    typeof refusal.message === "string"
+      ? { code: refusal.code, message: refusal.message }
+      : undefined;
+  if (
+    title === undefined ||
+    typeof sentAt !== "number" ||
+    !Number.isSafeInteger(sentAt) ||
+    (saved !== undefined && (typeof refusedAt !== "number" || !Number.isSafeInteger(refusedAt)))
+  )
+    return undefined;
+  const restored: PendingLaunch = {
+    reviewId,
+    submissionId,
+    title,
+    label,
+    request: valid,
+    sentAt,
+    ...(typeof args === "string" && args.length <= ARGS_LIMIT ? { args } : {}),
+    ...(field("delivered") === true ? { delivered: true } : {}),
+    ...(field("reprepare") === true ? { reprepare: true } : {}),
+    ...(field("cancelling") === true ? { cancelling: true } : {}),
+    ...(saved && typeof refusedAt === "number" ? { refusal: saved, refusedAt } : {}),
+  };
+  // One with nothing to send and no receipt to read is of no use.
+  return restored.delivered || restored.refusal || restored.request ? restored : undefined;
+}
+
+/** `value` without the fields `keys`. */
+function without<T extends object, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> {
+  const copy = { ...value };
+  for (const key of keys) delete copy[key];
+  return copy;
 }
 
 /** A saved title or key, when it is short text with no control characters. */
@@ -377,12 +578,14 @@ function savedText(value: unknown, limit: number) {
     : undefined;
 }
 
-// Undelivered starts are sent when the app loads and again whenever the tab is shown, and the
-// launches dropped as the app loaded leave the tab's storage then.
+// Undelivered starts are sent when the app loads and again whenever the tab is shown, cancels
+// still unanswered are sent again, and the launches dropped as the app loaded leave the tab's
+// storage then.
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) resendUndelivered();
   });
   if (!restoredAll) publish();
   resendUndelivered();
+  for (const item of snapshot) if (item.cancelling) void cancelLaunch(item).catch(() => {});
 }

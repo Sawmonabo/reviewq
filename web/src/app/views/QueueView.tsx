@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { readSettings } from "../../api/settings";
 import { loadSprints, readQueue, readQueueSync, refreshQueue } from "../../api/workspace";
 import { FilterSelect } from "../../components/FilterSelect";
@@ -35,6 +35,9 @@ type QueueProps = {
   readonly selectedTicket?: string | undefined;
   readonly revision: number;
   readonly selecting: boolean;
+  /** The MRs ticked while selecting, which the workspace keeps. */
+  readonly checked: readonly string[];
+  readonly onChecked: Dispatch<SetStateAction<readonly string[]>>;
   readonly onSelect: (next: boolean) => void;
   readonly onReview: OpenReview;
   readonly onTicket: (key: string) => void;
@@ -49,6 +52,8 @@ export function QueueView({
   selectedTicket,
   revision,
   selecting,
+  checked,
+  onChecked: setChecked,
   onSelect,
   onReview,
   onTicket,
@@ -60,7 +65,6 @@ export function QueueView({
   const latestFilters = useRef(filters);
   const [query, setQuery] = useState(filters.q);
   const [trail, setTrail] = useState<readonly string[]>([]);
-  const [checked, setChecked] = useState<readonly string[]>([]);
   const [notice, setNotice] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const [loadingSprint, setLoadingSprint] = useState(false);

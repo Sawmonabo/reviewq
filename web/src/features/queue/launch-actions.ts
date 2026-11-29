@@ -1,13 +1,12 @@
 import { useState } from "react";
-import { ApiResponseError } from "../../api/client";
 import type { RunStartRequest } from "../../api/generated/contracts";
 import type { Receipt } from "../../api/generated/contracts/launch";
-import { prepareRun, startRun } from "../../api/launch";
+import { startRun } from "../../api/launch";
 import type { PendingLaunch } from "./pending-launches";
 import {
+  queueStart,
   rememberPendingLaunch,
   settleLaunchReceipt,
-  settleLaunchRefusal,
   settleStartFailure,
 } from "./pending-launches";
 
@@ -37,54 +36,24 @@ export async function sendStart(item: PendingLaunch & { readonly request: RunSta
 }
 
 /**
- * Starts the merge request of the refused launch `old` again as it is now: prepared again with
- * the same provider, options, prompt and context, so it starts at the MR's current revision
- * and settings, under a new submission. Options no longer valid refuse it, as any start; a
- * service that cannot answer now leaves `old` as it was and throws.
+ * Starts the merge request of the refused launch `old` again as it is now, under a new
+ * submission: queued to be prepared again with the same provider, options, prompt and context,
+ * and then started at the MR's current revision and settings, by the tab's own sending, so it
+ * reads Queued and is sent however long the service takes to answer. Options no longer valid
+ * refuse it, as any start. Answers `undefined` while another launch of the review holds it.
  */
-export async function retryLaunch(old: PendingLaunch & { readonly request: RunStartRequest }) {
-  const { reviewId, provider, context, model, effort, invocation } = old.request;
+export function retryLaunch(old: PendingLaunch & { readonly request: RunStartRequest }) {
   const submissionId = crypto.randomUUID();
-  const item = (request: RunStartRequest) => ({
-    reviewId,
+  const item = {
+    reviewId: old.reviewId,
     submissionId,
     title: old.title,
     label: old.label,
-    request,
+    request: { ...old.request, submissionId },
+    ...(old.args === undefined ? {} : { args: old.args }),
     sentAt: Date.now(),
-  });
-  let preview;
-  try {
-    preview = await prepareRun(
-      {
-        reviewId,
-        provider,
-        invocation,
-        ...(context == null ? {} : { context }),
-        ...(model == null ? {} : { model }),
-        ...(effort == null ? {} : { effort }),
-      },
-      new AbortController().signal,
-    );
-  } catch (error) {
-    if (!(error instanceof ApiResponseError) || error.retryable) throw error;
-    const refused = item({ ...old.request, submissionId });
-    settleLaunchRefusal(refused, error);
-    return { item: refused, error, refused: true } satisfies Attempt;
-  }
-  return sendStart(
-    item({
-      reviewId,
-      provider: preview.provider,
-      sourceSha: preview.sourceSha,
-      expectedSettingsRevision: preview.settingsRevision,
-      invocation: preview.invocation,
-      model: preview.model,
-      effort: preview.effort,
-      context: preview.context,
-      submissionId,
-    }),
-  );
+  };
+  return queueStart(item) ? ({ item } satisfies Attempt) : undefined;
 }
 
 /**

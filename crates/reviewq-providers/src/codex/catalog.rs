@@ -7,11 +7,32 @@ use reviewq_app::settings::{NativeSkillOption, NativeSkillReader};
 use reviewq_domain::session::AbsolutePath;
 use reviewq_domain::settings::NativeSkill;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::Codex;
 use super::connection::IN_LINE;
+
+/// What Codex answers when its queue of incoming requests is full: a request to try later.
+const OVERLOADED: i64 = -32001;
+
+/// The passing failure an error reply of Codex's app server names, if it names one: busy when
+/// its request queue is full, and unavailable while it drains to restart, which it marks with
+/// the reason `serverShuttingDown`, or with only its message in earlier versions, as its own
+/// TUI reads it.
+pub(super) fn passing_error(frame: &Value) -> Option<AppError> {
+    let error = frame.get("error")?;
+    if error.get("code").and_then(Value::as_i64) == Some(OVERLOADED) {
+        return Some(AppError::Busy);
+    }
+    let reason = error.pointer("/data/reason").and_then(Value::as_str);
+    let message = error.get("message").and_then(Value::as_str);
+    let draining = match reason {
+        Some(reason) => reason == "serverShuttingDown",
+        None => message == Some("Server is draining; retry after reconnecting"),
+    };
+    draining.then_some(AppError::Unavailable)
+}
 
 const MAX_SKILLS: usize = 512;
 const MODEL_PAGE: usize = 50;

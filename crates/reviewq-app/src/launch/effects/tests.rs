@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,7 +7,7 @@ use super::line::SLOTS;
 use super::{
     LaunchClaim, LaunchDoor, LaunchLine, LaunchProgress, LaunchReceipt, LaunchRecord,
     LaunchRequest, LaunchStart, LaunchState, LaunchStore, NativeLaunchResult, NativeLauncher,
-    ObservedLaunchSettings, QueuedLaunch, Stage,
+    ObservedLaunchSettings, QueuedCancel, QueuedLaunch, Stage,
 };
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
@@ -27,6 +27,7 @@ use reviewq_domain::settings::CheckoutBinding;
 struct Store {
     claims: AtomicUsize,
     queue: Mutex<HashMap<SubmissionId, i64>>,
+    cancelled: Mutex<HashSet<SubmissionId>>,
 }
 
 /// The time now in Unix milliseconds, as the store saves when a launch entered the line.
@@ -45,9 +46,12 @@ impl LaunchStore for Store {
         &self,
         _: Actor,
         _: LaunchInput,
-        _: SubmissionId,
+        submission: SubmissionId,
         _: [u8; 32],
     ) -> AppFuture<'_, LaunchClaim> {
+        if self.cancelled.lock().unwrap().contains(&submission) {
+            return Box::pin(async { Err(AppError::Conflict) });
+        }
         let id = nth(self.claims.fetch_add(1, Ordering::SeqCst));
         Box::pin(async move {
             Ok(LaunchClaim::Admitted {
@@ -155,9 +159,29 @@ impl LaunchStore for Store {
     }
 
     fn queue_launch(&self, _: Actor, request: LaunchRequest) -> AppFuture<'_, i64> {
+        if self.cancelled.lock().unwrap().contains(&request.submission) {
+            return Box::pin(async { Err(AppError::Conflict) });
+        }
         let mut queue = self.queue.lock().unwrap();
         let since = *queue.entry(request.submission).or_insert_with(now_ms);
         Box::pin(async move { Ok(since) })
+    }
+
+    fn cancel_queued_launch(
+        &self,
+        _: Actor,
+        submission: SubmissionId,
+    ) -> AppFuture<'_, QueuedCancel> {
+        let found = self.queue.lock().unwrap().remove(&submission).is_some();
+        if found {
+            self.cancelled.lock().unwrap().insert(submission);
+        }
+        let outcome = if found {
+            QueuedCancel::Cancelled
+        } else {
+            QueuedCancel::Missing
+        };
+        Box::pin(async move { Ok(outcome) })
     }
 
     fn dequeue_launch(&self, _: Actor, submission: SubmissionId) -> AppFuture<'_, ()> {
@@ -260,7 +284,9 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
 
 /// Many launches of one host waiting out one GitLab outage cost one try per wait, the wait
 /// doubling, and all run once each when it clears. One withdrawn while it waits never runs,
-/// leaves the saved line, and a later start of the same submission is refused.
+/// leaves the saved line, and a later start of the same submission is refused. Then one
+/// launch that keeps failing by itself, as for its own merge request, holds each other launch
+/// of its host back for at most one short wait, and backs off on its own.
 #[tokio::test(start_paused = true)]
 async fn an_outage_costs_one_try_per_wait() {
     let store = Arc::new(Store::default());
@@ -272,8 +298,12 @@ async fn an_outage_costs_one_try_per_wait() {
         Arc::new(AtomicUsize::new(0)),
     );
     let input = input();
+    let total = SLOTS + 4;
+    // The launch that keeps failing by itself, and how often it tried.
+    let (stubborn, stubborn_tries) = (total + 1, Arc::new(AtomicUsize::new(0)));
     let enter = async |n: usize| {
         let (input, outage, tries) = (input.clone(), outage.clone(), tries.clone());
+        let lone = stubborn_tries.clone();
         line.enter(
             store.clone(),
             host.clone(),
@@ -282,7 +312,10 @@ async fn an_outage_costs_one_try_per_wait() {
             request(&input, n),
             move || {
                 tries.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(if outage.load(Ordering::SeqCst) {
+                if n == stubborn {
+                    lone.fetch_add(1, Ordering::SeqCst);
+                }
+                std::future::ready(if outage.load(Ordering::SeqCst) || n == stubborn {
                     Err(Blocked {
                         error: AppError::Unavailable,
                         on: Cause::GitLab,
@@ -294,7 +327,6 @@ async fn an_outage_costs_one_try_per_wait() {
         )
         .await
     };
-    let total = SLOTS + 4;
     let mut launches = Vec::new();
     for n in 0..total {
         launches.push(enter(n).await.unwrap());
@@ -331,6 +363,29 @@ async fn an_outage_costs_one_try_per_wait() {
     assert_eq!(store.claims.load(Ordering::SeqCst), total);
     assert!(matches!(withdrawn.stage(), Stage::Withdrawn));
     assert!(left_line(&store).await, "a launch stayed in the saved line");
+
+    let claims = || store.claims.load(Ordering::SeqCst);
+    enter(stubborn).await.unwrap();
+    let mut healthy = Vec::new();
+    for n in stubborn + 1..stubborn + 7 {
+        pause(9).await;
+        let before = claims();
+        healthy.push(enter(n).await.unwrap());
+        pause(2).await;
+        assert_eq!(
+            claims(),
+            before + 1,
+            "a launch waited on another's own failure"
+        );
+    }
+    // About 72 s in, its tries at 0, 2, 6, 14, 30 and 62 s.
+    assert!((2..=7).contains(&stubborn_tries.load(Ordering::SeqCst)));
+    line.withdraw(store.as_ref(), &actor, &review, &nth(stubborn))
+        .await
+        .unwrap();
+    for launch in healthy {
+        assert!(matches!(launch.ended().await, Ok(LaunchStart::Finished(_))));
+    }
 }
 
 /// Whether every launch left the store's saved line, once its task had its turn.

@@ -120,6 +120,9 @@ pub enum AppError {
     Unusable(Part),
     /// Settings hold no GitLab token, so nothing that reads GitLab can run until one is saved.
     NotConnected,
+    /// Git did not answer in time in a project checkout ReviewQ checks, as while the machine
+    /// is busy. On the wire it is `unavailable` and retryable.
+    GitUnanswered,
     /// A launch waited in ReviewQ's line for a day without starting, and left it.
     NotStartedInTime,
     Internal,
@@ -334,6 +337,7 @@ impl Display for AppError {
             }
             Self::Unusable(Part::Git) => "Git could not start. Check that Git is installed.",
             Self::NotConnected => "GitLab is not connected. Save a GitLab token in Settings.",
+            Self::GitUnanswered => "Git did not answer in time in the project's checkout.",
             Self::NotStartedInTime => {
                 "The launch did not start within a day of entering ReviewQ's line, so it left the line. Start it again."
             }

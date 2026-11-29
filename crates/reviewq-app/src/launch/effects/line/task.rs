@@ -1,7 +1,8 @@
 //! One launch's task, from its place in line to its end: it waits for a slot, and at its
 //! host's gate while that is closed, then tries; a passing failure before anything reached
-//! the host sends it back to the gate. Every wait ends early when the service stops, the
-//! launch is withdrawn, or it has waited a day.
+//! the host sends it back to the gate, where it also waits its own pause before it tries
+//! again. Every wait ends early when the service stops, the launch is withdrawn, or it has
+//! waited a day.
 
 use std::sync::Arc;
 use std::task::Poll;
@@ -10,7 +11,7 @@ use reviewq_domain::session::HostProvider;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::Instant;
 
-use super::gate::Probe;
+use super::gate::{Gate, Probe, own_pause};
 use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait, passing};
 use crate::access::{Actor, AppError};
 use crate::launch::effects::{
@@ -172,6 +173,8 @@ where
     let gate = line.gates.of(launch.provider).clone();
     let (mut probe, mut cause, mut waited): (Option<Probe>, Option<Cause>, bool) =
         (None, None, false);
+    // How often it failed in a row, and when its own pause after the last failure ends.
+    let (mut failures, mut ready) = (0_u32, Instant::now());
     loop {
         let permit = match slot {
             Slot::Held(permit) => permit,
@@ -184,7 +187,7 @@ where
                 Err(halt) => return (halt.outcome(cause), waited),
             },
             Slot::Gate => {
-                slot = match gate.wait(place.since_ms, place) {
+                slot = match gate.wait(failures, ready, place.since_ms, place) {
                     Some(go) => match watch.hold(go).await {
                         Ok(Ok(go)) => {
                             probe = go.probe;
@@ -193,6 +196,13 @@ where
                         Ok(Err(_)) => Slot::ask(&line.slots),
                         Err(halt) => return (halt.outcome(cause), waited),
                     },
+                    // The gate is open, but its own pause may not have ended.
+                    None if Instant::now() < ready => {
+                        match watch.hold(tokio::time::sleep_until(ready)).await {
+                            Ok(()) => Slot::Gate,
+                            Err(halt) => return (halt.outcome(cause), waited),
+                        }
+                    }
                     None => {
                         place.waits_on(None);
                         Slot::ask(&line.slots)
@@ -201,9 +211,11 @@ where
                 continue;
             }
         };
-        // While its host's gate is closed only the one let through tries.
+        // While its host's gate is closed only the one let through tries; the others give
+        // their slot back and read as queued again.
         if probe.is_none() && gate.cause().is_some() {
             drop(permit);
+            end.queued(None);
             slot = Slot::Gate;
             continue;
         }
@@ -219,11 +231,19 @@ where
         if !end.start() {
             return (Outcome::Withdrawn, waited);
         }
-        let blocked = match try_once(permit, launch, prepare, &watch.stopping).await {
+        let tried = try_once(permit, launch, prepare, &watch.stopping, &gate, &mut probe).await;
+        let blocked = match tried {
             Err(Failure::Stopped) => return (Outcome::Stopped(cause), waited),
             Err(Failure::Unstarted(blocked)) if passing(&blocked.error) => blocked,
             result => {
-                gate.passed(probe.take());
+                // Only a try that reached the host shows the failure gone; one that ended for
+                // another reason lets the next launch try, as its probe is dropped.
+                if matches!(
+                    result,
+                    Ok(LaunchStart::Finished(_)) | Err(Failure::Reached(_))
+                ) {
+                    gate.passed(probe.take());
+                }
                 return (
                     Outcome::Ended(Box::new(result.map_err(|failure| match failure {
                         Failure::Unstarted(blocked) => blocked.error,
@@ -247,18 +267,24 @@ where
             );
             waited = true;
         }
-        gate.failed(probe.take(), blocked.on, &blocked.error);
+        gate.failed(probe.take(), failures, blocked.on, &blocked.error);
+        failures = failures.saturating_add(1);
+        ready = Instant::now() + own_pause(failures);
         end.queued(cause);
         slot = Slot::Gate;
     }
 }
 
-/// One try of the launch holding `slot`: prepared, claimed, and started on its host.
+/// One try of the launch holding `slot`: prepared, claimed, and started on its host. Once it
+/// is claimed it got past every step that waits on GitLab or ReviewQ, so a gate closed for
+/// either opens then, rather than after the host's start, which can take a while.
 async fn try_once<F>(
     slot: OwnedSemaphorePermit,
     launch: &Launch,
     prepare: &(impl Fn() -> F + Send + Sync + 'static),
     stopping: &watch::Receiver<bool>,
+    gate: &Gate,
+    probe: &mut Option<Probe>,
 ) -> Result<LaunchStart, Failure>
 where
     F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
@@ -282,6 +308,10 @@ where
                 on: Cause::ReviewQ,
             })
         })?;
+    // Claimed, it got past GitLab and ReviewQ, but not the host.
+    if !matches!(gate.cause(), Some(Cause::Host(_))) {
+        gate.passed(probe.take());
+    }
     Ok(match claim {
         LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
         LaunchClaim::Admitted { id, created_at_ms } => {

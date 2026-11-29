@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt;
 
 use reviewq_app::access::{Actor, AppError};
-use reviewq_app::launch::{LaunchDoor, LaunchRecord, LaunchRequest, LaunchState, LaunchStore};
+use reviewq_app::launch::{
+    LaunchDoor, LaunchRecord, LaunchRequest, LaunchState, LaunchStore, QueuedCancel,
+};
 use reviewq_domain::session::AbsolutePath;
 use rusqlite::params;
 
@@ -24,7 +26,8 @@ fn request(submission: &str, digest: u8) -> LaunchRequest {
 /// A launch saved in line survives a restart: its attempt that never reached the host is
 /// withdrawn and it stays in line, to be entered once more, while one whose attempt may have
 /// started leaves the line and reads as uncertain. A repeat of the same request keeps its
-/// time in line, and another request under the same submission is a conflict.
+/// time in line, and another request under the same submission is a conflict. A launch
+/// cancelled while it waits stays refused after a restart, and its end does not lift that.
 #[test]
 fn a_saved_line_survives_a_restart() {
     tokio::runtime::Builder::new_current_thread()
@@ -111,10 +114,19 @@ fn a_saved_line_survives_a_restart() {
             assert_eq!(saved[0].request.submission.as_str(), IN_LINE);
             assert_eq!(saved[0].actor, operator);
 
+            let cancel = || store.cancel_queued_launch(operator.clone(), IN_LINE.parse().unwrap());
+            assert_eq!(cancel().await.unwrap(), QueuedCancel::Cancelled);
+            assert_eq!(cancel().await.unwrap(), QueuedCancel::Missing);
+            let claimed = store.cancel_queued_launch(operator.clone(), STARTED.parse().unwrap());
+            assert_eq!(claimed.await.unwrap(), QueuedCancel::Claimed);
             store
                 .dequeue_launch(operator.clone(), IN_LINE.parse().unwrap())
                 .await
                 .unwrap();
+            store.recover_launches().await.unwrap();
             assert!(matches!(record(IN_LINE).await.unwrap(), LaunchRecord::Unknown));
+            assert!(store.queued_launches().await.unwrap().is_empty());
+            let repeat = store.queue_launch(operator.clone(), request(IN_LINE, 1)).await;
+            assert!(matches!(repeat, Err(AppError::Conflict)));
         });
 }

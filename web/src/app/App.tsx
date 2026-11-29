@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
 import { findRunSession, readOverview, readRun, resolveReview } from "../api/client";
 import type { Notification, RunDetail, SessionSummary } from "../api/generated/contracts";
 import type { RunStartRequest } from "../api/generated/contracts/launch";
@@ -19,6 +19,7 @@ import { UninstallScreen } from "../features/settings/system/UninstallScreen";
 import { useAppearance } from "../hooks/useAppearance";
 import { DraftsContext } from "../hooks/useDraftCount";
 import { useResource } from "../hooks/useResource";
+import { useScrollRestore } from "../hooks/useScrollRestore";
 import { WorkspaceRecoveryContext } from "../hooks/useWorkspaceRecovery";
 import { useWorkspaceResource } from "../hooks/useWorkspaceResource";
 import { DraftStore } from "../lib/drafts";
@@ -94,16 +95,23 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
   const overlayHost = useRef<HTMLDivElement>(null);
   const formOpener = useRef<HTMLElement | null>(null);
   const [selecting, setSelecting] = useState(false);
+  // The MRs ticked in the list shown, kept here so a launch's Edit narrows them to its own.
+  const [ticked, setTicked] = useState({ view: route.view, ids: [] as readonly string[] });
+  const checked = ticked.view === route.view ? ticked.ids : [];
+  const setChecked: Dispatch<SetStateAction<readonly string[]>> = (update) =>
+    setTicked((old) => {
+      const ids = old.view === route.view ? old.ids : [];
+      return { view: route.view, ids: typeof update === "function" ? update(ids) : update };
+    });
   const [drafts] = useState(() => new DraftStore());
   const draftsFull = useSyncExternalStore(drafts.subscribe, drafts.isFull);
   const panes = useRef<HTMLDivElement>(null);
-  const workspace = useRef<HTMLElement>(null);
-  const workspaceBody = useRef<HTMLDivElement>(null);
   const drawer = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | undefined>(undefined);
   const resolvedRun = useRef<{ reviewId: string; runId: string } | undefined>(undefined);
   const { reviewId, runId, sessionKey, ticket } = route;
   const hasNotificationAnchor = route.notificationId !== undefined;
+  const { workspace, workspaceBody } = useScrollRestore(route.view, hasNotificationAnchor);
   const opened = Boolean(reviewId || ticket);
   const form =
     overlay?.kind === "monitor" || (overlay?.kind === "launch" && overlay.mode !== "receipts");
@@ -216,63 +224,6 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    const target = workspace.current;
-    const content = workspaceBody.current;
-    if (!target || !content) return;
-    const saved = savedValue(`scroll.${route.view}`);
-    const position =
-      !hasNotificationAnchor && typeof saved === "number" && Number.isFinite(saved) ? saved : 0;
-    let restoring = position > 0;
-    const observer = new ResizeObserver(restoreScroll);
-    const contentChanges = new MutationObserver(restoreScroll);
-    function stopRestoring() {
-      restoring = false;
-      observer.disconnect();
-      contentChanges.disconnect();
-    }
-    function restoreScroll() {
-      if (!restoring || !target?.clientHeight || !content) return;
-      const limit = Math.max(0, target.scrollHeight - target.clientHeight);
-      if (limit >= position || !content.querySelector(".panel-loading")) {
-        target.scrollTop = Math.min(position, limit);
-        stopRestoring();
-      }
-    }
-    target.scrollTop = 0;
-    restoreScroll();
-    if (restoring) {
-      observer.observe(content);
-      observer.observe(target);
-      contentChanges.observe(content, { childList: true, subtree: true });
-    }
-    let scrollbar: number | undefined;
-    function showScrollbar() {
-      target?.classList.add("is-scrolling");
-      window.clearTimeout(scrollbar);
-      scrollbar = window.setTimeout(() => target?.classList.remove("is-scrolling"), 900);
-    }
-    function save() {
-      if (target && !restoring) saveValue(`scroll.${route.view}`, target.scrollTop);
-    }
-    target.addEventListener("pointerdown", stopRestoring, { passive: true });
-    target.addEventListener("wheel", stopRestoring, { passive: true });
-    target.addEventListener("keydown", stopRestoring);
-    target.addEventListener("scroll", showScrollbar, { passive: true });
-    target.addEventListener("scrollend", save);
-    window.addEventListener("pagehide", save);
-    return () => {
-      stopRestoring();
-      target.removeEventListener("pointerdown", stopRestoring);
-      target.removeEventListener("wheel", stopRestoring);
-      target.removeEventListener("keydown", stopRestoring);
-      target.removeEventListener("scroll", showScrollbar);
-      target.classList.remove("is-scrolling");
-      window.clearTimeout(scrollbar);
-      target.removeEventListener("scrollend", save);
-      window.removeEventListener("pagehide", save);
-    };
-  }, [route.view, hasNotificationAnchor]);
-  useEffect(() => {
     if (opened && phoneDetailViewport()) drawer.current?.focus();
   }, [opened]);
 
@@ -349,8 +300,13 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
     rememberFormOpener();
     setOverlay({ kind: "launch", mode, targets, ...(draft ? { draft } : {}) });
   }
-  /** Edit from Pending launches: the launch form for that MR, filled in with the start. */
-  function editLaunch(draft: RunStartRequest) {
+  /**
+   * Edit from a launch's row: the launch form for that MR alone, filled in with the start, and
+   * the MRs ticked narrowed to it. The panel knows the MR; Pending launches reads it.
+   */
+  function editLaunch(draft: RunStartRequest, target?: LaunchTarget) {
+    if (selecting) setChecked([draft.reviewId]);
+    if (target) return setOverlay({ kind: "launch", mode: "prepare", targets: [target], draft });
     setOverlay(undefined);
     void launchTargetOf(draft.reviewId).then(
       (target) => menuLaunch("prepare", [target], draft),
@@ -575,6 +531,8 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
                   selectedTicket={ticket}
                   revision={revision}
                   selecting={selecting}
+                  checked={checked}
+                  onChecked={setChecked}
                   onSelect={chooseReviewSelection}
                   onReview={openReview}
                   onTicket={openTicket}
@@ -588,6 +546,8 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
                   renderHeader={renderHeader}
                   selectedReview={reviewId}
                   selecting={selecting}
+                  checked={checked}
+                  onChecked={setChecked}
                   onSelect={chooseReviewSelection}
                   onReview={(id, exactRun) =>
                     openReview(id, exactRun, route.tab === "agent" ? "agent" : "overview")
@@ -700,6 +660,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
                     onSettings={() => setSettings(true)}
                     onClose={closeForm}
                     headerActions={detailWarning}
+                    onEdit={editLaunch}
                     onOpen={(id, run) => {
                       setOverlay(undefined);
                       setSelecting(false);

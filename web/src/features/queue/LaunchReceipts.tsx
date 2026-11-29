@@ -4,7 +4,7 @@ import type { RunStartRequest } from "../../api/generated/contracts";
 import type { Receipt } from "../../api/generated/contracts/launch";
 import { launchReceipt } from "../../api/launch";
 import { Modal } from "../../components/Modal";
-import { Empty } from "../../components/PanelState";
+import { Empty, Notice } from "../../components/PanelState";
 import type { Attempt } from "./launch-actions";
 import { retryLaunch, useKeptLaunches } from "./launch-actions";
 import type { LaunchStatus, RowAction } from "./LaunchRows";
@@ -21,6 +21,7 @@ import type { PendingLaunch } from "./pending-launches";
 import {
   cancelLaunch,
   deliveryOf,
+  draftOf,
   dropLaunch,
   pendingLaunches,
   settleLaunchRefusal,
@@ -53,17 +54,16 @@ export function LaunchReceipts({
 }) {
   const pending = useSyncExternalStore(watchPendingLaunches, pendingLaunches);
   const { rows, drop, replace } = useKeptLaunches(pending);
-  const [retried, setRetried] = useState<ReadonlyMap<string, Receipt>>(() => new Map());
   const [statuses, report] = useLaunchStatuses();
-  async function retry(item: Retriable) {
-    const attempt = await retryLaunch(item).catch(() => undefined);
-    if (!attempt) return;
-    const receipt = "receipt" in attempt ? attempt.receipt : undefined;
-    if (receipt) setRetried((known) => new Map(known).set(attempt.item.submissionId, receipt));
-    replace(item.submissionId, attempt.item);
+  const [notice, setNotice] = useState<string>();
+  function retry(item: Retriable) {
+    const attempt = retryLaunch(item);
+    if (attempt) replace(item.submissionId, attempt.item);
+    else setNotice("A launch for this review still needs to be reconciled.");
   }
   return (
     <Modal title="Pending launches" onClose={onClose}>
+      {notice && <Notice>{notice}</Notice>}
       {rows.length === 0 ? (
         <Empty title="No pending launches" />
       ) : (
@@ -74,9 +74,8 @@ export function LaunchReceipts({
               item={item}
               onOpen={onOpen}
               onStatus={report}
-              initialReceipt={retried.get(item.submissionId)}
               onGone={() => drop(item.submissionId)}
-              onRetry={(value) => void retry(value)}
+              onRetry={retry}
               onEdit={onEdit}
             />
           ))}
@@ -89,10 +88,16 @@ export function LaunchReceipts({
 /** A launch with the options it was started with, which Retry and Edit start again from. */
 type Retriable = PendingLaunch & { readonly request: RunStartRequest };
 
-/** Opens the launch form for one MR, filled in with a refused start's options. */
-export type Edit = (request: RunStartRequest) => void;
+/**
+ * Opens the launch form for one MR, filled in with a refused start's options, `target` when the
+ * caller knows it.
+ */
+export type Edit = (request: RunStartRequest, target?: LaunchTarget) => void;
 
-/** What a refused row offers: start again as the MR is now, or change the options first. */
+/**
+ * What a refused row offers: start again as the MR is now, or change the options first, with
+ * the skill arguments as typed. Either one takes the refused launch out of the list.
+ */
 function refusedActions(
   item: PendingLaunch,
   onRetry: ((item: Retriable) => void) | undefined,
@@ -100,9 +105,13 @@ function refusedActions(
 ): RowAction[] {
   const { request } = item;
   if (!request) return [];
+  const edit = (handle: Edit) => {
+    dropLaunch(item);
+    handle(draftOf({ ...item, request }));
+  };
   return [
     ...(onRetry ? [{ label: "Retry", run: () => onRetry({ ...item, request }) }] : []),
-    ...(onEdit ? [{ label: "Edit", run: () => onEdit(request) }] : []),
+    ...(onEdit ? [{ label: "Edit", run: () => edit(onEdit) }] : []),
   ];
 }
 
@@ -195,6 +204,8 @@ export function LaunchReceiptCard({
   const [missing, setMissing] = useState(false);
   // Why the service refused this launch for good, as this row or the tab's resend heard it.
   const [ownRefusal, setRefusal] = useState<{ readonly error: unknown }>();
+  // Why the service refused its cancel for good, while it stays queued.
+  const [cancelRefusal, setCancelRefusal] = useState<{ readonly error: unknown }>();
   const delivery = useSyncExternalStore(watchPendingLaunches, () => deliveryOf(item.submissionId));
   const undelivered = delivery === "undelivered";
   const refusal = ownRefusal ?? (typeof delivery === "object" ? delivery : undefined);
@@ -327,9 +338,16 @@ export function LaunchReceiptCard({
   const report = useEffectEvent(() => onStatus?.(item.submissionId, status));
   useEffect(() => report(), [status]);
 
-  /** Cancel: out of the line before it starts, or, when it got a slot first, read again. */
+  /**
+   * Cancel: out of the line before it starts, or, when it got a slot first, read again. One
+   * the service cannot answer now stays Queued, and the cancel is sent until it answers.
+   */
   async function cancel() {
-    const outcome = await cancelLaunch(item).catch(() => undefined);
+    setCancelRefusal(undefined);
+    const outcome = await cancelLaunch(item).catch((error: unknown) => {
+      setCancelRefusal({ error });
+      return undefined;
+    });
     if (outcome === "gone") {
       setMissing(true);
       onGone?.();
@@ -353,7 +371,8 @@ export function LaunchReceiptCard({
         refusal
           ? launchReason(refusal.error)
           : status === "queued"
-            ? waitingReason(result?.waiting ?? undefined)
+            ? ((cancelRefusal && launchReason(cancelRefusal.error)) ??
+              waitingReason(result?.waiting ?? undefined))
             : undefined
       }
       onOpen={run ? () => onOpen(item.reviewId, run) : undefined}

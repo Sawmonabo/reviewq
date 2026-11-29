@@ -104,11 +104,18 @@ impl Preparer {
         };
         let models = self.models.reader(provider).on(host)?;
         let skills = self.skills.reader(provider).on(host)?;
-        // The checkout is read with Git and its remote checked against GitLab.
+        // The checkout is read with Git, ReviewQ's own work, and its remote checked against
+        // GitLab.
         reader
             .verify_launch_checkout(project, checkout.clone())
             .await
-            .on(Cause::GitLab)?;
+            .map_err(|error| Blocked {
+                on: match error {
+                    AppError::GitUnanswered => Cause::ReviewQ,
+                    _ => Cause::GitLab,
+                },
+                error,
+            })?;
         let (source, models, skills) = tokio::try_join!(
             async { reader.review(identity.clone()).await.on(Cause::GitLab) },
             async { models.models(checkout.root.clone()).await.on(host) },

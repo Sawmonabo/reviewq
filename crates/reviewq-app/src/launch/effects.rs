@@ -90,6 +90,16 @@ pub enum LaunchRecord {
     Unknown,
 }
 
+/// What cancelling a launch saved in line found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueuedCancel {
+    Cancelled,
+    /// Its attempt is saved: it may have started.
+    Claimed,
+    /// Not in the saved line, or cancelled already.
+    Missing,
+}
+
 pub struct ObservedLaunchSettings {
     pub model: String,
     pub effort: Option<String>,
@@ -174,7 +184,18 @@ pub trait LaunchStore: Send + Sync {
     /// `Conflict` when another request of that submission, or of another review, is.
     fn queue_launch(&self, actor: Actor, request: LaunchRequest) -> AppFuture<'_, i64>;
 
-    /// Takes the launch `submission` of `actor` out of the saved line, once it ended.
+    /// Cancels the launch `submission` of `actor` saved in line, unless it was claimed: it
+    /// keeps its saved row, marked cancelled, so it is no longer listed in the saved line, a
+    /// claim of it is refused, and so is a later save of the same submission, until the row
+    /// is pruned two days after the launch entered the line.
+    fn cancel_queued_launch(
+        &self,
+        actor: Actor,
+        submission: SubmissionId,
+    ) -> AppFuture<'_, QueuedCancel>;
+
+    /// Takes the launch `submission` of `actor` out of the saved line, once it ended. A
+    /// cancelled one keeps its row.
     fn dequeue_launch(&self, actor: Actor, submission: SubmissionId) -> AppFuture<'_, ()>;
 
     /// Every launch saved in line, in the order they entered it.

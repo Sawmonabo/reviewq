@@ -1,9 +1,14 @@
 //! The saved line of launches: each launch is kept here from the moment it enters ReviewQ's
-//! line until it ends, so a restart enters it again instead of losing it.
+//! line until it ends, so a restart enters it again instead of losing it. A launch cancelled
+//! while it waited keeps its row with `request` set to JSON `null`: it is no longer in line,
+//! it cannot be claimed, and a later save of the same submission is refused, until the row is
+//! pruned `CANCELLED_KEPT_MS` after the launch entered the line, past the day a page or an
+//! agent may still send its start again.
 
 use reviewq_app::access::{Actor, AppError};
-use reviewq_app::launch::{LaunchDoor, LaunchRecord, LaunchRequest, QueuedLaunch};
+use reviewq_app::launch::{LaunchDoor, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
 use reviewq_domain::identity::{ReviewId, SubmissionId};
+use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 
 use super::{authorize, previous};
@@ -11,6 +16,9 @@ use crate::events::now_ms;
 use crate::queue::parse;
 use crate::workspace::actor_key;
 use crate::{SqliteStore, StoreError};
+
+/// How long a cancelled launch's row is kept, from when the launch entered the line.
+const CANCELLED_KEPT_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 pub(super) async fn enter(
     store: &SqliteStore,
@@ -21,22 +29,26 @@ pub(super) async fn enter(
         .write(move |tx| {
             let db = &tx.sql;
             authorize(db, &actor, &request.review)?;
+            let entered_at_ms = now_ms()?;
+            db.execute(
+                "DELETE FROM launch_queue WHERE request='null' AND entered_at_ms<?1",
+                [entered_at_ms.saturating_sub(CANCELLED_KEPT_MS)],
+            )?;
             let key = actor_key(&actor);
-            let saved: Option<(String, Vec<u8>, i64)> = db
+            let saved: Option<(String, Vec<u8>, i64, bool)> = db
                 .query_row(
-                    "SELECT review_id, request_digest, entered_at_ms FROM launch_queue
-                     WHERE actor=?1 AND submission_id=?2",
+                    "SELECT review_id, request_digest, entered_at_ms, request='null'
+                     FROM launch_queue WHERE actor=?1 AND submission_id=?2",
                     params![key.as_slice(), request.submission.as_str()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
-            if let Some((review, digest, entered_at_ms)) = saved {
-                if review != request.review.as_str() || digest != request.digest {
+            if let Some((review, digest, entered_at_ms, cancelled)) = saved {
+                if cancelled || review != request.review.as_str() || digest != request.digest {
                     return Err(AppError::Conflict.into());
                 }
                 return Ok(entered_at_ms);
             }
-            let entered_at_ms = now_ms()?;
             db.execute(
                 "INSERT INTO launch_queue(actor,submission_id,review_id,request_digest,door,request,
                     entered_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -64,13 +76,57 @@ pub(super) async fn leave(
     store
         .write(move |tx| {
             tx.sql.execute(
-                "DELETE FROM launch_queue WHERE actor=?1 AND submission_id=?2",
+                "DELETE FROM launch_queue WHERE actor=?1 AND submission_id=?2
+                   AND request<>'null'",
                 params![actor_key(&actor).as_slice(), submission.as_str()],
             )?;
             Ok(())
         })
         .await
         .map_err(StoreError::app)
+}
+
+/// Cancels the launch `submission` of `actor` saved in line, unless its attempt is saved.
+pub(super) async fn cancel(
+    store: &SqliteStore,
+    actor: Actor,
+    submission: SubmissionId,
+) -> Result<QueuedCancel, AppError> {
+    store
+        .write(move |tx| {
+            if previous(&tx.sql, &actor, None, &submission, None)?.is_some() {
+                return Ok(QueuedCancel::Claimed);
+            }
+            let changed = tx.sql.execute(
+                "UPDATE launch_queue SET request='null'
+                 WHERE actor=?1 AND submission_id=?2 AND request<>'null'",
+                params![actor_key(&actor).as_slice(), submission.as_str()],
+            )?;
+            Ok(if changed == 1 {
+                QueuedCancel::Cancelled
+            } else {
+                QueuedCancel::Missing
+            })
+        })
+        .await
+        .map_err(StoreError::app)
+}
+
+/// Whether the launch `submission` of `actor` was cancelled while it waited.
+pub(super) fn cancelled(
+    db: &Connection,
+    actor: &Actor,
+    submission: &SubmissionId,
+) -> Result<bool, StoreError> {
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM launch_queue
+             WHERE actor=?1 AND submission_id=?2 AND request='null'",
+            params![actor_key(actor).as_slice(), submission.as_str()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 /// Every saved launch, earliest first, with the actor that saved it. Only the operator and
@@ -81,7 +137,7 @@ pub(super) async fn list(store: &SqliteStore) -> Result<Vec<QueuedLaunch>, AppEr
         .read(|db| {
             let mut query = db.prepare(
                 "SELECT actor, submission_id, review_id, request_digest, door, request
-                 FROM launch_queue ORDER BY entered_at_ms, submission_id",
+                 FROM launch_queue WHERE request<>'null' ORDER BY entered_at_ms, submission_id",
             )?;
             let mut rows = query.query([])?;
             let mut found = Vec::new();
@@ -131,7 +187,7 @@ pub(super) async fn record(
             let queued: Option<(String, i64)> = db
                 .query_row(
                     "SELECT review_id, entered_at_ms FROM launch_queue
-                     WHERE actor=?1 AND submission_id=?2",
+                     WHERE actor=?1 AND submission_id=?2 AND request<>'null'",
                     params![actor_key(&actor).as_slice(), submission.as_str()],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
