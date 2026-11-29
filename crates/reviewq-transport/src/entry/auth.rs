@@ -1,19 +1,62 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Uri, header};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reviewq_app::access::{Actor, AppError};
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
 
+use super::Entry;
 use super::control::{ControlRequest, MAX_CONTROL_AGE, ServiceEndpoint, decode, random, value};
 use super::error::ApiError;
 
 const MAX_NONCES: usize = 1024;
 const FETCH_SITE: &str = "sec-fetch-site";
 const CSRF: &str = "x-reviewq-csrf";
+
+/// A request that carries the bridge credential, checked from its headers alone. Every native
+/// bridge route takes it ahead of its body, so the body of a request without the credential is
+/// never read, and decodes that body with `command`.
+pub(super) struct Bridge {
+    json: bool,
+    /// When the request's headers were read, before its body.
+    pub(super) arrived: tokio::time::Instant,
+}
+
+impl FromRequestParts<Arc<Entry>> for Bridge {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, entry: &Arc<Entry>) -> Result<Self, ApiError> {
+        let arrived = tokio::time::Instant::now();
+        entry.auth.endpoint.verify_bridge(&parts.headers)?;
+        let json = parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.split(';').next() == Some("application/json"));
+        Ok(Self { json, arrived })
+    }
+}
+
+impl Bridge {
+    /// The request's JSON `body` of at most `limit` bytes, decoded as `T`. Fails with
+    /// `InvalidRequest` for another content type, a longer body or a body that does not
+    /// decode.
+    pub(super) fn command<T: DeserializeOwned>(
+        &self,
+        body: &[u8],
+        limit: usize,
+    ) -> Result<T, AppError> {
+        if !self.json || body.len() > limit {
+            return Err(AppError::InvalidRequest);
+        }
+        serde_json::from_slice(body).map_err(|_| AppError::InvalidRequest)
+    }
+}
 
 pub(super) struct Auth {
     pub(super) endpoint: ServiceEndpoint,
@@ -97,29 +140,6 @@ impl Auth {
             now + Duration::from_secs(MAX_CONTROL_AGE * 2 + 1),
         );
         Ok(request)
-    }
-
-    /// Reads a native bridge request: the bridge credential, a JSON content type and a body of
-    /// at most `limit` bytes, decoded as `T`. Every native bridge route calls it first.
-    ///
-    /// Fails with the credential's error, or with `InvalidRequest` for another content type,
-    /// a longer body or a body that does not decode.
-    pub(super) fn bridge_command<T: DeserializeOwned>(
-        &self,
-        headers: &HeaderMap,
-        body: &[u8],
-        limit: usize,
-    ) -> Result<T, AppError> {
-        self.endpoint.verify_bridge(headers)?;
-        if body.len() > limit
-            || !headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.split(';').next() == Some("application/json"))
-        {
-            return Err(AppError::InvalidRequest);
-        }
-        serde_json::from_slice(body).map_err(|_| AppError::InvalidRequest)
     }
 
     pub(super) fn browser_actor(

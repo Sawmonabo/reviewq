@@ -51,7 +51,6 @@ pub struct SqliteStore {
     wakeup: watch::Sender<EventCursor>,
     delivery_wakeup: watch::Sender<()>,
     desktop_wakeup: watch::Sender<()>,
-    projection_wakeup: watch::Sender<()>,
 }
 
 pub(crate) struct WriteTx<'connection> {
@@ -59,7 +58,6 @@ pub(crate) struct WriteTx<'connection> {
     pub(crate) wakeup: Option<EventCursor>,
     pub(crate) delivery_changed: bool,
     pub(crate) desktop_changed: bool,
-    pub(crate) projection_changed: bool,
 }
 
 impl SqliteStore {
@@ -77,7 +75,6 @@ impl SqliteStore {
             let (wakeup, _) = watch::channel(head);
             let (delivery_wakeup, _) = watch::channel(());
             let (desktop_wakeup, _) = watch::channel(());
-            let (projection_wakeup, _) = watch::channel(());
             let profile = Arc::new(profile);
             let reader = Worker::start(reader, profile.clone(), false)?;
             let search_indexes = Arc::new(search_index::Indexes::new(&profile));
@@ -92,7 +89,6 @@ impl SqliteStore {
                 wakeup,
                 delivery_wakeup,
                 desktop_wakeup,
-                projection_wakeup,
             })
         })
         .await
@@ -145,10 +141,6 @@ impl SqliteStore {
 
     pub fn subscribe_desktop(&self) -> watch::Receiver<()> {
         self.desktop_wakeup.subscribe()
-    }
-
-    pub fn subscribe_checkout_projections(&self) -> watch::Receiver<()> {
-        self.projection_wakeup.subscribe()
     }
 
     /// Creates a verified recovery copy at a new private destination.
@@ -231,7 +223,6 @@ impl SqliteStore {
         let wakeup = self.wakeup.clone();
         let delivery_wakeup = self.delivery_wakeup.clone();
         let desktop_wakeup = self.desktop_wakeup.clone();
-        let projection_wakeup = self.projection_wakeup.clone();
         self.submit(true, move |connection, _| {
             let prepared = prepare(connection)?;
             let sql = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -240,7 +231,6 @@ impl SqliteStore {
                 wakeup: None,
                 delivery_changed: false,
                 desktop_changed: false,
-                projection_changed: false,
             };
             let result = f(&mut tx, prepared)?;
             tx.sql.commit()?;
@@ -252,9 +242,6 @@ impl SqliteStore {
             }
             if tx.desktop_changed {
                 desktop_wakeup.send_replace(());
-            }
-            if tx.projection_changed {
-                projection_wakeup.send_replace(());
             }
             Ok(result)
         })

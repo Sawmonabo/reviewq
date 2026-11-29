@@ -1,5 +1,6 @@
-//! The management tools ReviewQ's MCP server lists for ordinary Claude and Codex chats: their
-//! names, descriptions and input schemas.
+//! The management tools ReviewQ serves to agent hosts, on the MCP server for Codex and over
+//! the plugin's bridge for Claude: their names, descriptions, input schemas, and the size of a
+//! call and of its result.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,34 +9,30 @@ use crate::{
     RunIdDto, SessionKeyDto, SubmissionIdDto,
 };
 
-/// Writes the name of the MCP server entry that carries the management tools to a Claude
-/// session, as a literal, so the sentence below can quote it at compile time.
-macro_rules! claude_management_server {
-    () => {
-        "reviewq-manage"
-    };
-}
-
-/// The name of the MCP server entry ReviewQ writes into a checkout's Claude configuration. It
-/// differs from the plugin's name because Claude Code names a plugin's tools
-/// `mcp__<plugin>__…`, so a server called `reviewq` shares the plugin's name and Claude refuses
-/// the plugin's tools beside it.
-pub const CLAUDE_MANAGEMENT_SERVER: &str = claude_management_server!();
-
 /// What the model reads when a Claude session calls one of the plugin's ReviewQ tools by a
 /// name ReviewQ does not serve, as a session still running an older plugin does after an
 /// update.
 pub const UNKNOWN_TOOL_CLAUDE: &str = "This ReviewQ tool is not available; ask the user to run /reload-plugins to load the current ReviewQ tools.";
 
-/// What the model reads when a Claude session calls ReviewQ's MCP server by a tool name it
-/// does not serve. The management tools reach Claude through the checkout's MCP server entry,
-/// not the plugin, so `/reload-plugins` leaves them as they were; Claude Code reads a server's
-/// tools again when the user reconnects it from `/mcp`.
-pub const UNKNOWN_MANAGEMENT_TOOL_CLAUDE: &str = concat!(
-    "This ReviewQ tool is not available; ask the user to run /mcp, select the ",
-    claude_management_server!(),
-    " server and choose Reconnect to load the current ReviewQ tools."
-);
+/// Largest request a management call arrives in: the MCP request body, or the bridge route's
+/// body. It is meant to exceed the arguments a model writes in one tool call, so every input a
+/// model sends reaches the handler and gets the handler's own refusal.
+pub const MAX_MANAGEMENT_REQUEST_BYTES: usize = 1024 * 1024;
+
+/// Largest result of one management call, as the MCP server encodes it: the result's JSON as
+/// the text of a tool result. Each handler that returns a page shortens it until it fits, so a
+/// result is never cut. The bridge route answers the same JSON unescaped in its reply
+/// envelope, which stays within this bound plus the envelope.
+pub const MAX_MANAGEMENT_RESULT_BYTES: usize = 512 * 1024;
+
+/// One management call the Claude plugin's bridge posts to `/api/v1/native/manage`: the tool's
+/// name, as `ManagementTool::name` gives it, and its input object.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManageRequest {
+    pub tool: String,
+    pub input: serde_json::Map<String, serde_json::Value>,
+}
 
 /// What the model reads when a Codex session calls a ReviewQ tool by a name ReviewQ does not
 /// serve, as one still holding an older tool list does after an update.
@@ -85,7 +82,7 @@ impl ManagementTool {
     pub const fn description(self) -> &'static str {
         match self {
             Self::SearchReviews => {
-                "Finds reviews of every project configured in ReviewQ, not only this checkout's, by text and status, a page at a time. query matches what the dashboard's search matches (merge request title, project path, author, ticket key and title) and the titles of the findings any published report version of the review showed; a review found by a finding title names that finding as matchedFinding, with its run's sessionKey and the receiptId of the newest version that showed it, ready for get_findings. filter picks all, unstarted, working, waiting, needs_input, agent_questions or archived, and both apply; it defaults to all with a query and to needs_input without one. offset and limit page through the list. Returns each review's summary and dashboard link, the total, nextOffset and when ReviewQ last synced the projects."
+                "Finds reviews of every project configured in ReviewQ by text and status, a page at a time. query matches what the dashboard's search matches (merge request title, project path, author, ticket key and title) and the titles of the findings any published report version of the review showed; a review found by a finding title names that finding as matchedFinding, with its run's sessionKey and the receiptId of the newest version that showed it, ready for get_findings. filter picks all, unstarted, working, waiting, needs_input, agent_questions or archived, and both apply; it defaults to all with a query and to needs_input without one. offset and limit page through the list. Returns each review's summary and dashboard link, the total, nextOffset and when ReviewQ last synced the projects."
             }
             Self::GetReview => {
                 "Opens one review, named in target by its ticket, merge request or registration: its reviewing agents' runs, paged with offset and limit, its follow-ups and dashboard links. For the lead agent's run, or the run of the session sessionKey names, it also returns the agent's pending questions, its posting action, sessions and recovery, the delivery of the last message or of the one messageSubmissionId names, and one read of the run's published report chosen by report: summary, the default, gives a version's summary; versions lists the run's published versions newest first, each with its receiptId, publication time, verdict, reviewed commit and parent version, paged by cursor and limit; section gives a version's text from offset. summary and section read the current version unless receiptId names an older one. launchSubmissionId reads what became of a start_review call."
@@ -97,16 +94,16 @@ impl ManagementTool {
                 "Reads a reviewing agent's transcript a bounded page at a time, the lead's or the one sessionKey names. read.kind page reads entries from a cursor, direction or aroundId; search finds the entries whose text contains query, oldest first or, with direction older, newest first, and returns each match's entryId with the text around it, which a page read with that entry as aroundId shows in place; content reads one long entry by the ref a page returned. Follow the returned continuation for more."
             }
             Self::SendAgentMessage => {
-                "Queues a message for the review's lead agent, or the one sessionKey names, only when the user asked you to send it. Give the user's text, and a new submissionId, which you reuse only to retry the same message; finding points the message at a finding or passage of a published report version. Returns the delivery receipt: queued is not yet delivered."
+                "Queues a message for the review's lead agent, or the one sessionKey names, only when the user asked you to send it. Give the user's text; finding points the message at a finding or passage of a published report version. submissionId is a new random UUID, reused only to retry this same call. Returns the delivery receipt: queued is not yet delivered."
             }
             Self::StartReview => {
-                "Starts a review of target with the provider the user chose, only when the user asked for it. Give a new submissionId, which you reuse only to retry the same start; invocation, context, model and effort choose how the agent starts. Returns the new run and its dashboard link, or the saved attempt while it is still starting."
+                "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting."
             }
             Self::AnswerAgentQuestion => {
-                "Answers a question that a reviewing agent asked through its host's own question prompt: give that prompt's requestId and one answer per question. Only a Codex agent's prompt can be answered here; a Claude agent's question is answered in its terminal or in ReviewQ. A review paused with wait_for_user is not answered with this tool: send the agent a message with send_agent_message, or type the reply in its terminal."
+                "Answers a question that a reviewing agent asked through its host's own question prompt: give that prompt's requestId and one answer per question. submissionId is a new random UUID, reused only to retry this same call. Only a Codex agent's prompt can be answered here; a Claude agent's question is answered in its terminal or in ReviewQ. A review paused with wait_for_user is not answered with this tool: send the agent a message with send_agent_message, or type the reply in its terminal."
             }
             Self::SetThreadFollowups => {
-                "Sets which GitLab discussions of a review ReviewQ follows up on for its lead agent, or pauses, resumes or runs those follow-ups now, only when the user asked for it. configure takes the threads to follow and their state; give a new submissionId and the expectedGeneration you last read. A follow-up check reassesses the threads privately and posts nothing."
+                "Sets which GitLab discussions of a review ReviewQ follows up on for its lead agent, or pauses, resumes or runs those follow-ups now, only when the user asked for it. configure takes the threads to follow and their state; give the expectedGeneration you last read. submissionId is a new random UUID, reused only to retry this same call. A follow-up check reassesses the threads privately and posts nothing."
             }
         }
     }
@@ -130,6 +127,23 @@ impl ManagementTool {
         MANAGEMENT_TOOLS
             .into_iter()
             .find(|tool| tool.name() == name)
+    }
+
+    /// The tool's input schema, the one both hosts register: the MCP server lists it, and the
+    /// Claude plugin's generated module carries it.
+    #[cfg(feature = "schema")]
+    pub fn input_schema(self) -> serde_json::Map<String, serde_json::Value> {
+        let schema = match self {
+            Self::SearchReviews => schemars::schema_for!(SearchReviews),
+            Self::GetReview => schemars::schema_for!(GetReview),
+            Self::GetFindings => schemars::schema_for!(GetFindings),
+            Self::ReadAgentTranscript => schemars::schema_for!(ReadAgentTranscript),
+            Self::SendAgentMessage => schemars::schema_for!(SendAgentMessage),
+            Self::StartReview => schemars::schema_for!(StartReview),
+            Self::AnswerAgentQuestion => schemars::schema_for!(AnswerAgentQuestion),
+            Self::SetThreadFollowups => schemars::schema_for!(SetThreadFollowups),
+        };
+        schema.to_value().as_object().cloned().unwrap_or_default()
     }
 }
 

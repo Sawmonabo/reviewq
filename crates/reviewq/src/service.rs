@@ -360,37 +360,99 @@ pub(crate) async fn capture(
 }
 
 pub(crate) async fn output(
-    mut command: Command,
+    command: Command,
     allow_failure: bool,
 ) -> Result<(bool, String), Failure> {
-    let program = command.as_std().get_program().to_os_string();
+    run(command, false).await?.checked(allow_failure)
+}
+
+/// The most of a command's output ReviewQ reads.
+const OUTPUT_LIMIT: usize = 512 * 1024;
+/// The most of a command's error output ReviewQ keeps; the rest is read and dropped, so the
+/// command never waits on a full pipe.
+const ERRORS_LIMIT: u64 = 64 * 1024;
+
+/// What a finished command printed.
+pub(crate) struct Ran {
+    program: String,
+    pub(crate) success: bool,
+    /// Its output, trimmed.
+    pub(crate) output: String,
+    /// The start of its error output, when it was asked for, and otherwise empty.
+    pub(crate) errors: String,
+}
+
+impl Ran {
+    /// Whether it succeeded and its output, or, unless `allow_failure`, its failure with the
+    /// command's own reason when its error output was read.
+    pub(crate) fn checked(self, allow_failure: bool) -> Result<(bool, String), Failure> {
+        if self.success || allow_failure {
+            return Ok((self.success, self.output));
+        }
+        let reason = self.reason();
+        Err(if reason.is_empty() {
+            format!("{} did not complete successfully.", self.program)
+        } else {
+            format!("{} did not complete successfully: {reason}", self.program)
+        }
+        .into())
+    }
+
+    /// The command's error output as one line of at most 400 characters.
+    pub(crate) fn reason(&self) -> String {
+        let line = self.errors.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.chars().take(400).collect()
+    }
+}
+
+/// Runs `command` without input for at most 25 seconds and reads at most 512 KiB of its
+/// output and, when `errors`, the start of its error output, which is otherwise discarded.
+pub(crate) async fn run(mut command: Command, errors: bool) -> Result<Ran, Failure> {
+    let program = Path::new(command.as_std().get_program())
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     tokio::time::timeout(Duration::from_secs(25), async {
         let mut child = command
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(if errors {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let mut text = Vec::new();
-        child
+        let mut stdout = child
             .stdout
             .take()
             .ok_or("Output not available.")?
-            .take(512 * 1024 + 1)
-            .read_to_end(&mut text)
-            .await?;
-        if text.len() > 512 * 1024 {
+            .take(OUTPUT_LIMIT as u64 + 1);
+        let stderr = child.stderr.take();
+        let (mut text, mut kept) = (Vec::new(), Vec::new());
+        let read_output = stdout.read_to_end(&mut text);
+        let read_errors = async {
+            if let Some(mut stderr) = stderr {
+                (&mut stderr)
+                    .take(ERRORS_LIMIT)
+                    .read_to_end(&mut kept)
+                    .await?;
+                tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::try_join!(read_output, read_errors)?;
+        if text.len() > OUTPUT_LIMIT {
             return Err("Command output exceeded the 512 KiB limit.".into());
         }
         let success = child.wait().await?.success();
-        if !success && !allow_failure {
-            let command = Path::new(&program)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy();
-            return Err(format!("{command} did not complete successfully.").into());
-        }
-        Ok((success, String::from_utf8(text)?.trim().to_owned()))
+        Ok(Ran {
+            program,
+            success,
+            output: String::from_utf8(text)?.trim().to_owned(),
+            errors: String::from_utf8_lossy(&kept).into_owned(),
+        })
     })
     .await
     .map_err(|_| "A local lifecycle command timed out.")?

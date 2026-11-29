@@ -204,7 +204,7 @@ fn assign(
 fn define_scope(scope: ReadScope) -> (i64, String) {
     match scope {
         ReadScope::Local => (0, String::new()),
-        ReadScope::Grant => (1, String::new()),
+        ReadScope::Agent => (1, String::new()),
         ReadScope::Review(id) => (2, id.to_string()),
     }
 }
@@ -221,7 +221,6 @@ fn page(
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
     let mut digest = Sha256::new();
     digest.update(actor_key(&actor));
-    digest.update(actor.grant_epoch().map_or(0, Revision::get).to_be_bytes());
     digest.update(settings_revision(db)?.get().to_be_bytes());
     let scope_key: [u8; 32] = digest.finalize().into();
     let revision = Revision::try_from(db.query_row(

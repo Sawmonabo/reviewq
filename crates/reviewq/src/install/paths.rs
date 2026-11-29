@@ -3,6 +3,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -150,6 +151,25 @@ impl Paths {
         }
     }
 
+    /// Holds the installation lock for a repair the service makes after it started. An install
+    /// or rollback starts the service while it still holds the lock, so this asks again for up
+    /// to two minutes, and returns `None` when the lock is still held then: the next start
+    /// repairs.
+    pub(crate) async fn lock_after_start(&self) -> Result<Option<File>, Failure> {
+        const RETRY: Duration = Duration::from_secs(2);
+        const WAIT: Duration = Duration::from_secs(120);
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            if let Some(lock) = self.try_lock()? {
+                return Ok(Some(lock));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    }
+
     /// Returns once no install, uninstall or start holds the installation lock. Creates
     /// nothing; a missing or unreadable lock file counts as free.
     pub(crate) async fn wait_unlocked(&self) {
@@ -163,7 +183,7 @@ impl Paths {
             if !held {
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }

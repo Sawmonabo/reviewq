@@ -16,6 +16,7 @@ use reviewq_protocol::queue::ReviewSelection;
 use reviewq_protocol::{EventCursorDto, Failure, ReviewIdDto, RunIdDto, SessionKeyDto, Success};
 use serde::{Deserialize, Serialize};
 
+use super::auth::Bridge;
 use super::error::ApiBytes;
 use super::{ApiError, Entry};
 
@@ -46,10 +47,10 @@ struct AmbiguousTarget {
 
 pub(super) async fn link(
     State(entry): State<Arc<Entry>>,
-    headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Response, ApiError> {
-    let command: LinkCommand = entry.auth.bridge_command(&headers, &bytes, 4_096)?;
+    let command: LinkCommand = bridge.command(&bytes, 4_096)?;
     protocol(command.protocol_version)?;
     let source = entry.source_reader().await?;
     let host = entry.host.as_deref().ok_or(AppError::Unavailable)?;
@@ -74,10 +75,10 @@ pub(super) async fn link(
 
 pub(super) async fn codex_registration(
     State(entry): State<Arc<Entry>>,
-    headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<ReviewSelection>>, ApiError> {
-    let input: CodexAddress = entry.auth.bridge_command(&headers, &bytes, 4096)?;
+    let input: CodexAddress = bridge.command(&bytes, 4096)?;
     protocol(input.protocol_version)?;
     let host = entry.host.as_deref().ok_or(AppError::Unavailable)?;
     let proof = host
@@ -134,10 +135,10 @@ struct ClaudeRegistration {
 
 pub(super) async fn claude_registration(
     State(entry): State<Arc<Entry>>,
-    headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Response, ApiError> {
-    let command: ClaudeCommand = entry.auth.bridge_command(&headers, &bytes, 16_384)?;
+    let command: ClaudeCommand = bridge.command(&bytes, 16_384)?;
     protocol(command.protocol_version)?;
     if command.target.is_some() {
         return Err(AppError::InvalidRequest.into());
@@ -180,9 +181,10 @@ pub(super) async fn claude_registration(
 pub(super) async fn claude_link(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Response, ApiError> {
-    let command: ClaudeCommand = entry.auth.bridge_command(&headers, &bytes, 16_384)?;
+    let command: ClaudeCommand = bridge.command(&bytes, 16_384)?;
     protocol(command.protocol_version)?;
     let companion = entry.claude.as_deref().ok_or(AppError::Unavailable)?;
     let source = entry.source_reader().await?;

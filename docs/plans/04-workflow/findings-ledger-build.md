@@ -48,7 +48,7 @@ Stages run in order. Tasks inside a stage run at the same time in the primary ch
 | 3 | **K3** Record tools, passes, gate, rule and read-back | `crates/reviewq-app/src/ledger/{record,passes,readback}.rs`, `launch.rs`, `followups/work.rs` | F1 |
 | 4 | **E1** Routes and MCP tools | `crates/reviewq-transport/src/entry/features/ledger.rs`, `entry/mcp/ledger.rs`, their registrations, the shared bridge guard, the Claude hook route | F2, K1–K3 |
 | 4 | **E2** Binary: bridge, hooks, installer, wiring | `crates/reviewq/src/native_client/**`, `install/**`, `cli.rs`, `runtime/**` | K1–K3 |
-| 4 | **E3** Claude plugin | `hosts/claude/plugin/hooks/{ledger.js,register.jsx,workflow.js,hooks.json,bridge.js}` | F2 |
+| 4 | **E3** Claude plugin | `hosts/claude/plugin/hooks/{tools.js,register.jsx,workflow.js,hooks.json,bridge.js}` | F2 |
 | 5 | **X1** Fixtures and the populated view | `tools/dev/**`, `fixtures/reviews/**`, `docs/plans/01-foundation/fixtures.md` | E1–E3 |
 | — | **Review B** | Stages 3 and 4 | |
 | 6 | **V1** End-to-end evidence, measurements, README and briefs | `README.md`, `docs/**` | All |
@@ -78,8 +78,8 @@ Tasks use these names exactly. F1 and F2 give them their Rust types. Later tasks
 | Claude bridge action | `reviewq internal claude-bridge ledger <id>`, with the tool, the call's identity and the input as one JSON object on stdin, and the route's reply on stdout |
 | Hook helpers | `reviewq internal claude-hook` (existing, now also answers `Stop` and `SessionStart`), `reviewq internal codex-hook` (new, replaces `codex-report-witness`) |
 | Hook replies | Stop hold, on stdout: Codex `{"decision":"block","reason":"…"}`; Claude `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"…"}}`, which Claude Code shows as hook feedback and not as a hook error. Read-back: the text on stdout. Nothing on stdout means no effect. |
-| Generated contract files | `contracts/ledger-tools.schema.json`, `fixtures/contracts/ledger-tools.json`, `hosts/claude/plugin/hooks/ledger-schema.js` |
-| Schema export flags | `--ledger-tools-schema`, `--ledger-tools-example`, `--claude-ledger-tools` |
+| Generated contract files | `contracts/ledger-tools.schema.json`, `fixtures/contracts/ledger-tools.json`, `hosts/claude/plugin/hooks/tool-schema.js` |
+| Schema export flags | `--ledger-tools-schema`, `--ledger-tools-example`, `--claude-tool-schema`, `--claude-manage-reads`, `--claude-manage-changes` |
 | Tables | `ledger_findings`, `ledger_notes`, `ledger_changes`, `review_passes`, `ledger_calls`, `report_delivery_failures`, `codex_stop_hook_reported` |
 | Failure kinds | `unfinished_review`, `closing_refused`, `update_failed` |
 | Delivery states | absent, `saved`, `failed` |
@@ -105,7 +105,7 @@ One writer. Work top-down so each step compiles: callers first, then what they c
 |---|---|---|
 | `capture/batch.rs`: the assessment checks, `complete`, the frozen-manifest loader it takes, and the `conclusion_errors` test | `crates/reviewq-store/src/followups/completion.rs` | FOLLOW's batch completion. K2 calls it inside the publish transaction. Rename its error paths from `/handoff/assessments/…` to `/assessments/…` and reword "This handoff". |
 | `capture/failures.rs`: `note` and `resolve` | `crates/reviewq-store/src/reports/failures.rs` | K2 keys them by pass and kind. |
-| `capture/authority.rs`: project and grant hash, `report_lead` | `crates/reviewq-store/src/reports/authority.rs`, with `report_lead` renamed `run_lead` | Actions use it today. K2 uses it for the caller binding. |
+| `capture/authority.rs`: project authority hash, `report_lead` | `crates/reviewq-store/src/reports/authority.rs`, with `report_lead` renamed `run_lead` | Actions use it today. K2 uses it for the caller binding. |
 | `capture/reconciliation.rs`: the reconciled-observations statement | beside `completion.rs` | Used by `complete`. |
 | The chunk-append statement | `crates/reviewq-store/src/reports/artifact.rs` | K2 stores the composed text with it, in the publish transaction. |
 | App `capture.rs`: `CHUNK_BYTES`, `LineStats`, `Assessment`, `RevisionEvidence`, `ReportAuthority` | `crates/reviewq-app/src/reports.rs` | Used by reads and by K1. |
@@ -179,7 +179,7 @@ One writer. Work top-down so each step compiles: callers first, then what they c
 
 **Files**
 
-- Create: `crates/reviewq-protocol/src/ledger.rs`, `contracts/ledger-tools.schema.json`, `fixtures/contracts/ledger-tools.json`, `hosts/claude/plugin/hooks/ledger-schema.js` (the last three generated).
+- Create: `crates/reviewq-protocol/src/ledger.rs`, `contracts/ledger-tools.schema.json`, `fixtures/contracts/ledger-tools.json`, `hosts/claude/plugin/hooks/tool-schema.js` (the last three generated).
 - Create also: `crates/reviewq-protocol/src/bin/export-schema/ledger.rs`.
 - Modify: `crates/reviewq-protocol/src/lib.rs`, `src/bin/export-schema.rs`, the `Makefile` contract variables, guard and diffs.
 
@@ -328,24 +328,24 @@ One writer. Work top-down so each step compiles: callers first, then what they c
 - [ ] Add `codex-hook`: read the hook JSON from stdin, send `Stop` to `gate` and a `compact` `SessionStart` to `readback`, print the replies in the same form through the same printing function `claude-hook` uses, and exit 0 on every failure so a session is never broken.
 - [ ] Rewrite the installer to own two entries in `$CODEX_HOME/hooks.json`, `Stop` and `SessionStart` with matcher `^compact$`, each recorded with its event, with no output redirect. Retarget `install/codex_hook/json.rs` from `PreToolUse` to the two events and restore the `reconcile` calls on install and on both uninstall paths, which C1 removed. Then trust ReviewQ's own two entries through a private `codex app-server` with `hooks/list` and `config/batchWrite` on `hooks.state`, and confirm them trusted; touch no other hook's trust. The installer says which config file Codex wrote. The service checks again, awaited, at startup and whenever a Codex session becomes a lead, before `thread/start` on a launch, and starts a child only when `hooks.json`, `config.toml` or the Codex executable changed since its last completed check. Uninstall removes those two trust entries the same way, each key written as `null`, before it removes the hooks. After a write that changed trust, either way, ask the user's running Codex daemon once, within 2 seconds, to reload hook trust into its open conversations (`config/batchWrite` with no edits and `reloadUserConfig`); start no daemon, and let no failure fail the caller. The installer and `reviewq link` say the hooks still need the user only when Codex could not trust them. When they are trusted, `reviewq link` reads the linked conversation's own hooks from the daemon (`hooks/list` with its `threadId`); when the daemon holds it without them, it reloads once and lists again a few times, about 1.3 seconds in all, before concluding that they do not run. The first such check on a daemon session also lists, beside it, the hooks of a random thread, and the session keeps the answer: only Codex's "thread not found" refusal (`-32600`, a message starting "thread not found") shows that the daemon scopes the list by conversation, as an older one ignores the field; connecting asks nothing. The whole check takes at most 3 seconds; when a slow connection leaves too little of it for every list, the last list after a pause decides, and the one right after the reload alone decides nothing. `reviewq link` says the conversation may not run the hooks yet only when no ReviewQ hook has reported from it since the service started (kept in memory) and either the daemon still holds it without them, or the daemon cannot show it and Codex created it before ReviewQ last wrote that trust. The creation time comes from the thread ID when it is a UUID version 7; the trust time is the later of `trusted_at` in `codex-hooks.json`, written under the installation lock by each installer approval that changed trust, and `codex-trust-note.json`, which only the service writes, without that lock, so its note is kept even when an install holding the lock stops the service; removing the last hook removes both. When either is unknown it says nothing. Rewrite the one installer test for the two entries, and remove the `#[expect(dead_code)]` C1 left.
 - [ ] Wire settling in `runtime/workflow.rs`: call `publish::settle_due` in the existing 10-second loop, before the branch that skips a tick when sources are unavailable, and once at startup. Add no new timer. Keep the watch in the loop: it starts with the loop and starts again when the wall clock and elapsed time move more than 5 seconds apart between two settle reads. The Claude turn signal and a ledger write settle their own run through E1 and K1.
-- [ ] Return the rule from the terminal link as text the model reads. Add `ledger.js` and `ledger-schema.js` to the plugin file list in `install/bundle.rs`.
+- [ ] Return the rule from the terminal link as text the model reads. Add `tools.js` and `tool-schema.js` to the plugin file list in `install/bundle.rs`.
 - [ ] Run `make rust-check`.
 
 ### E3: Claude plugin
 
 **Files**
 
-- Create: `hosts/claude/plugin/hooks/ledger.js`.
+- Create: `hosts/claude/plugin/hooks/tools.js`.
 - Modify: `register.jsx`, `workflow.js`, `hooks.json`, `bridge.js`.
 
 **Steps**
 
-- [ ] Register the six tools from `ledger-schema.js`.
+- [ ] Register the six tools from `tool-schema.js`.
 - [ ] Handle a call with one bridge spawn that sends the tool, the tool-use ID, the active turn, the subagent's ID when the event has one, and the input. Send no heartbeat for a ledger call. Accept subagent calls for the four record tools and refuse the two closing tools from a subagent with a message that says the lead closes.
 - [ ] Return a result as the tool result and field errors as an error the model can read. The plugin refuses nothing itself; the service words every refusal.
 - [ ] Return the link's rule as text the model reads, not as a display-only notice.
 - [ ] Add the `SessionStart` entry to `hooks.json` with the `compact` matcher, and end every hook command with a guard so a wrong binary can never block a turn. The plugin outlasts the bridge on every ledger call and on `track_posting`: the bridge allows 55 seconds for `submit_review` and `track_posting` and 30 for every other ledger tool, and the plugin waits 30 seconds longer, a wait the deadline owner exports with the tool contract. The plugin answers every refusal of its own tools with `{ deny }`, which the model reads as the call's error.
-- [ ] Keep `register.jsx` at or below its current size by moving the ledger handlers into `ledger.js`. Run `node --check` on `ledger.js`, `workflow.js` and `bridge.js`.
+- [ ] Keep `register.jsx` at or below its current size by moving the ledger handlers into `tools.js`. Run `node --check` on `tools.js`, `workflow.js` and `bridge.js`.
 
 ### X1: Fixtures and the populated view
 

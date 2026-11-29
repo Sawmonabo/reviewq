@@ -1,6 +1,8 @@
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
+use reviewq_app::access::AppError;
 use reviewq_app::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
 use reviewq_domain::identity::NativeSessionId;
 use reviewq_domain::session::HostProvider;
@@ -10,9 +12,12 @@ use reviewq_protocol::ledger::{
     LedgerBinding, LedgerRequest, LedgerTool, MAX_LEDGER_RESULT_BYTES, MAX_TOOL_INPUT_BYTES,
     oversized_input,
 };
-use reviewq_protocol::mcp::UNKNOWN_TOOL_CLAUDE;
+use reviewq_protocol::mcp::{
+    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManageRequest, ManagementTool,
+    UNKNOWN_TOOL_CLAUDE,
+};
 use reviewq_protocol::{ErrorCode, HistoryTurnIdDto, ResourceIdDto, SessionKeyDto};
-use reviewq_transport::{ServiceEndpoint, field_error_text, ledger_refusal_text};
+use reviewq_transport::{ServiceEndpoint, field_error_text, refusal_text, tool_refusal_text};
 use serde::Deserialize;
 
 use super::hook::{Answer, GateHost, INPUT_LIMIT, forward};
@@ -70,6 +75,17 @@ const LEDGER_CALL_LIMIT: usize = MAX_TOOL_INPUT_BYTES + 4096;
 /// Largest ledger reply: a result of at most `MAX_LEDGER_RESULT_BYTES` in the reply envelope,
 /// or a refusal, which is smaller.
 const LEDGER_REPLY_LIMIT: usize = MAX_LEDGER_RESULT_BYTES + 1024;
+/// Room for the call's ID and the tool's name around a management input of the largest size.
+/// Its input travels on compact, so the route's body is never larger.
+const MANAGE_CALL_LIMIT: usize = MAX_MANAGEMENT_REQUEST_BYTES + 4096;
+/// Largest management reply: a result within `MAX_MANAGEMENT_RESULT_BYTES`, the bound on the
+/// result's text in an MCP reply, which is never smaller than the result itself, in the reply
+/// envelope, or a refusal, which is smaller.
+const MANAGE_REPLY_LIMIT: usize = MAX_MANAGEMENT_RESULT_BYTES + 1024;
+/// How much longer than a management tool's deadline the bridge waits. The service answers a
+/// management call within the deadline itself, counting its wait for a turn, so the model
+/// reads the service's own sentence for a call that never started or did not finish.
+const MANAGE_MARGIN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, clap::ValueEnum)]
 pub(crate) enum ClaudeBridgeOperation {
@@ -81,6 +97,7 @@ pub(crate) enum ClaudeBridgeOperation {
     Action,
     ActionStatus,
     Ledger,
+    Manage,
 }
 
 pub(crate) async fn claude_bridge(
@@ -91,6 +108,7 @@ pub(crate) async fn claude_bridge(
     let native: NativeSessionId = session_id.parse()?;
     let (path, limit) = match operation {
         ClaudeBridgeOperation::Ledger => return ledger(profile, &native).await,
+        ClaudeBridgeOperation::Manage => return manage(profile).await,
         ClaudeBridgeOperation::Heartbeat => ("/api/v1/native/claude/heartbeat", 16_384usize),
         ClaudeBridgeOperation::DeliveryCheck => ("/api/v1/native/claude/delivery-check", 16_384),
         ClaudeBridgeOperation::Hook => ("/api/v1/native/claude/hook", 16_384),
@@ -359,20 +377,87 @@ async fn ledger(profile: &Path, native: &NativeSessionId) -> Result<(), Failure>
     })?;
     let endpoint = runtime::read_native_endpoint(profile)?;
     let headers = companion_headers(&endpoint, call.proof)?;
-    // The tool's deadline is the one limit, so a slow call always ends with its message.
-    let client = client_with_timeout(None)?;
     let path = format!("/api/v1/native/ledger/{}", tool.route());
     let deadline = tool_deadline(tool.name());
-    let (status, reply) = tokio::time::timeout(deadline.limit, async {
-        let response = bridge_as(&client, &endpoint, &path, body, headers).await?;
+    let call = Call {
+        path: &path,
+        body,
+        headers,
+        limit: LEDGER_REPLY_LIMIT,
+    };
+    answer(&endpoint, call, deadline.limit, deadline.timed_out).await
+}
+
+/// One management tool call as the plugin writes it on stdin.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManageCall {
+    tool: String,
+    /// The tool call's ID. A management call binds no session, so the route needs none.
+    #[serde(rename = "callId")]
+    _call_id: serde::de::IgnoredAny,
+    input: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Sends one management tool call to the management route and prints what the plugin returns
+/// to the model, as `ledger` does: the reply body for a result, or `{"error":text}` with the
+/// text the MCP server gives Codex for the same refusal. It needs no companion proof and no
+/// linked review. A call too large to carry, or naming a tool ReviewQ does not serve, is
+/// refused without a request.
+async fn manage(profile: &Path) -> Result<(), Failure> {
+    let Some(call) = read_within(MANAGE_CALL_LIMIT)? else {
+        return print_refusal(&refusal_text(AppError::PayloadTooLarge));
+    };
+    let call: ManageCall = serde_json::from_slice(&call)?;
+    let Some(tool) = ManagementTool::from_name(&call.tool) else {
+        return print_refusal(UNKNOWN_TOOL_CLAUDE);
+    };
+    let body = serde_json::to_vec(&ManageRequest {
+        tool: call.tool,
+        input: call.input,
+    })?;
+    let endpoint = runtime::read_native_endpoint(profile)?;
+    let headers = endpoint.bridge_headers()?;
+    let deadline = tool_deadline(tool.name());
+    let call = Call {
+        path: "/api/v1/native/manage",
+        body,
+        headers,
+        limit: MANAGE_REPLY_LIMIT,
+    };
+    let wait = deadline.limit + MANAGE_MARGIN;
+    answer(&endpoint, call, wait, deadline.timed_out).await
+}
+
+/// One tool call to a bridge route: its path, body and headers, and the largest reply.
+struct Call<'a> {
+    path: &'a str,
+    body: Vec<u8>,
+    headers: reqwest::header::HeaderMap,
+    limit: usize,
+}
+
+/// Makes the signed status check and the one tool `call`, within `wait`, and prints the reply
+/// body for a result or `{"error":text}` for a refusal. Fails when ReviewQ gives no readable
+/// reply, or with `timed_out`, the tool's sentence, when `wait` passes.
+async fn answer(
+    endpoint: &ServiceEndpoint,
+    call: Call<'_>,
+    wait: Duration,
+    timed_out: &'static str,
+) -> Result<(), Failure> {
+    // This wait is the one limit, so a slow call always ends with its message.
+    let client = client_with_timeout(None)?;
+    let (status, reply) = tokio::time::timeout(wait, async {
+        let response = bridge_as(&client, endpoint, call.path, call.body, call.headers).await?;
         let status = response.status();
-        Ok::<_, Failure>((status, bounded(response, LEDGER_REPLY_LIMIT).await?))
+        Ok::<_, Failure>((status, bounded(response, call.limit).await?))
     })
     .await
-    .map_err(|_| deadline.timed_out)??;
+    .map_err(|_| timed_out)??;
     if !status.is_success() {
         let text =
-            ledger_refusal_text(&reply).ok_or("ReviewQ gave no readable reply to this call.")?;
+            tool_refusal_text(&reply).ok_or("ReviewQ gave no readable reply to this call.")?;
         return print_refusal(&text);
     }
     if reply.is_empty() {
@@ -384,7 +469,7 @@ async fn ledger(profile: &Path, native: &NativeSessionId) -> Result<(), Failure>
     Ok(())
 }
 
-/// Prints a refused ledger call as the plugin returns it to the model.
+/// Prints a refused tool call as the plugin returns it to the model.
 fn print_refusal(text: &str) -> Result<(), Failure> {
     println!("{}", serde_json::json!({ "error": text }));
     Ok(())

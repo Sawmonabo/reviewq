@@ -3,7 +3,7 @@ import { func0 } from "../runtime.mjs";
 import { validate69 } from "./merge-request-iid-dto.mjs";
 import { validate117 } from "./review-id-dto.mjs";
 import { validate154 } from "./git-sha-dto.mjs";
-function validate1738(
+function validate1734(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data } = {},
 ) {
@@ -22,7 +22,7 @@ function validate1738(
         ((data.sourceSha === undefined || !func0.call(data, "sourceSha")) &&
           (missing0 = "sourceSha"))
       ) {
-        validate1738.errors = [
+        validate1734.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -123,7 +123,7 @@ function validate1738(
         }
       }
     } else {
-      validate1738.errors = [
+      validate1734.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -134,7 +134,7 @@ function validate1738(
       return false;
     }
   }
-  validate1738.errors = vErrors;
+  validate1734.errors = vErrors;
   return errors === 0;
 }
-export { validate1738 };
+export { validate1734 };

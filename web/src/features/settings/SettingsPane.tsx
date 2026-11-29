@@ -16,7 +16,7 @@ import { Loading, Notice } from "../../components/PanelState";
 import { Wordmark } from "../../components/Wordmark";
 import type { Appearance } from "../../hooks/useAppearance";
 import { useResource } from "../../hooks/useResource";
-import { describeError, readable } from "../../lib/presentation";
+import { describeError } from "../../lib/presentation";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 import { AgentPreferences } from "./AgentPreferences";
 import { AppearancePage } from "./AppearancePage";
@@ -532,13 +532,6 @@ function SettingsEditor({
                 onCheck={(provider) => void check(provider)}
                 onDisconnect={setConfirm}
               />
-              {snapshot.chatSetup.state !== "ready" && (
-                <Notice>
-                  Native chat setup · {readable(snapshot.chatSetup.state)}
-                  {snapshot.chatSetup.issues.length > 0 &&
-                    ` · ${snapshot.chatSetup.issues.join(" · ")}`}
-                </Notice>
-              )}
             </SettingsPage>
             <SettingsPage
               page="scope"

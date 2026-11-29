@@ -16,6 +16,7 @@ use reviewq_protocol::ledger::GateReply;
 use serde::{Deserialize, Serialize};
 
 use super::{ClaudeCommand, ClaudeOffer, registered_lead, require_companion, verified_context};
+use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::features::ledger::{answer_gate, read_back};
 use crate::entry::pages::{parse, success};
@@ -77,9 +78,10 @@ struct Settings {
 pub(super) async fn check(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<Effect>>, ApiError> {
-    let command: Check = entry.auth.bridge_command(&headers, &bytes, 16_384)?;
+    let command: Check = bridge.command(&bytes, 16_384)?;
     if !entry.sends_allowed {
         return Err(AppError::Unavailable.into());
     }
@@ -286,9 +288,10 @@ enum Outcome {
 pub(super) async fn hook(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Response, ApiError> {
-    let command: Hook = entry.auth.bridge_command(&headers, &bytes, 16_384)?;
+    let command: Hook = bridge.command(&bytes, 16_384)?;
     if !entry.sends_allowed && !command.sends_nothing() {
         return Err(AppError::Unavailable.into());
     }

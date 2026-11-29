@@ -8,12 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::checkout_setup::files::{Existing, read};
-use crate::profile_config::{self, Profile, Replacement};
-
 use super::{Failure, Paths, paths};
 
 mod json;
+mod profile_config;
+use profile_config::{Existing, Replacement, read};
 
 const TIMEOUT_SECONDS: u32 = 5;
 pub(super) const OWNERSHIP: &str = "codex-hooks.json";
@@ -333,8 +332,9 @@ pub(super) fn command(paths: &Paths) -> Result<String, Failure> {
 }
 
 /// How every hook command of this installation starts, in any release: the installed
-/// launcher running an internal command for the installed profile.
-fn own_prefix(paths: &Paths) -> Result<String, Failure> {
+/// launcher running an internal command for the installed profile. The Codex plugin's header
+/// helper starts the same way.
+pub(super) fn own_prefix(paths: &Paths) -> Result<String, Failure> {
     Ok(format!(
         "{} --profile {} internal ",
         shell_path(&paths.launcher)?,
@@ -360,20 +360,19 @@ fn rewrite(
     hooks: &Path,
     mut change: impl FnMut(Option<&[u8]>) -> Result<json::Change, Failure>,
 ) -> Result<bool, Failure> {
-    let replaced = profile_config::replace(hooks, Profile::Codex, |before| {
+    let replaced = profile_config::replace(hooks, |before| {
         let change = change(before.map(|file| file.bytes.as_slice()))?;
         Ok(change.map(|change| {
-            let after = change.map(|bytes| Existing {
+            change.map(|bytes| Existing {
                 bytes,
                 mode: before.map_or(0o600, |file| file.mode),
-            });
-            (after, ())
+            })
         }))
     })?;
     match replaced {
         Replacement::Unchanged => Ok(true),
         Replacement::Missing => Ok(false),
-        Replacement::Replaced { verified, .. } => {
+        Replacement::Replaced { verified } => {
             verified?;
             profile_config::sync_parent(hooks)?;
             Ok(true)

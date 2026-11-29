@@ -183,8 +183,8 @@ labelled!(
     FailureKind {
         /// The lead's turn ended with an open pass that was not waiting on the user.
         UnfinishedReview => "unfinished_review",
-        /// `submit_review` was refused because the run's lead, workspace, grant, settings
-        /// authority or follow-up binding changed.
+        /// `submit_review` was refused because the run's lead, workspace, settings authority
+        /// or follow-up binding changed.
         ClosingRefused => "closing_refused",
         /// An update owed with no pass open could not be published.
         UpdateFailed => "update_failed",

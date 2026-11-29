@@ -155,10 +155,6 @@ const schema476 = {
   },
 };
 const schema479 = {
-  enum: ["ready", "pending", "cleanup_conflict"],
-  type: "string",
-};
-const schema481 = {
   properties: {
     configured: { type: "boolean" },
     identity: { anyOf: [{ $ref: "#/definitions/Identity" }, { type: "null" }] },
@@ -167,7 +163,7 @@ const schema481 = {
   required: ["origin", "configured", "identity"],
   type: "object",
 };
-const schema483 = {
+const schema481 = {
   properties: {
     configured: { type: "boolean" },
     email: { type: ["string", "null"] },
@@ -180,7 +176,7 @@ const schema483 = {
   required: ["site", "email", "tokenType", "configured", "identity"],
   type: "object",
 };
-const schema484 = {
+const schema482 = {
   additionalProperties: false,
   properties: {
     boardSelection: { $ref: "#/definitions/BoardSelection" },
@@ -198,7 +194,7 @@ const schema484 = {
   ],
   type: "object",
 };
-const schema487 = {
+const schema485 = {
   description: "What the System page shows about the running ReviewQ.",
   properties: {
     address: {
@@ -238,11 +234,34 @@ const schema487 = {
   ],
   type: "object",
 };
-const schema488 = {
+const schema486 = {
   description:
     "How this ReviewQ was started. Only `installed` offers the login switch, Quit and Uninstall.",
   enum: ["installed", "foreground", "validation"],
   type: "string",
+};
+const schema496 = {
+  properties: {
+    author: { type: ["string", "null"] },
+    authorId: { type: ["string", "null"] },
+    body: { type: "string" },
+    createdAt: { $ref: "#/definitions/UtcTimestampDto" },
+    id: { $ref: "#/definitions/MergeRequestIidDto" },
+    updatedAt: {
+      anyOf: [{ $ref: "#/definitions/UtcTimestampDto" }, { type: "null" }],
+    },
+    url: { type: "string" },
+  },
+  required: [
+    "id",
+    "url",
+    "author",
+    "authorId",
+    "body",
+    "createdAt",
+    "updatedAt",
+  ],
+  type: "object",
 };
 export {
   schema456,
@@ -256,8 +275,8 @@ export {
   schema476,
   schema479,
   schema481,
-  schema483,
-  schema484,
-  schema487,
-  schema488,
+  schema482,
+  schema485,
+  schema486,
+  schema496,
 };

@@ -1,11 +1,11 @@
 //! One source of truth for durable user and automatic message admission.
 
-use reviewq_app::access::{Actor, ActorScope, AppError};
+use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
 use reviewq_app::hosts::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
-use reviewq_domain::identity::{DeliveryId, Revision, SubmissionId};
+use reviewq_domain::identity::{DeliveryId, SubmissionId};
 use reviewq_domain::session::{LeadTarget, SessionTarget};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -102,15 +102,15 @@ pub(in crate::hosts) fn insert_intent(
 ) -> Result<(DeliveryId, i64), StoreError> {
     let delivery_id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
     let key = actor_key(actor);
-    let grant = match actor.scope() {
-        ActorScope::CheckoutGrant(grant) => Some(grant.as_str()),
-        _ => None,
-    };
     tx.sql.execute(
-        "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest, grant_id, grant_epoch)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-        params![key.as_slice(), operation, input.submission_id.as_str(), digest.as_slice(),
-                grant, actor.grant_epoch().map(Revision::as_sqlite_integer)],
+        "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
+         VALUES(?1, ?2, ?3, ?4)",
+        params![
+            key.as_slice(),
+            operation,
+            input.submission_id.as_str(),
+            digest.as_slice()
+        ],
     )?;
     let quote = input
         .report_ref

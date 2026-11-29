@@ -1,96 +1,20 @@
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { createReadStream } from "node:fs";
 import {
   chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
+  realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { copyTracked, copyTree, digest, files, hashFile, json } from "./files.mjs";
+import { stageHosts, validateClaude } from "./hosts.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const run = (program, args, cwd = root) =>
   execFileSync(program, args, { cwd, encoding: "utf8", maxBuffer: 24 * 1024 * 1024 }).trim();
-const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const hashFile = async (path) => {
-  const hash = createHash("sha256");
-  for await (const bytes of createReadStream(path)) hash.update(bytes);
-  return hash.digest("hex");
-};
-const json = (value) => JSON.stringify(value) + "\n";
 const clean = () => !run("git", ["status", "--porcelain"]);
-
-function files(root, prefix = "") {
-  const inventory = [];
-  for (const name of readdirSync(join(root, prefix)).sort()) {
-    if (!/^[A-Za-z0-9._@+-]+$/.test(name)) throw new Error(`Unsupported package filename ${name}`);
-    const relative = prefix ? `${prefix}/${name}` : name;
-    const meta = lstatSync(join(root, relative));
-    if (meta.isDirectory()) inventory.push(...files(root, relative));
-    else if (meta.isFile()) inventory.push(relative);
-    else throw new Error(`Expected a regular package file at ${relative}`);
-  }
-  return inventory;
-}
 
 function put(path, bytes) {
   writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
-}
-
-function copyTree(from, to) {
-  mkdirSync(to, { recursive: true, mode: 0o700 });
-  for (const path of files(from)) {
-    const target = join(to, path);
-    mkdirSync(resolve(target, ".."), { recursive: true, mode: 0o700 });
-    copyFileSync(join(from, path), target);
-    chmodSync(target, 0o600);
-  }
-}
-
-async function hostVersion(hosts, version) {
-  const pluginPath = join(hosts, "claude/plugin/.claude-plugin/plugin.json");
-  const marketPath = join(hosts, "claude/.claude-plugin/marketplace.json");
-  const source = await Promise.all(files(join(hosts, "claude")).sort().map(async (path) =>
-    [path, await hashFile(join(hosts, "claude", path))],
-  ));
-  const nativeVersion = `${version.split("+", 1)[0]}+reviewq.${digest(json(source)).slice(0, 20)}`;
-  const plugin = JSON.parse(readFileSync(pluginPath, "utf8"));
-  const market = JSON.parse(readFileSync(marketPath, "utf8"));
-  const entry = market.plugins.find((item) => item.name === "reviewq");
-  if (plugin.name !== "reviewq" || market.name !== "reviewq" || entry?.source !== "./plugin") {
-    throw new Error("Invalid ReviewQ Claude plugin or marketplace identity");
-  }
-  plugin.version = nativeVersion;
-  market.metadata = { ...market.metadata, version: nativeVersion };
-  entry.version = nativeVersion;
-  writeFileSync(pluginPath, json(plugin));
-  writeFileSync(marketPath, json(market));
-}
-
-function validateClaude(marketplace) {
-  const selected = process.env.REVIEWQ_PACKAGE_CLAUDE;
-  const executable = selected || join(homedir(), ".local/bin/claude");
-  if (!existsSync(executable)) {
-    if (selected) throw new Error("REVIEWQ_PACKAGE_CLAUDE does not exist");
-    console.log("Claude validation unavailable. Set REVIEWQ_PACKAGE_CLAUDE to select the host.");
-    return;
-  }
-  const config = mkdtempSync(join(tmpdir(), "reviewq-claude-validate."));
-  try {
-    const verify = (args) => execFileSync(resolve(executable), args, {
-      cwd: config, env: { HOME: config, CLAUDE_CONFIG_DIR: config, PATH: process.env.PATH },
-      encoding: "utf8", timeout: 25_000,
-    }).trim();
-    const version = verify(["--version"]);
-    for (const directory of [marketplace, join(marketplace, "plugin")]) {
-      const result = JSON.parse(verify(["plugin", "validate", "--strict", "--json", directory]));
-      if (result.success !== true) throw new Error("Claude strict validation failed");
-    }
-    console.log(`Claude strict marketplace and plugin validation passed (${version})`);
-  } finally {
-    rmSync(config, { recursive: true, force: true });
-  }
 }
 
 function checkWeb(web, inventory) {
@@ -146,10 +70,9 @@ async function main() {
     chmodSync(binary, 0o700);
     copyTree(dist, join(stage, "web"));
     checkWeb(join(stage, "web"), new Set(files(join(stage, "web"))));
-    copyTree(join(root, "hosts"), join(stage, "hosts"));
-    await hostVersion(join(stage, "hosts"), application.version);
+    await stageHosts(join(root, "hosts"), join(stage, "hosts"), application.version);
     validateClaude(join(stage, "hosts/claude"));
-    copyTree(join(root, "packaging"), join(stage, "packaging"));
+    copyTracked(join(root, "packaging"), join(stage, "packaging"));
     const inventory = await Promise.all(files(stage).sort().map(async (path) => {
       const absolute = join(stage, path);
       const meta = lstatSync(absolute);

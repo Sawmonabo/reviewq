@@ -41,8 +41,6 @@ export type BoardType = "scrum" | "kanban";
 
 export type BoardSelection = "selected" | "any";
 
-export type ChatSetupState = "ready" | "pending" | "cleanup_conflict";
-
 export type Mode = "setup" | "connected" | "disconnected";
 
 export interface CatalogRequest {
@@ -190,7 +188,6 @@ export interface SettingsResponse {
 export interface SettingsView {
   additionalReviewerIds: ResourceIdDto[];
   boards: BoardScope[];
-  chatSetup: ChatSetup;
   connections: Connections;
   mode: Mode;
   repositories: RepositoryBinding[];
@@ -209,12 +206,6 @@ export interface BoardScope {
   storyPointsField: string | null;
   teamFilterId: ResourceIdDto | null;
   type: BoardType;
-}
-
-export interface ChatSetup {
-  issues: string[];
-  state: ChatSetupState;
-  [k: string]: unknown;
 }
 
 export interface Connections {

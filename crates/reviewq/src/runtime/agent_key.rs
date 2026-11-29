@@ -1,0 +1,180 @@
+//! The installation's one agent key: the bearer an agent host's MCP client presents to `/mcp`.
+//! The service is its only writer; a host reads it through `reviewq internal mcp-headers` for
+//! each connection, so the key never sits in a host's own files.
+
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::path::Path;
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
+
+use super::{Failure, private_file};
+use crate::install::paths::atomic_file;
+
+/// The key's file in the profile.
+pub(crate) const FILE: &str = "agent-key";
+/// The key's length as text: 32 random bytes in unpadded base64url.
+const ENCODED_LEN: usize = 43;
+
+/// The SHA-256 verifier of the agent key in `profile`, which the service keeps in place of the
+/// key. It creates the key when there is none, with an exclusive create. Since a host reads
+/// the file again for each connection, an entry that is not a sound key is replaced the same
+/// way, with no step for the user: the entry itself goes, never a symlink's target. Only an
+/// entry that cannot be removed, such as a folder that holds files, fails, naming the path.
+pub(super) fn verifier(profile: &Path) -> Result<[u8; 32], Failure> {
+    let path = profile.join(FILE);
+    match read(&path) {
+        Held::Key(key) => return Ok(Sha256::digest(key).into()),
+        Held::Missing => {}
+        Held::Unsound(reason) => {
+            eprintln!("ReviewQ is replacing its agent key: {reason}.");
+            remove(&path).map_err(|error| {
+                format!(
+                    "ReviewQ cannot replace its agent key at {}: {error}",
+                    path.display()
+                )
+            })?;
+        }
+    }
+    let mut key = [0; 32];
+    let created = getrandom::fill(&mut key)
+        .map_err(|error| Failure::from(error.to_string()))
+        .and_then(|()| atomic_file(&path, URL_SAFE_NO_PAD.encode(key).as_bytes(), false));
+    created.map_err(|error| {
+        format!(
+            "ReviewQ could not create its agent key at {}: {error}",
+            path.display()
+        )
+    })?;
+    Ok(Sha256::digest(key).into())
+}
+
+/// The headers an MCP client sends to `/mcp`, as `reviewq internal mcp-headers` prints them: a
+/// JSON object with the agent key as its bearer. It only reads the key: the service replaces
+/// one that is not sound when it starts.
+pub(crate) fn headers(profile: &Path) -> Result<String, Failure> {
+    let path = profile.join(FILE);
+    let key = match read(&path) {
+        Held::Key(key) => key,
+        Held::Missing => {
+            return Err(format!(
+                "ReviewQ has no agent key at {} yet; start ReviewQ to create it.",
+                path.display()
+            )
+            .into());
+        }
+        Held::Unsound(reason) => {
+            return Err(format!(
+                "ReviewQ's agent key is unusable: {reason}; start ReviewQ to replace it."
+            )
+            .into());
+        }
+    };
+    let bearer = format!("Bearer {}", URL_SAFE_NO_PAD.encode(key));
+    Ok(serde_json::json!({ "Authorization": bearer }).to_string())
+}
+
+/// What the key's path holds.
+enum Held {
+    Key([u8; 32]),
+    Missing,
+    /// Anything else, with the reason, which names the path.
+    Unsound(String),
+}
+
+/// What the owner-only file at `path` holds.
+fn read(path: &Path) -> Held {
+    let file = match private_file(path) {
+        Ok(file) => file,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == ErrorKind::NotFound) =>
+        {
+            return Held::Missing;
+        }
+        Err(error) => return Held::Unsound(error.to_string()),
+    };
+    let mut text = Vec::new();
+    if let Err(error) = file.take(ENCODED_LEN as u64 + 1).read_to_end(&mut text) {
+        return Held::Unsound(format!("{}: {error}", path.display()));
+    }
+    let mut key = [0; 32];
+    match URL_SAFE_NO_PAD.decode_slice(&text, &mut key) {
+        Ok(32) if text.len() == ENCODED_LEN => Held::Key(key),
+        _ => Held::Unsound(format!("{} does not hold a key", path.display())),
+    }
+}
+
+/// Removes the entry at `path` itself: an empty folder, or anything else that is not a folder,
+/// a symlink included. A folder that holds files stays, and fails.
+fn remove(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(entry) if entry.is_dir() => fs::remove_dir(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::{FILE, Failure, headers, verifier};
+
+    /// Every entry at the key's path that is not a sound key is replaced at start, and none is
+    /// followed or repaired by the header helper; a folder that holds files is the one failure.
+    #[test]
+    fn the_service_replaces_any_unsound_key_entry() -> Result<(), Failure> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("profile");
+        let path = profile.join(FILE);
+        let outside = root.path().join("outside");
+        let sound = |profile: &std::path::Path| -> Result<(), Failure> {
+            let entry = std::fs::symlink_metadata(profile.join(FILE))?;
+            assert!(entry.is_file() && entry.permissions().mode() & 0o777 == 0o600);
+            Ok(())
+        };
+        let plants: [(&str, &dyn Fn() -> std::io::Result<()>); 5] = [
+            ("wrong mode", &|| {
+                std::fs::write(&path, "A".repeat(43))?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            }),
+            ("second link", &|| {
+                std::fs::write(&path, "A".repeat(43))?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                std::fs::hard_link(&path, root.path().join("link"))
+            }),
+            ("symlink", &|| {
+                std::fs::write(&outside, "keep")?;
+                symlink(&outside, &path)
+            }),
+            ("not a key", &|| std::fs::write(&path, "not a key")),
+            ("empty folder", &|| std::fs::create_dir(&path)),
+        ];
+        for (plant, create) in plants {
+            std::fs::create_dir_all(&profile)?;
+            create()?;
+            let refused = headers(&profile).expect_err(plant).to_string();
+            assert!(
+                refused.contains(&path.display().to_string()),
+                "{plant}: {refused}"
+            );
+            verifier(&profile)?;
+            sound(&profile)?;
+            assert!(headers(&profile).is_ok(), "{plant}");
+            std::fs::remove_dir_all(&profile)?;
+            let _ = std::fs::remove_file(root.path().join("link"));
+        }
+        assert_eq!(std::fs::read_to_string(&outside)?, "keep");
+
+        std::fs::create_dir_all(path.join("held"))?;
+        let refused = verifier(&profile)
+            .expect_err("a folder with files")
+            .to_string();
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
+        Ok(())
+    }
+}

@@ -15,6 +15,7 @@ use reviewq_protocol::Success;
 use serde::{Deserialize, Serialize};
 
 use super::ClaudeCommand;
+use crate::entry::auth::Bridge;
 use crate::entry::control::companion_proof;
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::{parse, success};
@@ -81,9 +82,10 @@ struct HeartbeatResponse {
 async fn heartbeat(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<HeartbeatResponse>>, ApiError> {
-    let command: Heartbeat = entry.auth.bridge_command(&headers, &bytes, 16_384)?;
+    let command: Heartbeat = bridge.command(&bytes, 16_384)?;
     let proof = companion_proof(&headers)?.ok_or(AppError::Unauthorized)?;
     let (lead, _) = verified_context(&entry, command.context).await?;
     let activity = command.phase.map(|phase| HostActivity {

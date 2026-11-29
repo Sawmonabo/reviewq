@@ -2,9 +2,10 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use reviewq_app::access::AppError;
 use reviewq_app::ledger::{
-    FindingPatch, LedgerEntries, LedgerRead, LedgerSelection, LedgerStore, NoteSection,
-    RecordField, RecordReceipt, RecordWrite, WriteRefusal,
+    CallBinding, FindingPatch, HostSession, LedgerEntries, LedgerRead, LedgerSelection,
+    LedgerStore, NoteSection, RecordField, RecordReceipt, RecordWrite, WriteRefusal,
 };
 use reviewq_app::reports::Severity;
 use reviewq_domain::ledger::{FindingId, PassKind, RecordRevision};
@@ -125,6 +126,52 @@ fn ledger_writes_are_idempotent() {
         );
         assert_eq!(notes.len(), 1);
         assert_eq!(page.pass.map(|pass| pass.kind), Some(PassKind::FullReview));
+        store.close(SqliteStore::CLOSE_DEADLINE).await.unwrap();
+    });
+}
+
+/// A Codex call is bound by its thread alone, with no credential of its own: the thread that
+/// leads a run of a configured project files in that run. A thread two profiles registered
+/// cannot be told apart, so its call is refused.
+#[test]
+fn a_codex_call_binds_by_its_thread() {
+    run(async {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = AbsolutePath::from_canonical(temp.path().join("ledger.sqlite3")).unwrap();
+        let store = open(path).await;
+        let lead = |run: &str, profile: &str| {
+            format!(
+                "INSERT INTO runs VALUES('{run}','review','codex:{run}',0);
+                 INSERT INTO sessions(session_key,run_id,provider,profile,native_id,cwd,host_activity)
+                   VALUES('codex:{run}','{run}','codex',CAST('{profile}' AS BLOB),'thread',CAST('/work' AS BLOB),'idle');"
+            )
+        };
+        let register = |sql: String| {
+            store.write(move |tx| {
+                tx.sql.execute_batch(&sql)?;
+                Ok(())
+            })
+        };
+        let call = |id: &str| CallBinding {
+            session: HostSession::Codex {
+                thread: "thread".parse().unwrap(),
+                parent: None,
+            },
+            call_id: id.into(),
+            turn: Some("turn-1".parse().unwrap()),
+        };
+        let file = |id: &'static str| {
+            store.write_record(call(id), RecordWrite::CreateFinding(Box::new(fields())))
+        };
+        register(lead("codex-run", "/codex")).await.unwrap();
+        let filed = file("codex-file").await.unwrap().unwrap();
+        assert_eq!(filed.run, "codex-run".parse().unwrap());
+        register(lead("other-run", "/other-codex")).await.unwrap();
+        assert!(matches!(
+            file("codex-again").await,
+            Err(AppError::Forbidden)
+        ));
         store.close(SqliteStore::CLOSE_DEADLINE).await.unwrap();
     });
 }

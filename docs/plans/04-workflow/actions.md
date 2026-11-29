@@ -25,7 +25,7 @@ Store the original native request entry/turn/call, action ID, explicit intent, r
 
 ## Evidence
 
-Use the [worked Active and Quiet reviews](../01-foundation/fixtures.md#worked-review-set) in the ordinary foreground SLICE service with its real grants, fixture GitLab and an isolated development native host profile. Exercise the newly registered local CLI helper and authenticated Claude callback. ENTRY later checks the complete public command registry and real ordinary-chat MCP projection. PACK/RELEASE repeat native helper and companion checks on the installed build. Reuse scenarios for WORK-1 and SEND-1. The independent reviewer should be able to compare the following outputs.
+Use the [worked Active and Quiet reviews](../01-foundation/fixtures.md#worked-review-set) in the ordinary foreground SLICE service with its real credentials, fixture GitLab and an isolated development native host profile. Exercise the newly registered local CLI helper and authenticated Claude callback. ENTRY later checks the complete public command registry and real ordinary-chat management tools. PACK/RELEASE repeat native helper and companion checks on the installed build. Reuse scenarios for WORK-1 and SEND-1. The independent reviewer should be able to compare the following outputs.
 
 | Reproduction | Required evidence |
 |---|---|

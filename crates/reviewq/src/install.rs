@@ -11,6 +11,7 @@ pub(crate) mod bridge;
 mod bundle;
 mod claude;
 mod codex_hook;
+pub(crate) mod codex_plugin;
 pub(crate) mod data;
 mod files;
 mod managed;
@@ -43,6 +44,22 @@ impl std::error::Error for Refusal {}
 
 pub(crate) fn refused(message: impl Into<String>) -> Failure {
     Box::new(Refusal(message.into()))
+}
+
+/// ReviewQ's entry in one of an agent host's lists, found by the `key` that names it. A host
+/// lists every marketplace and plugin, its built-in and remote ones too, in shapes that change
+/// between its versions; only ReviewQ's own entry has to have the shape read here.
+fn own<T: serde::de::DeserializeOwned>(
+    listed: Vec<serde_json::Value>,
+    key: &str,
+    name: &str,
+) -> Result<Option<T>, Failure> {
+    let mut entries = listed.into_iter().filter(|item| item[key] == name);
+    let entry = entries.next();
+    if entries.next().is_some() {
+        return Err(format!("Preserved ambiguous registrations of {name}.").into());
+    }
+    Ok(entry.map(serde_json::from_value).transpose()?)
 }
 
 pub(crate) fn verify_bundle(path: &Path) -> Result<(), Failure> {
@@ -167,26 +184,6 @@ pub(crate) fn verify_unit(paths: &Paths) -> Result<(), Failure> {
         return Ok(());
     }
     Err(paths::conflict(&paths.unit))
-}
-
-pub(crate) fn checkout_skill(profile: &Path) -> Result<Option<PathBuf>, Failure> {
-    if !crate::runtime::profile(None)
-        .as_ref()
-        .is_ok_and(|installed| installed == profile)
-    {
-        return Ok(None);
-    }
-    let paths = Paths::resolve()?;
-    let Some(release) = installed(&paths)? else {
-        return Ok(None);
-    };
-    files::verify_current(&paths, &release)?;
-    Ok(Some(
-        profile
-            .join("releases")
-            .join(release.id)
-            .join("hosts/shared/skills/reviewq-manage/SKILL.md"),
-    ))
 }
 
 pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
@@ -471,6 +468,17 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             false
         }
     };
+    if let Some(executable) = &codex {
+        match codex_plugin::install(&paths, executable, &endpoint.mcp_url()).await {
+            Ok(codex_plugin::Installed::Done) => {
+                println!("Start a new Codex session to load ReviewQ's tools.");
+            }
+            Ok(codex_plugin::Installed::Unsupported) => println!(
+                "This Codex has no plugin commands, so ReviewQ's tools are not in Codex. Update Codex and retry install."
+            ),
+            Err(error) => eprintln!("ReviewQ could not install its Codex plugin: {error}"),
+        }
+    }
     if hooks_installed {
         let approval = match &codex {
             Some(executable) => approve_codex_hooks(&paths, executable).await,

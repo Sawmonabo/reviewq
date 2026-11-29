@@ -8,7 +8,9 @@ override CONTRACT_SCHEMA := contracts/v1.schema.json
 override CONTRACT_OUTPUT := web/src/api/generated
 override LEDGER_CONTRACT_SCHEMA := contracts/ledger-tools.schema.json
 override LEDGER_CONTRACT_EXAMPLE := fixtures/contracts/ledger-tools.json
-override CLAUDE_LEDGER_CONTRACT := hosts/claude/plugin/hooks/ledger-schema.js
+override CLAUDE_TOOL_CONTRACT := hosts/claude/plugin/hooks/tool-schema.js
+# The Claude plugin's management tool modules, which tool-schema.js imports.
+override CLAUDE_TOOL_MODULES := hosts/claude/plugin/hooks/tool-schema
 ifeq ($(CARGO_DRIVER),mbx)
 # Cached build-script artifacts can be read-only when plain Cargo recompiles them.
 RUST_COMMAND = CARGO_TARGET_DIR="$(or $(CARGO_TARGET_DIR),target)/mbx" mbx
@@ -24,7 +26,7 @@ check: crate-deps rust-check web-check contracts-check contracts-verify
 contracts contracts-check:
 	@set -eu; \
 		if [ "$@" = contracts ]; then \
-			if [ -L contracts ] || [ -L "$(CONTRACT_SCHEMA)" ] || [ -L "$(CONTRACT_OUTPUT)" ] || [ -L "$(LEDGER_CONTRACT_SCHEMA)" ] || [ -L "$(LEDGER_CONTRACT_EXAMPLE)" ] || [ -L "$(CLAUDE_LEDGER_CONTRACT)" ]; then \
+			if [ -L contracts ] || [ -L "$(CONTRACT_SCHEMA)" ] || [ -L "$(CONTRACT_OUTPUT)" ] || [ -L "$(LEDGER_CONTRACT_SCHEMA)" ] || [ -L "$(LEDGER_CONTRACT_EXAMPLE)" ] || [ -L "$(CLAUDE_TOOL_CONTRACT)" ] || [ -L "$(CLAUDE_TOOL_MODULES)" ]; then \
 				printf '%s\n' 'Refusing to write symlinked contract outputs' >&2; exit 1; \
 			fi; \
 			mkdir -p contracts; \
@@ -40,13 +42,18 @@ contracts contracts-check:
 		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema > "$$scratch/v1.schema.json"; \
 		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --ledger-tools-schema > "$$scratch/ledger-tools.schema.json"; \
 		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --ledger-tools-example > "$$scratch/ledger-tools.json"; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --claude-ledger-tools > "$$scratch/ledger-schema.js"; \
+		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --claude-tool-schema > "$$scratch/tool-schema.js"; \
+		mkdir "$$scratch/tool-schema"; \
+		for part in reads changes; do \
+			$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- "--claude-manage-$$part" > "$$scratch/tool-schema/manage-$$part.js"; \
+		done; \
 		node web/tools/generate-contracts.mjs --schema "$$scratch/v1.schema.json" --out "$$scratch/generated"; \
 		if [ "$@" = contracts-check ]; then \
 			diff -u "$(CONTRACT_SCHEMA)" "$$scratch/v1.schema.json"; \
 			diff -u "$(LEDGER_CONTRACT_SCHEMA)" "$$scratch/ledger-tools.schema.json"; \
 			diff -u "$(LEDGER_CONTRACT_EXAMPLE)" "$$scratch/ledger-tools.json"; \
-			diff -u "$(CLAUDE_LEDGER_CONTRACT)" "$$scratch/ledger-schema.js"; \
+			diff -u "$(CLAUDE_TOOL_CONTRACT)" "$$scratch/tool-schema.js"; \
+			diff -ru "$(CLAUDE_TOOL_MODULES)" "$$scratch/tool-schema"; \
 			diff -ru "$(CONTRACT_OUTPUT)" "$$scratch/generated"; \
 		else \
 			mkdir -p "$(dir $(CONTRACT_OUTPUT))"; \
@@ -57,7 +64,11 @@ contracts contracts-check:
 				if mv -T -- "$$scratch/v1.schema.json" "$(CONTRACT_SCHEMA)"; then \
 					mv -T -- "$$scratch/ledger-tools.schema.json" "$(LEDGER_CONTRACT_SCHEMA)"; \
 					mv -T -- "$$scratch/ledger-tools.json" "$(LEDGER_CONTRACT_EXAMPLE)"; \
-					mv -T -- "$$scratch/ledger-schema.js" "$(CLAUDE_LEDGER_CONTRACT)"; \
+					mv -T -- "$$scratch/tool-schema.js" "$(CLAUDE_TOOL_CONTRACT)"; \
+					mkdir -p "$(CLAUDE_TOOL_MODULES)"; \
+					for part in reads changes; do \
+						mv -T -- "$$scratch/tool-schema/manage-$$part.js" "$(CLAUDE_TOOL_MODULES)/manage-$$part.js"; \
+					done; \
 					exit 0; \
 				fi; \
 				mv -T -- "$(CONTRACT_OUTPUT)" "$$scratch/generated"; \

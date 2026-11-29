@@ -10,6 +10,7 @@ use reviewq_protocol::Success;
 use serde::Deserialize;
 
 use super::{ClaudeCommand, require_companion, verified_context};
+use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
@@ -53,9 +54,10 @@ struct Watch {
 pub(super) async fn watch(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<Option<ClaudeQuestionAnswers>>>, ApiError> {
-    let command: Watch = entry.auth.bridge_command(&headers, &bytes, 64 * 1024)?;
+    let command: Watch = bridge.command(&bytes, 64 * 1024)?;
     if !entry.sends_allowed {
         return Err(AppError::Unavailable.into());
     }
@@ -119,9 +121,10 @@ enum Outcome {
 pub(super) async fn finish(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<()>>, ApiError> {
-    let command: Finish = entry.auth.bridge_command(&headers, &bytes, 4096)?;
+    let command: Finish = bridge.command(&bytes, 4096)?;
     let address = command.address.checked()?;
     let (lead, session) = verified_context(&entry, command.context).await?;
     require_companion(&entry, &headers, lead.session_key()).await?;

@@ -25,7 +25,7 @@ use reviewq_app::hosts::{
     DeliveryWork, MessageBody, MessagePurpose, ObservedInput, RecoverableDelivery,
     RecoverableDeliveryState, ReportQuote, ReportRef,
 };
-use reviewq_domain::identity::{DeliveryFence, DeliveryId, NativeTurnId, Revision};
+use reviewq_domain::identity::{DeliveryFence, DeliveryId, NativeTurnId};
 use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -42,11 +42,9 @@ pub(super) const AWAITING_NATIVE_INPUT: &str = "awaiting_native_input";
 const RECEIPT_COLUMNS: &str =
     "d.message_id, d.submission_id, r.review_id, d.run_id, d.session_key, d.state,
      d.created_at_ms, d.updated_at_ms, d.native_turn_id, d.native_input_id, coalesce(o.fence, 0),
-     d.purpose, o.claim_kind, m.grant_id, m.grant_epoch, o.due_at_ms, coalesce(o.retry_count, 0),
+     d.purpose, o.claim_kind, o.due_at_ms, coalesce(o.retry_count, 0),
      d.receipt_id, d.report_hash, d.current_receipt_id, o.reconcile_cursor, o.uncertain_turn_id, o.uncertain_input_id, d.operation, d.outcome_detail";
-const RECEIPT_JOIN: &str =
-    "messages d JOIN runs r ON r.run_id=d.run_id
-     JOIN mutation_receipts m ON m.actor_key=d.actor_key AND m.operation=d.operation AND m.submission_id=d.submission_id
+const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
      LEFT JOIN outbox o ON o.delivery_id=d.message_id";
 /// Deliveries due in order within each session. A queued message waits behind one still being
 /// sent. In a Codex session it does not wait behind an uncertain one, which is only ever read
@@ -74,7 +72,6 @@ struct Delivery {
     purpose: MessagePurpose,
     operation: String,
     claim: Option<ClaimKind>,
-    grant: Option<(String, Revision)>,
     due_at_ms: Option<i64>,
     retry_count: u8,
     reconcile_cursor: Option<String>,
@@ -192,7 +189,7 @@ pub(super) fn claim(
         RecoverableDeliveryState::Queued => {
             let guard = workflow::read_guard(&tx.sql, &delivery_id)?;
             let authorized = workflow_authorized(&tx.sql, &target, &delivery, guard.as_ref())?;
-            if !grant_current(&tx.sql, &delivery)? || !authorized {
+            if !authorized {
                 tx.sql.execute(
                     "UPDATE messages SET state='rejected', updated_at_ms=max(updated_at_ms, ?2)
                      WHERE message_id=?1 AND state='queued'",
@@ -320,22 +317,6 @@ fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadT
     Ok(target)
 }
 
-fn grant_current(connection: &Connection, delivery: &Delivery) -> Result<bool, StoreError> {
-    let Some((id, epoch)) = &delivery.grant else {
-        return Ok(true);
-    };
-    let current = connection.query_row(
-        "SELECT 1 FROM repo_grants g
-         JOIN configured_projects issued ON issued.origin=g.origin AND issued.project_id=g.project_id
-         JOIN reviews r ON r.review_id=?3
-         JOIN configured_projects target ON target.origin=r.origin AND target.project_id=r.project_id
-         WHERE g.grant_id=?1 AND g.epoch=?2 AND g.active=1",
-        params![id, epoch.as_sqlite_integer(), delivery.receipt.target.review_id().as_str()],
-        |_| Ok(()),
-    ).optional()?;
-    Ok(current.is_some())
-}
-
 /// Whether the latest dispatch attempt of `delivery` was authorized to reach the host.
 fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<bool, StoreError> {
     Ok(connection.query_row(
@@ -365,9 +346,6 @@ pub(super) fn authorize_dispatch(
     let now = now_ms()?;
     if stored.due_at_ms.is_none_or(|deadline| deadline <= now) {
         return Err(AppError::Conflict.into());
-    }
-    if !grant_current(connection, &stored)? {
-        return Err(AppError::Forbidden.into());
     }
     if !workflow_authorized(connection, &claim.target, &stored, workflow.as_deref())? {
         return Err(AppError::Forbidden.into());
@@ -459,7 +437,10 @@ fn matching_claim(connection: &Connection, claim: &DeliveryClaim) -> Result<Deli
 }
 
 fn by_id(connection: &Connection, delivery: &DeliveryId) -> Result<Option<Delivery>, StoreError> {
-    let query = format!("SELECT {RECEIPT_COLUMNS} FROM {RECEIPT_JOIN} WHERE d.message_id=?1");
+    // Only a submitted message has an actor key, and with it a receipt.
+    let query = format!(
+        "SELECT {RECEIPT_COLUMNS} FROM {RECEIPT_JOIN} WHERE d.message_id=?1 AND d.actor_key IS NOT NULL"
+    );
     let mut statement = connection.prepare_cached(&query)?;
     let mut rows = statement.query([delivery.as_str()])?;
     rows.next()?.map(delivery_row).transpose()
@@ -491,20 +472,14 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, StoreError> {
         None => None,
         _ => return Err(AppError::Internal.into()),
     };
-    let grant = row
-        .get::<_, Option<String>>(13)?
-        .zip(row.get::<_, Option<i64>>(14)?)
-        .map(|(id, epoch)| Revision::try_from(epoch).map(|epoch| (id, epoch)))
-        .transpose()
-        .map_err(|_| AppError::Internal)?;
     let report_ref = row
-        .get::<_, Option<String>>(17)?
+        .get::<_, Option<String>>(15)?
         .map(|receipt| {
             Ok::<_, StoreError>(DeliveryReport {
                 receipt_id: parse(&receipt)?,
-                report_hash: parse(text(row, 18)?)?,
+                report_hash: parse(text(row, 16)?)?,
                 current_receipt_id: row
-                    .get::<_, Option<String>>(19)?
+                    .get::<_, Option<String>>(17)?
                     .as_deref()
                     .map(parse)
                     .transpose()?,
@@ -525,26 +500,25 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, StoreError> {
         updated_at_ms: row.get(7)?,
     };
     let fence = DeliveryFence::try_from(row.get::<_, i64>(10)?).map_err(|_| AppError::Internal)?;
-    let input_deadline_ms = (row.get::<_, Option<String>>(24)?.as_deref()
+    let input_deadline_ms = (row.get::<_, Option<String>>(22)?.as_deref()
         == Some(AWAITING_NATIVE_INPUT))
     .then(|| receipt.updated_at_ms.saturating_add(INPUT_OBSERVATION_MS));
     Ok(Delivery {
         receipt,
         fence,
         purpose,
-        operation: row.get(23)?,
+        operation: row.get(21)?,
         claim,
-        grant,
-        due_at_ms: row.get(15)?,
-        retry_count: row.get(16)?,
-        reconcile_cursor: row.get(20)?,
+        due_at_ms: row.get(13)?,
+        retry_count: row.get(14)?,
+        reconcile_cursor: row.get(18)?,
         input_deadline_ms,
         raced_input: row
-            .get::<_, Option<String>>(21)?
+            .get::<_, Option<String>>(19)?
             .map(|turn| {
                 Ok::<_, StoreError>(ObservedInput {
                     turn_id: parse(&turn)?,
-                    entry_id: parse(text(row, 22)?)?,
+                    entry_id: parse(text(row, 20)?)?,
                 })
             })
             .transpose()?,

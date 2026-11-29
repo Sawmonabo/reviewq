@@ -165,13 +165,6 @@ pub(super) fn replace(
         )?;
     }
     db.execute(
-        "UPDATE repo_grants AS g SET active=0 WHERE active=1 AND (
-            origin<>?1 OR NOT EXISTS (SELECT 1 FROM settings_repositories AS r
-             WHERE r.project_id=g.project_id AND r.common_dir=g.common_dir AND r.checkout=g.checkout))",
-        [origin],
-    )?;
-    super::projection::set_desired(db)?;
-    db.execute(
         "DELETE FROM source_history_projects AS h WHERE NOT EXISTS(
             SELECT 1 FROM configured_projects p WHERE (p.origin,p.project_id)=(h.origin,h.project_id))",
         [],

@@ -250,8 +250,7 @@ pub(crate) fn register(
     let binding = NativeBinding::new(identity, input.cwd);
     match actor.scope() {
         ActorScope::LocalOperator => {}
-        ActorScope::CheckoutGrant(_) => {
-            scope(&tx.sql, &actor)?;
+        ActorScope::Agent => {
             if !configured(&tx.sql, &input.review.identity)? {
                 return Err(AppError::NotFound.into());
             }

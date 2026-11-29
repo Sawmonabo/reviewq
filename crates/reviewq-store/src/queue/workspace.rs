@@ -164,7 +164,7 @@ pub(super) fn run_ids(value: &str) -> Result<Vec<reviewq_domain::identity::RunId
 pub(super) fn read_scope(access: &ReadScope) -> (i64, Option<&str>) {
     match access {
         ReadScope::Local => (0, None),
-        ReadScope::Grant => (1, None),
+        ReadScope::Agent => (1, None),
         ReadScope::Review(review) => (2, Some(review.as_str())),
     }
 }

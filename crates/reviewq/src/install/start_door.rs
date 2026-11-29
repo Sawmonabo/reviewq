@@ -196,10 +196,6 @@ pub(crate) async fn repair(paths: &Paths) -> Result<(), Failure> {
     repaired
 }
 
-/// How often the service's repair asks for the installation lock, and for how long.
-const LOCK_RETRY: Duration = Duration::from_secs(2);
-const LOCK_WAIT: Duration = Duration::from_secs(120);
-
 /// The installed service's repair after its dashboard is ready. Looks first, without the
 /// installation lock, so a sound door never holds the lock; then repairs under it. An install
 /// or rollback starts this service while it still holds the lock, so the repair asks again
@@ -210,15 +206,9 @@ pub(crate) async fn repair_after_start(paths: Paths) {
         if enabled && active && !differs(&paths)? {
             return Ok(());
         }
-        let deadline = tokio::time::Instant::now() + LOCK_WAIT;
-        loop {
-            if let Some(_lock) = paths.try_lock()? {
-                return repair(&paths).await;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(());
-            }
-            tokio::time::sleep(LOCK_RETRY).await;
+        match paths.lock_after_start().await? {
+            Some(_lock) => repair(&paths).await,
+            None => Ok(()),
         }
     };
     if let Err(error) = repaired.await {

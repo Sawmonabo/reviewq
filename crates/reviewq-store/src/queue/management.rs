@@ -60,7 +60,7 @@ pub(super) fn reviews(
     cached::projection(tx)?;
     let (scope_kind, scope_id) = match &access {
         ReadScope::Local => (0, None),
-        ReadScope::Grant => (1, None),
+        ReadScope::Agent => (1, None),
         ReadScope::Review(review) => (2, Some(review.as_str())),
     };
     let source = match filter {

@@ -16,7 +16,8 @@ use sha2::Digest;
 use tokio::process::Command;
 
 use super::{
-    Failure, Inventory, bundle, claude, codex_hook, data, files, journal, load, native_command,
+    Failure, Inventory, bundle, claude, codex_hook, codex_plugin, data, files, journal, load,
+    native_command,
     paths::{self, Paths},
     probe, refused, retention, start_door,
 };
@@ -141,8 +142,7 @@ pub(crate) async fn uninstall(options: Options) -> Result<(), Failure> {
     let job = options.expect_store.is_some();
     // A data deletion that stopped part way is finished even when not asked again.
     let delete_data = options.delete_data || load(&paths).is_ok_and(|record| record.deleting_data);
-    let again = format!("run {}", finishing(delete_data));
-    let mut left = match remove(&mut paths, &options, &again).await {
+    let mut left = match remove(&mut paths, &options).await {
         Ok(left) => left,
         Err(error) => {
             let failure = failed(&paths, delete_data, error, job).await;
@@ -192,20 +192,14 @@ pub(super) async fn finish(paths: &Paths) -> Result<(), Failure> {
         delete_data: deleting_data,
         expect_store: None,
     };
-    remove(
-        &mut paths,
-        &options,
-        "run the same `<release folder>/bin/reviewq install --from <release folder>` command again",
-    )
-    .await?;
+    remove(&mut paths, &options).await?;
     Ok(())
 }
 
 /// Removes everything but the Windows identity, under the caller's installation lock, and
 /// returns what it left in place, each already reported with the reason. Resumes an
-/// interrupted removal or data deletion. `again` is the step that finishes the command the
-/// user ran, for a checkout cleanup that leaves something for them.
-async fn remove(paths: &mut Paths, options: &Options, again: &str) -> Result<Vec<Left>, Failure> {
+/// interrupted removal or data deletion.
+async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failure> {
     let mut inventory = preflight(paths).await?;
     if let Some(expected) = &options.expect_store
         && inventory.store_id.as_deref() != Some(expected)
@@ -217,6 +211,7 @@ async fn remove(paths: &mut Paths, options: &Options, again: &str) -> Result<Vec
     }
     let Some(active) = inventory.active.clone() else {
         let mut left = by_rule(&retire_codex_hooks(paths).await?);
+        retire_agent_tools(paths).await?;
         if options.delete_data || inventory.deleting_data {
             left.extend(delete_data(paths, inventory.store_id.as_deref())?);
         } else if left.is_empty() {
@@ -254,17 +249,8 @@ async fn remove(paths: &mut Paths, options: &Options, again: &str) -> Result<Vec
     if probe(paths, active.store).await?.as_deref() != Some(expected.as_str()) {
         return Err("The installed profile's retained store is missing or changed.".into());
     }
-    let database = AbsolutePath::from_canonical(paths.profile.join("reviewq.sqlite3"))?;
-    let store = SqliteStore::open(database).await?;
-    if store.identity().store_id.to_string() != expected {
-        return Err("ReviewQ opened a different store while uninstalling.".into());
-    }
-    let removed = crate::checkout_setup::remove_installation(&paths.profile, &store, again).await;
-    store
-        .close(reviewq_store::SqliteStore::CLOSE_DEADLINE)
-        .await?;
-    removed?;
     let kept_hooks = retire_codex_hooks(paths).await?;
+    retire_agent_tools(paths).await?;
     claude::remove(paths, &active).await?;
     super::bridge::remove(paths)?;
     let removal = inventory
@@ -463,8 +449,8 @@ fn report_identity_kept(error: &Failure) {
     );
 }
 
-/// The command that finishes an uninstall the CLI or the dashboard's job started, named both
-/// by a checkout cleanup that left something for the user and by the job's failure notice.
+/// The command that finishes an uninstall the CLI or the dashboard's job started, named by the
+/// job's failure notice and by the dashboard when the job cannot start.
 fn finishing(delete_data: bool) -> &'static str {
     if delete_data {
         "`reviewq uninstall --delete-data`"
@@ -475,8 +461,7 @@ fn finishing(delete_data: bool) -> &'static str {
 
 /// Reports `error`, in a desktop notification for the dashboard's job, and returns it.
 /// Windows shows at most four lines of a notification's body, so the next step comes before
-/// the reason, cut to 300 bytes, and an unfinished checkout cleanup, whose steps name files,
-/// points to the job's journal, which has the whole sentence.
+/// the reason, cut to 300 bytes; the job's journal has the whole sentence.
 async fn failed(
     paths: &Paths,
     delete_data: bool,
@@ -484,20 +469,17 @@ async fn failed(
     job: bool,
 ) -> Result<(), Failure> {
     if job {
-        const HEAD: &str = "ReviewQ couldn't finish uninstalling";
-        let body = match error.downcast_ref::<crate::checkout_setup::Unfinished>() {
-            Some(left) => left.notice(HEAD, "`journalctl --user -u reviewq-uninstall`"),
-            None => {
-                let next = if !paths::exists(&paths.launcher).unwrap_or(false) {
-                    "`journalctl --user -u reviewq-uninstall` has the details.".to_owned()
-                } else {
-                    format!("Run {} to finish.", finishing(delete_data))
-                };
-                // The journal keeps the whole reason; the notice keeps it short.
-                let reason = format!("{}.", error.to_string().trim_end_matches('.'));
-                format!("{HEAD}. {next} {}", reviewq_domain::text::clip(reason, 300))
-            }
+        let next = if !paths::exists(&paths.launcher).unwrap_or(false) {
+            "`journalctl --user -u reviewq-uninstall` has the details.".to_owned()
+        } else {
+            format!("Run {} to finish.", finishing(delete_data))
         };
+        // The journal keeps the whole reason; the notice keeps it short.
+        let reason = format!("{}.", error.to_string().trim_end_matches('.'));
+        let body = format!(
+            "ReviewQ couldn't finish uninstalling. {next} {}",
+            reviewq_domain::text::clip(reason, 300)
+        );
         notify(paths, &body).await;
     }
     Err(error)
@@ -543,13 +525,29 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// Asks the Codex the runtime settings name to remove its trust in this installation's hooks.
-async fn revoke_codex_hooks(paths: &Paths) -> Result<HookRevocation, Failure> {
+/// The Codex the runtime settings name, when it can be found.
+fn codex_executable(paths: &Paths) -> Option<PathBuf> {
     let configured = runtime_settings::Settings::load(&paths.profile, false)
         .ok()
         .and_then(|settings| settings.codex_command);
-    let executable =
-        native_command(paths, "codex", configured.as_deref()).ok_or("Codex is unavailable")?;
+    native_command(paths, "codex", configured.as_deref())
+}
+
+/// Removes what gives agent hosts the management tools: ReviewQ's Codex plugin and its
+/// marketplace, then the agent key, which the service creates again when it starts.
+async fn retire_agent_tools(paths: &Paths) -> Result<(), Failure> {
+    codex_plugin::remove(paths, codex_executable(paths).as_deref()).await?;
+    let key = paths.profile.join(crate::runtime::agent_key::FILE);
+    if paths::exists(&key)? {
+        std::fs::remove_file(&key)?;
+        paths::sync(&paths.profile)?;
+    }
+    Ok(())
+}
+
+/// Asks the Codex the runtime settings name to remove its trust in this installation's hooks.
+async fn revoke_codex_hooks(paths: &Paths) -> Result<HookRevocation, Failure> {
+    let executable = codex_executable(paths).ok_or("Codex is unavailable")?;
     let command = codex_hook::command(paths)?;
     Ok(reviewq_providers::revoke_codex_hooks(&executable, &paths.codex_home, &command).await?)
 }

@@ -25,6 +25,7 @@ use reviewq_protocol::ledger::{
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::hosts::claude::require_companion;
 use crate::entry::pages::{parse, success};
@@ -58,9 +59,10 @@ pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
             &format!("/native/ledger/{}", tool.route()),
             post(
                 move |State(entry): State<Arc<Entry>>,
+                      bridge: Bridge,
                       headers: HeaderMap,
                       ApiBytes(bytes): ApiBytes| {
-                    tool_route(entry, headers, bytes, tool)
+                    tool_route(entry, bridge, headers, bytes, tool)
                 },
             )
             .layer(DefaultBodyLimit::max(MAX_TOOL_BODY_BYTES)),
@@ -144,14 +146,12 @@ pub(in crate::entry) async fn read_back(
 /// not a `LedgerRequest` is `InvalidRequest`.
 async fn tool_route(
     entry: Arc<Entry>,
+    bridge: Bridge,
     headers: HeaderMap,
     bytes: Bytes,
     tool: LedgerTool,
 ) -> Result<Json<Success<LedgerResult>>, ApiError> {
-    let request: dto::LedgerRequest =
-        entry
-            .auth
-            .bridge_command(&headers, &bytes, MAX_TOOL_BODY_BYTES)?;
+    let request: dto::LedgerRequest = bridge.command(&bytes, MAX_TOOL_BODY_BYTES)?;
     let binding = claude_binding(request.binding)?;
     if let HostSession::Claude { session, .. } = &binding.session {
         require_companion(&entry, &headers, session).await?;
@@ -179,13 +179,10 @@ fn claude_binding(binding: dto::LedgerBinding) -> Result<CallBinding, AppError> 
 /// `gate`: the Codex `Stop` hook asks whether the thread's turn may end.
 async fn gate(
     State(entry): State<Arc<Entry>>,
-    headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<dto::GateReply>>, ApiError> {
-    let request: dto::GateRequest =
-        entry
-            .auth
-            .bridge_command(&headers, &bytes, MAX_HOOK_BODY_BYTES)?;
+    let request: dto::GateRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
     let thread = parse(request.thread_id.as_str())?;
     entry.codex_hook_reports.record(&thread);
     let request = GateRequest {
@@ -203,13 +200,10 @@ async fn gate(
 /// `readback`: the Codex `SessionStart` hook after compaction asks for the read-back.
 async fn read_back_route(
     State(entry): State<Arc<Entry>>,
-    headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<dto::ReadbackReply>>, ApiError> {
-    let request: dto::ReadbackRequest =
-        entry
-            .auth
-            .bridge_command(&headers, &bytes, MAX_HOOK_BODY_BYTES)?;
+    let request: dto::ReadbackRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
     let thread = parse(request.thread_id.as_str())?;
     entry.codex_hook_reports.record(&thread);
     let session = HookSession::Codex(thread);

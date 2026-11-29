@@ -8,15 +8,16 @@ use crate::actions::TRACK_POSTING;
 use crate::ledger::LedgerTool;
 use crate::mcp::ManagementTool;
 
-/// The least time a host gives one call of a tool on ReviewQ's MCP server before it ends the
-/// call with its own timeout, which tells the model nothing about what ReviewQ did. Claude Code
-/// ends each request to an HTTP MCP server after 60 seconds unless `MCP_TOOL_TIMEOUT` or the
-/// server's `timeout` raises it. Codex 0.172.0 waits for the server's `tool_timeout_sec`, 300
-/// seconds when it is unset. ReviewQ's MCP entries set neither.
+/// The least time ReviewQ counts on a host giving one call of a tool on its MCP server before
+/// the host ends the call with its own timeout, which tells the model nothing about what
+/// ReviewQ did. Codex 0.172.0 waits for the server's `tool_timeout_sec`, 300 seconds when it is
+/// unset, and ReviewQ's Codex plugin sets none; ReviewQ still answers within 60 seconds, the
+/// limit HTTP MCP clients such as Claude Code apply by default.
 const HOST_TOOL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How much longer than a tool's deadline the Claude plugin waits for the bridge process, which
-/// spends the deadline on the service and then prints ReviewQ's own sentence. No host limit
+/// gives the service the deadline (a management call a few seconds more, so the service's own
+/// late answer reaches it) and then prints ReviewQ's own sentence. No host limit
 /// binds a call of the plugin's own tools: Claude Code's hook budget does not count "a
 /// `tool.call` or `tool.run` hook on a tool its own plugin registered", so the plugin's wait on
 /// `$.process.run` is the only limit. The margin covers the process's start, its endpoint read
@@ -30,10 +31,9 @@ const SHORT: Duration = Duration::from_secs(30);
 /// (`reviewq_app::wait::LONGEST`, which the MCP server checks is this value).
 pub const LONG: Duration = Duration::from_secs(55);
 
-/// How long the MCP server waits for the store to check a request's grant before it answers
-/// without running the request. The check counts toward the call's own deadline, so it gets the
-/// shortest one.
-pub const GRANT_CHECK_LIMIT: Duration = SHORT;
+/// How long the MCP server waits for room to hold a request before it answers busy without
+/// running it. The wait counts toward the call's own deadline, so it gets the shortest one.
+pub const ADMISSION_LIMIT: Duration = SHORT;
 
 // ReviewQ's answer, not the host's timeout, ends every call, with time left to carry it back.
 const _: () = assert!(LONG.as_secs() + 5 <= HOST_TOOL_TIMEOUT.as_secs());
@@ -63,8 +63,7 @@ static ACTION_TIMED_OUT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 /// What the model reads when a call's deadline passes before ReviewQ started it: it was still
-/// waiting for its turn behind other calls, or for the store to check its grant. Nothing ran,
-/// so the call can be repeated as it is.
+/// waiting for its turn behind other calls. Nothing ran, so the call can be repeated as it is.
 pub const NOT_STARTED: &str = "ReviewQ was busy with other calls and did not start this one in time, so nothing was stored. Repeat the call as it is.";
 /// What the model reads when a read passes its deadline.
 const READ_TIMED_OUT: &str =
@@ -86,12 +85,14 @@ impl ToolDeadline {
 }
 
 /// The deadline of the tool a host lists as `name`: a reviewing tool, a management tool of the
-/// MCP server, or the Claude plugin's `track_posting`. It holds for the whole call on either
-/// host: the Claude bridge's status check and request together, and the MCP server's handling
-/// of a call from its arrival, the grant check and admission included. `submit_review`
-/// publishes a version, so it gets the longer limit, and so does every call that reads GitLab
-/// or starts native work. A name ReviewQ does not serve gets a read's deadline; its call is
-/// refused at once.
+/// MCP server, or the Claude plugin's `track_posting`. The MCP server answers a call within it
+/// from the call's arrival, admission and the wait for a turn included, and so does the
+/// Claude bridge's management route. The Claude bridge waits that long for the status check
+/// and request of a reviewing call or `track_posting` together, and 5 seconds longer for a
+/// management call, so the service's own answer reaches it. `submit_review` publishes a
+/// version, so it gets the longer limit, and so does every call that reads GitLab or starts
+/// native work. A name ReviewQ does not serve gets a read's deadline; its call is refused at
+/// once.
 pub fn tool_deadline(name: &str) -> ToolDeadline {
     let (limit, timed_out) = match (LedgerTool::from_name(name), ManagementTool::from_name(name)) {
         (Some(LedgerTool::SubmitReview), _) => (LONG, SAVE_TIMED_OUT.as_str()),

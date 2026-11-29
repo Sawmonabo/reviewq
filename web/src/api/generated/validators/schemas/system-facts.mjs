@@ -2,9 +2,9 @@
 import { func0 } from "../runtime.mjs";
 import { validate131 } from "./safe-count-dto.mjs";
 import { validate240 } from "./utc-timestamp-dto.mjs";
-import { validate1684 } from "./system-mode.mjs";
-import { schema487 } from "../metadata-11.mjs";
-function validate1681(
+import { validate1680 } from "./system-mode.mjs";
+import { schema485 } from "../metadata-11.mjs";
+function validate1677(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data } = {},
 ) {
@@ -31,7 +31,7 @@ function validate1681(
           !func0.call(data, "startAtLogin")) &&
           (missing0 = "startAtLogin"))
       ) {
-        validate1681.errors = [
+        validate1677.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -44,7 +44,7 @@ function validate1681(
         if (data.address !== undefined && func0.call(data, "address")) {
           const _errs1 = errors;
           if (typeof data.address !== "string") {
-            validate1681.errors = [
+            validate1677.errors = [
               {
                 instancePath: instancePath + "/address",
                 schemaPath: "#/properties/address/type",
@@ -113,7 +113,7 @@ function validate1681(
                 vErrors.push(err1);
               }
               errors++;
-              validate1681.errors = vErrors;
+              validate1677.errors = vErrors;
               return false;
             } else {
               errors = _errs4;
@@ -136,7 +136,7 @@ function validate1681(
             ) {
               const _errs8 = errors;
               if (typeof data.dataFolder !== "string") {
-                validate1681.errors = [
+                validate1677.errors = [
                   {
                     instancePath: instancePath + "/dataFolder",
                     schemaPath: "#/properties/dataFolder/type",
@@ -208,7 +208,7 @@ function validate1681(
                     vErrors.push(err3);
                   }
                   errors++;
-                  validate1681.errors = vErrors;
+                  validate1677.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs11;
@@ -228,7 +228,7 @@ function validate1681(
                 if (data.mode !== undefined && func0.call(data, "mode")) {
                   const _errs15 = errors;
                   if (
-                    !validate1684(data.mode, {
+                    !validate1680(data.mode, {
                       instancePath: instancePath + "/mode",
                       parentData: data,
                       parentDataProperty: "mode",
@@ -237,8 +237,8 @@ function validate1681(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate1684.errors
-                        : vErrors.concat(validate1684.errors);
+                        ? validate1680.errors
+                        : vErrors.concat(validate1680.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs15 === errors;
@@ -253,13 +253,13 @@ function validate1681(
                     let data5 = data.startAtLogin;
                     const _errs16 = errors;
                     if (typeof data5 !== "boolean" && data5 !== null) {
-                      validate1681.errors = [
+                      validate1677.errors = [
                         {
                           instancePath: instancePath + "/startAtLogin",
                           schemaPath: "#/properties/startAtLogin/type",
                           keyword: "type",
                           params: {
-                            type: schema487.properties.startAtLogin.type,
+                            type: schema485.properties.startAtLogin.type,
                           },
                         },
                       ];
@@ -276,7 +276,7 @@ function validate1681(
                     ) {
                       const _errs18 = errors;
                       if (typeof data.version !== "string") {
-                        validate1681.errors = [
+                        validate1677.errors = [
                           {
                             instancePath: instancePath + "/version",
                             schemaPath: "#/properties/version/type",
@@ -298,7 +298,7 @@ function validate1681(
         }
       }
     } else {
-      validate1681.errors = [
+      validate1677.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -309,7 +309,7 @@ function validate1681(
       return false;
     }
   }
-  validate1681.errors = vErrors;
+  validate1677.errors = vErrors;
   return errors === 0;
 }
-export { validate1681 };
+export { validate1677 };

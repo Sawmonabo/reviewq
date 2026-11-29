@@ -41,7 +41,6 @@ use tower_http::services::{ServeDir, ServeFile};
 mod auth;
 mod browser_desktop;
 mod changes;
-mod checkout;
 mod control;
 mod control_ops;
 mod diagrams;
@@ -68,7 +67,7 @@ mod workspace;
 
 pub use browser_desktop::{BrowserDesktop, BrowserOffer};
 pub use control::{BridgeDescriptor, ControlRequest, ServiceEndpoint, ServiceIdentity};
-pub use error::{field_error_text, ledger_refusal_text};
+pub use error::{field_error_text, refusal_text, tool_refusal_text};
 
 use auth::Auth;
 use error::ApiError;
@@ -176,6 +175,8 @@ pub(super) struct Entry {
     auth: Auth,
     checkpoints: Checkpoints,
     codex_hook_reports: hosts::CodexHookReports,
+    /// The turns of agent tool calls, shared by `/mcp` and the bridge's management route.
+    tool_gates: mcp::Gates,
 }
 
 #[derive(Serialize)]
@@ -211,6 +212,8 @@ pub enum StartupState {
 /// Runtime-owned listener identity and commit/shutdown signals.
 pub struct ServiceRuntime<'a> {
     pub endpoint: ServiceEndpoint,
+    /// The SHA-256 verifier of the installation's agent key, the bearer `/mcp` admits.
+    pub agent_verifier: [u8; 32],
     pub web: &'a Path,
     pub retained_assets: Option<&'a Path>,
     pub sends_allowed: bool,
@@ -272,6 +275,7 @@ pub fn router(
         auth: Auth::new(runtime.endpoint)?,
         checkpoints: Checkpoints::default(),
         codex_hook_reports: hosts::CodexHookReports::default(),
+        tool_gates: mcp::Gates::default(),
     });
     let web = runtime.web;
     if let Some(interval) = runtime.source_poll_interval {
@@ -295,7 +299,6 @@ pub fn router(
         .route("/settings/catalog", post(settings::catalog))
         .route("/settings/checkout/skills", post(settings::checkout_skills))
         .route("/settings/disconnect", post(settings::disconnect))
-        .route("/checkout/grant", post(checkout::grant))
         .route("/events", get(events::feed))
         .route("/session", get(browser_proof))
         .route("/notifications/desktop/channel", get(browser_desktop::open))
@@ -379,6 +382,7 @@ pub fn router(
             post(hosts::claude_registration),
         )
         .merge(features::routes())
+        .merge(mcp::manage::routes())
         .merge(system::routes())
         .merge(history::routes())
         .route(
@@ -408,7 +412,7 @@ pub fn router(
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(64 * 1024));
     let router = Router::new()
-        .merge(mcp::mount(entry.clone()))
+        .merge(mcp::mount(entry.clone(), runtime.agent_verifier))
         .route("/stopped.html", get(system::stopped_page))
         .nest("/api/v1", api);
     let assets = ServeDir::new(web.join("assets"));

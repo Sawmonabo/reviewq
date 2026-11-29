@@ -142,8 +142,7 @@ export async function createDevBackend(root, options) {
     follow(".", {}, (_kind, name) => {
       if (!name || ROOT_INPUTS.has(name)) requestBuild();
     });
-    for (const path of ["crates", ".cargo", "hosts/shared/skills/reviewq-manage"])
-      follow(path, { recursive: true }, requestBuild);
+    for (const path of ["crates", ".cargo"]) follow(path, { recursive: true }, requestBuild);
     requestBuild();
   } catch (error) {
     for (const watcher of watchers) watcher.close();

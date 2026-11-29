@@ -1,7 +1,7 @@
 import { invoke } from "./bridge.js";
 import { deliver, finishTurn, observeFirstStep, observeInput, observeTurn, reviewqOrigin } from "./delivery.js";
-import { actionToolId, refusal, registerWorkflowTools, reportTurn, stageAction } from "./workflow.js";
-import { callLedger, ledgerToolIds, registerLedgerTools } from "./ledger.js";
+import { actionToolId, registerWorkflowTools, reportTurn, stageAction } from "./workflow.js";
+import { callLedger, callManage, ledgerToolIds, manageToolIds, refusal, registerServedTools } from "./tools.js";
 import { reconcileChildren } from "./children.js";
 import { currentSettings } from "./settings.js";
 import { observeQuestion } from "./questions.js";
@@ -68,7 +68,7 @@ async function refresh($, target) {
 async function registerTools($) {
   try {
     await registerWorkflowTools($);
-    await registerLedgerTools($);
+    await registerServedTools($);
     toolsRefused = undefined;
   } catch (error) {
     toolsRefused = String(error?.message || error) || "no reason given";
@@ -312,6 +312,14 @@ export function register(on) {
       if (state) await readTurn($, state);
       return callLedger($, state, event);
     });
+  }
+
+  // A management call works in any conversation, linked or not, so it waits for no link. It can
+  // start a review or write to another agent's conversation, so it is answered at `tool.run`,
+  // behind the person's permission rules and PreToolUse hooks. The review's own tools above
+  // answer at `tool.call`, ahead of that check.
+  for (const tool of manageToolIds) {
+    on("tool.run", { tool }, async ($, event) => callManage($, event));
   }
 
   // A main-loop call that asks the person reports at once, without holding the check. ReviewQ

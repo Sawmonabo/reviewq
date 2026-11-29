@@ -1,7 +1,7 @@
 //! Attributes a ledger call or a hook to a run's lead or to a verified child of it, inside the
 //! transaction of the read or write it guards.
 
-use reviewq_app::access::{Actor, AppError};
+use reviewq_app::access::AppError;
 use reviewq_app::ledger::{CallBinding, Caller, CallingAgent, HookSession, HostSession};
 use reviewq_domain::identity::{NativeSessionId, RunId, SessionKey};
 use reviewq_domain::session::{HostProvider, LeadTarget};
@@ -9,11 +9,10 @@ use rusqlite::{Connection, params};
 
 use crate::StoreError;
 use crate::queue::{lead_for_run, parse};
-use crate::reports::authority::{checkout_lead, run_lead};
+use crate::reports::authority::run_lead;
 
 /// The lead or verified child that made `binding`'s call. `Forbidden` when the call cannot be
-/// attributed to a run's lead or a verified child of it; `Unauthorized` for a Codex request
-/// without an active grant.
+/// attributed to a run's lead or a verified child of it.
 pub(super) fn resolve(db: &Connection, binding: &CallBinding) -> Result<Caller, StoreError> {
     let (lead, agent) = attribute(db, &binding.session)?;
     Ok(Caller {
@@ -39,11 +38,7 @@ pub(super) fn attribute(
                 .map_or(CallingAgent::Lead, CallingAgent::ClaudeSubagent);
             Ok((lead, agent))
         }
-        HostSession::Codex {
-            thread,
-            parent,
-            actor,
-        } => codex(db, thread, parent.as_ref(), actor),
+        HostSession::Codex { thread, parent } => codex(db, thread, parent.as_ref()),
     }
 }
 
@@ -51,35 +46,42 @@ fn codex(
     db: &Connection,
     thread: &NativeSessionId,
     parent: Option<&NativeSessionId>,
-    actor: &Actor,
 ) -> Result<(LeadTarget, CallingAgent), StoreError> {
-    if let Some(lead) = granted(db, actor, thread.as_str())? {
+    if let Some(lead) = thread_lead(db, thread.as_str())? {
         return Ok((lead, CallingAgent::Lead));
     }
     let mut lead = None;
     if let Some(parent) = parent {
-        lead = granted(db, actor, parent.as_str())?;
+        lead = thread_lead(db, parent.as_str())?;
         if lead.is_none() {
-            lead = bound_child_lead(db, actor, parent)?;
+            lead = bound_child_lead(db, parent)?;
         }
     }
     if lead.is_none() {
-        lead = discovered_lead(db, actor, thread)?;
+        lead = discovered_lead(db, thread)?;
     }
     let lead = lead.ok_or(AppError::Forbidden)?;
     Ok((lead, CallingAgent::CodexThread(thread.clone())))
 }
 
-/// The lead whose registered Codex thread is `thread`, in a checkout the actor's grant
-/// covers. A thread registered under two profiles cannot be told apart and is refused.
-fn granted(db: &Connection, actor: &Actor, thread: &str) -> Result<Option<LeadTarget>, StoreError> {
-    match checkout_lead(db, actor, HostProvider::Codex, thread) {
-        Ok(lead) => Ok(Some(lead)),
-        Err(error) => match error.app() {
-            AppError::NotFound => Ok(None),
-            AppError::Conflict => Err(AppError::Forbidden.into()),
-            other => Err(other.into()),
-        },
+/// The lead whose registered Codex thread is `thread`, on a review of a configured project. A
+/// thread registered under two profiles cannot be told apart and is refused.
+fn thread_lead(db: &Connection, thread: &str) -> Result<Option<LeadTarget>, StoreError> {
+    let mut statement = db.prepare_cached(
+        "SELECT s.session_key FROM sessions s
+         JOIN runs u ON u.run_id=s.run_id AND u.lead_session_key=s.session_key
+         JOIN reviews r ON r.review_id=u.review_id
+         JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+         WHERE s.provider='codex' AND s.native_id=?1
+         LIMIT 2",
+    )?;
+    let keys: Vec<String> = statement
+        .query_map([thread], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    match keys.as_slice() {
+        [] => Ok(None),
+        [key] => known(run_lead(db, &parse(key)?)),
+        _ => Err(AppError::Forbidden.into()),
     }
 }
 
@@ -87,7 +89,6 @@ fn granted(db: &Connection, actor: &Actor, thread: &str) -> Result<Option<LeadTa
 /// of the run, or a thread whose earlier ledger call the run accepted.
 fn bound_child_lead(
     db: &Connection,
-    actor: &Actor,
     parent: &NativeSessionId,
 ) -> Result<Option<LeadTarget>, StoreError> {
     let runs = runs_of(
@@ -98,13 +99,12 @@ fn bound_child_lead(
          LIMIT 2",
         parent,
     )?;
-    lead_with_grant(db, actor, runs)
+    run_codex_lead(db, runs)
 }
 
 /// The lead of the run whose discovered children include `thread`.
 fn discovered_lead(
     db: &Connection,
-    actor: &Actor,
     thread: &NativeSessionId,
 ) -> Result<Option<LeadTarget>, StoreError> {
     let runs = runs_of(
@@ -113,7 +113,7 @@ fn discovered_lead(
            AND parent_session_key IS NOT NULL LIMIT 2",
         thread,
     )?;
-    lead_with_grant(db, actor, runs)
+    run_codex_lead(db, runs)
 }
 
 fn runs_of(
@@ -126,20 +126,16 @@ fn runs_of(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// The one run's lead, when the actor's grant covers its checkout.
-fn lead_with_grant(
-    db: &Connection,
-    actor: &Actor,
-    runs: Vec<String>,
-) -> Result<Option<LeadTarget>, StoreError> {
+/// The one run's lead, when its own Codex thread binds to it as `thread_lead` binds a lead.
+fn run_codex_lead(db: &Connection, runs: Vec<String>) -> Result<Option<LeadTarget>, StoreError> {
     let [run] = runs.as_slice() else {
         return Ok(None);
     };
     let Some(lead) = lead_for_run(db, &parse(run)?)? else {
         return Ok(None);
     };
-    let covered = granted(db, actor, lead.binding().identity().native_id().as_str())?;
-    Ok(covered.filter(|granted| granted == &lead))
+    let bound = thread_lead(db, lead.binding().identity().native_id().as_str())?;
+    Ok(bound.filter(|bound| bound == &lead))
 }
 
 /// The session a hook names, its run, and whether it is that run's registered lead. `None`

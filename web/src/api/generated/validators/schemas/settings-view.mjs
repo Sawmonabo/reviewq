@@ -2,10 +2,9 @@
 import { func0 } from "../runtime.mjs";
 import { validate25 } from "./checkpoint-id-dto.mjs";
 import { validate1641 } from "./board-scope.mjs";
-import { validate1653 } from "./chat-setup.mjs";
-import { validate1657 } from "./connections.mjs";
+import { validate1653 } from "./connections.mjs";
 import { validate1210 } from "./mode.mjs";
-import { validate1669 } from "./repository-binding.mjs";
+import { validate1665 } from "./repository-binding.mjs";
 import { validate35 } from "./event-cursor-dto.mjs";
 function validate1639(
   data,
@@ -31,9 +30,7 @@ function validate1639(
           (missing0 = "repositories")) ||
         ((data.additionalReviewerIds === undefined ||
           !func0.call(data, "additionalReviewerIds")) &&
-          (missing0 = "additionalReviewerIds")) ||
-        ((data.chatSetup === undefined || !func0.call(data, "chatSetup")) &&
-          (missing0 = "chatSetup"))
+          (missing0 = "additionalReviewerIds"))
       ) {
         validate1639.errors = [
           {
@@ -138,13 +135,16 @@ function validate1639(
             var valid0 = true;
           }
           if (valid0) {
-            if (data.chatSetup !== undefined && func0.call(data, "chatSetup")) {
+            if (
+              data.connections !== undefined &&
+              func0.call(data, "connections")
+            ) {
               const _errs7 = errors;
               if (
-                !validate1653(data.chatSetup, {
-                  instancePath: instancePath + "/chatSetup",
+                !validate1653(data.connections, {
+                  instancePath: instancePath + "/connections",
                   parentData: data,
-                  parentDataProperty: "chatSetup",
+                  parentDataProperty: "connections",
                   rootData,
                 })
               ) {
@@ -159,23 +159,20 @@ function validate1639(
               var valid0 = true;
             }
             if (valid0) {
-              if (
-                data.connections !== undefined &&
-                func0.call(data, "connections")
-              ) {
+              if (data.mode !== undefined && func0.call(data, "mode")) {
                 const _errs8 = errors;
                 if (
-                  !validate1657(data.connections, {
-                    instancePath: instancePath + "/connections",
+                  !validate1210(data.mode, {
+                    instancePath: instancePath + "/mode",
                     parentData: data,
-                    parentDataProperty: "connections",
+                    parentDataProperty: "mode",
                     rootData,
                   })
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate1657.errors
-                      : vErrors.concat(validate1657.errors);
+                      ? validate1210.errors
+                      : vErrors.concat(validate1210.errors);
                   errors = vErrors.length;
                 }
                 var valid0 = _errs8 === errors;
@@ -183,21 +180,48 @@ function validate1639(
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.mode !== undefined && func0.call(data, "mode")) {
+                if (
+                  data.repositories !== undefined &&
+                  func0.call(data, "repositories")
+                ) {
+                  let data6 = data.repositories;
                   const _errs9 = errors;
-                  if (
-                    !validate1210(data.mode, {
-                      instancePath: instancePath + "/mode",
-                      parentData: data,
-                      parentDataProperty: "mode",
-                      rootData,
-                    })
-                  ) {
-                    vErrors =
-                      vErrors === null
-                        ? validate1210.errors
-                        : vErrors.concat(validate1210.errors);
-                    errors = vErrors.length;
+                  if (errors === _errs9) {
+                    if (Array.isArray(data6)) {
+                      var valid3 = true;
+                      const len2 = data6.length;
+                      for (let i2 = 0; i2 < len2; i2++) {
+                        const _errs11 = errors;
+                        if (
+                          !validate1665(data6[i2], {
+                            instancePath: instancePath + "/repositories/" + i2,
+                            parentData: data6,
+                            parentDataProperty: i2,
+                            rootData,
+                          })
+                        ) {
+                          vErrors =
+                            vErrors === null
+                              ? validate1665.errors
+                              : vErrors.concat(validate1665.errors);
+                          errors = vErrors.length;
+                        }
+                        var valid3 = _errs11 === errors;
+                        if (!valid3) {
+                          break;
+                        }
+                      }
+                    } else {
+                      validate1639.errors = [
+                        {
+                          instancePath: instancePath + "/repositories",
+                          schemaPath: "#/properties/repositories/type",
+                          keyword: "type",
+                          params: { type: "array" },
+                        },
+                      ];
+                      return false;
+                    }
                   }
                   var valid0 = _errs9 === errors;
                 } else {
@@ -205,77 +229,27 @@ function validate1639(
                 }
                 if (valid0) {
                   if (
-                    data.repositories !== undefined &&
-                    func0.call(data, "repositories")
+                    data.settingsRevision !== undefined &&
+                    func0.call(data, "settingsRevision")
                   ) {
-                    let data7 = data.repositories;
-                    const _errs10 = errors;
-                    if (errors === _errs10) {
-                      if (Array.isArray(data7)) {
-                        var valid3 = true;
-                        const len2 = data7.length;
-                        for (let i2 = 0; i2 < len2; i2++) {
-                          const _errs12 = errors;
-                          if (
-                            !validate1669(data7[i2], {
-                              instancePath:
-                                instancePath + "/repositories/" + i2,
-                              parentData: data7,
-                              parentDataProperty: i2,
-                              rootData,
-                            })
-                          ) {
-                            vErrors =
-                              vErrors === null
-                                ? validate1669.errors
-                                : vErrors.concat(validate1669.errors);
-                            errors = vErrors.length;
-                          }
-                          var valid3 = _errs12 === errors;
-                          if (!valid3) {
-                            break;
-                          }
-                        }
-                      } else {
-                        validate1639.errors = [
-                          {
-                            instancePath: instancePath + "/repositories",
-                            schemaPath: "#/properties/repositories/type",
-                            keyword: "type",
-                            params: { type: "array" },
-                          },
-                        ];
-                        return false;
-                      }
+                    const _errs12 = errors;
+                    if (
+                      !validate35(data.settingsRevision, {
+                        instancePath: instancePath + "/settingsRevision",
+                        parentData: data,
+                        parentDataProperty: "settingsRevision",
+                        rootData,
+                      })
+                    ) {
+                      vErrors =
+                        vErrors === null
+                          ? validate35.errors
+                          : vErrors.concat(validate35.errors);
+                      errors = vErrors.length;
                     }
-                    var valid0 = _errs10 === errors;
+                    var valid0 = _errs12 === errors;
                   } else {
                     var valid0 = true;
-                  }
-                  if (valid0) {
-                    if (
-                      data.settingsRevision !== undefined &&
-                      func0.call(data, "settingsRevision")
-                    ) {
-                      const _errs13 = errors;
-                      if (
-                        !validate35(data.settingsRevision, {
-                          instancePath: instancePath + "/settingsRevision",
-                          parentData: data,
-                          parentDataProperty: "settingsRevision",
-                          rootData,
-                        })
-                      ) {
-                        vErrors =
-                          vErrors === null
-                            ? validate35.errors
-                            : vErrors.concat(validate35.errors);
-                        errors = vErrors.length;
-                      }
-                      var valid0 = _errs13 === errors;
-                    } else {
-                      var valid0 = true;
-                    }
                   }
                 }
               }

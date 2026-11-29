@@ -110,11 +110,6 @@ impl ReportHash {
 }
 
 text_identity!(
-    /// The stable checkout-grant ID. This contains no bearer credential.
-    GrantId,
-    opaque_id
-);
-text_identity!(
     /// Jira issue key used by queue and event associations.
     TicketKey,
     opaque_id

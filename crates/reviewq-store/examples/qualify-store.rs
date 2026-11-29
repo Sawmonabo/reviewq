@@ -10,7 +10,7 @@ use reviewq_app::hosts::{
     ObservedInput, RecoverableDeliveryState, RegisterLead, SubmitMessage,
 };
 use reviewq_app::queue::{MergeRequestState, QueueStore, ReviewSource};
-use reviewq_app::workspace::{ConfiguredProject, GrantBinding, WorkspaceConfig, WorkspaceStore};
+use reviewq_app::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceStore};
 use reviewq_domain::identity::{GitLabOrigin, MrIdentity, Revision};
 use reviewq_domain::session::{AbsolutePath, HostProvider, LeadTarget};
 use reviewq_store::SqliteStore;
@@ -67,27 +67,13 @@ async fn setup(
             project_id: row.identity.project_id(),
         })
         .collect();
-    let grants: Vec<_> = projects
-        .iter()
-        .zip(["alpha", "beta"])
-        .map(|(project, label)| GrantBinding {
-            id: format!("grant-{label}").parse().unwrap(),
-            issuing_project: project.clone(),
-            checkout: absolute(&root.join(label)),
-            common_dir: absolute(&root.join(label).join(".git")),
-            epoch: 1_i64.try_into().unwrap(),
-            verifier: None,
-        })
-        .collect();
-    let [a, b] =
-        [0, 1].map(|index| Actor::checkout_grant(grants[index].id.clone(), grants[index].epoch));
     let store = SqliteStore::open(absolute(db)).await?;
     let operator = Actor::local_operator();
     store
         .replace_workspace(
             operator.clone(),
             Revision::ZERO,
-            WorkspaceConfig { projects, grants },
+            WorkspaceConfig { projects },
         )
         .await?;
     store
@@ -111,7 +97,8 @@ async fn setup(
         )
         .await?
         .value;
-    Ok((store, a, b, lead))
+    // Two actors whose receipts are kept apart: the agent tools and the browser's operator.
+    Ok((store, Actor::agent(), Actor::local_operator(), lead))
 }
 
 fn message(target: LeadTarget) -> SubmitMessage {

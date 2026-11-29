@@ -14,6 +14,7 @@ use reviewq_protocol::actions as dto;
 use sha2::{Digest, Sha256};
 
 use super::project;
+use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::hosts::claude::require_companion;
 use crate::entry::pages::{parse, success};
@@ -40,12 +41,10 @@ async fn from_plugin(
 pub(in crate::entry::features) async fn declare(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<dto::Action>>, ApiError> {
-    let command: dto::DeclareCommand =
-        entry
-            .auth
-            .bridge_command(&headers, &bytes, MAX_DECLARE_BODY_BYTES)?;
+    let command: dto::DeclareCommand = bridge.command(&bytes, MAX_DECLARE_BODY_BYTES)?;
     let encoded = serde_json::to_vec(&command.declaration).map_err(|_| AppError::Internal)?;
     if encoded.len() > 64 * 1024 {
         return Err(AppError::PayloadTooLarge.into());
@@ -114,12 +113,10 @@ pub(in crate::entry::features) async fn declare(
 pub(in crate::entry::features) async fn reconcile(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
+    bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<Option<dto::Action>>>, ApiError> {
-    let command: dto::ReconcileCommand =
-        entry
-            .auth
-            .bridge_command(&headers, &bytes, MAX_RECONCILE_BODY_BYTES)?;
+    let command: dto::ReconcileCommand = bridge.command(&bytes, MAX_RECONCILE_BODY_BYTES)?;
     let proof = entry.workflow.proof.as_ref();
     let source = entry.source_reader().await?;
     let lead = entry

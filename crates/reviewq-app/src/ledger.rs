@@ -35,7 +35,7 @@ use reviewq_domain::ledger::{
 };
 use reviewq_domain::session::{HostProvider, LeadTarget};
 
-use crate::access::{Actor, AppFuture};
+use crate::access::AppFuture;
 use crate::labels::labels;
 use crate::reports::{
     FindingBasis, FindingConclusion, FindingDetails, FindingKind, FindingLocation, Severity,
@@ -109,22 +109,21 @@ pub enum HostSession {
         session: SessionKey,
         agent: Option<String>,
     },
-    /// Codex's MCP request: the calling thread, its parent thread from the turn metadata when
-    /// present, and the request's actor. The store resolves the run's lead only inside a
-    /// checkout the actor's active grant covers (`checkout_lead`). The calling thread is the
-    /// lead when it is the lead's registered thread. Any other thread is a child, verified as
-    /// descending from the lead: through `parent` when that is the lead or an already bound
-    /// child of the run, otherwise through the children ReviewQ discovered.
+    /// Codex's MCP request: the calling thread and its parent thread from the turn metadata
+    /// when present. The store binds by thread alone, as the Codex hooks do, on a review of a
+    /// configured project; a thread registered under two profiles is refused. The calling
+    /// thread is the lead when it is the lead's registered thread. Any other thread is a child,
+    /// verified as descending from the lead: through `parent` when that is the lead or an
+    /// already bound child of the run, otherwise through the children ReviewQ discovered.
     Codex {
         thread: NativeSessionId,
         parent: Option<NativeSessionId>,
-        actor: Actor,
     },
 }
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
-/// carries no grant and always speaks for the session's own agent, never for a subagent, so
-/// only a run's lead session gets a block or a read-back.
+/// always speaks for the session's own agent, never for a subagent, so only a run's lead
+/// session gets a block or a read-back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HookSession {
     /// Claude's hook: the ReviewQ session key of the linked conversation.
@@ -687,14 +686,14 @@ pub trait LedgerStore: Send + Sync {
     fn answer_gate(&self, request: GateRequest) -> AppFuture<'_, GateAnswer>;
 
     /// Reads what `submit_review` composes from. A known call returns `Replayed`. A call from
-    /// a run's lead returns `Current`, or `Refused` when the run's workspace, grant or
+    /// a run's lead returns `Current`, or `Refused` when the run's workspace or
     /// settings authority or its follow-up binding changed; the caller then records
     /// `closing_refused` and refuses the call. A call from a child is `Forbidden`, and so is one attributed to no
     /// run's lead or child; neither records a failure.
     fn closing_snapshot(&self, binding: CallBinding) -> AppFuture<'_, ClosingRead>;
 
     /// Reads what an update composes from. `NotFound` for an unknown run, `Conflict` when it
-    /// has no current workspace or grant authority.
+    /// has no current workspace or settings authority.
     fn update_snapshot(&self, run: RunId) -> AppFuture<'_, LedgerSnapshot>;
 
     /// Commits a publish after rechecking its guard. A closing call whose call ID is already

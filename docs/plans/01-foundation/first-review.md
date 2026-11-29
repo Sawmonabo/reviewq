@@ -18,7 +18,7 @@ Serve the scoped history page through `HistoryPageResponse::encode` and keep a v
 
 ## Reproduce from a clean checkout
 
-Use a disposable Linux/WSL user or VM, an independently signed-in task-owned Codex profile, two empty Git checkouts and a fresh desktop browser profile. Pin the selected Codex executable/root and service address for the three terminals. One account runs ordinary foreground `reviewq serve` with its own data, Rust binary and web assets. The production validation mode disables sends. Keep it for read-only visual fixtures. Before PACK is available, the development helper stages the same asset/skill layout and private project MCP grant inside the disposable account. Run only the synthetic GitLab/Jira source for this exercise. Write no settings into an everyday account.
+Use a disposable Linux/WSL user or VM, an independently signed-in task-owned Codex profile, two empty Git checkouts and a fresh desktop browser profile. Pin the selected Codex executable/root and service address for the three terminals. One account runs ordinary foreground `reviewq serve` with its own data, Rust binary and web assets. The production validation mode disables sends. Keep it for read-only visual fixtures. Before PACK is available, the development helper stages the same asset/skill layout and plugins inside the disposable account. Run only the synthetic GitLab/Jira source for this exercise. Write no settings into an everyday account.
 
 After SLICE is implemented, run in terminal A from the repository root. The implementation must provide the two development helpers used here. Register the temporary root and its two synthetic Git repositories as fixture output in the lead’s cleanup record. `isolated-service` takes absolute file paths, configures only this disposable user's foreground profile and checkout, binds an available loopback port, starts the fixture source and prints the dashboard address and readiness identity. It launches the supplied binary with `serve` and arranges PATH for the matching `reviewq link`. It must support Ctrl-C cleanup and reuse of the same profile on restart.
 
@@ -38,7 +38,7 @@ tools/dev/isolated-service --binary "$PWD/target/release/reviewq" \
   --checkout-alpha "$slice_dir/alpha" --checkout-beta "$slice_dir/beta"
 ```
 
-The helper should expose the normal app's empty state on a fresh profile and publish the chosen fixture set on request. Document its fixture controls and the exact setup for the two terminal checkouts. Show the account operator which build/port, checkout and provider root each terminal will use. Keep grant contents out of transcripts and logs. Confirm the working run for the live exercise comes from an actual session linked to the seeded MR. Leave the stable pre-generated native history available under a separately identified fixture run.
+The helper should expose the normal app's empty state on a fresh profile and publish the chosen fixture set on request. Document its fixture controls and the exact setup for the two terminal checkouts. Show the account operator which build/port, checkout and provider root each terminal will use. Keep the agent key and bridge credential out of transcripts and logs. Confirm the working run for the live exercise comes from an actual session linked to the seeded MR. Leave the stable pre-generated native history available under a separately identified fixture run.
 
 ## Exercise with the terminal and browser
 

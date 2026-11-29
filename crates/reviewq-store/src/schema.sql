@@ -33,21 +33,6 @@ CREATE TABLE configured_projects (
     PRIMARY KEY (origin, project_id)
 ) STRICT, WITHOUT ROWID;
 
-CREATE TABLE repo_grants (
-    grant_id TEXT PRIMARY KEY,
-    origin TEXT NOT NULL,
-    project_id INTEGER NOT NULL CHECK (project_id > 0),
-    checkout BLOB NOT NULL,
-    common_dir BLOB NOT NULL,
-    epoch INTEGER NOT NULL CHECK (epoch > 0),
-    verifier BLOB CHECK (verifier IS NULL OR length(verifier) = 32),
-    active INTEGER NOT NULL CHECK (active IN (0, 1))
-) STRICT;
-
-CREATE UNIQUE INDEX repo_grants_active_checkout ON repo_grants(common_dir) WHERE active = 1;
-CREATE UNIQUE INDEX repo_grants_active_verifier ON repo_grants(verifier) WHERE active = 1 AND verifier IS NOT NULL;
-CREATE INDEX repo_grants_retired_verifier ON repo_grants(verifier) WHERE active = 0 AND verifier IS NOT NULL;
-
 CREATE TABLE reviews (
     review_id TEXT PRIMARY KEY,
     origin TEXT NOT NULL,
@@ -138,13 +123,8 @@ CREATE TABLE mutation_receipts (
     operation TEXT NOT NULL CHECK (operation <> ''),
     submission_id TEXT NOT NULL,
     request_digest BLOB NOT NULL CHECK (length(request_digest) = 32),
-    grant_id TEXT REFERENCES repo_grants(grant_id),
-    grant_epoch INTEGER CHECK (grant_epoch > 0),
-    CHECK ((grant_id IS NULL) = (grant_epoch IS NULL)),
     PRIMARY KEY (actor_key, operation, submission_id)
 ) STRICT, WITHOUT ROWID;
-
-CREATE INDEX mutation_grant_idx ON mutation_receipts(grant_id);
 
 CREATE TABLE messages (
     message_id TEXT PRIMARY KEY,

@@ -348,15 +348,15 @@ pub(crate) fn record_receipt(
     digest: &[u8; 32],
 ) -> Result<[u8; 32], StoreError> {
     let key = actor_key(actor);
-    let grant = match actor.scope() {
-        ActorScope::CheckoutGrant(id) => Some(id.as_str()),
-        _ => None,
-    };
     db.execute(
-        "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest, grant_id, grant_epoch)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-        params![key.as_slice(), operation, submission.as_str(), digest.as_slice(), grant,
-            actor.grant_epoch().map(Revision::as_sqlite_integer)],
+        "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
+         VALUES(?1, ?2, ?3, ?4)",
+        params![
+            key.as_slice(),
+            operation,
+            submission.as_str(),
+            digest.as_slice()
+        ],
     )?;
     Ok(key)
 }

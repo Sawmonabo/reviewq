@@ -5,7 +5,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use reviewq_domain::identity::{GrantId, Revision};
 use reviewq_domain::session::NativeIdentity;
 
 /// A future returned by an async adapter port.
@@ -25,8 +24,9 @@ pub fn admits_disk_scratch(filesystem: u64) -> bool {
 pub enum ActorScope {
     /// The single installation operator across browser and CLI requests.
     LocalOperator,
-    /// One checkout grant, whose current epoch and configured scope must be rechecked.
-    CheckoutGrant(GrantId),
+    /// An agent host's tools, admitted by the installation's one agent key. It reaches the
+    /// reviews of every configured project, never a retained review of one that is not.
+    Agent,
     /// One exact provider, profile and native session proved by the host adapter.
     NativeSession(NativeIdentity),
 }
@@ -35,37 +35,29 @@ pub enum ActorScope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Actor {
     scope: ActorScope,
-    grant_epoch: Option<Revision>,
 }
 
 impl Actor {
     pub fn local_operator() -> Self {
         Self {
             scope: ActorScope::LocalOperator,
-            grant_epoch: None,
         }
     }
 
-    pub fn checkout_grant(grant_id: GrantId, epoch: Revision) -> Self {
+    pub fn agent() -> Self {
         Self {
-            scope: ActorScope::CheckoutGrant(grant_id),
-            grant_epoch: Some(epoch),
+            scope: ActorScope::Agent,
         }
     }
 
     pub fn native_session(identity: NativeIdentity) -> Self {
         Self {
             scope: ActorScope::NativeSession(identity),
-            grant_epoch: None,
         }
     }
 
     pub fn scope(&self) -> &ActorScope {
         &self.scope
-    }
-
-    pub fn grant_epoch(&self) -> Option<Revision> {
-        self.grant_epoch
     }
 }
 

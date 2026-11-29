@@ -1292,32 +1292,6 @@
       ],
       "type": "object"
     },
-    "ChatSetup": {
-      "properties": {
-        "issues": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "state": {
-          "$ref": "#/definitions/ChatSetupState"
-        }
-      },
-      "required": [
-        "state",
-        "issues"
-      ],
-      "type": "object"
-    },
-    "ChatSetupState": {
-      "enum": [
-        "ready",
-        "pending",
-        "cleanup_conflict"
-      ],
-      "type": "string"
-    },
     "CheckoutSkills": {
       "properties": {
         "checkout": {
@@ -10696,9 +10670,6 @@
           },
           "type": "array"
         },
-        "chatSetup": {
-          "$ref": "#/definitions/ChatSetup"
-        },
         "connections": {
           "$ref": "#/definitions/Connections"
         },
@@ -10721,8 +10692,7 @@
         "connections",
         "boards",
         "repositories",
-        "additionalReviewerIds",
-        "chatSetup"
+        "additionalReviewerIds"
       ],
       "type": "object"
     },

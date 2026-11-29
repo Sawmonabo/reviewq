@@ -285,7 +285,6 @@ pub struct SettingsView {
     pub boards: Vec<BoardScope>,
     pub repositories: Vec<RepositoryBinding>,
     pub additional_reviewer_ids: Vec<ResourceIdDto>,
-    pub chat_setup: ChatSetup,
 }
 
 #[derive(Serialize)]
@@ -321,22 +320,6 @@ pub struct JiraConnection {
     pub token_type: Option<TokenType>,
     pub configured: bool,
     pub identity: Option<Identity>,
-}
-
-#[derive(Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ChatSetup {
-    pub state: ChatSetupState,
-    pub issues: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ChatSetupState {
-    Ready,
-    Pending,
-    CleanupConflict,
 }
 
 pub type SettingsResponse = Success<SettingsView>;

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 use reviewq_domain::identity::{GitSha, NotificationId, ProjectId, SubmissionId};
 
-use crate::{checkout_setup, install, native_client, runtime, service, start_door};
+use crate::{install, native_client, runtime, service, start_door};
 
 mod action;
 mod workflow;
@@ -80,9 +80,6 @@ enum Command {
         #[command(subcommand)]
         command: action::Action,
     },
-    /// Manage the authorization of a local Git checkout.
-    #[command(subcommand)]
-    Checkout(Checkout),
     #[command(subcommand, hide = true)]
     Internal(Internal),
     /// Answer one connection to the start door; run by `reviewq-start@.service`.
@@ -95,12 +92,8 @@ enum Internal {
     VerifyBundle {
         directory: PathBuf,
     },
-    SetupWorktree {
-        #[arg(long)]
-        settings: PathBuf,
-        #[arg(long)]
-        common_dir: PathBuf,
-    },
+    /// Print the headers an agent host's MCP client sends to ReviewQ, with the agent key.
+    McpHeaders,
     ClaudeHook,
     CodexHook,
     ClaudeBridge {
@@ -118,23 +111,6 @@ enum Internal {
         /// The file Claude Code keeps the conversation in, which it may not have written yet.
         #[arg(long, requires = "target")]
         transcript: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
-enum Checkout {
-    /// Configure private ReviewQ management in this project.
-    Setup {
-        project: ProjectId,
-        #[arg(long, value_name = "DIR")]
-        directory: Option<PathBuf>,
-        #[arg(long, value_name = "DIR")]
-        claude_home: Option<PathBuf>,
-    },
-    /// Revoke the management credential for this repository.
-    Revoke {
-        #[arg(long, value_name = "DIR")]
-        directory: Option<PathBuf>,
     },
 }
 
@@ -265,22 +241,6 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         Some(Command::Action { scope, command }) => {
             action::execute(options.profile, scope, command).await
         }
-        Some(Command::Checkout(Checkout::Setup {
-            project,
-            directory,
-            claude_home,
-        })) => {
-            checkout_setup::install(
-                &runtime::profile(options.profile)?,
-                directory,
-                project,
-                claude_home,
-            )
-            .await
-        }
-        Some(Command::Checkout(Checkout::Revoke { directory })) => {
-            checkout_setup::revoke(&runtime::profile(options.profile)?, directory).await
-        }
         // A hook helper exits 0 whatever happens, so it never breaks the host's session.
         Some(Command::Internal(Internal::ClaudeHook)) => {
             if let Ok(profile) = runtime::profile(options.profile) {
@@ -297,12 +257,10 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         Some(Command::Internal(Internal::VerifyBundle { directory })) => {
             crate::install::verify_bundle(&directory)
         }
-        Some(Command::Internal(Internal::SetupWorktree {
-            settings,
-            common_dir,
-        })) => {
-            checkout_setup::worktree(&runtime::profile(options.profile)?, settings, common_dir)
-                .await
+        Some(Command::Internal(Internal::McpHeaders)) => {
+            let headers = runtime::agent_key::headers(&runtime::profile(options.profile)?)?;
+            println!("{headers}");
+            Ok(())
         }
         Some(Command::Internal(Internal::ClaudeBridge {
             operation,

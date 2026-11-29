@@ -8,6 +8,7 @@ use tokio::process::Command;
 use super::{
     Failure, Release,
     bundle::Bundle,
+    own,
     paths::{self, Paths},
 };
 
@@ -43,22 +44,6 @@ struct Plugin {
 struct Observed {
     market: Option<Market>,
     plugin: Option<Plugin>,
-}
-
-/// ReviewQ's entry in one of Claude's lists, found by the `key` that names it. Claude lists
-/// every marketplace and plugin, its built-in ones too, in shapes that change between its
-/// versions; only ReviewQ's own entry has to have the shape read here.
-fn own<T: DeserializeOwned>(
-    listed: Vec<serde_json::Value>,
-    key: &str,
-    name: &str,
-) -> Result<Option<T>, Failure> {
-    let mut entries = listed.into_iter().filter(|item| item[key] == name);
-    let entry = entries.next();
-    if entries.next().is_some() {
-        return Err("Preserved ambiguous Claude Code ReviewQ registrations.".into());
-    }
-    Ok(entry.map(serde_json::from_value).transpose()?)
 }
 
 pub(super) fn plan(
@@ -237,7 +222,10 @@ impl Registration {
         } else {
             command.env_remove("CLAUDE_CONFIG_DIR");
         }
-        crate::service::output(command, allow_failure).await
+        // Claude's error output carries its reason for a failed command.
+        crate::service::run(command, true)
+            .await?
+            .checked(allow_failure)
     }
 
     async fn json<T: DeserializeOwned>(&self, paths: &Paths, args: &[&str]) -> Result<T, Failure> {

@@ -22,6 +22,9 @@ pub(super) enum ApiError {
     // The operation was refused before anything changed, for a reason the person reads: a
     // `409` with that sentence as the error message.
     Refused(String),
+    // A tool call that did not start, or did not finish, within its tool deadline. The model
+    // reads the sentence alone, on either door, so a bridge reply carries it as `toolText`.
+    Unanswered(&'static str),
 }
 
 pub(super) struct ApiPath<T>(pub(super) T);
@@ -103,6 +106,16 @@ impl IntoResponse for ApiError {
                 let (status, failure) = failure(AppError::Forbidden);
                 (status, [("x-reviewq-csrf-rejected", "1")], Json(failure)).into_response()
             }
+            Self::Unanswered(sentence) => {
+                let (status, mut failure) = failure(AppError::Busy);
+                failure.error.message = sentence.to_owned();
+                let body = serde_json::json!({
+                    "cursor": failure.cursor,
+                    "error": failure.error,
+                    "toolText": sentence,
+                });
+                (status, Json(body)).into_response()
+            }
         }
     }
 }
@@ -126,24 +139,34 @@ pub(super) fn tool_error_text(error: ApiError) -> String {
         ApiError::Application(error) => failure(error),
         ApiError::BrowserProofRejected => failure(AppError::Forbidden),
         ApiError::Refused(message) => refused(message),
+        ApiError::Unanswered(sentence) => return sentence.to_owned(),
     };
     serde_json::to_string(&failure.error).unwrap_or(failure.error.message)
 }
 
-/// The text a model reads for a refused ledger tool call that arrived as a tool route's error
-/// reply, which is how the Claude bridge receives it. It is the text `tool_error_text` gives
-/// the MCP server for the same refusal. `None` when `body` is not the common error reply.
-pub fn ledger_refusal_text(body: &[u8]) -> Option<String> {
+/// The text a model reads when a tool call fails with `error`, the text the MCP server gives for
+/// it. The Claude bridge uses it for a call it refuses before sending, such as one too large.
+pub fn refusal_text(error: AppError) -> String {
+    tool_error_text(error.into())
+}
+
+/// The text a model reads for a refused ledger or management tool call that arrived as a tool
+/// route's error reply, which is how the Claude bridge receives it. It is the text
+/// `tool_error_text` gives the MCP server for the same refusal. `None` when `body` is not the
+/// common error reply.
+pub fn tool_refusal_text(body: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Refusal {
         error: Value,
         field_errors: Option<Vec<FieldError>>,
+        tool_text: Option<String>,
     }
     let refusal: Refusal = serde_json::from_slice(body).ok()?;
-    match refusal.field_errors {
-        Some(errors) => Some(field_error_text(&errors)),
-        None => serde_json::to_string(&refusal.error).ok(),
+    match (refusal.tool_text, refusal.field_errors) {
+        (Some(text), _) => Some(text),
+        (None, Some(errors)) => Some(field_error_text(&errors)),
+        (None, None) => serde_json::to_string(&refusal.error).ok(),
     }
 }
 

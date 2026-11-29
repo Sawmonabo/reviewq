@@ -97,11 +97,10 @@ impl ServiceEndpoint {
     pub fn native(&self) -> SocketAddr {
         self.native
     }
-    /// The MCP address both agent hosts get, `http://localhost:<port>/mcp`, decided only here.
-    /// Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and both
-    /// loopback listeners share the port. Claude Code opens both families at once; Codex uses
-    /// what the machine's `localhost` resolves to, IPv4 alone where the hosts file names only
-    /// `127.0.0.1`.
+    /// The MCP address ReviewQ's Codex plugin gets, `http://localhost:<port>/mcp`, decided only
+    /// here. Proxy settings commonly leave `localhost` direct, as they do `127.0.0.1`, and both
+    /// loopback listeners share the port. Codex uses what the machine's `localhost` resolves
+    /// to, IPv4 alone where the hosts file names only `127.0.0.1`.
     pub fn mcp_url(&self) -> String {
         format!("http://localhost:{}/mcp", self.browser.port())
     }

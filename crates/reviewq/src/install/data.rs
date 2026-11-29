@@ -22,7 +22,8 @@ enum Name {
 }
 
 /// `$XDG_DATA_HOME/reviewq`: the store and its sidecars, the service descriptor, store and
-/// diagram scratch, checkout grants, and the empty `releases/` folder an uninstall leaves.
+/// diagram scratch, the agent key, the assembled Codex marketplace, and the empty `releases/`
+/// folder an uninstall leaves.
 const DATA: &[Name] = &[
     Name::Exact("reviewq.sqlite3"),
     Name::Exact("reviewq.sqlite3-wal"),
@@ -35,7 +36,8 @@ const DATA: &[Name] = &[
     Name::Prefix(".reviewq-stage-"),
     Name::Exact("diagram-cache"),
     Name::Exact("diagram-jobs"),
-    Name::Exact("checkout-grants"),
+    Name::Exact(crate::runtime::agent_key::FILE),
+    Name::Exact(super::codex_plugin::FOLDER),
     Name::EmptyFolder("releases"),
 ];
 /// `$XDG_CONFIG_HOME/reviewq`.
@@ -450,7 +452,8 @@ mod tests {
             data.join(".service.0123"),
             data.join(".reviewq-stage-abc/owner"),
             data.join("diagram-cache/one.svg"),
-            data.join("checkout-grants/grant.lock"),
+            data.join("agent-key"),
+            data.join("codex-marketplace/plugins/reviewq/.mcp.json"),
             data.join(".reviewq-write.x1"),
             state.join("install.json"),
             state.join(super::super::codex_hook::OWNERSHIP),
@@ -475,7 +478,7 @@ mod tests {
         symlink(outside.join("target.json"), data.join("diagram-jobs")).unwrap();
         symlink(
             outside.join("target.json"),
-            data.join("checkout-grants/link"),
+            data.join("codex-marketplace/link"),
         )
         .unwrap();
 
@@ -501,7 +504,11 @@ mod tests {
             assert_eq!(fs::read(file).unwrap(), b"kept");
         }
         assert!(data.join("diagram-jobs").symlink_metadata().is_ok());
-        assert!(data.join("checkout-grants/link").symlink_metadata().is_ok());
+        assert!(
+            data.join("codex-marketplace/link")
+                .symlink_metadata()
+                .is_ok()
+        );
         // Three links, and the data folder for the files that are not ReviewQ's. The state
         // folder, holding only the lock's file, needs no line.
         let left = deletion
@@ -513,7 +520,7 @@ mod tests {
             left,
             [
                 config,
-                data.join("checkout-grants/link"),
+                data.join("codex-marketplace/link"),
                 data.join("diagram-jobs"),
                 data.clone(),
             ]

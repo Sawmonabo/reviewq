@@ -33,6 +33,7 @@ use tokio::sync::watch;
 
 use crate::{cli::Serve, install, runtime_settings};
 
+pub(crate) mod agent_key;
 mod desktop;
 mod diagram;
 mod http;
@@ -92,6 +93,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         return Err("validation requires a separate private runtime".into());
     }
     create_profile(&profile)?;
+    let agent_verifier = agent_key::verifier(&profile)?;
     let build_digest = executable_digest()?;
     let managed = if options.managed {
         Some(install::Managed::verify(&profile, &build_digest).await?)
@@ -178,14 +180,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         projects.dedup();
         if current.projects != projects {
             store
-                .replace_workspace(
-                    actor,
-                    current.revision,
-                    WorkspaceConfig {
-                        projects,
-                        grants: Vec::new(),
-                    },
-                )
+                .replace_workspace(actor, current.revision, WorkspaceConfig { projects })
                 .await?;
         }
     }
@@ -231,7 +226,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         _ => None,
     };
     let host = codex.clone().map(|host| host as Arc<dyn NativeHost>);
-    let checkout_claude_profile = options.claude_home.clone();
+    let plugin_codex = codex.as_ref().and(codex_executable.clone());
     let claude_home_is_explicit =
         options.claude_home.is_some() || std::env::var_os("CLAUDE_CONFIG_DIR").is_some();
     let claude_home = match options.claude_home {
@@ -359,6 +354,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 proof: workflow.clone(),
             },
             endpoint: endpoint.clone(),
+            agent_verifier,
             web: &web,
             retained_assets: retained_assets.as_deref(),
             drawing_renderer,
@@ -432,19 +428,18 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             options.validation,
             wait.clone(),
         )));
-        if !options.validation {
-            workers.push(tokio::spawn(crate::checkout_setup::reconcile::run(
-                store.clone(),
-                profile.clone(),
-                endpoint.mcp_url(),
-                checkout_claude_profile,
-            )));
-        }
         if let Some(desktop) = browser_desktop {
             workers.push(desktop::start(store.clone(), browser, desktop, windows));
         }
         if let Some(paths) = installed.clone() {
             workers.push(tokio::spawn(install::start_door::repair_after_start(paths)));
+        }
+        if let Some((executable, paths)) = plugin_codex.zip(installed.clone()) {
+            workers.push(tokio::spawn(install::codex_plugin::repair_after_start(
+                paths,
+                executable,
+                endpoint.mcp_url(),
+            )));
         }
         if let Some((host, paths)) = hooks_host.zip(installed) {
             workers.push(tokio::spawn(check_codex_hooks(host, paths)));
@@ -732,28 +727,34 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 
+/// The owner-only regular file at `path`, opened for reading without following a symlink.
+/// Every failure names the path; one to open it keeps the I/O error's kind, so a caller can
+/// tell a missing file.
 fn private_file(path: &Path) -> Result<File, Failure> {
+    let named = |error: std::io::Error| {
+        std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    };
     let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)
-        .open(path)?;
-    let meta = file.metadata()?;
+        .open(path)
+        .map_err(named)?;
+    let meta = file.metadata().map_err(named)?;
     if !meta.is_file()
         || meta.uid() != rustix::process::getuid().as_raw()
         || meta.nlink() != 1
         || meta.mode() & 0o777 != 0o600
     {
-        return Err("expected an owner-only regular file".into());
+        return Err(format!("{} is not an owner-only regular file", path.display()).into());
     }
     Ok(file)
 }
 
+/// Writes the service descriptor. The service is its only writer, so the rename replaces
+/// whatever entry is there, a symlink itself and never its target.
 fn publish(profile: &Path, endpoint: &ServiceEndpoint) -> Result<(), Failure> {
     let descriptor = profile.join(RUNTIME);
-    if descriptor.symlink_metadata().is_ok() {
-        private_file(&descriptor)?;
-    }
     let stage = profile.join(format!(".service.{}", endpoint.instance()));
     let mut file = OpenOptions::new()
         .write(true)

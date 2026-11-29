@@ -1,0 +1,12 @@
+{
+  "name": "reviewq",
+  "interface": { "displayName": "ReviewQ" },
+  "plugins": [
+    {
+      "name": "reviewq",
+      "source": { "source": "local", "path": "./plugins/reviewq" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

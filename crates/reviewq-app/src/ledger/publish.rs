@@ -38,11 +38,11 @@ const NAMED_RECORDS: usize = 3;
 /// What the user reads when the lead's closing call is refused.
 fn closing_refused() -> String {
     format!(
-        "ReviewQ refused the lead's closing call because this run's workspace, repository grant, settings or follow-up batch changed. Every saved finding and section is kept. Check the run, then ask the lead to call {} again.",
+        "ReviewQ refused the lead's closing call because this run's workspace, settings or follow-up batch changed. Every saved finding and section is kept. Check the run, then ask the lead to call {} again.",
         Tool::SubmitReview.as_str()
     )
 }
-const UPDATE_REFUSED: &str = "ReviewQ could not publish an update because this run's workspace, repository grant or settings changed. Every saved finding and section is kept, and ReviewQ tries again the next time the run settles.";
+const UPDATE_REFUSED: &str = "ReviewQ could not publish an update because this run's workspace or settings changed. Every saved finding and section is kept, and ReviewQ tries again the next time the run settles.";
 const UPDATE_KEPT_CHANGING: &str = "ReviewQ could not publish an update because the findings kept changing while it was composed. They are kept, and ReviewQ tries again the next time the run settles.";
 /// What the lead reads when its closing call is refused; the user reads `closing_refused`.
 fn closing_refused_for_agent() -> String {
@@ -74,7 +74,7 @@ fn kept_changing_for_agent() -> String {
 /// note (`required`), findings a full review left untouched, assessments that do not cover the
 /// batch, or text over 4 MiB. Every other refusal is also one root field
 /// error worded for the agent: after recording `closing_refused` when the run's workspace,
-/// grant, settings or follow-up binding changed; for a child or an unattributed call,
+/// settings or follow-up binding changed; for a child or an unattributed call,
 /// which records nothing; and when the records kept changing through three recomposes. Calls
 /// for different runs may run at once; a call that loses a race on its own run recomposes.
 pub async fn submit_review(

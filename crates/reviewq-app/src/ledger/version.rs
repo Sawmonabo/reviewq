@@ -115,7 +115,7 @@ pub struct LedgerSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotGuard {
     pub lead: LeadTarget,
-    /// The workspace, grant and settings authority the version binds.
+    /// The workspace and settings authority the version binds.
     pub authority: ReportAuthority,
     /// The run's ledger sequence.
     pub sequence: Revision,
