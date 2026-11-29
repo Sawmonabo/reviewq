@@ -195,10 +195,12 @@ impl Jira {
             .await?;
         let fields = item["fields"].take();
         let (project, _) = key.as_str().rsplit_once('-').ok_or(AppError::Internal)?;
+        // Jira answers for an issue that was moved under its new key, so the key as asked
+        // names no issue any more.
         if item["key"].as_str() != Some(key.as_str())
             || fields["project"]["key"].as_str() != Some(project)
         {
-            return Err(AppError::Conflict);
+            return Err(AppError::NotFound);
         }
         let id = numeric_id(&item["id"]).ok_or(AppError::Unavailable)?;
         Ok((id, fields))

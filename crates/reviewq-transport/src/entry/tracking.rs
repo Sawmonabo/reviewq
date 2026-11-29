@@ -90,11 +90,12 @@ pub(super) async fn track(
     if !prospective.candidate_tickets.is_empty() {
         let jira = active.tickets.ok_or(AppError::TicketUnverified)?;
         for key in prospective.candidate_tickets {
-            tickets.push(
-                jira.issue_identity(key)
-                    .await?
-                    .ok_or(AppError::TicketUnverified)?,
-            );
+            // Text such as `UTF-8` or `SHA-256` reads like a key. A candidate Jira answers no
+            // issue for, because none has that key or the saved account may not see it, is
+            // not linked; one Jira could not check still stops the track.
+            if let Some(ticket) = jira.issue_identity(key).await? {
+                tickets.push(ticket);
+            }
         }
     }
     let committed = entry

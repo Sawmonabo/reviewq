@@ -15,7 +15,8 @@ mod scope;
 mod ticket_target;
 mod tickets;
 pub use project_history::{
-    HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ProjectHistoryStore, TicketHistory,
+    ChangeOrder, HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ProjectHistoryStore,
+    TicketHistory,
 };
 pub(crate) use scope::issues as scoped_issues;
 pub use scope::{MatchedReview, ScopedIssue, ScopedMatch, ScopedSprint, SourceObservation};
@@ -62,6 +63,7 @@ pub trait ReviewSourceReader: ChangeSource {
         project: ConfiguredProject,
         page: u32,
         since: Option<i64>,
+        order: ChangeOrder,
     ) -> AppFuture<'_, ProjectHistoryPage>;
     fn verify_history_candidates(
         &self,
@@ -69,13 +71,15 @@ pub trait ReviewSourceReader: ChangeSource {
         candidates: Vec<HistoryCandidate>,
     ) -> AppFuture<'_, Vec<MatchedReview>>;
 
-    /// The closed and merged merge requests of `project` that GitLab's own search finds
-    /// naming `key`. Quick for a project of any size, but the search reads titles and
-    /// descriptions only, so one that names the ticket in its branch alone is missing.
+    /// Up to `limit` of the closed and merged merge requests of `project` that GitLab's own
+    /// search finds naming `key`, newest first. Quick for a project of any size, but the
+    /// search reads titles and descriptions only, so one that names the ticket in its branch
+    /// alone is missing.
     fn searched_history(
         &self,
         project: ConfiguredProject,
         key: TicketKey,
+        limit: usize,
     ) -> AppFuture<'_, Vec<ReviewSource>>;
 
     /// Reads the merge request at `address` in one of the configured `projects`.

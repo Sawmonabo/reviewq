@@ -5,8 +5,8 @@ use reviewq_app::access::{AppError, AppFuture, Service};
 use reviewq_app::queue::{MergeRequestState, ReviewAuthor, ReviewSource};
 use reviewq_app::settings::SourceLease;
 use reviewq_app::sources::{
-    AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
-    UnverifiedTrack, WorkflowSnapshot,
+    AuthenticatedReviewHead, ChangeOrder, MatchedReview, MergeRequestAddress, ReviewSourceReader,
+    ReviewTarget, UnverifiedTrack, WorkflowSnapshot,
 };
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{GitLabOrigin, GitSha, MrIdentity, ProjectId, TicketKey};
@@ -123,8 +123,9 @@ impl ReviewSourceReader for GitLab {
         project: ConfiguredProject,
         page: u32,
         since: Option<i64>,
+        order: ChangeOrder,
     ) -> AppFuture<'_, reviewq_app::sources::ProjectHistoryPage> {
-        Box::pin(self.history_page(project, page, since))
+        Box::pin(self.history_page(project, page, since, order))
     }
 
     fn verify_history_candidates(
@@ -139,8 +140,9 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         key: TicketKey,
+        limit: usize,
     ) -> AppFuture<'_, Vec<ReviewSource>> {
-        Box::pin(self.searched_history(project, key))
+        Box::pin(self.searched_history(project, key, limit))
     }
 
     fn resolve(
@@ -171,10 +173,12 @@ struct MergeRequest {
     id: Option<u64>,
     project_id: u64,
     iid: u64,
+    #[serde(deserialize_with = "kept_title")]
     title: String,
     sha: Option<String>,
     state: String,
     updated_at: String,
+    #[serde(deserialize_with = "kept_branch")]
     source_branch: String,
     author: Option<Author>,
     #[serde(default)]
@@ -182,6 +186,39 @@ struct MergeRequest {
     diff_refs: Option<changes::DiffRefs>,
     changes_count: Option<serde_json::Value>,
     references: Option<References>,
+}
+
+/// GitLab sets no limit on a branch pushed with git, so a merge request's text is kept up to
+/// these many bytes rather than refused, and its ticket keys are read from the kept text
+/// alone. GitLab refuses a title over 255 characters, so the title cut is only a guard.
+const TITLE_BYTES: usize = 4096;
+const BRANCH_BYTES: usize = 1024;
+
+fn kept_title<'de, D: serde::Deserializer<'de>>(text: D) -> Result<String, D::Error> {
+    String::deserialize(text).map(|text| kept(text, TITLE_BYTES))
+}
+
+fn kept_branch<'de, D: serde::Deserializer<'de>>(text: D) -> Result<String, D::Error> {
+    String::deserialize(text).map(|text| kept(text, BRANCH_BYTES))
+}
+
+/// `text` cut to at most `limit` bytes at a character boundary. When the cut splits a word,
+/// the digits it ends in go too, so `ABC-123` cut after `ABC-12` names no ticket rather than
+/// the wrong one.
+fn kept(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        let end = text.floor_char_boundary(limit);
+        let split = text[end..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric);
+        text.truncate(end);
+        if split {
+            let whole = text.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            text.truncate(whole);
+        }
+    }
+    text
 }
 
 #[derive(Deserialize)]
@@ -299,7 +336,7 @@ impl GitLab {
         page: u32,
         state: &str,
     ) -> Result<(Vec<MergeRequest>, bool), AppError> {
-        self.merge_request_page(project, page, state, false, None, None)
+        self.merge_request_page(project, page, state, None, None, None)
             .await
     }
 
@@ -308,7 +345,7 @@ impl GitLab {
         project: ProjectId,
         page: u32,
         state: &str,
-        history: bool,
+        history: Option<ChangeOrder>,
         since: Option<i64>,
         search: Option<&str>,
     ) -> Result<(Vec<MergeRequest>, bool), AppError> {
@@ -321,10 +358,14 @@ impl GitLab {
         if let Some(text) = search {
             url.query_pairs_mut().append_pair("search", text);
         }
-        if history {
+        if let Some(order) = history {
+            let sort = match order {
+                ChangeOrder::OldestFirst => "asc",
+                ChangeOrder::NewestFirst => "desc",
+            };
             url.query_pairs_mut()
                 .append_pair("order_by", "updated_at")
-                .append_pair("sort", "asc");
+                .append_pair("sort", sort);
             if let Some(since) = since {
                 let time = jiff::Timestamp::from_millisecond(since)
                     .map_err(|_| AppError::InvalidRequest)?;
@@ -396,9 +437,6 @@ impl GitLab {
         if row.project_id != project_id.get() {
             return Err(AppError::Conflict);
         }
-        if row.title.len() > 4096 {
-            return Err(AppError::PayloadTooLarge);
-        }
         let head_sha = row.head_sha()?;
         let state = merge_request_state(&row.state)?;
         let updated_at = row
@@ -469,7 +507,9 @@ fn next_page(headers: &header::HeaderMap, page: u32) -> Result<Option<u32>, AppE
 
 fn merge_request_state(state: &str) -> Result<MergeRequestState, AppError> {
     match state {
-        "opened" => Ok(MergeRequestState::Open),
+        // GitLab locks a merge request for the moment it is being merged; until it is
+        // merged it is still open.
+        "opened" | "locked" => Ok(MergeRequestState::Open),
         "closed" => Ok(MergeRequestState::Closed),
         "merged" => Ok(MergeRequestState::Merged),
         _ => Err(AppError::Unavailable),

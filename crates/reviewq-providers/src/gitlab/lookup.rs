@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use percent_encoding::percent_decode_str;
 use reviewq_app::access::AppError;
@@ -14,6 +15,10 @@ use url::Url;
 use super::{
     GitLab, MAX_PROVIDER_PAGES, METADATA_LIMIT, MergeRequest, Project, merge_request_state,
 };
+
+/// As many candidate tickets as tracking one merge request checks. Each is one read at Jira
+/// in turn, and a title that names more is a release list, not the merge request's own work.
+const TRACKED_KEYS: usize = 16;
 
 enum Target<'a> {
     Web(Url),
@@ -75,10 +80,8 @@ impl GitLab {
             .map(|item| item.project_id)
             .collect();
         let (id, row) = self.direct_row(projects, &path, iid).await?;
-        if row.title.len() > 4096 || row.source_branch.len() > 4096 {
-            return Err(AppError::PayloadTooLarge);
-        }
-        let candidate_tickets = super::tickets::candidate_keys(&row.title, &row.source_branch)?;
+        let candidate_tickets =
+            super::tickets::candidate_keys(&row.title, &row.source_branch, TRACKED_KEYS)?;
         Ok(UnverifiedTrack {
             review: self.review(id, &path, row)?,
             candidate_tickets,
@@ -92,6 +95,11 @@ impl GitLab {
         }
         let (path, iid) = match Target::parse(target)? {
             Target::Ticket(key) => {
+                // Only a key Jira could issue: the stored history keeps no other, so a key
+                // such as `ABC-0123` would otherwise be found by search alone.
+                if !crate::jira::valid_issue_key(&key) {
+                    return Err(AppError::InvalidRequest);
+                }
                 let key = key.parse().map_err(|_| AppError::InvalidRequest)?;
                 return Ok(ReviewTarget::Ticket(key));
             }
@@ -126,38 +134,49 @@ impl GitLab {
         self.review(id, &path, row)
     }
 
-    /// The closed and merged merge requests GitLab's own search finds for `key`, kept when
-    /// the title or source branch names it exactly. One call answers for a project of any
-    /// size, but the search reads titles and descriptions only: a merge request that names
-    /// the ticket in its branch alone is not among them.
+    /// Up to `limit` of the closed and merged merge requests GitLab's own search finds for
+    /// `key`, in GitLab's default order of newest created first, kept when the title or
+    /// source branch names it exactly. One call answers for a project of any size, but the
+    /// search reads titles and descriptions only: a merge request that names the ticket in
+    /// its branch alone is not among them.
     pub(super) async fn searched_history(
         &self,
         project: ConfiguredProject,
         key: TicketKey,
+        limit: usize,
     ) -> Result<Vec<ReviewSource>, AppError> {
         if project.origin != self.identity {
             return Err(AppError::InvalidRequest);
         }
         let id = project.project_id;
         let path = self.project(id).await?.path_with_namespace;
+        let mut seen = HashSet::new();
         let mut found = Vec::new();
+        // The search matches text, so a short key also finds every longer key it begins.
+        // Past the page limit the newest matches answer, rather than no answer at all.
         for page in 1..=MAX_PROVIDER_PAGES {
             let (rows, more) = self
-                .merge_request_page(id, page, "all", false, None, Some(key.as_str()))
+                .merge_request_page(id, page, "all", None, None, Some(key.as_str()))
                 .await?;
             for row in rows {
-                let named = [&row.title, &row.source_branch]
-                    .into_iter()
-                    .any(|field| contains_key(field, key.as_str()));
-                if named && merge_request_state(&row.state)? != MergeRequestState::Open {
-                    found.push(self.review(id, &path, row)?);
+                // A merge request created while the search pages shifts one along and is
+                // read twice.
+                if !seen.insert(row.iid)
+                    || !super::tickets::names_key(&row.title, &row.source_branch, &key)
+                    || merge_request_state(&row.state)? == MergeRequestState::Open
+                {
+                    continue;
+                }
+                found.push(self.review(id, &path, row)?);
+                if found.len() >= limit {
+                    return Ok(found);
                 }
             }
             if !more {
-                return Ok(found);
+                break;
             }
         }
-        Err(AppError::PayloadTooLarge)
+        Ok(found)
     }
 
     /// Reads the merge request at exactly `path` in one call. `NotFound` unless `path` is the
@@ -308,13 +327,6 @@ pub(super) fn valid_path(path: &str) -> bool {
         && path.split('/').all(|part| {
             !part.is_empty() && part != "." && part != ".." && !part.chars().any(char::is_control)
         })
-}
-
-fn contains_key(value: &str, key: &str) -> bool {
-    value
-        .to_ascii_uppercase()
-        .match_indices(key)
-        .any(|(offset, _)| key_boundaries(value, offset, offset + key.len()))
 }
 
 pub(super) fn key_boundaries(value: &str, start: usize, end: usize) -> bool {

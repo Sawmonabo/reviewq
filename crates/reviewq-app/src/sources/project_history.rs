@@ -5,8 +5,23 @@ use crate::workspace::ConfiguredProject;
 
 use super::{MatchedReview, RefreshAttempt, ReviewSourceReader};
 
-pub(super) const HISTORY_PAGES: u32 = 2_000;
-pub(super) const OVERLAP_MS: i64 = 60_000;
+const HISTORY_PAGES: u32 = 2_000;
+const OVERLAP_MS: i64 = 60_000;
+
+/// Where a read of what changed after `watermark` starts: a little before it, so a merge
+/// request updated in the moment the last scan ended is read again rather than missed.
+pub(super) fn since(watermark: i64) -> i64 {
+    watermark.saturating_sub(OVERLAP_MS).max(0)
+}
+
+/// Which end of the merge requests changed since a watermark a history read starts from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChangeOrder {
+    /// Oldest change first, as a scan needs to carry its watermark forward page by page.
+    OldestFirst,
+    /// Newest change first, so a read that stops early has the most recent changes.
+    NewestFirst,
+}
 
 pub struct ProjectHistoryRow {
     pub iid: MergeRequestIid,
@@ -84,13 +99,12 @@ pub(super) async fn closed_matches(
     let watermark = store
         .begin_project_history(attempt, project.clone())
         .await?;
-    let since = watermark.map(|time| time.saturating_sub(OVERLAP_MS).max(0));
     let result = collect(
         store,
         source,
         attempt,
         &project,
-        since,
+        watermark.map(since),
         watermark.unwrap_or(0),
     )
     .await;
@@ -122,7 +136,7 @@ async fn collect(
     let mut previous = since.unwrap_or(i64::MIN);
     for page in 1..=HISTORY_PAGES {
         let observed = source
-            .project_history_page(project.clone(), page, since)
+            .project_history_page(project.clone(), page, since, ChangeOrder::OldestFirst)
             .await?;
         for row in &observed.rows {
             if row.updated_at_ms < previous {

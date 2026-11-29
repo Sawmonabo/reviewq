@@ -155,9 +155,8 @@ fn stage(db: &Connection, rows: Vec<ProjectHistoryRow>) -> Result<(), StoreError
     )?;
     let mut charge = 0;
     for row in rows {
-        if row.title.len() > 4096 || row.branch.len() > 1024 || row.keys.len() > 16 {
-            return Err(AppError::PayloadTooLarge.into());
-        }
+        // GitLab's reader keeps a row's text and keys within bounds, and the scan's byte
+        // charge below bounds what one scan stores, so a row is never refused here.
         let keys =
             serde_json::to_string(&row.keys.iter().map(TicketKey::as_str).collect::<Vec<_>>())
                 .map_err(|_| AppError::Internal)?;
