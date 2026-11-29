@@ -11,7 +11,9 @@ use crate::workspace::ConfiguredProject;
 use super::project_history::{HISTORY_PAGES, OVERLAP_MS};
 use super::{HistoryCandidate, ProjectHistoryStore, ReviewResolution, ReviewSourceReader};
 
-/// As many matches as an ambiguous answer lists.
+/// As many matches as an ambiguous answer lists, and as many closed merge requests as one
+/// lookup reads at a time to confirm them: a ticket that a hundred closed merge requests name
+/// is ambiguous long before the last one is read.
 const MAX_CANDIDATES: usize = 20;
 
 /// The ticket's one open merge request in `projects`, or its one closed or merged one when
@@ -31,7 +33,11 @@ pub(super) async fn resolve(
     }
     if found.is_empty() {
         for project in projects {
-            found.extend(closed(store, source, project, &key).await?);
+            let room = MAX_CANDIDATES.saturating_sub(found.len());
+            if room == 0 {
+                break;
+            }
+            found.extend(closed(store, source, project, &key, room).await?);
         }
     }
     if found.len() == 1 {
@@ -51,7 +57,8 @@ pub(super) async fn resolve(
         .map(ReviewResolution::Ambiguous)
 }
 
-/// The closed and merged merge requests of `project` that name `key`. Reading every merge
+/// The closed and merged merge requests of `project` that name `key`, newest first, and no
+/// more once `room` are confirmed. Reading every merge
 /// request of a large project takes longer than a caller waits, so the queue's stored history
 /// answers up to its watermark and GitLab for what changed since. A project the queue has not
 /// scanned yet has no stored history: GitLab's search answers for it, and misses a merge
@@ -61,6 +68,7 @@ async fn closed(
     source: &dyn ReviewSourceReader,
     project: ConfiguredProject,
     key: &TicketKey,
+    room: usize,
 ) -> Result<Vec<ReviewSource>, AppError> {
     let Some(known) = store.ticket_history(project.clone(), key.clone()).await? else {
         return source.searched_history(project, key.clone()).await;
@@ -87,15 +95,26 @@ async fn closed(
         }
         page += 1;
     }
-    let candidates = iids
-        .into_iter()
-        .map(|iid| HistoryCandidate {
-            iid,
-            keys: vec![key.clone()],
-        })
-        .collect();
-    let verified = source
-        .verify_history_candidates(project, candidates)
-        .await?;
-    Ok(verified.into_iter().map(|matched| matched.review).collect())
+    // Each candidate is one read at GitLab, so they are confirmed a batch at a time from the
+    // newest, and no further once the answer has all it lists.
+    let iids: Vec<_> = iids.into_iter().collect();
+    let mut found = Vec::new();
+    for newest in iids.rchunks(MAX_CANDIDATES) {
+        let candidates = newest
+            .iter()
+            .rev()
+            .map(|iid| HistoryCandidate {
+                iid: *iid,
+                keys: vec![key.clone()],
+            })
+            .collect();
+        let verified = source
+            .verify_history_candidates(project.clone(), candidates)
+            .await?;
+        found.extend(verified.into_iter().map(|matched| matched.review));
+        if found.len() >= room {
+            break;
+        }
+    }
+    Ok(found)
 }
