@@ -67,7 +67,7 @@ static ACTION_TIMED_OUT: LazyLock<String> = LazyLock::new(|| {
 pub const NOT_STARTED: &str = "ReviewQ was busy with other calls and did not start this one in time, so nothing was stored. Repeat the call as it is.";
 /// What the model reads when a read passes its deadline.
 const READ_TIMED_OUT: &str =
-    "ReviewQ did not answer this call in time. The call changes nothing, so it can be repeated.";
+    "ReviewQ did not answer this call in time. It is safe to repeat as it is.";
 
 /// How long ReviewQ takes at most to answer one call of a tool, and the sentence the model
 /// reads in its place when that time passes.

@@ -89,6 +89,11 @@ pub(super) fn source_failure(failure: SourceFailure) -> ErrorDto {
             "The previous refresh was interrupted.",
             true,
         ),
+        SourceFailure::CatchingUp => (
+            ErrorCode::Unavailable,
+            "Still catching up on project history from GitLab. What was read is saved, and the next refresh goes on from there.",
+            true,
+        ),
     };
     ErrorDto {
         code,

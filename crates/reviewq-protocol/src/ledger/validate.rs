@@ -91,7 +91,7 @@ pub fn oversized_input() -> FieldError {
 
 fn compile(schema: &Value) -> Result<Validator, ValidationError<'static>> {
     jsonschema::options()
-        .with_draft(jsonschema::Draft::Draft7)
+        .with_draft(jsonschema::Draft::Draft202012)
         .with_keyword("maxUtf8Bytes", max_utf8_bytes)
         .build(schema)
 }

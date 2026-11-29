@@ -151,10 +151,22 @@ impl Codex {
             }
             Err(_) => return Err(DeliveryObservation::NotSubmitted),
         };
+        // A conversation resumed here whose tools failed stays loaded without them until
+        // Codex unloads it, so a delivery waits for that and resumes it again.
+        if !matches!(thread.status, ThreadStatus::NotLoaded)
+            && self.connection.left_without_tools(&thread.id)
+        {
+            return Err(DeliveryObservation::NotSubmitted);
+        }
         if matches!(thread.status, ThreadStatus::NotLoaded) {
+            // The resume ends with the rest of the preparing, by the submit's own bound.
+            let load_by = guard.deadline() - AFTER_SUBMIT;
             let resumed = match guard.workflow() {
-                None => self.resume_exact_thread(lead, &thread, None).await,
-                Some(_) if followup => self.resume_saved_followup(lead, &thread, &guard).await,
+                None => self.resume_exact_thread(lead, &thread, None, load_by).await,
+                Some(_) if followup => {
+                    self.resume_saved_followup(lead, &thread, &guard, load_by)
+                        .await
+                }
                 Some(_) => return Err(DeliveryObservation::NotSubmitted),
             };
             thread = match resumed {

@@ -16,7 +16,9 @@ import { Empty, Loading, Notice } from "../../components/PanelState";
 import { useResource } from "../../hooks/useResource";
 import { describeError, readable } from "../../lib/presentation";
 import { submits } from "../../lib/submit-key";
-import { LaunchReceiptCard, LaunchReceipts } from "./LaunchReceipts";
+import type { Attempt } from "./LaunchReceipts";
+import { LaunchReceiptCard, LaunchReceipts, StartedLaunches } from "./LaunchReceipts";
+import { LaunchRows, targetLabel } from "./LaunchRows";
 import { isMergeRequestUrl, LaunchTargetPicker } from "./LaunchTargetPicker";
 import { defaultLaunchSkill, launchSkills } from "./launch-skills";
 import { RegistrationGuide } from "./RegistrationGuide";
@@ -33,12 +35,6 @@ import {
 import type { LaunchMode, LaunchTarget } from "./types";
 import "./launch.css";
 
-type Attempt = {
-  readonly request: RunStartRequest;
-  readonly receipt?: Receipt;
-  readonly error?: unknown;
-  readonly refused?: boolean;
-};
 type Props = {
   readonly mode: LaunchMode;
   readonly targets: readonly LaunchTarget[];
@@ -86,6 +82,8 @@ function LaunchEditor({
   const registering = useRef(false);
   const [preview, setPreview] = useState<{ revision: number; items: readonly Preview[] }>();
   const [attempts, setAttempts] = useState<readonly Attempt[]>([]);
+  // Submissions sent and not answered yet: their rows come with their answers.
+  const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const pending = useSyncExternalStore(watchPendingLaunches, pendingLaunches);
@@ -97,6 +95,7 @@ function LaunchEditor({
   const earlier = pending.filter(
     (item) =>
       targetIds.has(item.reviewId) &&
+      !sending.has(item.submissionId) &&
       !attempts.some((attempt) => attempt.request.submissionId === item.submissionId),
   );
   const prior = earlierResults.filter((record) => targetIds.has(record.item.reviewId));
@@ -239,8 +238,9 @@ function LaunchEditor({
       const source = await Promise.all(
         targets.map((target) => {
           const skillChoice = selectedSkill?.sources.get(target.reviewId);
-          const resolvedPrompt = expandTicket(prompt, target);
-          const resolvedContext = expandTicket(context, target);
+          const reference = `${target.projectPath}!${target.iid}`;
+          const resolvedPrompt = expandTicket(prompt, target, reference);
+          const resolvedContext = expandTicket(context, target, reference);
           const selectedInvocation: RunPrepareRequest["invocation"] =
             invocation === "custom"
               ? { kind: "custom", prompt: resolvedPrompt }
@@ -248,7 +248,7 @@ function LaunchEditor({
                   kind: "skill",
                   name: skillChoice.name,
                   path: skillChoice.path,
-                  args: expandTicket(args, target) || null,
+                  args: expandTicket(args, target, "").trim() || null,
                 };
           if (!selectedInvocation) {
             throw new Error("The selected skill is unavailable in a target checkout.");
@@ -277,9 +277,12 @@ function LaunchEditor({
     setBusy(true);
     setNotice(undefined);
     try {
-      for (const preview of currentPreview) {
+      // Every start is sent at once: the service puts the launches in line and paces them.
+      // A launch is remembered before its start is sent, and its row comes with the answer,
+      // so no row reads a receipt before its start answered.
+      const sent = currentPreview.flatMap((preview) => {
         const previous = earlier.find((item) => item.reviewId === preview.reviewId);
-        if (previous && holdsNewLaunch(previous, noReceipt)) continue;
+        if (previous && holdsNewLaunch(previous, noReceipt)) return [];
         const item: RunStartRequest = {
           reviewId: preview.reviewId,
           provider: preview.provider,
@@ -291,28 +294,36 @@ function LaunchEditor({
           context: preview.context,
           submissionId: resumedSubmission(previous) ?? crypto.randomUUID(),
         };
+        const target = targets.find((entry) => entry.reviewId === item.reviewId);
         const reference: PendingLaunch = {
           reviewId: item.reviewId,
           submissionId: item.submissionId,
           request: item,
-          title:
-            targets.find((target) => target.reviewId === item.reviewId)?.title ?? item.reviewId,
+          title: target?.title ?? item.reviewId,
+          label: target && targetLabel(target),
         };
-        if (!rememberPendingLaunch(reference)) {
-          setNotice("A launch for this review still needs to be reconciled.");
-          continue;
-        }
-        try {
-          const receipt = await startRun(item);
-          settleLaunchReceipt(receipt);
-          setAttempts((known) => [...known, { request: item, receipt }]);
-        } catch (error) {
-          // A busy start keeps its card, which offers to retry the same submission.
-          const refused = settleLaunchRefusal(reference, error);
-          setAttempts((known) => [...known, { request: item, error, refused }]);
-        }
-      }
+        return [{ item, reference }];
+      });
+      setSending(new Set(sent.map(({ item }) => item.submissionId)));
+      await Promise.all(
+        sent.map(async ({ item, reference }) => {
+          if (!rememberPendingLaunch(reference)) {
+            setNotice("A launch for this review still needs to be reconciled.");
+            return;
+          }
+          try {
+            const receipt = await startRun(item);
+            settleLaunchReceipt(receipt);
+            setAttempts((known) => [...known, { request: item, receipt }]);
+          } catch (error) {
+            // A busy start keeps its row, which offers to retry the same submission.
+            const refused = settleLaunchRefusal(reference, error);
+            setAttempts((known) => [...known, { request: item, error, refused }]);
+          }
+        }),
+      );
     } finally {
+      setSending(new Set());
       setBusy(false);
     }
   }
@@ -430,39 +441,49 @@ function LaunchEditor({
               ? "Run the command in the conversation working on this MR."
               : choosing
                 ? "Then choose your agent, skill and review context."
-                : targets.map((item) => item.tickets[0]?.key ?? `!${item.iid}`).join(" · ")}
+                : targets.map(targetLabel).join(" · ")}
           </p>
         </div>
         {notice && <Notice>{notice}</Notice>}
-        {!register &&
-          earlier.map((item) => (
-            <LaunchReceiptCard
-              key={item.submissionId}
-              item={item}
-              onOpen={onOpen}
-              onNoReceipt={() => setNoReceipt((known) => new Set([...known, item.submissionId]))}
-              onReceipt={(receipt) => {
-                setNoReceipt(
-                  (values) => new Set([...values].filter((id) => id !== item.submissionId)),
-                );
-                if (
-                  receipt.state === "rejected" ||
-                  (receipt.state === "confirmed" && receipt.runId)
-                ) {
-                  setEarlierResults((known) => [...known, { item, receipt }]);
-                }
-              }}
-            />
-          ))}
-        {!register &&
-          prior.map(({ item, receipt }) => (
-            <LaunchReceiptCard
-              key={item.submissionId}
-              item={item}
-              onOpen={onOpen}
-              initialReceipt={receipt}
-            />
-          ))}
+        {/* Once started, the launches come first and the previews follow, closed. */}
+        {attempts.length > 0 && (
+          <StartedLaunches attempts={attempts} targets={targets} onOpen={onOpen} />
+        )}
+        {!register && earlier.length > 0 && (
+          <LaunchRows>
+            {earlier.map((item) => (
+              <LaunchReceiptCard
+                key={item.submissionId}
+                item={item}
+                onOpen={onOpen}
+                onNoReceipt={() => setNoReceipt((known) => new Set([...known, item.submissionId]))}
+                onReceipt={(receipt) => {
+                  setNoReceipt(
+                    (values) => new Set([...values].filter((id) => id !== item.submissionId)),
+                  );
+                  if (
+                    receipt.state === "rejected" ||
+                    (receipt.state === "confirmed" && receipt.runId)
+                  ) {
+                    setEarlierResults((known) => [...known, { item, receipt }]);
+                  }
+                }}
+              />
+            ))}
+          </LaunchRows>
+        )}
+        {!register && prior.length > 0 && (
+          <LaunchRows>
+            {prior.map(({ item, receipt }) => (
+              <LaunchReceiptCard
+                key={item.submissionId}
+                item={item}
+                onOpen={onOpen}
+                initialReceipt={receipt}
+              />
+            ))}
+          </LaunchRows>
+        )}
         {pickMode && (
           <LaunchTargetPicker
             choices={choices}
@@ -748,7 +769,7 @@ function LaunchEditor({
           <Notice>Settings changed. Prepare a new preview before starting.</Notice>
         )}
         {currentPreview?.map((item) => (
-          <details className="launch-preview-panel" open key={item.reviewId}>
+          <details className="launch-preview-panel" open={!attempts.length} key={item.reviewId}>
             <summary>
               <strong>{targets.find((target) => target.reviewId === item.reviewId)?.title}</strong>{" "}
               · <code>{item.sourceSha}</code>
@@ -763,33 +784,15 @@ function LaunchEditor({
             </div>
           </details>
         ))}
-        {attempts.map((attempt) => {
-          const target = targets.find((item) => item.reviewId === attempt.request.reviewId);
-          const item = {
-            reviewId: attempt.request.reviewId,
-            submissionId: attempt.request.submissionId,
-            title: target?.title ?? attempt.request.reviewId,
-            request: attempt.request,
-          };
-          return attempt.refused ? (
-            <Notice key={item.submissionId}>
-              {item.title} · {describeError(attempt.error)}
-            </Notice>
-          ) : (
-            <LaunchReceiptCard
-              key={item.submissionId}
-              item={item}
-              onOpen={onOpen}
-              initialReceipt={attempt.receipt}
-              initialError={attempt.error}
-            />
-          );
-        })}
       </div>
     </Modal>
   );
 }
 
-function expandTicket(text: string, target: LaunchTarget) {
-  return target.tickets[0] ? text.replaceAll("{ticket}", target.tickets[0].key) : text;
+/**
+ * `text` with `{ticket}` replaced by the target's first ticket key, or by `fallback` for an MR
+ * with no ticket, so no prompt carries the placeholder itself.
+ */
+function expandTicket(text: string, target: LaunchTarget, fallback: string) {
+  return text.replaceAll("{ticket}", target.tickets[0]?.key ?? fallback);
 }

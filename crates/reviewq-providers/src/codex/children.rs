@@ -47,6 +47,7 @@ impl Codex {
                         "limit":PAGE_LIMIT,
                         "cursor":cursor,
                     }),
+                    None,
                 )
                 .await?;
             if page.data.len() > PAGE_LIMIT {

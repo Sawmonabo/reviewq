@@ -5,24 +5,25 @@ import ts from "typescript";
 
 const SCHEMA_ID = "https://reviewq.invalid/contracts/v1.schema.json";
 const RUNTIME_FILE = "validators/runtime.mjs";
+const DEFINITION_PREFIX = "#/$defs/";
 const METADATA_LINES = 650;
 
 // Ajv builds one scope for the entire registry and shares its schema references.
 // Split the scope on its top-level declarations, preserving its dependency graph.
 export async function standaloneModules(ajv, schema, roots) {
-  const aliases = equivalentRefs(schema.definitions);
+  const aliases = equivalentRefs(schema.$defs);
   const canonicalRef = (ref) => aliases.get(ref) ?? ref;
   const validationSchema = JSON.parse(
     JSON.stringify(schema, (key, value) => (key === "$ref" ? canonicalRef(value) : value)),
   );
-  splitObjectChecks(validationSchema.definitions);
+  splitObjectChecks(validationSchema.$defs);
   ajv.addSchema(validationSchema, SCHEMA_ID);
 
   const definitions = Object.fromEntries(
     roots.map(([name, ref]) => [name, SCHEMA_ID + canonicalRef(ref)]),
   );
   const schemaNames = new Map(
-    Object.entries(validationSchema.definitions).map(([name, definition]) => [definition, name]),
+    Object.entries(validationSchema.$defs).map(([name, definition]) => [definition, name]),
   );
   const fileFor = (name) =>
     `validators/schemas/${name
@@ -46,7 +47,7 @@ export async function standaloneModules(ajv, schema, roots) {
   for (const [name, declaration] of declarations) {
     let file = validatorNames.get(name) ?? RUNTIME_FILE;
     if (/^schema[0-9]+$/.test(name)) {
-      const lines = declaration.statement.getText(source).split("\n").length + 1;
+      const lines = declaration.text.split("\n").length + 1;
       if (metadataLines !== 0 && metadataLines + lines > METADATA_LINES) {
         metadataGroup++;
         metadataLines = 0;
@@ -55,7 +56,7 @@ export async function standaloneModules(ajv, schema, roots) {
       metadataLines += lines;
     }
     declaration.file = file;
-    declaration.dependencies = references(declaration.statement, declarations);
+    declaration.dependencies = references(declaration.statements, declarations);
     declaration.dependencies.delete(name);
   }
 
@@ -72,7 +73,7 @@ export async function standaloneModules(ajv, schema, roots) {
       file = { imports: new Map(), declarations: [], exports: [] };
       files.set(declaration.file, file);
     }
-    file.declarations.push(declaration.statement.getText(source));
+    file.declarations.push(declaration.text);
     file.exports.push(name);
     for (const dependency of declaration.dependencies) {
       const owner = declarations.get(dependency).file;
@@ -140,7 +141,7 @@ function splitObjectChecks(definitions) {
         throw new Error("Duplicate generated validator schema " + name);
       }
       definitions[name] = schema;
-      return { $ref: "#/definitions/" + name };
+      return { $ref: DEFINITION_PREFIX + name };
     }
 
     function visit(node) {
@@ -183,7 +184,7 @@ function equivalentRefs(definitions) {
     delete shape.title;
     delete shape.description;
     const encoded = JSON.stringify(shape);
-    const ref = `#/definitions/${name}`;
+    const ref = DEFINITION_PREFIX + name;
     const existing = shapes.get(encoded);
     if (existing) refs.set(ref, existing);
     else shapes.set(encoded, ref);
@@ -193,9 +194,17 @@ function equivalentRefs(definitions) {
 
 function readDeclarations(source) {
   const declarations = new Map();
+  const annotations = [];
   for (const statement of source.statements) {
     if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression)) continue;
     if (statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) {
+      continue;
+    }
+    // Draft 2020-12 validators carry what they evaluated, as `validateN.evaluated = ...`,
+    // for callers that track unevaluated properties. It travels with its validator.
+    const annotated = evaluatedTarget(statement);
+    if (annotated) {
+      annotations.push([annotated, statement]);
       continue;
     }
     const name = ts.isFunctionDeclaration(statement)
@@ -206,14 +215,36 @@ function readDeclarations(source) {
     if (!name || !ts.isIdentifier(name)) {
       throw new Error("Unexpected Ajv standalone statement: " + statement.getText(source));
     }
-    declarations.set(name.text, { statement });
+    declarations.set(name.text, { statements: [statement] });
+  }
+  for (const [name, statement] of annotations) {
+    const declaration = declarations.get(name);
+    if (!declaration) {
+      throw new Error("Ajv annotated an undeclared validator: " + statement.getText(source));
+    }
+    declaration.statements.push(statement);
+  }
+  for (const declaration of declarations.values()) {
+    declaration.text = declaration.statements
+      .map((statement) => statement.getText(source))
+      .join("\n");
   }
   return declarations;
 }
 
-function references(statement, declarations) {
+function evaluatedTarget(statement) {
+  if (!ts.isExpressionStatement(statement)) return null;
+  const { expression } = statement;
+  if (!ts.isBinaryExpression(expression)) return null;
+  if (expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return null;
+  const { left } = expression;
+  if (!ts.isPropertyAccessExpression(left) || left.name.text !== "evaluated") return null;
+  return ts.isIdentifier(left.expression) ? left.expression.text : null;
+}
+
+function references(statements, declarations) {
   const names = new Set();
-  visit(statement);
+  statements.forEach(visit);
   return names;
 
   function visit(node) {

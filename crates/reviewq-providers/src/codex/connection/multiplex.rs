@@ -161,6 +161,7 @@ impl<'a> Work<'a> {
                         Ok(Some(frame)) if frame.get("method").is_some() => {
                             if let Ok(mut cache) = self.questions.lock() { cache.frames(&frame); }
                             live.frame(&frame);
+                            session.tools.frame(&frame);
                         }
                         Ok(Some(frame)) => {
                             if let Some(id) = frame.get("id").and_then(Value::as_u64)

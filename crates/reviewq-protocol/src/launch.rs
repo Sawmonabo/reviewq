@@ -156,6 +156,9 @@ pub struct RunLaunchDetails {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum State {
+    /// In ReviewQ's line of launches, or being checked once it has its slot: no attempt is
+    /// saved yet. The line is saved, so a restart enters it again.
+    Queued,
     Pending,
     Confirmed,
     Rejected,

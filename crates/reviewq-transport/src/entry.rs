@@ -149,7 +149,8 @@ pub(super) struct Entry {
     skills: NativeSkills,
     models: NativeModels,
     launchers: NativeLaunchers,
-    launch_slots: Arc<Semaphore>,
+    /// The launches waiting for, or holding, a slot.
+    launches: reviewq_app::launch::LaunchLine,
     /// The first "never started" read of each uncertain launch, for the two-read rule.
     never_started: reviewq_app::launch::NeverStartedReads,
     refresh_wakeup: Notify,
@@ -250,7 +251,9 @@ pub fn router(
         skills: runtime.skills,
         models: runtime.models,
         launchers: runtime.launchers,
-        launch_slots: Arc::new(Semaphore::new(if runtime.launches_allowed { 4 } else { 0 })),
+        // A line whose slots allow no launch refuses one at once instead of holding it for a
+        // slot that never frees.
+        launches: reviewq_app::launch::LaunchLine::new(runtime.launches_allowed),
         never_started: reviewq_app::launch::NeverStartedReads::default(),
         refresh_wakeup: Notify::new(),
         sprint_load: tokio::sync::Mutex::new(()),
@@ -278,6 +281,10 @@ pub fn router(
         tool_gates: mcp::Gates::default(),
     });
     let web = runtime.web;
+    tokio::spawn(launch::queue::resume_saved(
+        entry.clone(),
+        runtime.startup.clone(),
+    ));
     if let Some(interval) = runtime.source_poll_interval {
         tokio::spawn(poll_source(
             entry.clone(),

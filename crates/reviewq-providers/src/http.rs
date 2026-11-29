@@ -79,6 +79,9 @@ impl SourceNetwork {
     }
 
     /// Sends one GET to `service`, retrying a transient failure within the call's deadline.
+    /// That deadline runs from when the call holds its first permit: permits are taken in
+    /// arrival order with no deadline of their own, and every holder ends by its own deadline,
+    /// so a call is never refused for waiting behind others.
     ///
     /// Before each try it waits out the origin's pause, or fails at once when the pause
     /// outlasts the deadline: `SourceProblem::Wait` when the service asked for it. A 429 waits
@@ -102,9 +105,10 @@ impl SourceNetwork {
             _ => false,
         };
         let client = if local { &self.loopback } else { &self.client };
-        let deadline = Instant::now() + DEADLINE;
+        let mut deadline = None;
         for retry in 0..=MAX_RETRIES {
             let permit = self.permit(service, &origin, deadline).await?;
+            let deadline = *deadline.get_or_insert_with(|| Instant::now() + DEADLINE);
             if let Some(lease) = lease {
                 timeout_at(deadline, lease.check())
                     .await
@@ -211,13 +215,13 @@ impl SourceNetwork {
         &self,
         service: Service,
         origin: &str,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<OwnedSemaphorePermit, AppError> {
         loop {
             if let Some(Cooldown { until, asked }) = self.cooldown_until(origin)?
                 && until > Instant::now()
             {
-                if until >= deadline {
+                if until >= deadline.unwrap_or_else(|| Instant::now() + DEADLINE) {
                     return Err(if asked {
                         self.wait(service, origin)
                     } else {
@@ -226,10 +230,15 @@ impl SourceNetwork {
                 }
                 sleep_until(until).await;
             }
-            let permit = timeout_at(deadline, self.permits.clone().acquire_owned())
-                .await
-                .map_err(|_| AppError::Busy)?
-                .map_err(|_| AppError::Unavailable)?;
+            let waited = self.permits.clone().acquire_owned();
+            // A retry's wait counts toward the deadline of the try that failed before it.
+            let permit = match deadline {
+                Some(deadline) => timeout_at(deadline, waited)
+                    .await
+                    .map_err(|_| AppError::Unavailable)?,
+                None => waited.await,
+            }
+            .map_err(|_| AppError::Unavailable)?;
             if self
                 .cooldown_until(origin)?
                 .is_none_or(|cooldown| cooldown.until <= Instant::now())

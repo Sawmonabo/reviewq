@@ -126,11 +126,12 @@ impl Wanted {
         // Codex runs the helper through a shell once per connection, so the command is one
         // string, quoted as the hook commands are.
         let helper = format!("{}mcp-headers", codex_hook::own_prefix(paths)?);
-        let servers = serde_json::json!({
-            "mcpServers": {
-                "reviewq": {"type": "http", "url": mcp_url, "http_headers_helper": helper},
-            },
-        });
+        let mut servers = serde_json::Map::new();
+        servers.insert(
+            reviewq_providers::CODEX_MCP_SERVER.to_owned(),
+            serde_json::json!({"type": "http", "url": mcp_url, "http_headers_helper": helper}),
+        );
+        let servers = serde_json::json!({ "mcpServers": servers });
         let mut mcp = serde_json::to_vec_pretty(&servers)?;
         mcp.push(b'\n');
         files.push(("plugins/reviewq/.mcp.json", mcp));
@@ -365,19 +366,14 @@ impl Codex<'_> {
     }
 
     /// ReviewQ's plugin as Codex lists it, asked for ReviewQ's marketplace alone: Codex's
-    /// full list also reads its remote marketplaces and waits on them, however long they
-    /// take. A Codex without that option answers from the full list.
+    /// full list also reads its remote marketplace catalog and can wait on it past ReviewQ's
+    /// limit, which naming a local marketplace skips. Every Codex that lists plugins as JSON
+    /// also takes `--marketplace`, so there is no full list to fall back to.
     async fn plugin(&self) -> Result<Option<Plugin>, Failure> {
-        let own = ["plugin", "list", "--json", "--marketplace", MARKETPLACE];
-        match self.must(&own).await {
-            Ok(listed) => listed_plugin(&listed),
-            Err(_) => self.plugin_in_any().await,
-        }
-    }
-
-    /// The same from Codex's full list, which still names a plugin whose marketplace is gone.
-    async fn plugin_in_any(&self) -> Result<Option<Plugin>, Failure> {
-        listed_plugin(&self.must(&["plugin", "list", "--json"]).await?)
+        let listed = self
+            .must(&["plugin", "list", "--json", "--marketplace", MARKETPLACE])
+            .await?;
+        listed_plugin(&listed)
     }
 }
 
@@ -551,13 +547,12 @@ async fn retire(
     let mut asked = true;
     match (&codex, listing) {
         (Some(codex), Ok(Listing::Broken | Listing::Ours)) => codex.forget().await?,
-        // Without a marketplace of ReviewQ's name, only a plugin can be left, and Codex is
-        // asked first whether it is. A list that fails does not settle it, so the removal is
-        // tried then too; only the removal's own failure is returned.
+        // Without a marketplace of ReviewQ's name, only a plugin can be left, and no other
+        // marketplace can own one by its ID. Codex's removal reads only its own disk and
+        // succeeds when there is nothing to remove, so it is run instead of asking Codex's
+        // full list first, which can wait on remote marketplaces.
         (Some(codex), Ok(Listing::Absent)) => {
-            if !matches!(codex.plugin_in_any().await, Ok(None)) {
-                codex.must(&["plugin", "remove", PLUGIN]).await?;
-            }
+            codex.must(&["plugin", "remove", PLUGIN]).await?;
         }
         (_, Ok(Listing::Other(_))) => {}
         (_, listing) if paths::exists(folder)? => {

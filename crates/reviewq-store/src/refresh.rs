@@ -333,6 +333,7 @@ fn failure_label(error: SourceFailure) -> &'static str {
         SourceFailure::Unavailable | SourceFailure::Source(Address(_)) => "unavailable",
         SourceFailure::TooLarge => "too_large",
         SourceFailure::Interrupted => "interrupted",
+        SourceFailure::CatchingUp => "catching_up",
         SourceFailure::Source(problem) => match problem {
             Refused(Service::GitLab) => "gitlab_refused",
             Refused(Service::Jira) => "jira_refused",
@@ -356,6 +357,7 @@ fn parse_failure(value: &str) -> Result<SourceFailure, StoreError> {
         "unavailable" => return Ok(SourceFailure::Unavailable),
         "too_large" => return Ok(SourceFailure::TooLarge),
         "interrupted" => return Ok(SourceFailure::Interrupted),
+        "catching_up" => return Ok(SourceFailure::CatchingUp),
         "gitlab_refused" => Refused(Service::GitLab),
         "jira_refused" => Refused(Service::Jira),
         "gitlab_wrong_address" => WrongAddress(Service::GitLab),

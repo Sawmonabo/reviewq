@@ -1,98 +1,62 @@
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::sources::{
-    HistoryCandidate, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow, ProjectHistoryStore,
-    RefreshAttempt, TicketHistory,
+    HistoryCandidate, HistoryPage, HistoryStart, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow,
+    ProjectHistoryStore,
 };
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::{MergeRequestIid, TicketKey};
+use reviewq_domain::identity::{MergeRequestIid, Revision, TicketKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::queue::{parse, text};
 use crate::workspace::settings_revision;
 use crate::{SqliteStore, StoreError};
 
-const MAX_SCAN_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_PAGE_SIZE: usize = 100;
 
 impl ProjectHistoryStore for SqliteStore {
-    fn begin_project_history(
-        &self,
-        attempt: RefreshAttempt,
-        project: ConfiguredProject,
-    ) -> AppFuture<'_, Option<i64>> {
+    fn project_history_start(&self, project: ConfiguredProject) -> AppFuture<'_, HistoryStart> {
         Box::pin(async move {
-            self.write(move |tx| {
-                check(&tx.sql, attempt, &project)?;
-                tx.sql.execute("DELETE FROM source_history_staging", [])?;
-                tx.sql.execute(
-                    "INSERT INTO source_history_scan VALUES(1,?1,?2,?3,0)
-                     ON CONFLICT(singleton) DO UPDATE SET attempt=excluded.attempt,
-                         origin=excluded.origin,project_id=excluded.project_id,bytes=0",
-                    params![
-                        attempt.id.as_sqlite_integer(),
-                        project.origin.as_str(),
-                        project.project_id.as_sqlite_integer()
-                    ],
-                )?;
-                watermark(&tx.sql, &project)
+            self.read(move |db| {
+                Ok(HistoryStart {
+                    settings: settings_revision(db)?,
+                    watermark: watermark(db, &project)?,
+                })
             })
             .await
             .map_err(StoreError::app)
         })
     }
 
-    fn stage_project_history(
+    fn save_project_history(
         &self,
-        attempt: RefreshAttempt,
         project: ConfiguredProject,
-        rows: Vec<ProjectHistoryRow>,
+        page: HistoryPage,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            if rows.len() > MAX_PAGE_SIZE {
+            if page.rows.len() > MAX_PAGE_SIZE {
                 return Err(AppError::PayloadTooLarge);
             }
+            // Most pages re-read only the overlap with what is stored, so a read decides first
+            // and the write lock is taken only for a page that changes something.
+            let read = project.clone();
+            let (changed, page) = self
+                .read(move |db| Ok((changes(db, &read, &page)?, page)))
+                .await
+                .map_err(StoreError::app)?;
+            if !changed {
+                return Ok(());
+            }
             self.write(move |tx| {
-                check_scan(&tx.sql, attempt, &project)?;
-                stage(&tx.sql, rows)
-            })
-            .await
-            .map_err(StoreError::app)
-        })
-    }
-
-    fn finish_project_history(
-        &self,
-        attempt: RefreshAttempt,
-        project: ConfiguredProject,
-        watermark: i64,
-    ) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| {
-                check_scan(&tx.sql, attempt, &project)?;
-                publish(&tx.sql, &project, watermark)
-            })
-            .await
-            .map_err(StoreError::app)
-        })
-    }
-
-    fn invalidate_project_history(
-        &self,
-        attempt: RefreshAttempt,
-        project: ConfiguredProject,
-    ) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| {
-                check_scan(&tx.sql, attempt, &project)?;
-                tx.sql.execute(
-                    "UPDATE source_history_projects SET valid=0 WHERE (origin,project_id)=(?1,?2)",
-                    params![
-                        project.origin.as_str(),
-                        project.project_id.as_sqlite_integer()
-                    ],
-                )?;
-                tx.sql.execute("DELETE FROM source_history_staging", [])?;
-                tx.sql.execute("DELETE FROM source_history_scan", [])?;
+                // Decided again: another scan may have saved the same changes since the read.
+                if !changes(&tx.sql, &project, &page)? {
+                    return Ok(());
+                }
+                let prior = advance(&tx.sql, &project, page.watermark)?;
+                for row in &page.rows {
+                    if !unchanged(&tx.sql, &project, row, prior)? {
+                        apply(&tx.sql, &project, row)?;
+                    }
+                }
                 Ok(())
             })
             .await
@@ -102,41 +66,18 @@ impl ProjectHistoryStore for SqliteStore {
 
     fn project_history_candidates(
         &self,
-        attempt: RefreshAttempt,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Vec<HistoryCandidate>> {
+    ) -> AppFuture<'_, Option<Vec<HistoryCandidate>>> {
         Box::pin(async move {
             if keys.len() > 8192 {
                 return Err(AppError::PayloadTooLarge);
             }
             self.read(move |db| {
-                check(db, attempt, &project)?;
                 if watermark(db, &project)?.is_none() {
-                    return Err(AppError::StaleRevision.into());
-                }
-                candidates(db, project, keys)
-            })
-            .await
-            .map_err(StoreError::app)
-        })
-    }
-
-    fn ticket_history(
-        &self,
-        project: ConfiguredProject,
-        key: TicketKey,
-    ) -> AppFuture<'_, Option<TicketHistory>> {
-        Box::pin(async move {
-            self.read(move |db| {
-                let Some(watermark_ms) = watermark(db, &project)? else {
                     return Ok(None);
-                };
-                let iids = candidates(db, project, vec![key])?
-                    .into_iter()
-                    .map(|candidate| candidate.iid)
-                    .collect();
-                Ok(Some(TicketHistory { watermark_ms, iids }))
+                }
+                candidates(db, project, keys).map(Some)
             })
             .await
             .map_err(StoreError::app)
@@ -144,52 +85,95 @@ impl ProjectHistoryStore for SqliteStore {
     }
 }
 
-fn stage(db: &Connection, rows: Vec<ProjectHistoryRow>) -> Result<(), StoreError> {
-    let mut insert = db.prepare_cached(
-        "INSERT INTO source_history_staging VALUES (?1,?2,?3,?4,?5,?6)
-                                       ON CONFLICT(iid) DO NOTHING",
-    )?;
-    let mut exact = db.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM source_history_staging
-                       WHERE (iid,title,branch,updated_at_ms,closed,keys)=(?1,?2,?3,?4,?5,?6))",
-    )?;
-    let mut charge = 0;
-    for row in rows {
-        // GitLab's reader keeps a row's text and keys within bounds, and the scan's byte
-        // charge below bounds what one scan stores, so a row is never refused here.
-        let keys =
-            serde_json::to_string(&row.keys.iter().map(TicketKey::as_str).collect::<Vec<_>>())
-                .map_err(|_| AppError::Internal)?;
-        let args = params![
-            row.iid.as_sqlite_integer(),
-            row.title,
-            row.branch,
-            row.updated_at_ms,
-            row.closed,
-            keys
-        ];
-        if insert.execute(args)? == 0 {
-            if !exact.query_row(args, |row| row.get::<_, bool>(0))? {
-                return Err(AppError::Conflict.into());
-            }
-        } else {
-            charge += row.title.len() + row.branch.len() + keys.len() + 64;
-        }
-    }
-    if charge == 0 {
+/// Refuses `page` as [`ProjectHistoryStore::save_project_history`] says, and otherwise says
+/// whether saving it changes the stored history: whether there is none yet, the page moves the
+/// watermark forward, or one of its rows is not [`unchanged`].
+fn changes(
+    db: &Connection,
+    project: &ConfiguredProject,
+    page: &HistoryPage,
+) -> Result<bool, StoreError> {
+    check(db, page.settings, project)?;
+    let known = watermark(db, project)?;
+    // A page read from a time extends the stored history only while that history reaches the
+    // time: one cleared since needs a scan from the start, or the merge requests changed in
+    // between would be missing from it.
+    if let Some(from) = page.from
+        && known.is_none_or(|known| known < from)
+    {
         return Err(AppError::Conflict.into());
     }
-    let charged = db.execute(
-        "UPDATE source_history_scan SET bytes=bytes+?1 WHERE bytes+?1<=?2",
-        params![charge as i64, MAX_SCAN_BYTES],
-    )?;
-    if charged != 1 {
-        return Err(AppError::PayloadTooLarge.into());
+    let Some(known) = known else {
+        return Ok(true);
+    };
+    if page.watermark > known {
+        return Ok(true);
     }
-    Ok(())
+    for row in &page.rows {
+        if !unchanged(db, project, row, Some(known))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-fn publish(db: &Connection, project: &ConfiguredProject, next: i64) -> Result<(), StoreError> {
+/// Whether the stored history already says what `row` says, given the `watermark` it had
+/// before this page: a newer update of the same merge request, the same closed one updated at
+/// the same moment, or none of it where the row would add none. The history holds closed and
+/// merged merge requests only, so an open row adds nothing and removes an older stored one.
+///
+/// A closed row from before the watermark that the history does not hold was superseded. A
+/// scan moves the watermark past a time only once it has read the list there and its first
+/// read came more than the scan's minute of overlap after that time, when every update stamped
+/// then shows. So that scan saw this merge request as updated then or later and saved that
+/// state, and the history no longer holding the row means a newer read found it open. Saving
+/// the row would bring back a closed state that newer read removed. A row at the watermark
+/// itself may be one that no read has counted yet, so it is saved.
+fn unchanged(
+    db: &Connection,
+    project: &ConfiguredProject,
+    row: &ProjectHistoryRow,
+    watermark: Option<i64>,
+) -> Result<bool, StoreError> {
+    let stored = db
+        .prepare_cached(
+            "SELECT title,branch,updated_at_ms FROM source_history_rows
+             WHERE (origin,project_id,iid)=(?1,?2,?3)",
+        )?
+        .query_row(
+            params![
+                project.origin.as_str(),
+                project.project_id.as_sqlite_integer(),
+                row.iid.as_sqlite_integer()
+            ],
+            |stored| {
+                Ok((
+                    stored.get::<_, String>(0)?,
+                    stored.get::<_, String>(1)?,
+                    stored.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(match stored {
+        None => !row.closed || watermark.is_some_and(|watermark| row.updated_at_ms < watermark),
+        Some((title, branch, updated_at_ms)) => {
+            updated_at_ms > row.updated_at_ms
+                || (row.closed
+                    && updated_at_ms == row.updated_at_ms
+                    && title == row.title
+                    && branch == row.branch)
+        }
+    })
+}
+
+/// Moves the watermark of `project` forward to `next`, and answers the one it had before, or
+/// `None` when its history was not valid: that history is then replaced whole.
+fn advance(
+    db: &Connection,
+    project: &ConfiguredProject,
+    next: i64,
+) -> Result<Option<i64>, StoreError> {
     let prior = watermark(db, project)?;
     let args = params![
         project.origin.as_str(),
@@ -211,32 +195,46 @@ fn publish(db: &Connection, project: &ConfiguredProject, next: i64) -> Result<()
             next
         ],
     )?;
-    // Elide overlapping rows whose canonical facts and closed state are unchanged.
-    db.execute(
-        "DELETE FROM source_history_staging AS s WHERE (s.closed=0 AND NOT EXISTS(
-             SELECT 1 FROM source_history_rows r WHERE (r.origin,r.project_id,r.iid)=(?1,?2,s.iid)))
-         OR EXISTS(SELECT 1 FROM source_history_rows r WHERE (r.origin,r.project_id,r.iid)=(?1,?2,s.iid)
-            AND (r.updated_at_ms>s.updated_at_ms OR
-                 (s.closed=1 AND (r.title,r.branch,r.updated_at_ms)=(s.title,s.branch,s.updated_at_ms))))",
-        args
+    Ok(prior)
+}
+
+/// Stores `row` in place of what the history held of its merge request: an open one leaves it
+/// out.
+fn apply(
+    db: &Connection,
+    project: &ConfiguredProject,
+    row: &ProjectHistoryRow,
+) -> Result<(), StoreError> {
+    let args = params![
+        project.origin.as_str(),
+        project.project_id.as_sqlite_integer(),
+        row.iid.as_sqlite_integer()
+    ];
+    db.prepare_cached("DELETE FROM source_history_rows WHERE (origin,project_id,iid)=(?1,?2,?3)")?
+        .execute(args)?;
+    if !row.closed {
+        return Ok(());
+    }
+    db.prepare_cached("INSERT INTO source_history_rows VALUES (?1,?2,?3,?4,?5,?6)")?
+        .execute(params![
+            project.origin.as_str(),
+            project.project_id.as_sqlite_integer(),
+            row.iid.as_sqlite_integer(),
+            row.title,
+            row.branch,
+            row.updated_at_ms
+        ])?;
+    let mut key = db.prepare_cached(
+        "INSERT INTO source_history_keys VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING",
     )?;
-    db.execute(
-        "DELETE FROM source_history_rows AS r
-         WHERE (r.origin,r.project_id)=(?1,?2) AND r.iid IN (SELECT iid FROM source_history_staging)",
-        args
-    )?;
-    db.execute(
-        "INSERT INTO source_history_rows
-         SELECT ?1,?2,s.iid,s.title,s.branch,s.updated_at_ms FROM source_history_staging s WHERE s.closed=1",
-        args
-    )?;
-    db.execute(
-        "INSERT INTO source_history_keys
-         SELECT ?1,?2,s.iid,k.value FROM source_history_staging s JOIN json_each(s.keys) k WHERE s.closed=1",
-        args
-    )?;
-    db.execute("DELETE FROM source_history_staging", [])?;
-    db.execute("DELETE FROM source_history_scan", [])?;
+    for ticket in &row.keys {
+        key.execute(params![
+            project.origin.as_str(),
+            project.project_id.as_sqlite_integer(),
+            row.iid.as_sqlite_integer(),
+            ticket.as_str()
+        ])?;
+    }
     Ok(())
 }
 
@@ -248,8 +246,9 @@ fn candidates(
     let wanted = serde_json::to_string(&keys.iter().map(TicketKey::as_str).collect::<Vec<_>>())
         .map_err(|_| AppError::Internal)?;
     let mut query = db.prepare_cached(
-        "SELECT m.iid,json_group_array(m.ticket_key)
+        "SELECT m.iid,json_group_array(m.ticket_key),r.updated_at_ms
          FROM json_each(?3) q JOIN source_history_keys m ON m.ticket_key=q.value
+         JOIN source_history_rows r USING(origin,project_id,iid)
          WHERE (m.origin,m.project_id)=(?1,?2)
          GROUP BY m.iid ORDER BY m.iid LIMIT ?4",
     )?;
@@ -273,6 +272,7 @@ fn candidates(
                 .iter()
                 .map(|key| parse(key))
                 .collect::<Result<Vec<_>, _>>()?,
+            updated_at_ms: row.get(2)?,
         });
     }
     Ok(matching)
@@ -292,41 +292,25 @@ fn watermark(db: &Connection, project: &ConfiguredProject) -> Result<Option<i64>
         .optional()?)
 }
 
+/// Refuses a page read under other settings, or for a project no longer configured.
 fn check(
     db: &Connection,
-    attempt: RefreshAttempt,
+    settings: Revision,
     project: &ConfiguredProject,
 ) -> Result<(), StoreError> {
-    let active = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM source_refresh f JOIN configured_projects p
-         WHERE (f.attempt,f.settings_revision,f.active,p.origin,p.project_id)=(?1,?2,1,?3,?4))",
+    let configured = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM configured_projects WHERE (origin,project_id)=(?1,?2))",
         params![
-            attempt.id.as_sqlite_integer(),
-            attempt.settings_revision.as_sqlite_integer(),
             project.origin.as_str(),
             project.project_id.as_sqlite_integer()
         ],
         |row| row.get::<_, bool>(0),
     )?;
-    if !active || settings_revision(db)? != attempt.settings_revision {
+    if !configured || settings_revision(db)? != settings {
         return Err(AppError::StaleRevision.into());
     }
     Ok(())
 }
 
-fn check_scan(
-    db: &Connection,
-    attempt: RefreshAttempt,
-    project: &ConfiguredProject,
-) -> Result<(), StoreError> {
-    check(db, attempt, project)?;
-    let same = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM source_history_scan WHERE (attempt,origin,project_id)=(?1,?2,?3))",
-        params![attempt.id.as_sqlite_integer(),project.origin.as_str(),project.project_id.as_sqlite_integer()],
-        |row| row.get::<_,bool>(0)
-    )?;
-    if !same {
-        return Err(AppError::StaleRevision.into());
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests;

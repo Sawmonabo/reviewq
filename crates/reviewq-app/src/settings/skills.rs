@@ -36,12 +36,14 @@ pub struct NativeSkills {
 }
 
 impl NativeSkills {
+    /// The skill reader of `provider`: `PreconditionFailed` when this installation has none
+    /// set up, which no retry changes.
     pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeSkillReader, AppError> {
         match provider {
             HostProvider::Codex => self.codex.as_deref(),
             HostProvider::Claude => self.claude.as_deref(),
         }
-        .ok_or(AppError::Unavailable)
+        .ok_or(AppError::PreconditionFailed)
     }
 
     pub async fn verify(&self, scope: &WorkspaceScope) -> Result<(), AppError> {

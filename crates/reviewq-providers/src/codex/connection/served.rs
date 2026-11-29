@@ -5,6 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
+use super::tool_startups::ToolStartups;
+
 /// One daemon session of a connection, as reading a conversation's hooks from it needs.
 /// Every reply comes with the session that answered it, so a reply is judged only by what
 /// that same daemon showed.
@@ -14,6 +16,8 @@ pub(in crate::codex) struct Served {
     /// Whether this daemon lists one conversation's hooks, once a hook check on this session
     /// asked it (`hook_reload::scope_probe`). Connecting does not ask.
     scoped: OnceLock<bool>,
+    /// What this session reports of starting ReviewQ's tools in its conversations.
+    pub(in crate::codex) tools: ToolStartups,
 }
 
 impl Served {
@@ -21,6 +25,7 @@ impl Served {
         Self {
             hooks_file,
             scoped: OnceLock::new(),
+            tools: ToolStartups::default(),
         }
     }
 

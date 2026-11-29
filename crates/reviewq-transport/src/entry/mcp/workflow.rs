@@ -3,29 +3,41 @@ use reviewq_app::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     OriginalMonitorRequest,
 };
+use reviewq_app::launch::{LaunchDoor, LaunchStage};
 use reviewq_domain::identity::{ReviewId, Revision, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::mcp::{AnswerAgentQuestion, FollowupAction, SetThreadFollowups, StartReview};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
 
+use crate::entry::error::refusal_text;
 use crate::entry::features::followups::{execute, project_receipt, selection};
+use crate::entry::launch::queue::Unsaved;
 use crate::entry::pages::parse;
 use crate::entry::questions;
 use crate::entry::{Entry, launch, targets};
 
 use super::operations::{ResolvedReview, alternatives, dashboard, resolve, run_summary};
 
+/// How long before its cut a `start_review` that waits for its own launch answers anyway, so
+/// the answer is written before the call is cut off.
+const ANSWER_MARGIN: Duration = Duration::from_secs(5);
+
+/// Starts the review `args` asks for. The call ends by `until`, when the agent's call is cut
+/// off unanswered.
 pub(super) async fn start(
     entry: &Entry,
     actor: Actor,
     args: StartReview,
+    until: Instant,
 ) -> Result<Value, AppError> {
     let canonical = serde_json::to_vec(&args).map_err(|_| AppError::Internal)?;
     let digest: [u8; 32] = Sha256::digest(canonical).into();
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
     if let Some(found) = entry
         .store
-        .launch_receipt(actor.clone(), None, submission.clone(), Some(digest))
+        .launch_receipt(actor.clone(), None, submission, Some(digest))
         .await?
     {
         let stored = launch::reconcile(entry, actor, found).await?;
@@ -35,25 +47,80 @@ pub(super) async fn start(
         ResolvedReview::Review(id, _) => id,
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
     };
-    let stored = launch::execute(
-        entry,
-        actor,
-        launch::LaunchCommand {
-            review: review.clone(),
-            provider: launch::provider(args.provider),
-            submission,
-            selection: launch::selection(args.invocation, args.context, args.model, args.effort)?,
-            expected_revision: None,
-            expected_sha: args
-                .expected_sha
-                .map(|sha| parse(sha.as_str()))
-                .transpose()?,
-            digest,
-        },
-    )
-    .await?;
-    launch_output(entry, stored.value)
+    let started = launch::execute(entry, actor.clone(), command(args, review.clone())?).await?;
+    // Only a launch this call started on a free slot is waited for here: its wait is for its
+    // work, and it ends before the call's cut. One in line, or another call's, is answered at
+    // once, so a call that would only wait for its turn holds none of the turns the tool calls
+    // share. Either way the launch goes on in the service.
+    let entered = match started {
+        launch::Started::Saved(stored) => return launch_output(entry, stored.value),
+        launch::Started::Lined(entered) => entered,
+    };
+    let stage = Unsaved::of(entered.stage(), entered.since_ms());
+    if entered.own() || matches!(entered.stage(), LaunchStage::Ended(_)) {
+        let since = entered.since_ms();
+        match timeout_at(until - ANSWER_MARGIN, launch::ended(entry, actor, entered)).await {
+            Ok(stored) => return launch_output(entry, stored?.value),
+            Err(_) => return Ok(unsaved_output(entry, &review, Unsaved::Starting(since))),
+        }
+    }
+    Ok(unsaved_output(entry, &review, stage))
 }
+
+/// The launch `request` saved in line by `start_review` for `review`, as the tool reads it.
+pub(in crate::entry) fn agent_command(
+    request: &str,
+    review: ReviewId,
+) -> Result<launch::LaunchCommand, AppError> {
+    let args: StartReview = serde_json::from_str(request).map_err(|_| AppError::InvalidRequest)?;
+    command(args, review)
+}
+
+fn command(args: StartReview, review: ReviewId) -> Result<launch::LaunchCommand, AppError> {
+    let request = serde_json::to_string(&args).map_err(|_| AppError::Internal)?;
+    Ok(launch::LaunchCommand {
+        review,
+        provider: launch::provider(args.provider),
+        submission: parse(args.submission_id.as_str())?,
+        selection: launch::selection(args.invocation, args.context, args.model, args.effort)?,
+        expected_revision: None,
+        expected_sha: args
+            .expected_sha
+            .map(|sha| parse(sha.as_str()))
+            .transpose()?,
+        digest: Sha256::digest(&request).into(),
+        door: LaunchDoor::Agent,
+        request,
+    })
+}
+
+/// The answer for a launch with no saved attempt yet.
+fn unsaved_output(entry: &Entry, review: &ReviewId, unsaved: Unsaved) -> Value {
+    json!({
+        "session": null,
+        "dashboard": dashboard(entry, review, None),
+        "receipt": null,
+        "status": unsaved_status(unsaved),
+    })
+}
+
+/// What an agent reads of a launch with no saved attempt.
+pub(super) fn unsaved_status(unsaved: Unsaved) -> String {
+    match unsaved {
+        Unsaved::Queued(_) => LAUNCH_QUEUED.to_owned(),
+        Unsaved::Starting(_) => LAUNCH_STARTING.to_owned(),
+        Unsaved::Refused(error) => format!(
+            "Not started, and nothing was saved. {}",
+            refusal_text(error)
+        ),
+        Unsaved::Unknown => LAUNCH_UNKNOWN.to_owned(),
+    }
+}
+
+const LAUNCH_QUEUED: &str = "Queued. ReviewQ starts it by itself when a slot frees. Check it with get_review, launchSubmissionId set to this submissionId.";
+const LAUNCH_STARTING: &str =
+    "Starting. Check it with get_review, launchSubmissionId set to this submissionId.";
+const LAUNCH_UNKNOWN: &str = "ReviewQ has no launch for this submissionId.";
 
 fn launch_output(
     entry: &Entry,

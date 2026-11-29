@@ -1,5 +1,6 @@
 """GitLab REST source records for the deterministic review workloads."""
 
+from datetime import datetime, timedelta
 import hashlib
 
 from .source import STAMP
@@ -25,7 +26,19 @@ def mr_number(review):
     return review["project_id"] * 10000 + review["iid"]
 
 
-def mr_record(review):
+def updated_stamp(minutes):
+    """`STAMP` plus `minutes`, written as GitLab writes an update time."""
+    start = datetime.fromisoformat(STAMP.replace("Z", "+00:00"))
+    return (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def next_update(records):
+    """An update time a minute after the newest of `records`, as GitLab stamps a change."""
+    newest = max(datetime.fromisoformat(row["updated_at"].replace("Z", "+00:00")) for row in records)
+    return (newest + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def mr_record(review, minutes):
     ticket = review["ticket"]
     return {
         "id": mr_number(review), "iid": review["iid"], "project_id": review["project_id"],
@@ -34,7 +47,7 @@ def mr_record(review):
         "description": review.get("description", f"Fixture for {ticket}."), "reviewers": [USER],
         "assignees": [USER], "assignee": USER, "target_branch": "main",
         "source_branch": review.get("branch", f"feature/{ticket}-parser"),
-        "created_at": STAMP, "updated_at": STAMP, "draft": False, "work_in_progress": False,
+        "created_at": STAMP, "updated_at": updated_stamp(minutes), "draft": False, "work_in_progress": False,
         "merge_status": "can_be_merged", "detailed_merge_status": "mergeable",
         "sha": review["head"], "diff_refs": refs(review), "labels": [],
         "references": {"short": f"!{review['iid']}", "full": f"forge/{review['project']}!{review['iid']}"},
@@ -118,9 +131,11 @@ def initial_discussions(review, entries, preset):
 
 def gitlab_sources(source, preset):
     records = {}
-    for review in source["reviews"]:
+    # Each merge request was last updated at its own minute, so lists ordered by update time
+    # read as they do at GitLab.
+    for minutes, review in enumerate(source["reviews"]):
         records[review["alias"]] = {
-            "review": mr_record(review),
+            "review": mr_record(review, minutes),
             "diffs": diff_files(review, preset),
             "discussions": initial_discussions(review, source["discussions"], preset),
         }

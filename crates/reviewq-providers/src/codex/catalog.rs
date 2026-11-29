@@ -8,8 +8,10 @@ use reviewq_domain::session::AbsolutePath;
 use reviewq_domain::settings::NativeSkill;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::Instant;
 
 use super::Codex;
+use super::connection::IN_LINE;
 
 const MAX_SKILLS: usize = 512;
 const MODEL_PAGE: usize = 50;
@@ -71,6 +73,7 @@ impl NativeModelReader for Codex {
                     .read(
                         "model/list",
                         json!({"cursor":cursor,"limit":MODEL_PAGE,"includeHidden":false}),
+                        Some(Instant::now() + IN_LINE),
                     )
                     .await?;
                 if page.data.len() > MODEL_PAGE
@@ -129,6 +132,7 @@ impl NativeSkillReader for Codex {
                 .read(
                     "skills/list",
                     json!({"cwds":[checkout.as_path()],"forceReload":true}),
+                    Some(Instant::now() + IN_LINE),
                 )
                 .await?;
             let [selected] = reply.data.as_slice() else {

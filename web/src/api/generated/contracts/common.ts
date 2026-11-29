@@ -157,7 +157,8 @@ export type DisplayFallback =
   | "parser_failed"
   | "cache_unavailable";
 
-export type State = "pending" | "confirmed" | "rejected" | "uncertain";
+export type State =
+  ("pending" | "confirmed" | "rejected" | "uncertain") | "queued";
 
 export type Invocation =
   | {

@@ -8,6 +8,8 @@ use reviewq_app::workflow::{
 use reviewq_domain::identity::{NativeInputId, NativeTurnId};
 use reviewq_domain::session::LeadTarget;
 
+use tokio::time::Instant;
+
 use super::Codex;
 use super::history::{Item, Turn};
 use super::session::{Thread, ThreadStatus};
@@ -116,6 +118,7 @@ impl Codex {
         lead: &LeadTarget,
         thread: &Thread,
         guard: &DispatchGuard,
+        by: Instant,
     ) -> Result<Thread, AppError> {
         let expected = &guard.workflow().ok_or(AppError::Forbidden)?.ready;
         self.verify_saved_followup(lead, thread, expected).await?;
@@ -127,7 +130,7 @@ impl Codex {
             return Err(AppError::StaleRevision);
         }
         let resumed = self
-            .resume_exact_thread(lead, &current, Some(guard.followup_resume()?))
+            .resume_exact_thread(lead, &current, Some(guard.followup_resume()?), by)
             .await?;
         verify_resumed_followup(thread, &resumed)?;
         Ok(resumed)

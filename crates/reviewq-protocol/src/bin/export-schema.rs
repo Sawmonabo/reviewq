@@ -21,13 +21,16 @@ use reviewq_protocol::{
     Success, actions, decisions, followups, launch, notifications, questions, reports, settings,
     system,
 };
-use schemars::{JsonSchema, generate::SchemaSettings};
+use schemars::{JsonSchema, generate::SchemaSettings, transform::RemoveRefSiblings};
 use serde_json::{Value, json};
 
 #[path = "export-schema/ledger.rs"]
 mod ledger;
 
-const DRAFT_07: &str = "http://json-schema.org/draft-07/schema#";
+const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
+/// Where draft 2020-12 keeps shared definitions, as a key and as a reference prefix.
+const DEFINITIONS: &str = "$defs";
+const DEFINITION_PREFIX: &str = "#/$defs/";
 
 #[derive(Default)]
 struct Registry {
@@ -256,14 +259,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     serde_json::to_writer_pretty(
         &mut output,
         &json!({
-            "$schema": DRAFT_07,
-            "definitions": registry.definitions,
+            "$schema": DRAFT_2020_12,
+            DEFINITIONS: registry.definitions,
             "x-reviewq-roots": registry.roots,
             "x-reviewq-features": registry.features,
         }),
     )?;
     writeln!(output)?;
     Ok(())
+}
+
+/// Draft 2020-12, with each `$ref` that has sibling keywords moved into `allOf`. Both forms mean
+/// the same, but json-schema-to-typescript merges a `$ref`'s siblings over the referenced schema
+/// key by key, so a sibling `properties` would replace the referenced type's fields.
+fn contract_settings() -> SchemaSettings {
+    SchemaSettings::draft2020_12().with_transform(RemoveRefSiblings::default())
 }
 
 impl Registry {
@@ -276,7 +286,7 @@ impl Registry {
             "responses",
             feature,
             name,
-            SchemaSettings::draft07().for_serialize(),
+            contract_settings().for_serialize(),
         )
     }
 
@@ -289,7 +299,7 @@ impl Registry {
             "requests",
             feature,
             name,
-            SchemaSettings::draft07().for_deserialize(),
+            contract_settings().for_deserialize(),
         )
     }
 
@@ -298,12 +308,7 @@ impl Registry {
         feature: &'static str,
         name: &'static str,
     ) -> Result<(), Box<dyn Error>> {
-        self.register::<T>(
-            "events",
-            feature,
-            name,
-            SchemaSettings::draft07().for_serialize(),
-        )
+        self.register::<T>("events", feature, name, contract_settings().for_serialize())
     }
 
     fn register<T: JsonSchema>(
@@ -313,7 +318,7 @@ impl Registry {
         name: &'static str,
         settings: SchemaSettings,
     ) -> Result<(), Box<dyn Error>> {
-        let definition_path = format!("#/definitions/{name}");
+        let definition_path = format!("{DEFINITION_PREFIX}{name}");
         if self.roots.values().any(|roots| roots.contains_key(name)) {
             return Err(format!("duplicate contract root {name}").into());
         }
@@ -329,7 +334,7 @@ impl Registry {
         };
         root.remove("$schema");
         let mut renames = BTreeMap::new();
-        if let Some(Value::Object(definitions)) = root.remove("definitions") {
+        if let Some(Value::Object(definitions)) = root.remove(DEFINITIONS) {
             loop {
                 let mut changed = false;
                 for (field, definition) in &definitions {
@@ -385,10 +390,10 @@ fn rewrite_references(schema: &mut Value, renames: &BTreeMap<String, String>) {
     match schema {
         Value::Object(object) => {
             if let Some(Value::String(reference)) = object.get_mut("$ref")
-                && let Some(prefix) = reference.strip_prefix("#/definitions/")
+                && let Some(prefix) = reference.strip_prefix(DEFINITION_PREFIX)
                 && let Some(mapped) = renames.get(prefix)
             {
-                *reference = format!("#/definitions/{mapped}");
+                *reference = format!("{DEFINITION_PREFIX}{mapped}");
             }
             for value in object.values_mut() {
                 rewrite_references(value, renames);

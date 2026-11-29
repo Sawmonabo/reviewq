@@ -27,20 +27,3 @@ CREATE TABLE source_history_keys (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX source_history_key_parent ON source_history_keys(origin,project_id,iid);
-
-CREATE TABLE source_history_scan (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    attempt INTEGER NOT NULL,
-    origin TEXT NOT NULL,
-    project_id INTEGER NOT NULL,
-    bytes INTEGER NOT NULL
-) STRICT;
-
-CREATE TABLE source_history_staging (
-    iid INTEGER PRIMARY KEY CHECK(iid>0),
-    title TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    updated_at_ms INTEGER NOT NULL,
-    closed INTEGER NOT NULL CHECK(closed IN (0,1)),
-    keys TEXT NOT NULL CHECK(json_valid(keys))
-) STRICT;

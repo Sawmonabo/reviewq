@@ -31,10 +31,9 @@ const MANAGE_MODULES: [(&str, &str); 2] = [
 ];
 
 pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
-    let schemas = LEDGER_TOOLS
-        .map(|tool| (tool, input_schema(tool)))
-        .into_iter()
-        .collect::<Vec<_>>();
+    // The one form of the six schemas: the service's validator, the MCP server and the Claude
+    // plugin all read this draft 2020-12 schema, so the model reads the schema the service checks.
+    let schemas = input_schemas(SchemaSettings::draft2020_12());
     let examples = examples()?;
     if !examples.iter().map(|(tool, _)| *tool).eq(LEDGER_TOOLS) {
         return Err("give one example per reviewing tool, in table order".into());
@@ -103,6 +102,17 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             serde_json::to_writer_pretty(&mut output, &tools)?;
             write!(output, ";")?;
         }
+        "--claude-tool-fallback" => {
+            // Schemars' own Draft 7 form of every tool the plugin registers from the generated
+            // modules, made only for the contracts check, which holds the plugin's fallback rule
+            // to it.
+            let mut fallback = by_name(input_schemas(SchemaSettings::draft07()));
+            for tool in MANAGEMENT_TOOLS {
+                let schema = tool.input_schema_in(SchemaSettings::draft07());
+                fallback.insert(tool.name().to_owned(), Value::Object(schema));
+            }
+            serde_json::to_writer_pretty(&mut output, &fallback)?;
+        }
         _ => return Err(format!("Unknown contract export mode: {mode}").into()),
     }
     writeln!(output)?;
@@ -115,26 +125,32 @@ fn plugin_wait_ms(name: &str) -> u128 {
     tool_deadline(name).plugin_wait().as_millis()
 }
 
-fn input_schema(tool: LedgerTool) -> Value {
-    match tool {
-        LedgerTool::SaveFinding => root::<SaveFinding>(),
-        LedgerTool::SetFindingOutcome => root::<SetFindingOutcome>(),
-        LedgerTool::SaveSection => root::<SaveSection>(),
-        LedgerTool::ReadDraft => root::<ReadDraft>(),
-        LedgerTool::SubmitReview => root::<SubmitReview>(),
-        LedgerTool::WaitForUser => root::<WaitForUser>(),
-    }
+fn input_schemas(settings: SchemaSettings) -> Vec<(LedgerTool, Value)> {
+    LEDGER_TOOLS
+        .map(|tool| (tool, input_schema(tool, settings.clone())))
+        .into()
 }
 
-/// One self-contained Draft 7 schema, which a host registers as a tool's input schema as is.
-fn root<T: JsonSchema>() -> Value {
-    let mut schema = SchemaSettings::draft07()
+fn input_schema(tool: LedgerTool, settings: SchemaSettings) -> Value {
+    let mut schema = match tool {
+        LedgerTool::SaveFinding => root::<SaveFinding>(settings),
+        LedgerTool::SetFindingOutcome => root::<SetFindingOutcome>(settings),
+        LedgerTool::SaveSection => root::<SaveSection>(settings),
+        LedgerTool::ReadDraft => root::<ReadDraft>(settings),
+        LedgerTool::SubmitReview => root::<SubmitReview>(settings),
+        LedgerTool::WaitForUser => root::<WaitForUser>(settings),
+    };
+    adapt_strings(&mut schema);
+    schema
+}
+
+/// One self-contained schema, which a host registers as a tool's input schema as is.
+fn root<T: JsonSchema>(settings: SchemaSettings) -> Value {
+    settings
         .for_deserialize()
         .into_generator()
         .into_root_schema_for::<T>()
-        .to_value();
-    adapt_strings(&mut schema);
-    schema
+        .to_value()
 }
 
 /// Native tool inputs arrive as UTF-8, so UTF-16 surrogates cannot reach these patterns, and
@@ -248,7 +264,7 @@ fn examples() -> Result<Vec<(LedgerTool, Value)>, Box<dyn Error>> {
         }],
     };
     if let Err(errors) = validate_against(
-        &input_schema(LedgerTool::SubmitReview),
+        &input_schema(LedgerTool::SubmitReview, SchemaSettings::draft2020_12()),
         LedgerTool::SubmitReview,
         &serde_json::to_value(&selected_thread_close)?,
     ) {

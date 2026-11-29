@@ -37,6 +37,7 @@ pub(super) mod manage;
 mod operations;
 mod workflow;
 pub(super) use gates::Gates;
+pub(super) use workflow::agent_command;
 
 // Every wait for a turn ends by the longest tool deadline.
 const _: () = assert!(LONG.as_nanos() == reviewq_app::wait::LONGEST.as_nanos());
@@ -244,7 +245,7 @@ impl ServerHandler for Server {
             &self.entry,
             &name,
             arrived,
-            self.call(request, &meta, actor),
+            self.call(request, &meta, actor, cut(&name, arrived)),
         );
         let text = tokio::select! {
             _ = cancelled.cancelled() => return Err(ErrorData::internal_error("request cancelled", None)),
@@ -267,7 +268,7 @@ async fn in_turn<T>(
     call: impl Future<Output = Result<T, ApiError>>,
 ) -> Result<T, ApiError> {
     let deadline = tool_deadline(name);
-    let until = arrived + deadline.limit;
+    let until = cut(name, arrived);
     let _turn = match timeout_at(until, entry.tool_gates.enter()).await {
         Ok(turn) if Instant::now() < until => turn?,
         _ => return Err(ApiError::Unanswered(NOT_STARTED)),
@@ -275,6 +276,11 @@ async fn in_turn<T>(
     timeout_at(until, call)
         .await
         .map_err(|_| ApiError::Unanswered(deadline.timed_out))?
+}
+
+/// When the tool call `name` that arrived at `arrived` is cut off unanswered.
+fn cut(name: &str, arrived: Instant) -> Instant {
+    arrived + tool_deadline(name).limit
 }
 
 fn bounded_result(value: &Value) -> Result<CallToolResult, AppError> {
@@ -296,6 +302,7 @@ impl Server {
         request: CallToolRequestParams,
         meta: &RequestMetaObject,
         actor: Actor,
+        until: Instant,
     ) -> Result<CallToolResult, ApiError> {
         let input = request.arguments.unwrap_or_default();
         if let Some(tool) = LedgerTool::from_name(&request.name) {
@@ -306,7 +313,7 @@ impl Server {
                 UNKNOWN_TOOL_CODEX,
             )]));
         };
-        let result = manage::call(&self.entry, actor, tool, input).await?;
+        let result = manage::call(&self.entry, actor, tool, input, until).await?;
         Ok(bounded_result(&result)?)
     }
 }

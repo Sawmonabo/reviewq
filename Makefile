@@ -47,6 +47,8 @@ contracts contracts-check:
 		for part in reads changes; do \
 			$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- "--claude-manage-$$part" > "$$scratch/tool-schema/manage-$$part.js"; \
 		done; \
+		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --claude-tool-fallback > "$$scratch/tool-fallback.json"; \
+		node tools/check-claude-tools.mjs "$$scratch"; \
 		node web/tools/generate-contracts.mjs --schema "$$scratch/v1.schema.json" --out "$$scratch/generated"; \
 		if [ "$@" = contracts-check ]; then \
 			diff -u "$(CONTRACT_SCHEMA)" "$$scratch/v1.schema.json"; \

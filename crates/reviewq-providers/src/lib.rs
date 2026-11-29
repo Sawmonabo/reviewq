@@ -15,7 +15,8 @@ mod workflow;
 
 pub use claude::{Claude, ClaudeCli, ClaudeWorkflow};
 pub use codex::{
-    Codex, HookRevocation, approve_hooks as approve_codex_hooks, revoke_hooks as revoke_codex_hooks,
+    Codex, HookRevocation, MCP_SERVER as CODEX_MCP_SERVER, approve_hooks as approve_codex_hooks,
+    revoke_hooks as revoke_codex_hooks,
 };
 pub use desktop::{
     LinuxDesktopNotifier, WindowsDesktop, WindowsDesktopNotifier, WindowsRegistration,

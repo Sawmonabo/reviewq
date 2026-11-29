@@ -15,6 +15,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::Codex;
+use tokio::time::Instant;
 
 #[derive(Deserialize)]
 pub(super) struct ThreadRead {
@@ -304,6 +305,7 @@ impl Codex {
             .read(
                 "thread/read",
                 json!({"threadId":native_id.as_str(),"includeTurns":false}),
+                None,
             )
             .await?;
         if found.thread.id != native_id.as_str() {
@@ -312,25 +314,25 @@ impl Codex {
         Ok(found.thread)
     }
 
+    /// Resumes the saved conversation `thread` of `lead`, as `connection::loads` does, its
+    /// tools' start included by `by`.
     pub(super) async fn resume_exact_thread(
         &self,
         lead: &LeadTarget,
         thread: &Thread,
         followup: Option<FollowupResume>,
+        by: Instant,
     ) -> Result<Thread, AppError> {
-        let resumed: ThreadRead = if let Some(guard) = followup {
-            if guard.thread().as_str() != thread.id {
-                return Err(AppError::Conflict);
-            }
-            self.connection.resume_followup(guard).await?
-        } else {
-            self.connection
-                .read(
-                    "thread/resume",
-                    json!({"threadId":thread.id,"excludeTurns":true}),
-                )
-                .await?
-        };
+        if followup
+            .as_ref()
+            .is_some_and(|guard| guard.thread().as_str() != thread.id)
+        {
+            return Err(AppError::Conflict);
+        }
+        let resumed: ThreadRead = self
+            .connection
+            .resume_thread(&thread.id, followup, by)
+            .await?;
         if resumed.thread.id != thread.id
             || canonical_cwd(resumed.thread.cwd.clone()).await? != *lead.binding().cwd()
         {

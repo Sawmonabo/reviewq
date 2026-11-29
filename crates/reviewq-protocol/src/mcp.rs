@@ -97,7 +97,7 @@ impl ManagementTool {
                 "Queues a message for the review's lead agent, or the one sessionKey names, only when the user asked you to send it. Give the user's text; finding points the message at a finding or passage of a published report version. submissionId is a new random UUID, reused only to retry this same call. Returns the delivery receipt: queued is not yet delivered."
             }
             Self::StartReview => {
-                "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting."
+                "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting. When other launches fill every slot, or its launch is still starting near the call's time limit, it returns with a status saying so and the launch goes on by itself; check it with get_review and launchSubmissionId."
             }
             Self::AnswerAgentQuestion => {
                 "Answers a question that a reviewing agent asked through its host's own question prompt: give that prompt's requestId and one answer per question. submissionId is a new random UUID, reused only to retry this same call. Only a Codex agent's prompt can be answered here; a Claude agent's question is answered in its terminal or in ReviewQ. A review paused with wait_for_user is not answered with this tool: send the agent a message with send_agent_message, or type the reply in its terminal."
@@ -133,15 +133,31 @@ impl ManagementTool {
     /// Claude plugin's generated module carries it.
     #[cfg(feature = "schema")]
     pub fn input_schema(self) -> serde_json::Map<String, serde_json::Value> {
+        self.input_schema_in(schemars::generate::SchemaSettings::draft2020_12())
+    }
+
+    /// The tool's input schema in the draft `settings` name, as the call's input is read. The
+    /// one place that names each tool's input type.
+    #[cfg(feature = "schema")]
+    pub fn input_schema_in(
+        self,
+        settings: schemars::generate::SchemaSettings,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        fn root<T: schemars::JsonSchema>(
+            settings: schemars::generate::SchemaSettings,
+        ) -> schemars::Schema {
+            let generator = settings.for_deserialize().into_generator();
+            generator.into_root_schema_for::<T>()
+        }
         let schema = match self {
-            Self::SearchReviews => schemars::schema_for!(SearchReviews),
-            Self::GetReview => schemars::schema_for!(GetReview),
-            Self::GetFindings => schemars::schema_for!(GetFindings),
-            Self::ReadAgentTranscript => schemars::schema_for!(ReadAgentTranscript),
-            Self::SendAgentMessage => schemars::schema_for!(SendAgentMessage),
-            Self::StartReview => schemars::schema_for!(StartReview),
-            Self::AnswerAgentQuestion => schemars::schema_for!(AnswerAgentQuestion),
-            Self::SetThreadFollowups => schemars::schema_for!(SetThreadFollowups),
+            Self::SearchReviews => root::<SearchReviews>(settings),
+            Self::GetReview => root::<GetReview>(settings),
+            Self::GetFindings => root::<GetFindings>(settings),
+            Self::ReadAgentTranscript => root::<ReadAgentTranscript>(settings),
+            Self::SendAgentMessage => root::<SendAgentMessage>(settings),
+            Self::StartReview => root::<StartReview>(settings),
+            Self::AnswerAgentQuestion => root::<AnswerAgentQuestion>(settings),
+            Self::SetThreadFollowups => root::<SetThreadFollowups>(settings),
         };
         schema.to_value().as_object().cloned().unwrap_or_default()
     }

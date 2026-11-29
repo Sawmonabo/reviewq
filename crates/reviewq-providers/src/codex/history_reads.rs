@@ -80,7 +80,10 @@ impl Codex {
         if defer {
             params["deferOutput"] = json!({"commandExecution":true,"mcpToolCall":true});
         }
-        let page: ItemPage = self.connection.read("thread/items/list", params).await?;
+        let page: ItemPage = self
+            .connection
+            .read("thread/items/list", params, None)
+            .await?;
         if page.data.len() > usize::from(limit)
             || page.data.iter().any(|item| item.turn_id != turn.as_str())
             || [&page.next_cursor, &page.backwards_cursor]
@@ -260,6 +263,7 @@ impl Codex {
                 json!({
                     "threadId": thread, "turnId": turn.as_str(), "itemIds": [entry.as_str()],
                 }),
+                None,
             )
             .await?;
         let [item]: [ItemEntry; 1] = response.data.try_into().map_err(|_| AppError::NotFound)?;

@@ -15,8 +15,8 @@ mod scope;
 mod ticket_target;
 mod tickets;
 pub use project_history::{
-    ChangeOrder, HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ProjectHistoryStore,
-    TicketHistory,
+    HistoryCandidate, HistoryPage, HistoryStart, OpenListing, ProjectHistoryPage,
+    ProjectHistoryRow, ProjectHistoryStore, UpdateSeek,
 };
 pub(crate) use scope::issues as scoped_issues;
 pub use scope::{MatchedReview, ScopedIssue, ScopedMatch, ScopedSprint, SourceObservation};
@@ -53,34 +53,31 @@ pub trait ReviewSourceReader: ChangeSource {
     fn discovery_evidence(&self, identity: MrIdentity) -> AppFuture<'_, DiscoveryEvidence>;
 
     fn reviews(&self, project: ConfiguredProject) -> AppFuture<'_, Vec<ReviewSource>>;
+    /// The open merge requests of `project` that name one of `keys`, and GitLab's clock when it
+    /// answered the first read of its lists. GitLab lists one it is merging apart from the
+    /// others, so one that moves between the two lists while they are read is in neither; the
+    /// open pass finds it among what changed since.
     fn ticket_reviews(
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Vec<MatchedReview>>;
+    ) -> AppFuture<'_, OpenListing>;
+    /// The page `seek` points at of the merge requests of `project` in every state, oldest
+    /// update first, with GitLab's clock when it answered. A page too large to read is read
+    /// again in smaller pages, so no merge request blocks the read.
     fn project_history_page(
         &self,
         project: ConfiguredProject,
-        page: u32,
-        since: Option<i64>,
-        order: ChangeOrder,
+        seek: UpdateSeek,
     ) -> AppFuture<'_, ProjectHistoryPage>;
+    /// Reads each candidate in its current state and keeps those whose title or source branch
+    /// still names one of its keys, with the keys it names. A candidate GitLab no longer has
+    /// is left out.
     fn verify_history_candidates(
         &self,
         project: ConfiguredProject,
         candidates: Vec<HistoryCandidate>,
     ) -> AppFuture<'_, Vec<MatchedReview>>;
-
-    /// Up to `limit` of the closed and merged merge requests of `project` that GitLab's own
-    /// search finds naming `key`, newest first. Quick for a project of any size, but the
-    /// search reads titles and descriptions only, so one that names the ticket in its branch
-    /// alone is missing.
-    fn searched_history(
-        &self,
-        project: ConfiguredProject,
-        key: TicketKey,
-        limit: usize,
-    ) -> AppFuture<'_, Vec<ReviewSource>>;
 
     /// Reads the merge request at `address` in one of the configured `projects`.
     fn resolve(
@@ -243,6 +240,9 @@ pub enum SourceFailure {
     Unavailable,
     TooLarge,
     Interrupted,
+    /// The refresh read as many pages of a project's history as one refresh reads. What it read
+    /// is saved, and the next refresh goes on from there.
+    CatchingUp,
     /// GitLab or Jira answered for a reason the queue names in its own sentence. A stored
     /// wait keeps no length: the background refresh waits it out.
     Source(crate::access::SourceProblem),
@@ -255,6 +255,7 @@ impl SourceFailure {
         use crate::access::SourceProblem;
         match error {
             AppError::PayloadTooLarge => Self::TooLarge,
+            AppError::Unfinished => Self::CatchingUp,
             AppError::Source(SourceProblem::Wait(service, _)) => {
                 Self::Source(SourceProblem::Wait(*service, None))
             }

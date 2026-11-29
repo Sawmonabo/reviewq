@@ -123,3 +123,121 @@
 .launch-pane code {
   overflow-wrap: anywhere;
 }
+
+.launch-progress {
+  display: grid;
+  gap: 10px;
+}
+.launch-summary {
+  display: grid;
+  gap: 8px;
+}
+.launch-bar {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+}
+.launch-bar i {
+  display: block;
+}
+.launch-bar .ok {
+  background: var(--green);
+}
+.launch-bar .go {
+  background: var(--focus);
+}
+.launch-bar .wait {
+  background: var(--strong-line);
+}
+.launch-bar .bad {
+  background: var(--amber);
+}
+.launch-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.launch-counts b {
+  color: var(--text);
+  font-weight: 560;
+}
+.launch-counts .bad b {
+  color: var(--amber);
+}
+.launch-rows {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.launch-rows > li + li {
+  border-top: 1px solid var(--line);
+}
+.launch-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+/* A running row opens its run, with the queue rows' hover and focus look. */
+button.launch-row {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+button.launch-row:hover:not(:disabled) {
+  background: var(--row-selected);
+}
+button.launch-row:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline-offset: -3px;
+}
+.launch-row-key {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.launch-row-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.launch-row-end button {
+  min-height: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+/* A row with a reason keeps the plain rows' padding above and below its two lines. */
+.launch-row.with-why {
+  row-gap: 2px;
+  padding-block: 9px;
+}
+.launch-row-why {
+  grid-column: 2 / 4;
+  color: var(--muted);
+  font-size: 12px;
+}
+.launch-spin {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spinner 0.85s linear infinite;
+}

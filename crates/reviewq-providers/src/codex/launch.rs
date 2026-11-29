@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
 use super::Codex;
-use super::connection::CallError;
+use super::connection::{CallError, Tools};
 use super::delivery::proved_new_turn;
 use super::history::Item;
 use super::session::{Thread, ThreadStatus, canonical_cwd};
@@ -25,9 +25,18 @@ use super::session::{Thread, ThreadStatus, canonical_cwd};
 const TURN_RETRY_PAUSE: Duration = Duration::from_millis(250);
 const TURN_RETRY_LAST_PAUSE: Duration = Duration::from_secs(2);
 
-/// How long the conversation's name may wait to be written. The name only helps the person
-/// find the conversation, so it never holds the launch for long.
-const NAME_LIMIT: Duration = Duration::from_secs(5);
+/// How long a request that only helps, such as writing the conversation's name, may wait to
+/// be written. It never holds the launch for long.
+const ASIDE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How many conversations a launch starts at most, each after the one before it was given up
+/// because ReviewQ's tools did not connect in it. A review never runs without them.
+const TOOL_TRIES: u32 = 3;
+
+/// The pause before the first conversation started again, longer by as much before each next.
+/// Codex's own handshake tries end within about 1.3 seconds, so a burst of new connections
+/// that refused them has passed by then.
+const TOOL_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// How sending the review's first turn ended.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -97,35 +106,14 @@ impl Codex {
         // conversation Codex made meanwhile holds no turn and is harmless: one left unknown
         // stays empty, and one registered stays a run of the review, as one the person opened
         // would.
-        let mut params = json!({"cwd":input.checkout.root.as_path(),"ephemeral":false});
-        if let Some(model) = &input.model {
-            params["model"] = json!(model);
-        }
-        if let Some(effort) = &input.effort {
-            params["config"] = json!({"model_reasoning_effort":effort});
-        }
         let StartedThread {
             thread,
             cwd,
             model,
             reasoning_effort,
-        } = match self
-            .connection
-            .launch("thread/start", params, progress.clone(), None)
-            .await
-        {
-            Ok(value) => value,
-            // Nothing was sent: a busy ReviewQ leaves the launch to be started again, and any
-            // other refusal ends it.
-            Err(CallError::BeforeSend(AppError::Busy) | CallError::Denied(AppError::Busy)) => {
-                return NativeLaunchResult::NotStarted;
-            }
-            Err(CallError::BeforeSend(_) | CallError::Denied(_)) => {
-                return NativeLaunchResult::Rejected;
-            }
-            Err(CallError::Remote(_) | CallError::Uncertain) => {
-                return NativeLaunchResult::NeverStarted;
-            }
+        } = match self.start_thread(&input, &progress).await {
+            Ok(started) => started,
+            Err(result) => return result,
         };
         let Ok(native) = thread.id.parse() else {
             return NativeLaunchResult::NeverStarted;
@@ -167,13 +155,13 @@ impl Codex {
         .take(160)
         .collect();
         // The name only helps the person find the conversation, so a launch goes on without it.
-        let _: Result<Value, _> = self
+        let _: Result<(Value, _), _> = self
             .connection
             .launch(
                 "thread/name/set",
                 json!({"threadId":native.as_str(),"name":name}),
                 progress.clone(),
-                Some(Instant::now() + NAME_LIMIT),
+                Some(Instant::now() + ASIDE_LIMIT),
             )
             .await;
         if !self
@@ -224,6 +212,75 @@ impl Codex {
         }
     }
 
+    /// Starts the review's conversation and waits until Codex reported how ReviewQ's tools
+    /// started in it, before anything registers it as a run, so a conversation given up never
+    /// becomes one. A conversation whose tools failed to start keeps none for its whole life,
+    /// so it is let go and another is started, up to `TOOL_TRIES` in all; a launch whose last
+    /// try fails too never started. Only a reported failure, or a start reported with no end
+    /// in time, counts as failed: a conversation Codex reported nothing of is used as it is,
+    /// with one line in the journal. The launch holds its slot through this, and the load its
+    /// place among the conversations loading (`connection::loads`). `Err` is how the launch
+    /// ends without one.
+    async fn start_thread(
+        &self,
+        input: &LaunchInput,
+        progress: &LaunchProgress,
+    ) -> Result<StartedThread, NativeLaunchResult> {
+        let mut params = json!({"cwd":input.checkout.root.as_path(),"ephemeral":false});
+        if let Some(model) = &input.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &input.effort {
+            params["config"] = json!({"model_reasoning_effort":effort});
+        }
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let (started, tools): (StartedThread, _) = match self
+                .connection
+                .start_thread(params.clone(), progress.clone())
+                .await
+            {
+                Ok(value) => value,
+                // Nothing was sent: a busy ReviewQ leaves the launch to be started again, and
+                // any other refusal ends it.
+                Err(CallError::BeforeSend(AppError::Busy) | CallError::Denied(AppError::Busy)) => {
+                    return Err(NativeLaunchResult::NotStarted);
+                }
+                Err(CallError::BeforeSend(_) | CallError::Denied(_)) => {
+                    return Err(NativeLaunchResult::Rejected);
+                }
+                Err(CallError::Remote(_) | CallError::Uncertain) => {
+                    return Err(NativeLaunchResult::NeverStarted);
+                }
+            };
+            let thread = started.thread.id.clone();
+            let reason = match tools {
+                Tools::Ready => return Ok(started),
+                Tools::Unreported(reason) => {
+                    eprintln!(
+                        "Codex reported nothing of ReviewQ's tools in conversation {thread} ({reason}); delivery {} goes on with it.",
+                        progress.id()
+                    );
+                    return Ok(started);
+                }
+                Tools::Failed(reason) => reason,
+            };
+            eprintln!(
+                "ReviewQ's tools did not connect in Codex conversation {thread} ({reason}), try {tries} of {TOOL_TRIES} for delivery {}.",
+                progress.id()
+            );
+            // The conversation holds no turn, so Codex has written no history of it yet (it
+            // does with the first turn), and it unloads the conversation once no connection
+            // has subscribed to it for its unload delay.
+            self.connection.let_go(&thread).await;
+            if tries == TOOL_TRIES {
+                return Err(NativeLaunchResult::NeverStarted);
+            }
+            sleep(TOOL_RETRY_PAUSE * tries).await;
+        }
+    }
+
     /// Sends the review's first turn, `params`, within one deadline, `wait::LONGEST` from now.
     /// A start that ReviewQ was too busy to send is known unsent, so it is sent again while
     /// time remains, and so a turn is never sent twice.
@@ -231,7 +288,7 @@ impl Codex {
         let turn_by = Instant::now() + wait::LONGEST;
         let mut pause = TURN_RETRY_PAUSE;
         loop {
-            let started: Result<Value, _> = self
+            let started: Result<(Value, _), _> = self
                 .connection
                 .launch(
                     "turn/start",

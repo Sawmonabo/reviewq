@@ -8,7 +8,7 @@ The repository contains a Rust workspace, a Vite browser app and their checks. T
 | --- | --- |
 | `AGENTS.md`, `crates/AGENTS.md`, `web/AGENTS.md` | Repository rules, Rust import policy, browser ownership and interaction requirements |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/`, `.config/nextest.toml`, `.mbx.toml` | Pinned workspace, per-checkout build configuration, cache and test scheduling |
-| `Makefile`, `tools/check-crate-deps.mjs` | Root check commands, workspace package paths and permitted dependency edges |
+| `Makefile`, `tools/check-crate-deps.mjs`, `tools/check-claude-tools.mjs` | Root check commands, workspace package paths, permitted dependency edges, and the Claude plugin tools held to one valid draft 2020-12 schema each, the one the model, the service and `/mcp` share, and their draft 7 fallback to schemars' own draft 7 output |
 | `crates/reviewq-*/`, `crates/reviewq/` | Six libraries and the binary package. Each has its own Cargo manifest. The binary owns the existing CLI/version entry. |
 | `web/package.json`, `web/pnpm-lock.yaml`, `web/pnpm-workspace.yaml`, `web/tsconfig.json` | One browser dependency graph, frozen install and strict TS build |
 | `web/{vite.config,playwright.config,dependency-cruiser,eslint.config}.mjs`, `web/knip.json`, `web/.prettierrc.json` | Dev/build, browser test, import boundaries, lint, unused reachability and formatting |

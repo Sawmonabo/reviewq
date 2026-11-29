@@ -1,8 +1,6 @@
 {
   "read_draft": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
+    "$defs": {
       "FindingIdDto": {
         "description": "A report finding ID: `F-` and the finding's number, written with at least two digits and no other leading zero, such as `F-01` or `F-100`.",
         "maxLength": 11,
@@ -33,20 +31,18 @@
         "type": "string"
       }
     },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
     "description": "Reads the saved findings and sections. With no field it returns the short list. Give `ids` or `sections`, not both.",
     "properties": {
       "cursor": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/PageCursorDto"
-          }
-        ],
+        "$ref": "#/$defs/PageCursorDto",
         "description": "The cursor a previous result returned. Send it with the same `ids` or `sections`."
       },
       "ids": {
         "description": "Findings to read in full. Leave out `sections` when you give these.",
         "items": {
-          "$ref": "#/definitions/FindingIdDto"
+          "$ref": "#/$defs/FindingIdDto"
         },
         "maxItems": 10,
         "type": "array",
@@ -55,7 +51,7 @@
       "sections": {
         "description": "Sections to read in full. `extra` reads every extra section. Leave out `ids` when you give these.",
         "items": {
-          "$ref": "#/definitions/NoteSection"
+          "$ref": "#/$defs/NoteSection"
         },
         "maxItems": 10,
         "type": "array",
@@ -66,15 +62,13 @@
     "type": "object"
   },
   "save_finding": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
+    "$defs": {
       "FindingBasis": {
         "additionalProperties": false,
         "description": "What the agent confirmed (`observed`) or could not verify (`gap`).",
         "properties": {
           "kind": {
-            "$ref": "#/definitions/FindingBasisKind"
+            "$ref": "#/$defs/FindingBasisKind"
           },
           "text": {
             "maxLength": 8192,
@@ -143,6 +137,8 @@
         "type": "string"
       }
     },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
     "description": "Saves a new finding, or changes the finding named by `id`. A new finding gives `title`, `severity`, `blocking`, `kind`, `issue`, `consequence` and `evidence`. A change gives `id`, `expectedRevision` and only the fields it changes.",
     "properties": {
       "blocking": {
@@ -167,7 +163,7 @@
         "type": "string"
       },
       "evidence": {
-        "$ref": "#/definitions/FindingBasis"
+        "$ref": "#/$defs/FindingBasis"
       },
       "expectedRevision": {
         "description": "The revision you last read of the finding named by `id`. Required with `id`.",
@@ -177,11 +173,7 @@
         "type": "integer"
       },
       "id": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/FindingIdDto"
-          }
-        ],
+        "$ref": "#/$defs/FindingIdDto",
         "description": "The finding to change. Leave it out to save a new finding."
       },
       "issue": {
@@ -191,17 +183,13 @@
         "type": "string"
       },
       "kind": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/FindingKind"
-          }
-        ],
+        "$ref": "#/$defs/FindingKind",
         "description": "`functional` or `quality`. Security and correctness concerns are functional."
       },
       "locations": {
         "description": "The files the finding points at. An empty list removes them.",
         "items": {
-          "$ref": "#/definitions/FindingLocation"
+          "$ref": "#/$defs/FindingLocation"
         },
         "maxItems": 8,
         "type": "array"
@@ -217,7 +205,7 @@
         "type": "string"
       },
       "severity": {
-        "$ref": "#/definitions/Severity"
+        "$ref": "#/$defs/Severity"
       },
       "title": {
         "description": "One line naming the problem, without a severity label such as `P1 –`.",
@@ -230,9 +218,7 @@
     "type": "object"
   },
   "save_section": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
+    "$defs": {
       "NoteSection": {
         "description": "A section of the report, which `save_section` writes.",
         "enum": [
@@ -250,6 +236,8 @@
         "type": "string"
       }
     },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
     "description": "Replaces one section of the report.",
     "properties": {
       "body": {
@@ -265,11 +253,7 @@
         "type": "integer"
       },
       "section": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/NoteSection"
-          }
-        ],
+        "$ref": "#/$defs/NoteSection",
         "description": "`title` is the report's title, on one line. `summary` says what the MR does in at most four plain paragraphs and `rationale` gives the reason for the verdict in one. `flow` is a Mermaid diagram of the principal code and data flow in a fenced block that opens with a line ```mermaid, then a short explanation. `changes` is a table with the two columns Before and After, then a table with the columns Affected operation, What changes and Source. `threads`, `questions`, `verification` and `publication` fill the report sections of those names, and `extra` adds a section under its own title. A first version or a full review needs `summary`, `rationale`, `flow`, `changes` and `verification`, and once saved they cannot be removed."
       },
       "title": {
@@ -287,9 +271,7 @@
     "type": "object"
   },
   "set_finding_outcome": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
+    "$defs": {
       "DiscussionIdDto": {
         "description": "A GitLab discussion ID of a selected-thread batch.",
         "maxLength": 256,
@@ -320,20 +302,18 @@
         "type": "string"
       }
     },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
     "description": "Sets what became of a finding already saved.",
     "properties": {
       "checkedSha": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/GitShaDto"
-          }
-        ],
+        "$ref": "#/$defs/GitShaDto",
         "description": "The commit you checked, when it differs from the revision you give to submit_review."
       },
       "discussionIds": {
         "description": "The GitLab discussions this outcome answers.",
         "items": {
-          "$ref": "#/definitions/DiscussionIdDto"
+          "$ref": "#/$defs/DiscussionIdDto"
         },
         "maxItems": 10,
         "type": "array",
@@ -347,14 +327,10 @@
         "type": "integer"
       },
       "id": {
-        "$ref": "#/definitions/FindingIdDto"
+        "$ref": "#/$defs/FindingIdDto"
       },
       "outcome": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/FindingConclusion"
-          }
-        ],
+        "$ref": "#/$defs/FindingConclusion",
         "description": "`fixed`, `clarified_withdrawn` and `superseded` retire the finding. The others keep it active."
       },
       "reason": {
@@ -374,28 +350,26 @@
     "type": "object"
   },
   "submit_review": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
-    "definitions": {
+    "$defs": {
       "Assessment": {
         "additionalProperties": false,
         "description": "The lead's conclusion on one selected discussion of a follow-up batch.",
         "properties": {
           "conclusion": {
-            "$ref": "#/definitions/FindingConclusion"
+            "$ref": "#/$defs/FindingConclusion"
           },
           "discussionId": {
-            "$ref": "#/definitions/DiscussionIdDto"
+            "$ref": "#/$defs/DiscussionIdDto"
           },
           "findingIds": {
             "items": {
-              "$ref": "#/definitions/FindingIdDto"
+              "$ref": "#/$defs/FindingIdDto"
             },
             "maxItems": 100,
             "type": "array"
           },
           "nextAction": {
-            "$ref": "#/definitions/NextAction"
+            "$ref": "#/$defs/NextAction"
           },
           "reason": {
             "maxLength": 1024,
@@ -477,12 +451,14 @@
         "type": "object"
       }
     },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
     "description": "Closes the review and publishes a version. A first or full review needs `verdict`, `revision` and the `summary`, `rationale`, `flow`, `changes` and `verification` sections; a selected-thread check needs one entry in `assessments` per selected discussion.",
     "properties": {
       "assessments": {
         "description": "One per selected discussion of a selected-thread check, and only there.",
         "items": {
-          "$ref": "#/definitions/Assessment"
+          "$ref": "#/$defs/Assessment"
         },
         "maxItems": 10,
         "type": "array"
@@ -492,19 +468,11 @@
         "type": "boolean"
       },
       "revision": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/ReportRevision"
-          }
-        ],
+        "$ref": "#/$defs/ReportRevision",
         "description": "The reviewed commit. Required for a first version and a full review. ReviewQ binds a selected-thread check's commit itself."
       },
       "verdict": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/ClosingVerdict"
-          }
-        ],
+        "$ref": "#/$defs/ClosingVerdict",
         "description": "Required for a first version and a full review. Otherwise it defaults to the current version's verdict."
       }
     },
@@ -512,7 +480,7 @@
     "type": "object"
   },
   "wait_for_user": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "description": "Pauses the review until the user replies to a question that must be answered before the review can be submitted. It publishes nothing.",
     "properties": {

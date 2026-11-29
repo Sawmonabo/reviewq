@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,9 +8,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-use super::{Connection, DEADLINE, Effect, home_owner};
+use super::{Connection, DEADLINE, Effect, Tools, home_owner};
 
 /// A guard whose check is slow, as a store read waiting its turn is, no longer stops the
 /// loop: calls queued after it are written and answered meanwhile, and it is written once
@@ -18,19 +20,7 @@ use super::{Connection, DEADLINE, Effect, home_owner};
 #[tokio::test]
 async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
     let root = tempfile::tempdir().unwrap();
-    let profile = root.path().canonicalize().unwrap();
-    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = profile.join("control.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let executable = profile.join("discover-codex");
-    let discovery = json!({"status":"running","socketPath":socket,"appServerVersion":"synthetic"});
-    fs::write(
-        &executable,
-        format!("#!/bin/sh\nprintf '%s\\n' '{discovery}'\n"),
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-
+    let (profile, listener, executable) = synthetic_daemon(root.path());
     let written = Arc::new(Mutex::new(Vec::new()));
     let seen = written.clone();
     let home = profile.clone();
@@ -56,10 +46,15 @@ async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
 
     let connection = Connection::new(executable, profile.clone(), home_owner(&profile).unwrap());
     let (release, held) = oneshot::channel();
-    let guarded = connection.call("guarded", json!({}), Some(Effect::Wait(held)));
+    let guarded = connection.round_trip("guarded", json!({}), Some(Effect::Wait(held)), None);
     let others = async {
         for _ in 0..3 {
-            assert!(connection.call("plain", json!({}), None).await.is_ok());
+            assert!(
+                connection
+                    .round_trip("plain", json!({}), None, None)
+                    .await
+                    .is_ok()
+            );
         }
         // A check may outlast a written request's own wait for its reply. The clock is
         // moved, not waited on, and only once the session is open, so its socket and the
@@ -79,4 +74,86 @@ async fn a_slow_guard_check_leaves_the_session_serving_other_calls() {
         *written.lock().unwrap(),
         ["plain", "plain", "plain", "guarded"]
     );
+}
+
+/// Codex reports whether ReviewQ's tools started in a new conversation in a notification that
+/// can come before the `thread/start` reply naming the conversation, or after it. Either way
+/// the launch reads it from the session that answered: a failed start sent before the reply,
+/// with Codex's reason, and a ready one sent while the launch already waits. A conversation
+/// Codex reports nothing of is not counted as failed once the quiet wait passes.
+#[tokio::test]
+async fn a_tool_startup_report_reaches_the_launch_before_or_after_the_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let (profile, listener, executable) = synthetic_daemon(root.path());
+    let (send_ready, ready) = oneshot::channel::<()>();
+    let home = profile.clone();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = accept_async(stream).await.unwrap();
+        let mut ready = Some(ready);
+        let status = |thread: &str, status: &str| {
+            let error = "handshaking with MCP server failed";
+            json!({"method":"mcpServer/startupStatus/updated",
+                "params":{"threadId":thread,"name":"reviewq","status":status,"error":error}})
+        };
+        while let Some(Ok(Message::Text(request))) = ws.next().await {
+            let request: Value = serde_json::from_str(&request).unwrap();
+            let method = request["method"].as_str().unwrap().to_owned();
+            if method == "initialized" {
+                continue;
+            }
+            let mut send = async |frame: Value| {
+                ws.send(Message::Text(frame.to_string().into()))
+                    .await
+                    .unwrap();
+            };
+            let reply = |result: Value| json!({"id":request["id"],"result":result});
+            match method.as_str() {
+                "initialize" => send(reply(json!({"codexHome":home}))).await,
+                "first" => {
+                    send(status("one", "failed")).await;
+                    send(reply(json!({}))).await;
+                }
+                _ => {
+                    send(reply(json!({}))).await;
+                    ready.take().unwrap().await.unwrap();
+                    send(status("two", "ready")).await;
+                }
+            }
+        }
+    });
+
+    let connection = Connection::new(executable, profile.clone(), home_owner(&profile).unwrap());
+    let by = || Instant::now() + Duration::from_secs(10);
+    let (_, session) = connection.request("first", json!({})).await.unwrap();
+    let failed = session.tools.connected("one", by(), by()).await;
+    assert!(
+        matches!(failed, Tools::Failed(reason) if reason.contains("handshaking with MCP server failed"))
+    );
+    let (_, session) = connection.request("second", json!({})).await.unwrap();
+    let (connected, ()) = tokio::join!(session.tools.connected("two", by(), by()), async {
+        send_ready.send(()).unwrap();
+    });
+    assert!(matches!(connected, Tools::Ready));
+    let quiet_by = Instant::now() + Duration::from_millis(200);
+    let silent = session.tools.connected("three", quiet_by, by()).await;
+    assert!(matches!(silent, Tools::Unreported(_)));
+}
+
+/// A private profile folder holding a daemon socket to accept and a discovery program that
+/// names it, as `codex app-server daemon version` does. No Codex runs.
+fn synthetic_daemon(root: &Path) -> (PathBuf, UnixListener, PathBuf) {
+    let profile = root.canonicalize().unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = profile.join("control.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let executable = profile.join("discover-codex");
+    let discovery = json!({"status":"running","socketPath":socket,"appServerVersion":"synthetic"});
+    fs::write(
+        &executable,
+        format!("#!/bin/sh\nprintf '%s\\n' '{discovery}'\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    (profile, listener, executable)
 }

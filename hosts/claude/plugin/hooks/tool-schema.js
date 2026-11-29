@@ -5,15 +5,13 @@ export const ledgerTools = [
   {
     "description": "Saves one confirmed finding of this review, or changes a finding already saved. Call it as soon as a finding is confirmed rather than at the end. A new finding leaves out id and expectedRevision and must give title, severity, blocking, kind, issue, consequence and evidence; category, locations, proposedComment, replyToNote and details are optional. proposedComment is the comment you would post on GitLab, concise and brief; it can be added in a later call, but submit_review is refused while a finding still open has none. When the proposed comment answers an existing GitLab comment, name that comment's note ID in replyToNote; leave it out for a new comment. A change gives id, the expectedRevision you last read, and only the fields it changes. Saving posts nothing to GitLab. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct.",
     "inputSchema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false,
-      "definitions": {
+      "$defs": {
         "FindingBasis": {
           "additionalProperties": false,
           "description": "What the agent confirmed (`observed`) or could not verify (`gap`).",
           "properties": {
             "kind": {
-              "$ref": "#/definitions/FindingBasisKind"
+              "$ref": "#/$defs/FindingBasisKind"
             },
             "text": {
               "maxLength": 8192,
@@ -82,6 +80,8 @@ export const ledgerTools = [
           "type": "string"
         }
       },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "description": "Saves a new finding, or changes the finding named by `id`. A new finding gives `title`, `severity`, `blocking`, `kind`, `issue`, `consequence` and `evidence`. A change gives `id`, `expectedRevision` and only the fields it changes.",
       "properties": {
         "blocking": {
@@ -106,7 +106,7 @@ export const ledgerTools = [
           "type": "string"
         },
         "evidence": {
-          "$ref": "#/definitions/FindingBasis"
+          "$ref": "#/$defs/FindingBasis"
         },
         "expectedRevision": {
           "description": "The revision you last read of the finding named by `id`. Required with `id`.",
@@ -116,11 +116,7 @@ export const ledgerTools = [
           "type": "integer"
         },
         "id": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/FindingIdDto"
-            }
-          ],
+          "$ref": "#/$defs/FindingIdDto",
           "description": "The finding to change. Leave it out to save a new finding."
         },
         "issue": {
@@ -130,17 +126,13 @@ export const ledgerTools = [
           "type": "string"
         },
         "kind": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/FindingKind"
-            }
-          ],
+          "$ref": "#/$defs/FindingKind",
           "description": "`functional` or `quality`. Security and correctness concerns are functional."
         },
         "locations": {
           "description": "The files the finding points at. An empty list removes them.",
           "items": {
-            "$ref": "#/definitions/FindingLocation"
+            "$ref": "#/$defs/FindingLocation"
           },
           "maxItems": 8,
           "type": "array"
@@ -156,7 +148,7 @@ export const ledgerTools = [
           "type": "string"
         },
         "severity": {
-          "$ref": "#/definitions/Severity"
+          "$ref": "#/$defs/Severity"
         },
         "title": {
           "description": "One line naming the problem, without a severity label such as `P1 –`.",
@@ -174,9 +166,7 @@ export const ledgerTools = [
   {
     "description": "Sets what became of a finding already saved, such as one from an earlier version of the report, once you have checked it again. Give its id, the expectedRevision you last read, an outcome and a one-line reason; discussionIds and checkedSha are optional. fixed, clarified_withdrawn and superseded retire the finding, while partly_addressed, still_present and unverified keep it active. A full review must set an outcome for, or change with save_finding, every finding that is active on the current version. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct.",
     "inputSchema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false,
-      "definitions": {
+      "$defs": {
         "DiscussionIdDto": {
           "description": "A GitLab discussion ID of a selected-thread batch.",
           "maxLength": 256,
@@ -207,20 +197,18 @@ export const ledgerTools = [
           "type": "string"
         }
       },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "description": "Sets what became of a finding already saved.",
       "properties": {
         "checkedSha": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/GitShaDto"
-            }
-          ],
+          "$ref": "#/$defs/GitShaDto",
           "description": "The commit you checked, when it differs from the revision you give to submit_review."
         },
         "discussionIds": {
           "description": "The GitLab discussions this outcome answers.",
           "items": {
-            "$ref": "#/definitions/DiscussionIdDto"
+            "$ref": "#/$defs/DiscussionIdDto"
           },
           "maxItems": 10,
           "type": "array",
@@ -234,14 +222,10 @@ export const ledgerTools = [
           "type": "integer"
         },
         "id": {
-          "$ref": "#/definitions/FindingIdDto"
+          "$ref": "#/$defs/FindingIdDto"
         },
         "outcome": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/FindingConclusion"
-            }
-          ],
+          "$ref": "#/$defs/FindingConclusion",
           "description": "`fixed`, `clarified_withdrawn` and `superseded` retire the finding. The others keep it active."
         },
         "reason": {
@@ -266,9 +250,7 @@ export const ledgerTools = [
   {
     "description": "Writes one section of the report, replacing its earlier text. Give section and body. title is the report's title; summary says what the MR does; rationale gives the reason for the verdict; flow is a Mermaid diagram of the principal code and data flow in a fenced block that opens with a line ```mermaid, then a short explanation, and is refused without a diagram the page can draw; changes is a table with the two columns Before and After, then a table with the columns Affected operation, What changes and Source, and is refused without both tables; threads says what became of earlier review threads; questions holds open questions and decisions; verification says what you checked and what you could not; publication says which comments were posted or held back; extra is any other section, under its own title, that no other section covers. A first or full review cannot be submitted until the summary, rationale, flow, changes and verification sections are saved, and once saved they cannot be removed. Leave out expectedRevision when you first write a section, and give the revision you last read once it exists. An empty body removes any other section. Returns the section, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct.",
     "inputSchema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false,
-      "definitions": {
+      "$defs": {
         "NoteSection": {
           "description": "A section of the report, which `save_section` writes.",
           "enum": [
@@ -286,6 +268,8 @@ export const ledgerTools = [
           "type": "string"
         }
       },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "description": "Replaces one section of the report.",
       "properties": {
         "body": {
@@ -301,11 +285,7 @@ export const ledgerTools = [
           "type": "integer"
         },
         "section": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/NoteSection"
-            }
-          ],
+          "$ref": "#/$defs/NoteSection",
           "description": "`title` is the report's title, on one line. `summary` says what the MR does in at most four plain paragraphs and `rationale` gives the reason for the verdict in one. `flow` is a Mermaid diagram of the principal code and data flow in a fenced block that opens with a line ```mermaid, then a short explanation. `changes` is a table with the two columns Before and After, then a table with the columns Affected operation, What changes and Source. `threads`, `questions`, `verification` and `publication` fill the report sections of those names, and `extra` adds a section under its own title. A first version or a full review needs `summary`, `rationale`, `flow`, `changes` and `verification`, and once saved they cannot be removed."
         },
         "title": {
@@ -328,9 +308,7 @@ export const ledgerTools = [
   {
     "description": "Reads the findings and sections saved for this review, including those not yet published. With no input it returns a short list: the current version, the open review pass and what it still needs, one line per active finding under findings and one per saved section under sections, each with its revision. To read them in full, give ids (at most 10) or sections, not both, and pass a returned cursor back with the same input to read the rest.",
     "inputSchema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false,
-      "definitions": {
+      "$defs": {
         "FindingIdDto": {
           "description": "A report finding ID: `F-` and the finding's number, written with at least two digits and no other leading zero, such as `F-01` or `F-100`.",
           "maxLength": 11,
@@ -361,20 +339,18 @@ export const ledgerTools = [
           "type": "string"
         }
       },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "description": "Reads the saved findings and sections. With no field it returns the short list. Give `ids` or `sections`, not both.",
       "properties": {
         "cursor": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/PageCursorDto"
-            }
-          ],
+          "$ref": "#/$defs/PageCursorDto",
           "description": "The cursor a previous result returned. Send it with the same `ids` or `sections`."
         },
         "ids": {
           "description": "Findings to read in full. Leave out `sections` when you give these.",
           "items": {
-            "$ref": "#/definitions/FindingIdDto"
+            "$ref": "#/$defs/FindingIdDto"
           },
           "maxItems": 10,
           "type": "array",
@@ -383,7 +359,7 @@ export const ledgerTools = [
         "sections": {
           "description": "Sections to read in full. `extra` reads every extra section. Leave out `ids` when you give these.",
           "items": {
-            "$ref": "#/definitions/NoteSection"
+            "$ref": "#/$defs/NoteSection"
           },
           "maxItems": 10,
           "type": "array",
@@ -399,28 +375,26 @@ export const ledgerTools = [
   {
     "description": "Closes the review and publishes a new version of the report from the saved findings and sections; while a review is open, only this call shows the user what was saved. For the lead agent only. A first or full review needs verdict, which is approve, request_changes or blocked, and revision: {\"sha\":\"<full SHA of the reviewed commit>\"}, or {\"sha\":null,\"reason\":\"...\"} when it is unknown. A first or full review also needs the summary, rationale, flow, changes and verification sections, so save them with save_section first. A full review of a report that already has a version also needs each finding active on that version changed with save_finding or given an outcome with set_finding_outcome first. Every review needs a proposedComment, concise and brief, on each finding still open, whether new or kept from an earlier version, so add a missing one with save_finding first. A selected-thread check needs one assessment per selected discussion and takes no fullReview; ReviewQ sets its revision, and verdict is optional. With no review open, verdict and revision default to the current version's, and fullReview:true makes the call a full review. Returns the version's receipt and which findings are new, updated, retired or carried. A refused call says what to do next.",
     "inputSchema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false,
-      "definitions": {
+      "$defs": {
         "Assessment": {
           "additionalProperties": false,
           "description": "The lead's conclusion on one selected discussion of a follow-up batch.",
           "properties": {
             "conclusion": {
-              "$ref": "#/definitions/FindingConclusion"
+              "$ref": "#/$defs/FindingConclusion"
             },
             "discussionId": {
-              "$ref": "#/definitions/DiscussionIdDto"
+              "$ref": "#/$defs/DiscussionIdDto"
             },
             "findingIds": {
               "items": {
-                "$ref": "#/definitions/FindingIdDto"
+                "$ref": "#/$defs/FindingIdDto"
               },
               "maxItems": 100,
               "type": "array"
             },
             "nextAction": {
-              "$ref": "#/definitions/NextAction"
+              "$ref": "#/$defs/NextAction"
             },
             "reason": {
               "maxLength": 1024,
@@ -502,12 +476,14 @@ export const ledgerTools = [
           "type": "object"
         }
       },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
       "description": "Closes the review and publishes a version. A first or full review needs `verdict`, `revision` and the `summary`, `rationale`, `flow`, `changes` and `verification` sections; a selected-thread check needs one entry in `assessments` per selected discussion.",
       "properties": {
         "assessments": {
           "description": "One per selected discussion of a selected-thread check, and only there.",
           "items": {
-            "$ref": "#/definitions/Assessment"
+            "$ref": "#/$defs/Assessment"
           },
           "maxItems": 10,
           "type": "array"
@@ -517,19 +493,11 @@ export const ledgerTools = [
           "type": "boolean"
         },
         "revision": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ReportRevision"
-            }
-          ],
+          "$ref": "#/$defs/ReportRevision",
           "description": "The reviewed commit. Required for a first version and a full review. ReviewQ binds a selected-thread check's commit itself."
         },
         "verdict": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ClosingVerdict"
-            }
-          ],
+          "$ref": "#/$defs/ClosingVerdict",
           "description": "Required for a first version and a full review. Otherwise it defaults to the current version's verdict."
         }
       },
@@ -542,7 +510,7 @@ export const ledgerTools = [
   {
     "description": "Pauses the review until the user replies, so your turn can end without submitting it. ReviewQ tells the user only that the review needs input, so give your question as question and also ask it in your reply. This is not your host's own question prompt: it does not ask the user anything for you. For the lead agent only, and refused when no review is open. It publishes nothing and keeps everything saved; once the user replies, submit the review with submit_review. Returns the paused review pass and how many findings and sections changed since the last published version.",
     "inputSchema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "description": "Pauses the review until the user replies to a question that must be answered before the review can be submitted. It publishes nothing.",
       "properties": {

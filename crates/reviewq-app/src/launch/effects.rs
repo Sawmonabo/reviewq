@@ -12,6 +12,9 @@ use crate::record::until_recorded;
 
 use super::LaunchInput;
 
+mod line;
+pub use line::{Entered, InLine, LaunchLine, Stage};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchState {
     Pending,
@@ -50,6 +53,42 @@ pub struct ClaudeLaunchLocator {
 pub enum LaunchClaim {
     Existing(Box<Snapshot<LaunchReceipt>>),
     Admitted { id: DeliveryId, created_at_ms: i64 },
+}
+
+/// The door a launch came in by, so one saved in line is rebuilt as a request of that door,
+/// by the actor that door admits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchDoor {
+    /// The dashboard's start, by the local operator.
+    Dashboard,
+    /// The `start_review` tool, by the agent actor.
+    Agent,
+}
+
+/// A launch as the line saves it before it waits: `request` holds the canonical bytes of the
+/// door's request, whose SHA-256 is `digest`.
+#[derive(Clone)]
+pub struct LaunchRequest {
+    pub review: ReviewId,
+    pub submission: SubmissionId,
+    pub digest: [u8; 32],
+    pub door: LaunchDoor,
+    pub request: String,
+}
+
+/// A launch saved in line, as startup finds it.
+pub struct QueuedLaunch {
+    pub actor: Actor,
+    pub request: LaunchRequest,
+    pub entered_at_ms: i64,
+}
+
+/// What the store holds of a submission: its attempt, or else its place in line.
+pub enum LaunchRecord {
+    Saved(Box<Snapshot<LaunchReceipt>>),
+    /// In line since then, in Unix milliseconds, and not claimed yet.
+    Queued(i64),
+    Unknown,
 }
 
 pub struct ObservedLaunchSettings {
@@ -126,7 +165,30 @@ pub trait LaunchStore: Send + Sync {
     /// same submission can be admitted again: false, leaving it as it is, for any other.
     fn withdraw_launch(&self, id: DeliveryId) -> AppFuture<'_, bool>;
 
+    /// Makes every launch that cannot have outlived the process startable again. A launch
+    /// still saved in line whose attempt never reached the host loses the attempt and stays
+    /// in line, to be entered again; one whose attempt may have started leaves the line.
     fn recover_launches(&self) -> AppFuture<'_, ()>;
+
+    /// Saves `request` of `actor` in line and returns when it entered, in Unix milliseconds:
+    /// the time it was saved before when the same request is in line already, and
+    /// `Conflict` when another request of that submission, or of another review, is.
+    fn queue_launch(&self, actor: Actor, request: LaunchRequest) -> AppFuture<'_, i64>;
+
+    /// Takes the launch `submission` of `actor` out of the saved line, once it ended.
+    fn dequeue_launch(&self, actor: Actor, submission: SubmissionId) -> AppFuture<'_, ()>;
+
+    /// Every launch saved in line, in the order they entered it.
+    fn queued_launches(&self) -> AppFuture<'_, Vec<QueuedLaunch>>;
+
+    /// The attempt saved for `submission` of `actor`, for `review` when given, or else its
+    /// place in the saved line, both read at one moment.
+    fn launch_record(
+        &self,
+        actor: Actor,
+        review: Option<ReviewId>,
+        submission: SubmissionId,
+    ) -> AppFuture<'_, LaunchRecord>;
 }
 
 pub trait NativeLauncher: Send + Sync {
@@ -161,12 +223,14 @@ pub struct NativeLaunchers {
 }
 
 impl NativeLaunchers {
+    /// The launcher of `provider`: `PreconditionFailed` when this installation has none set
+    /// up, which no retry changes.
     pub fn select(&self, provider: HostProvider) -> Result<Arc<dyn NativeLauncher>, AppError> {
         match provider {
             HostProvider::Codex => self.codex.clone(),
             HostProvider::Claude => self.claude.clone(),
         }
-        .ok_or(AppError::Unavailable)
+        .ok_or(AppError::PreconditionFailed)
     }
 }
 
@@ -254,41 +318,13 @@ pub enum LaunchReadback<T> {
     Unknown,
 }
 
-/// How `start_launch` ended.
+/// How a launch in line ended.
+#[derive(Clone)]
 pub enum LaunchStart {
     /// The submission was saved before; its receipt, as saved.
     Existing(Snapshot<LaunchReceipt>),
     /// A new attempt was admitted and ran to this recorded end.
     Finished(Snapshot<LaunchReceipt>),
-}
-
-/// Claims the launch of `input` as `submission` and runs it on `host` to a recorded end, in a
-/// task of its own that holds `hold` until then. The claim is made in that task because the
-/// store still makes a write whose caller stopped waiting for it: a caller that leaves, even
-/// while the claim waits for room, never leaves an admitted attempt that nothing runs.
-pub async fn start_launch(
-    store: Arc<dyn LaunchStore>,
-    host: Arc<dyn NativeLauncher>,
-    actor: Actor,
-    input: LaunchInput,
-    submission: SubmissionId,
-    digest: [u8; 32],
-    hold: impl Send + 'static,
-) -> Result<LaunchStart, AppError> {
-    tokio::spawn(async move {
-        let _hold = hold;
-        let claim = store
-            .claim_launch(actor.clone(), input.clone(), submission, digest)
-            .await?;
-        Ok(match claim {
-            LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
-            LaunchClaim::Admitted { id, created_at_ms } => LaunchStart::Finished(
-                run_launch(store, host, actor, id, created_at_ms, input).await?,
-            ),
-        })
-    })
-    .await
-    .map_err(|_| AppError::Internal)?
 }
 
 /// Starts the attempt `id` on `host` and records how it ended. The record is made by
@@ -334,3 +370,6 @@ async fn record(
     };
     store.finish_launch(id, result).await.map(Some)
 }
+
+#[cfg(test)]
+mod tests;

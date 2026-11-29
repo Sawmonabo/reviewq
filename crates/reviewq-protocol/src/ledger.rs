@@ -27,7 +27,7 @@ pub use routes::{
 pub use validate::validate_against;
 pub use validate::{oversized_input, validate_ledger_input};
 
-/// The generated input schemas, one self-contained Draft 7 schema per tool name.
+/// The generated input schemas, one self-contained draft 2020-12 schema per tool name.
 const SCHEMAS: &str = include_str!("../../../contracts/ledger-tools.schema.json");
 
 static TOOL_SCHEMAS: LazyLock<Map<String, Value>> = LazyLock::new(|| {

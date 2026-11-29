@@ -24,6 +24,10 @@ mod workflow;
 
 pub use hook_trust::{HookRevocation, approve_hooks, revoke_hooks};
 
+/// The name of ReviewQ's MCP server in Codex: its key in the `.mcp.json` of the Codex plugin
+/// ReviewQ installs, and the name Codex reports its startup under.
+pub const MCP_SERVER: &str = "reviewq";
+
 pub struct Codex {
     executable: PathBuf,
     profile: AbsolutePath,

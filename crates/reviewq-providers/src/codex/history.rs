@@ -115,6 +115,7 @@ impl Codex {
         let turns: Turns = self.connection.read(
             "thread/turns/list",
             json!({"threadId":thread,"cursor":cursor,"sortDirection":sort,"limit":limit,"itemsView":view}),
+            None,
         ).await?;
         if turns.data.len() > usize::from(limit)
             || turns

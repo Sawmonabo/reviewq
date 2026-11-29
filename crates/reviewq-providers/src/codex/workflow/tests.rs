@@ -93,6 +93,12 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
                         }
                         _ => thread = response.clone(),
                     }
+                    // Codex starts ReviewQ's server in the resumed conversation and reports it.
+                    let ready = json!({"method":"mcpServer/startupStatus/updated",
+                        "params":{"threadId":thread_id,"name":"reviewq","status":"ready"}});
+                    ws.send(Message::Text(ready.to_string().into()))
+                        .await
+                        .unwrap();
                     json!({"thread":response})
                 }
                 other => panic!("readiness and resume requested unexpected method {other}"),
@@ -204,7 +210,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
         .unwrap();
     for _ in 0..2 {
         let unproved = codex
-            .resume_exact_thread(&lead, &saved, None)
+            .resume_exact_thread(&lead, &saved, None, later())
             .await
             .unwrap();
         assert_eq!(
@@ -213,7 +219,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
         );
     }
     let loaded = codex
-        .resume_exact_thread(&lead, &saved, None)
+        .resume_exact_thread(&lead, &saved, None, later())
         .await
         .unwrap();
     verify_resumed_followup(&saved, &loaded).unwrap();
@@ -266,4 +272,9 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     assert!(unknown().await);
     fs::write(state.join("daemon.pid"), record("an-earlier-boot")).unwrap();
     assert_eq!(phase(true).await, Some(HostPhase::Idle));
+}
+
+/// A time no resume in these tests reaches.
+fn later() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(60)
 }

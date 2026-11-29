@@ -39,6 +39,7 @@ impl Codex {
             .read(
                 "account/rateLimits/read",
                 json!({"excludeResetCreditDetails":true}),
+                None,
             )
             .await;
         *cached = observed

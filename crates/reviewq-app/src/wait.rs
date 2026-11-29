@@ -1,11 +1,16 @@
 //! How a call waits for its turn. A call that finds every slot, queue place or lock taken
 //! waits until one is free, in arrival order, instead of being refused: only a real limit
 //! refuses a call. A caller with a deadline of its own, such as an MCP tool call, is cut by that
-//! deadline first; `LONGEST` bounds every other wait, so nothing waits without a bound. The
-//! bound is on waiting only: work a call has started runs under its own bounds. A call that
-//! waits more than once before its work takes one `deadline` and spends it across those waits;
-//! a call that also waits between pieces of work spends one `Budget`, which counts only the
-//! time it waits. Either way all its waits together last at most `LONGEST`.
+//! deadline first. The helpers here bound a wait by `LONGEST`. A wait whose every holder ahead
+//! ends by bounds of its own may instead have no deadline, so nothing is refused for waiting
+//! behind others: a launch's wait for its slot (`launch::LaunchLine`), a GitLab or Jira
+//! request's wait for its permit, a Codex catalogue read's wait for its place in the
+//! connection's queue, and a Codex launch's wait for its place among the conversations loading.
+//! The bound is on waiting only: work a call has started runs under its own
+//! bounds. A call that waits more than once before its work takes one `deadline` and spends it
+//! across those waits; a call that also waits between pieces of work spends one `Budget`,
+//! which counts only the time it waits. Either way all its waits together last at most
+//! `LONGEST`.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};

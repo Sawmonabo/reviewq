@@ -17,7 +17,10 @@ export default defineConfig({
       treeshake: {
         moduleSideEffects: [
           {
-            // Generated validators only declare local values and functions.
+            // Generated validators declare local values and functions, and each also sets its
+            // own `validateN.evaluated`, which only that validator and its callers read. Marking
+            // them free of side effects still only drops unused validators: in a production
+            // build every kept validator keeps its assignment, and the bundled validators run.
             test: new RegExp(`^${RegExp.escape(validators)}(?:\\.mjs|/.+\\.mjs)$`),
             sideEffects: false,
           },

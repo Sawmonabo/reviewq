@@ -15,10 +15,11 @@ use crate::queue::{MergeRequestState, ReviewSource};
 mod effects;
 mod readback;
 pub use effects::{
-    ClaudeLaunchLocator, LaunchClaim, LaunchProgress, LaunchReadback, LaunchReceipt, LaunchStart,
-    LaunchState, LaunchStore, NativeLaunchResult, NativeLauncher, NativeLaunchers,
-    ObservedLaunchSettings, start_launch,
+    ClaudeLaunchLocator, LaunchClaim, LaunchDoor, LaunchProgress, LaunchReadback, LaunchReceipt,
+    LaunchRecord, LaunchRequest, LaunchStart, LaunchState, LaunchStore, NativeLaunchResult,
+    NativeLauncher, NativeLaunchers, ObservedLaunchSettings, QueuedLaunch,
 };
+pub use effects::{Entered, InLine, LaunchLine, Stage as LaunchStage};
 pub use readback::NeverStartedReads;
 
 pub trait NativeModelReader: Send + Sync {
@@ -32,12 +33,14 @@ pub struct NativeModels {
 }
 
 impl NativeModels {
+    /// The model reader of `provider`: `PreconditionFailed` when this installation has none
+    /// set up, which no retry changes.
     pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeModelReader, AppError> {
         match provider {
             HostProvider::Codex => self.codex.as_deref(),
             HostProvider::Claude => self.claude.as_deref(),
         }
-        .ok_or(AppError::Unavailable)
+        .ok_or(AppError::PreconditionFailed)
     }
 }
 

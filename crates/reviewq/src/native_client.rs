@@ -15,6 +15,7 @@ use crate::runtime;
 
 mod claude;
 mod codex_hook;
+mod connect;
 mod hook;
 pub(crate) use claude::{ClaudeBridgeOperation, claude_bridge, claude_hook};
 pub(crate) use codex_hook::codex_hook;
@@ -274,13 +275,13 @@ pub(crate) async fn bridge_as(
 ) -> Result<reqwest::Response, Failure> {
     let status = signed(client, endpoint, "GET", "/api/v1/status", b"").await?;
     verify_ready(endpoint, &status)?;
-    Ok(client
+    let request = client
         .post(format!("http://{}{path}", endpoint.native()))
         .headers(headers)
         .header("content-type", "application/json")
         .body(body)
-        .send()
-        .await?)
+        .build()?;
+    connect::send(client, endpoint, request).await
 }
 
 async fn link_result(response: reqwest::Response) -> Result<Linked, Failure> {
@@ -447,7 +448,7 @@ pub(crate) async fn signed_limit(
             .header("content-type", "application/json")
             .body(body.to_vec());
     }
-    let response = request.send().await?;
+    let response = connect::send(client, endpoint, request.build()?).await?;
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = bounded(response, limit).await?;

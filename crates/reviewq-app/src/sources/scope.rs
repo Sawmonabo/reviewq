@@ -125,11 +125,14 @@ pub(super) async fn collect(
             if keys.is_empty() {
                 continue;
             }
-            for found in gitlab
-                .ticket_reviews(project.clone(), keys.keys().cloned().collect())
-                .await
-                .map_err(by_gitlab)?
-            {
+            let listed = super::project_history::open_matches(
+                gitlab,
+                project,
+                keys.keys().cloned().collect(),
+            )
+            .await
+            .map_err(by_gitlab)?;
+            for found in listed {
                 let exact = matches_for(&found, keys);
                 open.extend(
                     exact
@@ -146,15 +149,13 @@ pub(super) async fn collect(
                 boards.retain(|board| !open.contains(&(*board, key.clone())));
                 !boards.is_empty()
             });
-            if keys.is_empty() {
-                continue;
-            }
+            // Run with no key left too, so every refresh keeps the stored history current.
             for found in super::project_history::closed_matches(
                 store,
                 gitlab,
-                attempt,
-                project.clone(),
+                &project,
                 keys.keys().cloned().collect(),
+                attempt.settings_revision,
             )
             .await
             .map_err(by_gitlab)?

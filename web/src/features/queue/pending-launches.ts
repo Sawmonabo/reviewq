@@ -7,6 +7,8 @@ export type PendingLaunch = {
   readonly reviewId: string;
   readonly submissionId: string;
   readonly title: string;
+  /** The ticket key or `!iid` its row shows; kept only in this tab's memory. */
+  readonly label?: string | undefined;
   readonly request?: RunStartRequest;
   /** When the first receipt check that found the launch still uncertain finished, by `now`. */
   readonly uncertainSince?: number;
@@ -118,10 +120,17 @@ export function delayUntil(due: number) {
   return Math.max(0, due - now());
 }
 
+/** Forgets a launch the service refused for a reason no retry changes, and says whether it did. */
 export function settleLaunchRefusal(attempt: PendingLaunch, error: unknown) {
   if (
     error instanceof ApiResponseError &&
-    ["invalid_request", "stale_revision", "unauthorized", "forbidden"].includes(error.code)
+    [
+      "invalid_request",
+      "stale_revision",
+      "precondition_failed",
+      "unauthorized",
+      "forbidden",
+    ].includes(error.code)
   ) {
     forget(attempt.reviewId, attempt.submissionId);
     return true;

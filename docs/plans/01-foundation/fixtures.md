@@ -53,7 +53,7 @@ Run `tools/dev/fixture-provider --inputs "$new_directory"` in the foreground. It
 
 Use `--profile populated` for the three-review workflow. `--profile measurement-active` and `--profile measurement-large` are available with `worked`. Both expose the same 12 MRs, Active lead, 100 initial entries, empty outbox, one selected file and discussions at 8 and 600. They select the 38,598- or 409,799-byte patch for Active.
 
-Point the production GitLab adapter at `gitlab` and Jira at `jira`. The GitLab read endpoints are `/api/v4/user`, `/api/v4/projects`, `/api/v4/merge_requests` and `/api/v4/projects/{id}/merge_requests/{iid}` with `diffs`, `discussions`, `versions`, `approvals` and `approval_state`. GitLab lists honor `page` and `per_page` and return its pagination headers. For example `/api/v4/projects/11/merge_requests/43/diffs?unidiff=true&per_page=1&page=2` returns the mixed file alone. Jira exposes v2 issue/issue comment/search and Agile board/sprint reads. Its fixture search supports the preset's project, sprint and exact issue-key scopes. [GitLab MR API](https://docs.gitlab.com/api/merge_requests/) · [GitLab discussions](https://docs.gitlab.com/api/discussions/) · [Jira REST v2](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issues/)
+Point the production GitLab adapter at `gitlab` and Jira at `jira`. The GitLab read endpoints are `/api/v4/user`, `/api/v4/projects`, `/api/v4/merge_requests` and `/api/v4/projects/{id}/merge_requests/{iid}` with `diffs`, `discussions`, `versions`, `approvals` and `approval_state`. GitLab lists honor `page` and `per_page` and return its pagination headers. Merge request lists also honor `state`, `order_by` (`created_at` or `updated_at`), `sort` and an inclusive `updated_after`, and break a tie in either direction by the newest ID first, as GitLab does. Each merge request has its own update minute, and a head change stamps a later one. For example `/api/v4/projects/11/merge_requests/43/diffs?unidiff=true&per_page=1&page=2` returns the mixed file alone. Jira exposes v2 issue/issue comment/search and Agile board/sprint reads. Its fixture search supports the preset's project, sprint and exact issue-key scopes. [GitLab MR API](https://docs.gitlab.com/api/merge_requests/) · [GitLab discussions](https://docs.gitlab.com/api/discussions/) · [Jira REST v2](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issues/)
 
 The harness exposes registration intents at `GET /fixture/registrations` and queued intents at `GET /fixture/outbox`. The isolated launcher applies those intents through normal application registration, receipt and persistence paths. Native replay reads `GET /fixture/native/{alias}` for original NDJSON followed by new observations. `GET /fixture/native/{alias}/stream` streams that lead's live records. `GET /fixture/events` streams all harness changes. Both accept `after` and `Last-Event-ID`. Harness events describe which provider data changed. Use product routes and native host evidence for the terminal-to-browser qualification. [SLICE](first-review.md) · [Codex App Server](https://developers.openai.com/codex/app-server/) · [Claude transcript hooks](https://code.claude.com/docs/en/hooks)
 
@@ -100,7 +100,7 @@ for name, expected in files.items():
     assert hashlib.sha256(data).hexdigest() == expected["sha256"], name
 provider = root / "provider"
 provider_manifest = (provider / "manifest.json").read_bytes()
-assert hashlib.sha256(provider_manifest).hexdigest() == "ba5c917ad086d8526894f8f852f9ac1acbe5fcaac2ad32678503475fe889be7c"
+assert hashlib.sha256(provider_manifest).hexdigest() == "9f70d7173901f7cddf2974e109fa937850806a72d02abc998614adcc75d9c349"
 companion = json.loads(provider_manifest)
 assert {p.relative_to(provider).as_posix() for p in provider.rglob("*") if p.is_file()} == {"manifest.json", *companion["files"]}
 for name, expected in companion["files"].items():
@@ -118,11 +118,11 @@ Generate `empty`, `busy`, `busy-filter`, `rich` and `reader` with the same comma
 | Preset | MRs / registrations / queued intents | Provider manifest SHA-256 |
 | --- | --- | --- |
 | `empty` | 0 / 0 / 0 | `e9fa6cc39852f216d32e056cba7677daa0ef93886f27d9ef1ce8ff7f3128e5c6` |
-| `worked` | 12 / 5 / 0 | `ba5c917ad086d8526894f8f852f9ac1acbe5fcaac2ad32678503475fe889be7c` |
-| `busy` | 67 / 506 / 200 | `6420af59d129b41a945dc40b3ed16daa03d720032a4f990b1f84dc9925aaffca` |
-| `busy-filter` | 300 / 506 / 200 | `036b2f97358cf64abb24008ea85171be5e092b50729674c25051996686e7afec` |
-| `reader` | 12 / 9 / 0 | `97f5f169ede62ae5fe7f5a980ba1968c43ae5d8fc7358bd17d0f274c48a814a1` |
-| `rich` | 12 / 19 / 0 | `8dffd7c40cc6a8891c671bfe9072bd10a9b835ac743fbb35f635c7628a60b0c7` |
+| `worked` | 12 / 5 / 0 | `9f70d7173901f7cddf2974e109fa937850806a72d02abc998614adcc75d9c349` |
+| `busy` | 67 / 506 / 200 | `47025b558abf019c3d88bd1eec4bcd18e25fe7a40886bfe0ce29af263965ccbb` |
+| `busy-filter` | 300 / 506 / 200 | `7c9a647462ddf87853f4ee258c8c5a2952c92ff42c1e30ca51a26e4267b77a1f` |
+| `reader` | 12 / 9 / 0 | `ed36555b4099b4c986e171e051326f039969dd595a2bff2ffb769f1f0edfcc0f` |
+| `rich` | 12 / 19 / 0 | `3e324a6c894acd06b47cf508e295ca2afc5c44f1657840312d25509652dad3ca` |
 
 - Active's native source ID is `af785ec1-cf3a-56f6-8329-0a800b8ef407` and run ID is `9eeca80e-4e18-5c48-a465-5dc4acbbff92`. Its child uses the same run and names Active as its native parent. Quiet's native source ID is `ca43678e-b86c-593f-8e90-3dc74f835451`. It has one Claude assistant record containing `Quiet complete`. Its published versions measure 3,389 bytes in 111 lines, then 4,423 bytes in 129 lines, each with three findings. Large has 240 initial Codex items and its own run.
 - Busy queues 200 distinct leads. `busy-5` has a pending native question. The two closed branch-only MRs use `feature/RQ-641-fix` and `feature/RQ-6410-fix`. Match only the first to Jira `RQ-641`. Busy-filter has 15 titles with the prefix `Review the parser ` and 200 Active messages of 12,000 ASCII bytes each.

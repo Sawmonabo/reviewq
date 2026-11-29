@@ -78,8 +78,8 @@ Tasks use these names exactly. F1 and F2 give them their Rust types. Later tasks
 | Claude bridge action | `reviewq internal claude-bridge ledger <id>`, with the tool, the call's identity and the input as one JSON object on stdin, and the route's reply on stdout |
 | Hook helpers | `reviewq internal claude-hook` (existing, now also answers `Stop` and `SessionStart`), `reviewq internal codex-hook` (new, replaces `codex-report-witness`) |
 | Hook replies | Stop hold, on stdout: Codex `{"decision":"block","reason":"…"}`; Claude `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"…"}}`, which Claude Code shows as hook feedback and not as a hook error. Read-back: the text on stdout. Nothing on stdout means no effect. |
-| Generated contract files | `contracts/ledger-tools.schema.json`, `fixtures/contracts/ledger-tools.json`, `hosts/claude/plugin/hooks/tool-schema.js` |
-| Schema export flags | `--ledger-tools-schema`, `--ledger-tools-example`, `--claude-tool-schema`, `--claude-manage-reads`, `--claude-manage-changes` |
+| Generated contract files | `contracts/ledger-tools.schema.json`, `fixtures/contracts/ledger-tools.json`, `hosts/claude/plugin/hooks/tool-schema.js`, `hosts/claude/plugin/hooks/tool-schema/manage-{reads,changes}.js`, all draft 2020-12 |
+| Schema export flags | `--ledger-tools-schema`, `--ledger-tools-example`, `--claude-tool-schema`, `--claude-manage-reads`, `--claude-manage-changes`, and `--claude-tool-fallback`, the schemars draft 7 output `make contracts-check` holds the plugin's fallback rule to |
 | Tables | `ledger_findings`, `ledger_notes`, `ledger_changes`, `review_passes`, `ledger_calls`, `report_delivery_failures`, `codex_stop_hook_reported` |
 | Failure kinds | `unfinished_review`, `closing_refused`, `update_failed` |
 | Delivery states | absent, `saved`, `failed` |

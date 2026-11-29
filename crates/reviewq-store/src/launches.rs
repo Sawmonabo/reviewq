@@ -5,7 +5,8 @@ use reviewq_app::events::{ResourceKey, Snapshot};
 use reviewq_app::hosts::{HostProof, ObservedInput, RegisterLead};
 use reviewq_app::launch::{
     ClaudeLaunchLocator, Invocation, LaunchClaim, LaunchDetails, LaunchInput, LaunchReceipt,
-    LaunchState, LaunchStore, NativeLaunchResult, ObservedLaunchSettings,
+    LaunchRecord, LaunchRequest, LaunchState, LaunchStore, NativeLaunchResult,
+    ObservedLaunchSettings, QueuedLaunch,
 };
 use reviewq_app::queue::MergeRequestState;
 use reviewq_domain::identity::{
@@ -25,6 +26,8 @@ use crate::workspace::{
     actor_key, allow_review, configured, provider_label, scope, settings_revision,
 };
 use crate::{SqliteStore, StoreError};
+
+mod queue;
 
 const RECEIPT: &str =
     "review_id, submission_id, state, run_id, session_key, native_id, created_at_ms, updated_at_ms,
@@ -401,29 +404,74 @@ impl LaunchStore for SqliteStore {
 
     fn recover_launches(&self) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            self.write(|tx| {
+            let actors = queue::ACTORS.map(|actor| actor_key(&actor()));
+            self.write(move |tx| {
                 let time = now_ms()?;
                 // No launch outlives the process. One that never reached the host is rejected,
                 // so its review can be launched again: a Codex review's first turn is sent only
                 // once its run is registered, and a Claude job starts only once its locator is
-                // saved. Any other may have started and is left for the host to settle.
+                // saved. Any other may have started and is left for the host to settle. The
+                // review passes that name an attempt belong to its run, which one that never
+                // reached the host has none of.
+                const NEVER_REACHED: &str = "state='pending' AND native_turn_id IS NULL
+                    AND run_id IS NULL
+                    AND (provider='codex' OR json_extract(invocation,'$.claude') IS NULL)";
+                const QUEUED: &str = "EXISTS (SELECT 1 FROM launch_queue q
+                    WHERE q.actor=launch_attempts.actor AND q.submission_id=launch_attempts.submission_id)";
+                // One still saved in line loses its attempt instead and stays in line, so the
+                // next start enters it again as if it never had a slot.
+                let withdrawn = tx.sql.execute(
+                    &format!("DELETE FROM launch_attempts WHERE {NEVER_REACHED} AND {QUEUED}"),
+                    [],
+                )?;
                 let rejected = tx.sql.execute(
-                    "UPDATE launch_attempts SET state='rejected',native_id=NULL,profile=NULL,
-                       native_job_id=NULL,updated_at_ms=max(updated_at_ms,?1)
-                     WHERE state='pending' AND native_turn_id IS NULL AND run_id IS NULL
-                       AND (provider='codex' OR json_extract(invocation,'$.claude') IS NULL)",
+                    &format!(
+                        "UPDATE launch_attempts SET state='rejected',native_id=NULL,profile=NULL,
+                           native_job_id=NULL,updated_at_ms=max(updated_at_ms,?1)
+                         WHERE {NEVER_REACHED}"
+                    ),
                     [time],
+                )?;
+                // Every other attempt still in line may have started, or has ended: its
+                // receipt answers for it from now on, so it leaves the line. So does a launch
+                // saved by an actor that cannot save one.
+                tx.sql.execute(
+                    "DELETE FROM launch_queue WHERE actor NOT IN (?1, ?2) OR EXISTS (
+                       SELECT 1 FROM launch_attempts l
+                       WHERE l.actor=launch_queue.actor AND l.submission_id=launch_queue.submission_id)",
+                    params![actors[0].as_slice(), actors[1].as_slice()],
                 )?;
                 let uncertain = tx.sql.execute(
                     "UPDATE launch_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
                      WHERE state='pending'", [time]
                 )?;
-                if rejected + uncertain != 0 {
+                if withdrawn + rejected + uncertain != 0 {
                     tx.emit(&[ResourceKey::Review(None)])?;
                 }
                 Ok(())
             }).await.map_err(StoreError::app)
         })
+    }
+
+    fn queue_launch(&self, actor: Actor, request: LaunchRequest) -> AppFuture<'_, i64> {
+        Box::pin(queue::enter(self, actor, request))
+    }
+
+    fn dequeue_launch(&self, actor: Actor, submission: SubmissionId) -> AppFuture<'_, ()> {
+        Box::pin(queue::leave(self, actor, submission))
+    }
+
+    fn queued_launches(&self) -> AppFuture<'_, Vec<QueuedLaunch>> {
+        Box::pin(queue::list(self))
+    }
+
+    fn launch_record(
+        &self,
+        actor: Actor,
+        review: Option<ReviewId>,
+        submission: SubmissionId,
+    ) -> AppFuture<'_, LaunchRecord> {
+        Box::pin(queue::record(self, actor, review, submission))
     }
 }
 

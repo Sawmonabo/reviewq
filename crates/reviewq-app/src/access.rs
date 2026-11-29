@@ -104,6 +104,10 @@ pub enum AppError {
     RangeNotSatisfiable,
     Busy,
     Unavailable,
+    /// Work that reads GitLab a part at a time ran out of its time or its pages before it was
+    /// done. What it read is saved, so the same request goes on from there. On the wire it is
+    /// `unavailable` and retryable, in its own sentence.
+    Unfinished,
     /// A problem with GitLab or Jira that the person can act on, in its own sentence.
     Source(SourceProblem),
     Internal,
@@ -283,7 +287,12 @@ impl Display for AppError {
             Self::PayloadTooLarge => "payload exceeds its limit",
             Self::RangeNotSatisfiable => "requested range is unavailable",
             Self::Busy => "service is busy",
-            Self::Unavailable => "resource unavailable",
+            // `Unavailable` also stands for what lasts, such as no GitLab connection, no browser
+            // to draw with, or a host that lacks the feature, so it promises nothing about later.
+            Self::Unavailable => "ReviewQ could not complete this request.",
+            Self::Unfinished => {
+                "ReviewQ has not finished reading GitLab for this request. What it read is saved, so repeat the same request to go on."
+            }
             Self::Source(problem) => return problem.fmt(output),
             Self::Internal => "internal service error",
         };

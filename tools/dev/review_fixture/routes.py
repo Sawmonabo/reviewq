@@ -1,6 +1,7 @@
 """GitLab and Jira HTTP read routes over the synthetic provider sources."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import re
 from urllib.parse import unquote
 
@@ -55,12 +56,35 @@ def linked_review(origin, project, record):
     return {**record, "web_url": url}
 
 
+def gitlab_time(value):
+    """An ISO 8601 time with any number of second fractions, as GitLab reads one."""
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)", value)
+    if match is None:
+        raise ReplayError(400, f"Expected an ISO 8601 time, not {value!r}.")
+    fraction = (match[2] or "")[:6].ljust(6, "0")
+    zone = "+00:00" if match[3] == "Z" else match[3]
+    return datetime.fromisoformat(f"{match[1]}.{fraction}{zone}")
+
+
 def merge_request_matches(review, query):
     for key in ("state", "source_branch", "target_branch"):
         if key in query and query[key][-1] not in ("all", review[key]):
             return False
-    term = query.get("search", [""])[-1].casefold()
-    return not term or any(term in (review.get(key) or "").casefold() for key in ("title", "description"))
+    # GitLab's `updated_after` includes a merge request updated at that very time.
+    after = query.get("updated_after")
+    return after is None or gitlab_time(review["updated_at"]) >= gitlab_time(after[-1])
+
+
+def merge_request_order(reviews, query):
+    """`reviews` in the order GitLab lists them: newest created first unless asked otherwise.
+    GitLab breaks a tie in either direction by the newest ID first."""
+    order = query.get("order_by", ["created_at"])[-1]
+    direction = query.get("sort", ["desc"])[-1]
+    if order not in ("created_at", "updated_at") or direction not in ("asc", "desc"):
+        raise ReplayError(400, "Fixture GitLab orders merge requests by created_at or updated_at.")
+    newest_id_first = sorted(reviews, key=lambda review: review["id"], reverse=True)
+    return sorted(newest_id_first, key=lambda review: gitlab_time(review[order]),
+                  reverse=direction == "desc")
 
 
 def patch_versions(current, original, file_count):
@@ -166,8 +190,9 @@ def gitlab_get(replay, path, query, origin):
     by_number = {p["id"]: p for p in projects}
     requested = [record["review"] for record in replay.reviews_snapshot()
                  if project is None or record["review"]["project_id"] == project["id"]]
+    matching = [review for review in requested if merge_request_matches(review, query)]
     linked = [linked_review(origin, by_number[review["project_id"]], review)
-              for review in requested if merge_request_matches(review, query)]
+              for review in merge_request_order(matching, query)]
     page, headers = gitlab_page(linked, query)
     return json_response(page, headers=headers)
 

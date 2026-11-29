@@ -7,7 +7,7 @@ from threading import Condition, Event
 from uuid import UUID
 
 from .bundle import encode_lines, read_manifest
-from .gitlab import CHANGED_HEAD, discussion
+from .gitlab import CHANGED_HEAD, discussion, next_update
 from .native import codex_message, fixture_id, observation_event
 
 
@@ -249,7 +249,8 @@ class Replay:
             alias = cue["review"]
             existing = self.review(alias)
             new_refs = {**existing["review"]["diff_refs"], "head_sha": CHANGED_HEAD}
-            updated = {**existing["review"], "sha": CHANGED_HEAD, "diff_refs": new_refs}
+            updated = {**existing["review"], "sha": CHANGED_HEAD, "diff_refs": new_refs,
+                       "updated_at": next_update(row["review"] for row in self.reviews_snapshot())}
             prior = self.reviews[alias]
             shifted = discussion(prior, 990, "large-changed-side", new_line=4, mixed=True, head=CHANGED_HEAD)
             self.gitlab["merge_requests"][alias] = {

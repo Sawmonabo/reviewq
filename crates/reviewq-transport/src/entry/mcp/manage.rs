@@ -13,8 +13,9 @@ use reviewq_protocol::mcp::{MAX_MANAGEMENT_REQUEST_BYTES, ManageRequest, Managem
 use rmcp::model::JsonObject;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::time::Instant;
 
-use super::{bounded_result, in_turn, lookups, operations, workflow};
+use super::{bounded_result, cut, in_turn, lookups, operations, workflow};
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::success;
@@ -33,13 +34,15 @@ pub(in crate::entry) fn routes() -> Router<Arc<Entry>> {
     )
 }
 
-/// Runs one management call for `actor` and returns its result. Fails with `InvalidRequest`
-/// for an input the tool cannot read, and otherwise as the tool does.
+/// Runs one management call for `actor`, cut off unanswered at `until`, and returns its
+/// result. Fails with `InvalidRequest` for an input the tool cannot read, and otherwise as the
+/// tool does.
 pub(super) async fn call(
     entry: &Entry,
     actor: Actor,
     tool: ManagementTool,
     input: JsonObject,
+    until: Instant,
 ) -> Result<Value, AppError> {
     let result = match tool {
         ManagementTool::SearchReviews => operations::list(entry, actor, arguments(input)?).await,
@@ -49,7 +52,9 @@ pub(super) async fn call(
             operations::transcript(entry, actor, arguments(input)?).await
         }
         ManagementTool::SendAgentMessage => operations::send(entry, actor, arguments(input)?).await,
-        ManagementTool::StartReview => workflow::start(entry, actor, arguments(input)?).await,
+        ManagementTool::StartReview => {
+            workflow::start(entry, actor, arguments(input)?, until).await
+        }
         ManagementTool::AnswerAgentQuestion => {
             workflow::answer(entry, actor, arguments(input)?).await
         }
@@ -72,7 +77,8 @@ async fn route(
     let tool = ManagementTool::from_name(&request.tool).ok_or(AppError::InvalidRequest)?;
     // The deadline runs from the request's arrival, before its body was read.
     let result = in_turn(&entry, tool.name(), bridge.arrived, async {
-        let result = call(&entry, Actor::agent(), tool, request.input).await?;
+        let until = cut(tool.name(), bridge.arrived);
+        let result = call(&entry, Actor::agent(), tool, request.input, until).await?;
         bounded_result(&result)?;
         Ok(result)
     })

@@ -1,17 +1,17 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use aho_corasick::AhoCorasick;
 use futures_util::future::try_join;
 use reviewq_app::access::AppError;
 use reviewq_app::queue::MergeRequestState;
 use reviewq_app::sources::{
-    ChangeOrder, HistoryCandidate, MAX_PUBLICATION_REVIEWS, MatchedReview, ProjectHistoryPage,
-    ProjectHistoryRow,
+    HistoryCandidate, MAX_PUBLICATION_REVIEWS, MatchedReview, OpenListing, ProjectHistoryPage,
+    ProjectHistoryRow, UpdateSeek,
 };
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{ProjectId, TicketKey};
 
-use super::{GitLab, lookup::key_boundaries, merge_request_state};
+use super::{GitLab, Listing, lookup::key_boundaries, merge_request_state};
 
 const PAGE_LIMIT: u32 = 2_000;
 
@@ -41,7 +41,7 @@ pub(super) fn candidate_keys(
 
 /// Whether the title or source branch names `key` on its own, as [`candidate_keys`] reads
 /// them. It has no limit on how many tickets a merge request names, as it looks for one.
-pub(super) fn names_key(title: &str, branch: &str, key: &TicketKey) -> bool {
+fn names_key(title: &str, branch: &str, key: &TicketKey) -> bool {
     [title, branch]
         .into_iter()
         .flat_map(named_keys)
@@ -86,7 +86,7 @@ impl GitLab {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> Result<Vec<MatchedReview>, AppError> {
+    ) -> Result<OpenListing, AppError> {
         if project.origin != self.identity || keys.is_empty() {
             return Err(AppError::InvalidRequest);
         }
@@ -97,8 +97,11 @@ impl GitLab {
         let id = project.project_id;
         let path = self.project(id).await?.path_with_namespace;
         // While GitLab merges a merge request it lists it as `locked`, in neither the open
-        // list nor yet merged, so both lists are read, at the same time.
-        let (mut matches, merging) = try_join(
+        // list nor yet merged, so both lists are read, at the same time. One that moves from
+        // one list to the other between the two reads is in neither, and GitLab records the
+        // move as an update, so the open pass finds it among what changed since the earlier
+        // of the two lists' first answers.
+        let ((mut matches, opened_at), (merging, locked_at)) = try_join(
             self.listed_matches(id, &path, "opened", &matcher, &keys),
             self.listed_matches(id, &path, "locked", &matcher, &keys),
         )
@@ -113,10 +116,15 @@ impl GitLab {
         if matches.len() > MAX_PUBLICATION_REVIEWS {
             return Err(AppError::PayloadTooLarge);
         }
-        Ok(matches)
+        Ok(OpenListing {
+            reviews: matches,
+            listed_at_ms: opened_at.min(locked_at),
+        })
     }
 
-    /// The merge requests GitLab lists as `state` that name one of `keys` on its own.
+    /// The merge requests GitLab lists as `state` that name one of `keys` on its own, read
+    /// oldest update first as [`UpdateSeek`] says, so one that leaves the list mid-read
+    /// shifts no other past the read, and GitLab's clock when it answered the first read.
     async fn listed_matches(
         &self,
         id: ProjectId,
@@ -124,15 +132,22 @@ impl GitLab {
         state: &str,
         matcher: &AhoCorasick,
         keys: &[TicketKey],
-    ) -> Result<Vec<MatchedReview>, AppError> {
-        let mut seen = HashSet::new();
-        let mut matches = Vec::new();
-        for page in 1..=PAGE_LIMIT {
-            let (rows, more) = self.merge_requests(id, page, state).await?;
-            for row in rows {
-                if !seen.insert(row.iid) {
-                    return Err(AppError::Conflict);
-                }
+    ) -> Result<(Vec<MatchedReview>, i64), AppError> {
+        let mut matches = BTreeMap::new();
+        let mut seek = UpdateSeek::new(None);
+        let mut first_answer = None;
+        for _ in 0..PAGE_LIMIT {
+            let page = self
+                .merge_request_rows(id, state, Listing::UpdatedFrom(seek.since()), seek.skip())
+                .await?;
+            first_answer.get_or_insert(page.answered_at_ms()?);
+            let updated = page
+                .rows
+                .iter()
+                .map(super::MergeRequest::updated_at_ms)
+                .collect::<Result<Vec<_>, _>>()?;
+            seek.advance(updated)?;
+            for row in page.rows {
                 if merge_request_state(&row.state)? != MergeRequestState::Open {
                     return Err(AppError::Conflict);
                 }
@@ -145,21 +160,27 @@ impl GitLab {
                             .map(|item| item.pattern().as_usize()),
                     );
                 }
-                if !matching.is_empty() {
-                    if matches.len() == MAX_PUBLICATION_REVIEWS {
-                        return Err(AppError::PayloadTooLarge);
-                    }
-                    matches.push(MatchedReview {
-                        review: self.review(id, path, row)?,
-                        keys: matching
-                            .into_iter()
-                            .map(|index| keys[index].clone())
-                            .collect(),
-                    });
+                // A merge request updated mid-read is listed again later, as it is now.
+                if matching.is_empty() {
+                    matches.remove(&row.iid);
+                    continue;
+                }
+                let iid = row.iid;
+                let matched = MatchedReview {
+                    review: self.review(id, path, row)?,
+                    keys: matching
+                        .into_iter()
+                        .map(|index| keys[index].clone())
+                        .collect(),
+                };
+                matches.insert(iid, matched);
+                if matches.len() > MAX_PUBLICATION_REVIEWS {
+                    return Err(AppError::PayloadTooLarge);
                 }
             }
-            if !more {
-                return Ok(matches);
+            if !page.more {
+                let listed_at = first_answer.ok_or(AppError::Internal)?;
+                return Ok((matches.into_values().collect(), listed_at));
             }
         }
         Err(AppError::PayloadTooLarge)
@@ -168,42 +189,40 @@ impl GitLab {
     pub(super) async fn history_page(
         &self,
         project: ConfiguredProject,
-        page: u32,
-        since: Option<i64>,
-        order: ChangeOrder,
+        seek: UpdateSeek,
     ) -> Result<ProjectHistoryPage, AppError> {
-        if project.origin != self.identity || !(1..=PAGE_LIMIT).contains(&page) {
+        if project.origin != self.identity {
             return Err(AppError::InvalidRequest);
         }
-        let (rows, more) = self
-            .merge_request_page(project.project_id, page, "all", Some(order), since, None)
+        let page = self
+            .merge_request_rows(
+                project.project_id,
+                "all",
+                Listing::UpdatedFrom(seek.since()),
+                seek.skip(),
+            )
             .await?;
-        let rows = rows
+        let read_at_ms = page.answered_at_ms()?;
+        let rows = page
+            .rows
             .into_iter()
             .map(|row| {
-                let iid = row.iid.try_into().map_err(|_| AppError::Unavailable)?;
-                let closed = merge_request_state(&row.state)? != MergeRequestState::Open;
-                let updated_at_ms = row
-                    .updated_at
-                    .parse::<jiff::Timestamp>()
-                    .map_err(|_| AppError::Unavailable)?
-                    .as_millisecond();
-                let keys = if closed {
-                    candidate_keys(&row.title, &row.source_branch, MAX_MERGE_REQUEST_KEYS)?
-                } else {
-                    Vec::new()
-                };
                 Ok(ProjectHistoryRow {
-                    iid,
-                    closed,
-                    updated_at_ms,
+                    iid: row.iid.try_into().map_err(|_| AppError::Unavailable)?,
+                    closed: merge_request_state(&row.state)? != MergeRequestState::Open,
+                    updated_at_ms: row.updated_at_ms()?,
+                    // An open one's keys too, so a lookup sees one its open pass missed.
+                    keys: candidate_keys(&row.title, &row.source_branch, MAX_MERGE_REQUEST_KEYS)?,
                     title: row.title,
                     branch: row.source_branch,
-                    keys,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(ProjectHistoryPage { rows, more })
+        Ok(ProjectHistoryPage {
+            rows,
+            more: page.more,
+            read_at_ms,
+        })
     }
 
     pub(super) async fn history_candidates(
@@ -233,12 +252,8 @@ impl GitLab {
             // The merge request names its project's current path, so confirming candidates
             // needs no read of the project, which the open pass before it has just made.
             let path = super::lookup::project_path(&row)?;
-            let review = self.review(id, &path, row)?;
-            if review.state == MergeRequestState::Open {
-                return Err(AppError::Conflict);
-            }
             verified.push(MatchedReview {
-                review,
+                review: self.review(id, &path, row)?,
                 keys: exact,
             });
         }

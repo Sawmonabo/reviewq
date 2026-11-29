@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import Ajv, { _ } from "ajv";
+import Ajv2020, { _ } from "ajv/dist/2020.js";
 import { _Code } from "ajv/dist/compile/codegen/code.js";
 import { compile } from "json-schema-to-typescript";
 import { format } from "prettier";
@@ -31,7 +31,7 @@ const types = await compile(
     properties: Object.fromEntries(rootRefs.map(([name, $ref]) => [name, { $ref }])),
     required: rootRefs.map(([name]) => name),
     additionalProperties: false,
-    definitions: schema.definitions,
+    $defs: schema.$defs,
   },
   "Contracts",
   {
@@ -76,7 +76,7 @@ await Promise.all(
 );
 
 function generatePredicates(schema, refs) {
-  const ajv = new Ajv({
+  const ajv = new Ajv2020({
     strict: true,
     ownProperties: true,
     messages: false,

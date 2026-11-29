@@ -22,13 +22,16 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
+mod loads;
 mod multiplex;
 mod reach;
 mod served;
+mod tool_startups;
 
 pub(super) use reach::Reach;
 use reach::Sightings;
 pub(super) use served::{Reply, Served};
+pub(super) use tool_startups::Tools;
 
 use super::live::Live;
 use super::questions::Questions;
@@ -47,6 +50,10 @@ const DEADLINE: Duration = Duration::from_secs(5);
 /// taken and written.
 const CHECK_LIMIT: usize = 16;
 const IDLE_TIME: Duration = Duration::from_secs(60);
+/// How long a request that waits in line may wait for its place: without a deadline in
+/// practice. The loop answers every request it takes within two `DEADLINE`s, sent or unsent,
+/// connected or not, so the wait ends while the loop runs; a day only keeps the timer finite.
+pub(super) const IN_LINE: Duration = Duration::from_secs(24 * 60 * 60);
 
 type Socket = WebSocketStream<UnixStream>;
 
@@ -57,6 +64,7 @@ pub(super) struct Connection {
     pub(super) live: Arc<Live>,
     reach: Arc<Mutex<Reach>>,
     served: Arc<Mutex<Option<Arc<Served>>>>,
+    loads: loads::Loads,
 }
 
 /// The loop's two queues: plain requests, and those written only once their check passes.
@@ -272,6 +280,7 @@ impl Connection {
             live,
             reach,
             served,
+            loads: loads::Loads::default(),
         }
     }
 
@@ -320,16 +329,21 @@ impl Connection {
             .map_err(CallError::app)
     }
 
+    /// Sends one request and reads its result as `T`. It must be written by `write_by`, by
+    /// default `wait::LONGEST` from now; a request that waits for its place in line however
+    /// long that takes, such as a catalogue read for a launch or its preview, passes
+    /// `IN_LINE` from now, so it is never answered `Busy` for waiting.
     pub(super) async fn read<T: DeserializeOwned>(
         &self,
         method: &'static str,
         params: Value,
+        write_by: Option<Instant>,
     ) -> Result<T, AppError> {
-        let response = self
-            .call(method, params, None)
+        let (frame, _) = self
+            .round_trip(method, params, None, write_by)
             .await
             .map_err(CallError::app)?;
-        serde_json::from_value(response).map_err(|_| AppError::Unavailable)
+        serde_json::from_value(rpc_result(frame)?).map_err(|_| AppError::Unavailable)
     }
 
     /// Submits a delivery, written only by `write_by`: past it the delivery is answered
@@ -349,45 +363,27 @@ impl Connection {
         rpc_result(frame).map(|_| ()).map_err(CallError::Remote)
     }
 
-    pub(super) async fn resume_followup<T: DeserializeOwned>(
-        &self,
-        guard: FollowupResume,
-    ) -> Result<T, AppError> {
-        let params = json!({"threadId":guard.thread().as_str(),"excludeTurns":true});
-        let response = self
-            .call("thread/resume", params, Some(Effect::FollowupResume(guard)))
-            .await
-            .map_err(CallError::app)?;
-        serde_json::from_value(response).map_err(|_| AppError::Unavailable)
-    }
-
     pub(super) async fn interrupt(&self, params: Value) -> Result<(), CallError> {
-        self.call("turn/interrupt", params, None).await.map(|_| ())
+        let (frame, _) = self
+            .round_trip("turn/interrupt", params, None, None)
+            .await?;
+        rpc_result(frame).map(|_| ()).map_err(CallError::Remote)
     }
 
     /// Sends one request of a launch, checked against the attempt first, and written only by
-    /// `write_by` when there is one.
+    /// `write_by` when there is one. Returns the reply with the daemon session that answered.
     pub(super) async fn launch<T: DeserializeOwned>(
         &self,
         method: &'static str,
         params: Value,
         guard: LaunchProgress,
         write_by: Option<Instant>,
-    ) -> Result<T, CallError> {
+    ) -> Result<(T, Arc<Served>), CallError> {
         let effect = Some(Effect::Launch(guard));
-        let (frame, _) = self.round_trip(method, params, effect, write_by).await?;
+        let (frame, session) = self.round_trip(method, params, effect, write_by).await?;
         let value = rpc_result(frame).map_err(CallError::Remote)?;
-        serde_json::from_value(value).map_err(|_| CallError::Uncertain)
-    }
-
-    async fn call(
-        &self,
-        method: &'static str,
-        params: Value,
-        guard: Option<Effect>,
-    ) -> Result<Value, CallError> {
-        let (frame, _) = self.round_trip(method, params, guard, None).await?;
-        rpc_result(frame).map_err(CallError::Remote)
+        let value = serde_json::from_value(value).map_err(|_| CallError::Uncertain)?;
+        Ok((value, session))
     }
 
     /// Queues one request and returns its reply. It must be written by `write_by`, by
@@ -542,6 +538,7 @@ impl Daemon {
             )
             .await;
             live.disconnect();
+            session.tools.end();
             if let Ok(mut current) = served.lock() {
                 *current = None;
             }

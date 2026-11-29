@@ -5,8 +5,8 @@ use reviewq_app::access::{AppError, AppFuture, Service};
 use reviewq_app::queue::{MergeRequestState, ReviewAuthor, ReviewSource};
 use reviewq_app::settings::SourceLease;
 use reviewq_app::sources::{
-    AuthenticatedReviewHead, ChangeOrder, MatchedReview, MergeRequestAddress, ReviewSourceReader,
-    ReviewTarget, UnverifiedTrack, WorkflowSnapshot,
+    AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
+    UnverifiedTrack, WorkflowSnapshot,
 };
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{GitLabOrigin, GitSha, MrIdentity, ProjectId, TicketKey};
@@ -20,11 +20,18 @@ mod checkout;
 mod lookup;
 mod reviewers;
 mod settings;
+#[cfg(test)]
+mod tests;
 mod tickets;
 
 const METADATA_LIMIT: usize = 1024 * 1024;
 const MERGE_REQUEST_PAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PROVIDER_PAGES: u32 = 40;
+/// As many merge requests as the refresh without Jira reads of one project.
+const MAX_LISTED_REVIEWS: usize = 4_000;
+/// The page sizes a list is read in, largest first. A page past the body limit, as several
+/// merge requests with descriptions near GitLab's 1 MB limit make, is read again smaller; one
+/// merge request always fits.
+const PAGE_SIZES: [u32; 3] = [100, 20, 1];
 
 /// A GitLab client pinned to one configured, verified transport origin.
 #[derive(Clone)]
@@ -114,18 +121,16 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Vec<MatchedReview>> {
+    ) -> AppFuture<'_, reviewq_app::sources::OpenListing> {
         Box::pin(self.match_open_reviews(project, keys))
     }
 
     fn project_history_page(
         &self,
         project: ConfiguredProject,
-        page: u32,
-        since: Option<i64>,
-        order: ChangeOrder,
+        seek: reviewq_app::sources::UpdateSeek,
     ) -> AppFuture<'_, reviewq_app::sources::ProjectHistoryPage> {
-        Box::pin(self.history_page(project, page, since, order))
+        Box::pin(self.history_page(project, seek))
     }
 
     fn verify_history_candidates(
@@ -134,15 +139,6 @@ impl ReviewSourceReader for GitLab {
         candidates: Vec<reviewq_app::sources::HistoryCandidate>,
     ) -> AppFuture<'_, Vec<MatchedReview>> {
         Box::pin(self.history_candidates(project, candidates))
-    }
-
-    fn searched_history(
-        &self,
-        project: ConfiguredProject,
-        key: TicketKey,
-        limit: usize,
-    ) -> AppFuture<'_, Vec<ReviewSource>> {
-        Box::pin(self.searched_history(project, key, limit))
     }
 
     fn resolve(
@@ -159,6 +155,32 @@ impl ReviewSourceReader for GitLab {
 
     fn rate_pause(&self) -> std::time::Duration {
         self.http.paused_for(&self.origin)
+    }
+}
+
+/// The order GitLab lists merge requests in.
+#[derive(Clone, Copy)]
+enum Listing {
+    /// GitLab's own, newest created first.
+    Created,
+    /// Oldest update first, from a time inclusive when given, read as
+    /// [`reviewq_app::sources::UpdateSeek`] says.
+    UpdatedFrom(Option<i64>),
+}
+
+/// One page of a merge request list.
+struct MergeRequestPage {
+    rows: Vec<MergeRequest>,
+    more: bool,
+    /// GitLab's clock when it answered, from the `Date` header, when it sent a valid one.
+    answered_at_ms: Option<i64>,
+}
+
+impl MergeRequestPage {
+    /// GitLab's clock when it answered. Every HTTP server with a clock sends it, so an answer
+    /// without one is not GitLab's.
+    fn answered_at_ms(&self) -> Result<i64, AppError> {
+        self.answered_at_ms.ok_or(AppError::Unavailable)
     }
 }
 
@@ -227,6 +249,13 @@ struct References {
 }
 
 impl MergeRequest {
+    fn updated_at_ms(&self) -> Result<i64, AppError> {
+        self.updated_at
+            .parse::<jiff::Timestamp>()
+            .map(|at| at.as_millisecond())
+            .map_err(|_| AppError::Unavailable)
+    }
+
     fn head_sha(&self) -> Result<GitSha, AppError> {
         self.sha
             .as_deref()
@@ -318,54 +347,68 @@ impl GitLab {
     pub async fn list_reviews(&self, project_id: ProjectId) -> Result<Vec<ReviewSource>, AppError> {
         let project = self.project(project_id).await?;
         let mut reviews = Vec::new();
-        for page in 1..=MAX_PROVIDER_PAGES {
-            let (rows, more) = self.merge_requests(project_id, page, "all").await?;
-            for row in rows {
+        loop {
+            let skip = u32::try_from(reviews.len()).map_err(|_| AppError::PayloadTooLarge)?;
+            let page = self
+                .merge_request_rows(project_id, "all", Listing::Created, skip)
+                .await?;
+            for row in page.rows {
                 reviews.push(self.review(project_id, &project.path_with_namespace, row)?);
             }
-            if !more {
+            if !page.more {
                 return Ok(reviews);
+            }
+            if reviews.len() >= MAX_LISTED_REVIEWS {
+                return Err(AppError::PayloadTooLarge);
+            }
+        }
+    }
+
+    /// The merge requests of `project` listed as `state` in `order`, after the first `skip`.
+    /// It reads the largest of [`PAGE_SIZES`] that `skip` is a whole number of pages of, and a
+    /// smaller one when that page is past the body limit, so every reader of a list, the
+    /// refresh's included, gets past a page of very large merge requests.
+    async fn merge_request_rows(
+        &self,
+        project: ProjectId,
+        state: &str,
+        order: Listing,
+        skip: u32,
+    ) -> Result<MergeRequestPage, AppError> {
+        let mut sizes = PAGE_SIZES
+            .into_iter()
+            .filter(|size| skip.is_multiple_of(*size))
+            .peekable();
+        while let Some(size) = sizes.next() {
+            match self
+                .merge_request_page(project, skip / size + 1, size, state, order)
+                .await
+            {
+                Err(AppError::PayloadTooLarge) if sizes.peek().is_some() => continue,
+                read => return read,
             }
         }
         Err(AppError::PayloadTooLarge)
-    }
-
-    async fn merge_requests(
-        &self,
-        project: ProjectId,
-        page: u32,
-        state: &str,
-    ) -> Result<(Vec<MergeRequest>, bool), AppError> {
-        self.merge_request_page(project, page, state, None, None, None)
-            .await
     }
 
     async fn merge_request_page(
         &self,
         project: ProjectId,
         page: u32,
+        size: u32,
         state: &str,
-        history: Option<ChangeOrder>,
-        since: Option<i64>,
-        search: Option<&str>,
-    ) -> Result<(Vec<MergeRequest>, bool), AppError> {
+        order: Listing,
+    ) -> Result<MergeRequestPage, AppError> {
         let mut url = self.url(&format!("api/v4/projects/{project}/merge_requests"))?;
         url.query_pairs_mut()
             .append_pair("page", &page.to_string())
-            .append_pair("per_page", "100")
+            .append_pair("per_page", &size.to_string())
             .append_pair("scope", "all")
             .append_pair("state", state);
-        if let Some(text) = search {
-            url.query_pairs_mut().append_pair("search", text);
-        }
-        if let Some(order) = history {
-            let sort = match order {
-                ChangeOrder::OldestFirst => "asc",
-                ChangeOrder::NewestFirst => "desc",
-            };
+        if let Listing::UpdatedFrom(since) = order {
             url.query_pairs_mut()
                 .append_pair("order_by", "updated_at")
-                .append_pair("sort", sort);
+                .append_pair("sort", "asc");
             if let Some(since) = since {
                 let time = jiff::Timestamp::from_millisecond(since)
                     .map_err(|_| AppError::InvalidRequest)?;
@@ -383,6 +426,12 @@ impl GitLab {
             )
             .await?;
         let more = next_page(response.headers(), page)?.is_some();
+        let answered_at_ms = response
+            .headers()
+            .get(header::DATE)
+            .and_then(|value| httpdate::parse_http_date(value.to_str().ok()?).ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| i64::try_from(since.as_millis()).ok());
         let body = response
             .bounded_reader(
                 &self.patches.profile,
@@ -398,13 +447,17 @@ impl GitLab {
         if let Some(lease) = &self.lease {
             lease.check().await?;
         }
-        if rows.len() > 100 || rows.iter().any(|row| row.project_id != project.get()) {
+        if rows.len() > size as usize || rows.iter().any(|row| row.project_id != project.get()) {
             return Err(AppError::Unavailable);
         }
         if more && rows.is_empty() {
             return Err(AppError::Unavailable);
         }
-        Ok((rows, more))
+        Ok(MergeRequestPage {
+            rows,
+            more,
+            answered_at_ms,
+        })
     }
 
     async fn project(&self, project_id: ProjectId) -> Result<Project, AppError> {
@@ -439,10 +492,7 @@ impl GitLab {
         }
         let head_sha = row.head_sha()?;
         let state = merge_request_state(&row.state)?;
-        let updated_at = row
-            .updated_at
-            .parse::<jiff::Timestamp>()
-            .map_err(|_| AppError::Unavailable)?;
+        let updated_at_ms = row.updated_at_ms()?;
         Ok(ReviewSource {
             identity: MrIdentity::new(
                 self.identity.clone(),
@@ -466,7 +516,7 @@ impl GitLab {
             draft: row.draft,
             head_sha,
             state,
-            updated_at_ms: updated_at.as_millisecond(),
+            updated_at_ms,
         })
     }
 

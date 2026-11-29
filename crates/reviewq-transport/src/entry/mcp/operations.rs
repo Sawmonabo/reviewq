@@ -99,18 +99,18 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
     let limit = list_limit(args.limit)?;
     let offset = args.offset.unwrap_or(0);
     let launch = if let Some(id) = args.launch_submission_id {
-        let stored = entry
-            .store
-            .launch_receipt(
-                actor.clone(),
-                Some(review.clone()),
-                parse(id.as_str())?,
-                None,
-            )
-            .await?
-            .ok_or(AppError::NotFound)?;
-        let stored = launch::reconcile(entry, actor.clone(), stored).await?;
-        Some(launch::project_receipt(stored.value)?)
+        let submission: SubmissionId = parse(id.as_str())?;
+        Some(
+            match launch::queue::find(entry, actor.clone(), &review, &submission).await? {
+                launch::queue::Found::Saved(stored) => {
+                    serde_json::to_value(launch::project_receipt(stored.value)?)
+                        .map_err(|_| AppError::Internal)?
+                }
+                launch::queue::Found::Unsaved(unsaved) => {
+                    json!({"status": super::workflow::unsaved_status(unsaved)})
+                }
+            },
+        )
     } else {
         None
     };

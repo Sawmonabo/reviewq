@@ -38,3 +38,16 @@ CREATE UNIQUE INDEX launch_attempts_native
     ON launch_attempts(provider, profile, native_id) WHERE native_id IS NOT NULL;
 CREATE INDEX launch_attempts_pending ON launch_attempts(id) WHERE state='pending';
 CREATE UNIQUE INDEX launch_attempts_run ON launch_attempts(run_id) WHERE run_id IS NOT NULL;
+
+-- Launches saved in line before they wait for a slot, so a restart enters them again. Each
+-- leaves when it ends; `request` holds the canonical request bytes `request_digest` is of.
+CREATE TABLE launch_queue (
+    actor BLOB NOT NULL CHECK (length(actor) = 32),
+    submission_id TEXT NOT NULL,
+    review_id TEXT NOT NULL REFERENCES reviews,
+    request_digest BLOB NOT NULL CHECK (length(request_digest) = 32),
+    door TEXT NOT NULL CHECK (door IN ('dashboard', 'agent')),
+    request TEXT NOT NULL CHECK (json_valid(request)),
+    entered_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (actor, submission_id)
+) STRICT, WITHOUT ROWID;
