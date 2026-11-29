@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate66 } from "./event-cursor-dto.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
-function validate1654(
+function validate1662(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1654(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1654.evaluated;
+  const evaluated0 = validate1662.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -71,7 +71,7 @@ function validate1654(
         }
       }
     } else {
-      validate1654.errors = [
+      validate1662.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -82,12 +82,12 @@ function validate1654(
       return false;
     }
   }
-  validate1654.errors = vErrors;
+  validate1662.errors = vErrors;
   return errors === 0;
 }
-validate1654.evaluated = {
+validate1662.evaluated = {
   props: { settingsRevision: true, sourceSha: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1654 };
+export { validate1662 };

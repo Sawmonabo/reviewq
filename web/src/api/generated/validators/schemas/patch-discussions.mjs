@@ -5,9 +5,9 @@ import { validate79 } from "./history-cursor-dto.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate148 } from "./review-id-dto.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
-import { schema317 } from "../metadata-7.mjs";
-import { validate1029 } from "./patch-discussion-text.mjs";
-function validate1022(
+import { schema320 } from "../metadata-7.mjs";
+import { validate1037 } from "./patch-discussion-text.mjs";
+function validate1030(
   data,
   {
     instancePath = "",
@@ -19,7 +19,7 @@ function validate1022(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1022.evaluated;
+  const evaluated0 = validate1030.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -44,7 +44,7 @@ function validate1022(
         ((data.nextCursor === undefined || !func0.call(data, "nextCursor")) &&
           (missing0 = "nextCursor"))
       ) {
-        validate1022.errors = [
+        validate1030.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -60,7 +60,7 @@ function validate1022(
           if (errors === _errs1) {
             if (Array.isArray(data0)) {
               if (data0.length > 100) {
-                validate1022.errors = [
+                validate1030.errors = [
                   {
                     instancePath: instancePath + "/items",
                     schemaPath: "#/properties/items/maxItems",
@@ -96,7 +96,7 @@ function validate1022(
                 }
               }
             } else {
-              validate1022.errors = [
+              validate1030.errors = [
                 {
                   instancePath: instancePath + "/items",
                   schemaPath: "#/properties/items/type",
@@ -165,7 +165,7 @@ function validate1022(
                 vErrors.push(err1);
               }
               errors++;
-              validate1022.errors = vErrors;
+              validate1030.errors = vErrors;
               return false;
             } else {
               errors = _errs5;
@@ -263,7 +263,7 @@ function validate1022(
                     vErrors.push(err3);
                   }
                   errors++;
-                  validate1022.errors = vErrors;
+                  validate1030.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs11;
@@ -337,13 +337,13 @@ function validate1022(
                       let data7 = data.textProjections;
                       const _errs17 = errors;
                       if (!Array.isArray(data7) && data7 !== null) {
-                        validate1022.errors = [
+                        validate1030.errors = [
                           {
                             instancePath: instancePath + "/textProjections",
                             schemaPath: "#/properties/textProjections/type",
                             keyword: "type",
                             params: {
-                              type: schema317.properties.textProjections.type,
+                              type: schema320.properties.textProjections.type,
                             },
                           },
                         ];
@@ -352,7 +352,7 @@ function validate1022(
                       if (errors === _errs17) {
                         if (Array.isArray(data7)) {
                           if (data7.length > 64) {
-                            validate1022.errors = [
+                            validate1030.errors = [
                               {
                                 instancePath: instancePath + "/textProjections",
                                 schemaPath:
@@ -368,7 +368,7 @@ function validate1022(
                             for (let i1 = 0; i1 < len1; i1++) {
                               const _errs19 = errors;
                               if (
-                                !validate1029(data7[i1], {
+                                !validate1037(data7[i1], {
                                   instancePath:
                                     instancePath + "/textProjections/" + i1,
                                   parentData: data7,
@@ -379,8 +379,8 @@ function validate1022(
                               ) {
                                 vErrors =
                                   vErrors === null
-                                    ? validate1029.errors
-                                    : vErrors.concat(validate1029.errors);
+                                    ? validate1037.errors
+                                    : vErrors.concat(validate1037.errors);
                                 errors = vErrors.length;
                               }
                               var valid4 = _errs19 === errors;
@@ -403,7 +403,7 @@ function validate1022(
         }
       }
     } else {
-      validate1022.errors = [
+      validate1030.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -414,10 +414,10 @@ function validate1022(
       return false;
     }
   }
-  validate1022.errors = vErrors;
+  validate1030.errors = vErrors;
   return errors === 0;
 }
-validate1022.evaluated = {
+validate1030.evaluated = {
   props: {
     items: true,
     nextCursor: true,
@@ -430,4 +430,4 @@ validate1022.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1022 };
+export { validate1030 };

@@ -2,9 +2,9 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate79 } from "./history-cursor-dto.mjs";
-import { validate1141 } from "./question-answer-response-mode.mjs";
+import { validate1149 } from "./question-answer-response-mode.mjs";
 import { validate798 } from "./question.mjs";
-function validate1158(
+function validate1166(
   data,
   {
     instancePath = "",
@@ -16,7 +16,7 @@ function validate1158(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1158.evaluated;
+  const evaluated0 = validate1166.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -28,7 +28,7 @@ function validate1158(
       if (data.answerable !== undefined && func0.call(data, "answerable")) {
         const _errs1 = errors;
         if (typeof data.answerable !== "boolean") {
-          validate1158.errors = [
+          validate1166.errors = [
             {
               instancePath: instancePath + "/answerable",
               schemaPath: "#/properties/answerable/type",
@@ -49,7 +49,7 @@ function validate1158(
         ) {
           const _errs3 = errors;
           if (typeof data.answeredElsewhere !== "boolean") {
-            validate1158.errors = [
+            validate1166.errors = [
               {
                 instancePath: instancePath + "/answeredElsewhere",
                 schemaPath: "#/properties/answeredElsewhere/type",
@@ -67,7 +67,7 @@ function validate1158(
           if (data.blocking !== undefined && func0.call(data, "blocking")) {
             const _errs5 = errors;
             if (typeof data.blocking !== "boolean") {
-              validate1158.errors = [
+              validate1166.errors = [
                 {
                   instancePath: instancePath + "/blocking",
                   schemaPath: "#/properties/blocking/type",
@@ -129,7 +129,7 @@ function validate1158(
                 if (data.mode !== undefined && func0.call(data, "mode")) {
                   const _errs9 = errors;
                   if (
-                    !validate1141(data.mode, {
+                    !validate1149(data.mode, {
                       instancePath: instancePath + "/mode",
                       parentData: data,
                       parentDataProperty: "mode",
@@ -139,8 +139,8 @@ function validate1158(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate1141.errors
-                        : vErrors.concat(validate1141.errors);
+                        ? validate1149.errors
+                        : vErrors.concat(validate1149.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs9 === errors;
@@ -181,7 +181,7 @@ function validate1158(
                           }
                         }
                       } else {
-                        validate1158.errors = [
+                        validate1166.errors = [
                           {
                             instancePath: instancePath + "/questions",
                             schemaPath: "#/properties/questions/type",
@@ -229,7 +229,7 @@ function validate1158(
         }
       }
     } else {
-      validate1158.errors = [
+      validate1166.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -240,10 +240,10 @@ function validate1158(
       return false;
     }
   }
-  validate1158.errors = vErrors;
+  validate1166.errors = vErrors;
   return errors === 0;
 }
-validate1158.evaluated = {
+validate1166.evaluated = {
   props: {
     answerable: true,
     answeredElsewhere: true,
@@ -257,4 +257,4 @@ validate1158.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1158 };
+export { validate1166 };

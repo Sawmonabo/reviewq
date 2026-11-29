@@ -104,6 +104,7 @@ import type {
 } from "./decisions.js";
 
 import type {
+  LaunchCancelResponse,
   LaunchReceiptResponse,
   RunCatalogRequest,
   RunCatalogResponse,
@@ -211,6 +212,7 @@ export interface Contracts {
   HistorySearchResponse: HistorySearchResponse;
   InterruptResponse: InterruptResponse;
   InterruptTargetResponse: InterruptTargetResponse;
+  LaunchCancelResponse: LaunchCancelResponse;
   LaunchReceiptResponse: LaunchReceiptResponse;
   LoadSprintsResponse: LoadSprintsResponse;
   LoginStartResponse: LoginStartResponse;

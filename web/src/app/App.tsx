@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } fro
 import type { CSSProperties, ReactNode } from "react";
 import { findRunSession, readOverview, readRun, resolveReview } from "../api/client";
 import type { Notification, RunDetail, SessionSummary } from "../api/generated/contracts";
+import type { RunStartRequest } from "../api/generated/contracts/launch";
 import type { Tab } from "../api/generated/contracts/notifications";
 import { readNotifications } from "../api/workspace";
 import { ActionMenu } from "../components/ActionMenu";
@@ -11,6 +12,7 @@ import { Loading, Notice } from "../components/PanelState";
 import { Wordmark } from "../components/Wordmark";
 import { startBrowserAlerts } from "../features/notifications/browser-alerts";
 import { BrowserAlertsButton } from "../features/notifications/BrowserAlertsButton";
+import { launchTargetOf } from "../features/queue/launch-target";
 import type { LaunchMode, LaunchTarget } from "../features/queue/types";
 import { onUninstallStarted, uninstallStarted } from "../features/settings/system/uninstall-state";
 import { UninstallScreen } from "../features/settings/system/UninstallScreen";
@@ -62,6 +64,7 @@ type Overlay =
       readonly kind: "launch";
       readonly mode: LaunchMode;
       readonly targets: readonly LaunchTarget[];
+      readonly draft?: RunStartRequest;
     }
   | { readonly kind: "monitor"; readonly targets: readonly LaunchTarget[]; readonly pause: boolean }
   | { readonly kind: "drafts" };
@@ -337,10 +340,22 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
   function openNotification(item: Notification) {
     openReview(item.reviewId, item.runId ?? undefined, item.tab, item.sessionKey ?? undefined);
   }
-  function menuLaunch(mode: LaunchMode, targets: readonly LaunchTarget[] = []) {
+  function menuLaunch(
+    mode: LaunchMode,
+    targets: readonly LaunchTarget[] = [],
+    draft?: RunStartRequest,
+  ) {
     if (!paneOpen && mode !== "receipts") resize(50);
     rememberFormOpener();
-    setOverlay({ kind: "launch", mode, targets });
+    setOverlay({ kind: "launch", mode, targets, ...(draft ? { draft } : {}) });
+  }
+  /** Edit from Pending launches: the launch form for that MR, filled in with the start. */
+  function editLaunch(draft: RunStartRequest) {
+    setOverlay(undefined);
+    void launchTargetOf(draft.reviewId).then(
+      (target) => menuLaunch("prepare", [target], draft),
+      () => menuLaunch("pick", [], draft),
+    );
   }
   function monitor(targets: readonly LaunchTarget[], pause: boolean) {
     if (!paneOpen) resize(50);
@@ -679,6 +694,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
                   <BulkLaunch
                     mode={overlay.mode}
                     targets={overlay.targets}
+                    draft={overlay.draft}
                     openOverview={overview.data}
                     settingsRevision={revision}
                     onSettings={() => setSettings(true)}
@@ -713,6 +729,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
               settingsRevision={revision}
               onSettings={() => setSettings(true)}
               onClose={() => setOverlay(undefined)}
+              onEdit={editLaunch}
               onOpen={(id, run) => {
                 setOverlay(undefined);
                 setSelecting(false);

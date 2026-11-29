@@ -239,6 +239,9 @@ pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
             (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable)
         }
         AppError::Source(problem) => source_status(problem),
+        AppError::Unusable(_) => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
+        AppError::NotConnected => (StatusCode::PRECONDITION_FAILED, ErrorCode::NotConnected),
+        AppError::NotStartedInTime => (StatusCode::GONE, ErrorCode::Expired),
         AppError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
     };
     (

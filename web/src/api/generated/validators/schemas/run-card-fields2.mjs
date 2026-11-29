@@ -6,7 +6,7 @@ import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate100 } from "./merge-request-iid-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
 import { validate323 } from "./merge-request-status.mjs";
-function validate1552(
+function validate1560(
   data,
   {
     instancePath = "",
@@ -18,7 +18,7 @@ function validate1552(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1552.evaluated;
+  const evaluated0 = validate1560.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -83,7 +83,7 @@ function validate1552(
             vErrors.push(err1);
           }
           errors++;
-          validate1552.errors = vErrors;
+          validate1560.errors = vErrors;
           return false;
         } else {
           errors = _errs2;
@@ -156,7 +156,7 @@ function validate1552(
               vErrors.push(err3);
             }
             errors++;
-            validate1552.errors = vErrors;
+            validate1560.errors = vErrors;
             return false;
           } else {
             errors = _errs7;
@@ -229,7 +229,7 @@ function validate1552(
                 vErrors.push(err5);
               }
               errors++;
-              validate1552.errors = vErrors;
+              validate1560.errors = vErrors;
               return false;
             } else {
               errors = _errs12;
@@ -302,7 +302,7 @@ function validate1552(
                   vErrors.push(err7);
                 }
                 errors++;
-                validate1552.errors = vErrors;
+                validate1560.errors = vErrors;
                 return false;
               } else {
                 errors = _errs17;
@@ -325,7 +325,7 @@ function validate1552(
               ) {
                 const _errs21 = errors;
                 if (typeof data.hasAgentQuestions !== "boolean") {
-                  validate1552.errors = [
+                  validate1560.errors = [
                     {
                       instancePath: instancePath + "/hasAgentQuestions",
                       schemaPath: "#/properties/hasAgentQuestions/type",
@@ -418,7 +418,7 @@ function validate1552(
                         vErrors.push(err9);
                       }
                       errors++;
-                      validate1552.errors = vErrors;
+                      validate1560.errors = vErrors;
                       return false;
                     } else {
                       errors = _errs25;
@@ -467,7 +467,7 @@ function validate1552(
         }
       }
     } else {
-      validate1552.errors = [
+      validate1560.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -478,10 +478,10 @@ function validate1552(
       return false;
     }
   }
-  validate1552.errors = vErrors;
+  validate1560.errors = vErrors;
   return errors === 0;
 }
-validate1552.evaluated = {
+validate1560.evaluated = {
   props: {
     focusedProvider: true,
     focusedReportReviewedSha: true,
@@ -495,4 +495,4 @@ validate1552.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1552 };
+export { validate1560 };

@@ -113,7 +113,25 @@ pub enum AppError {
     LookupTooSlow,
     /// A problem with GitLab or Jira that the person can act on, in its own sentence.
     Source(SourceProblem),
+    /// A part ReviewQ depends on answered in a way that asking again does not change: GitLab
+    /// or Jira refused the request itself, Codex answered an error or a reply ReviewQ cannot
+    /// read, or Claude Code or Git could not start or answered what ReviewQ cannot read. On
+    /// the wire it is `unavailable` and not retryable.
+    Unusable(Part),
+    /// Settings hold no GitLab token, so nothing that reads GitLab can run until one is saved.
+    NotConnected,
+    /// A launch waited in ReviewQ's line for a day without starting, and left it.
+    NotStartedInTime,
     Internal,
+}
+
+/// The part an [`AppError::Unusable`] names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Part {
+    Source(Service),
+    Codex,
+    Claude,
+    Git,
 }
 
 /// The outside service a [`SourceProblem`] names.
@@ -253,6 +271,7 @@ impl AppError {
         matches!(
             self,
             Self::Unavailable
+                | Self::Unusable(Part::Source(_))
                 | Self::NotFound
                 | Self::Unauthorized
                 | Self::Forbidden
@@ -300,6 +319,24 @@ impl Display for AppError {
                 "ReviewQ could not read every configured GitLab project in time, so the same request may take as long again. If it does, name the merge request by its URL or its project path and number instead."
             }
             Self::Source(problem) => return problem.fmt(output),
+            Self::Unusable(Part::Source(service)) => {
+                return write!(
+                    output,
+                    "{0} refused the request ReviewQ sent, and asking again gets the same answer. Check the {0} address in Settings and that ReviewQ is up to date.",
+                    service.name()
+                );
+            }
+            Self::Unusable(Part::Codex) => {
+                "Codex answered with an error or a reply ReviewQ cannot read. Check that Codex and ReviewQ are up to date."
+            }
+            Self::Unusable(Part::Claude) => {
+                "Claude Code could not start, or answered what ReviewQ cannot read. Check that Claude Code is installed and up to date."
+            }
+            Self::Unusable(Part::Git) => "Git could not start. Check that Git is installed.",
+            Self::NotConnected => "GitLab is not connected. Save a GitLab token in Settings.",
+            Self::NotStartedInTime => {
+                "The launch did not start within a day of entering ReviewQ's line, so it left the line. Start it again."
+            }
             Self::Internal => "internal service error",
         };
         output.write_str(message)

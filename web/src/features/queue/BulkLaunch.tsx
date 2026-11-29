@@ -9,14 +9,17 @@ import type {
   RunStartRequest,
 } from "../../api/generated/contracts";
 import type { Preview, Receipt } from "../../api/generated/contracts/launch";
-import { prepareRun, registerRun, runCatalog, startRun } from "../../api/launch";
+import { prepareRun, registerRun, runCatalog } from "../../api/launch";
 import { readQueue, trackReview } from "../../api/workspace";
 import { Modal } from "../../components/Modal";
-import { Empty, Loading, Notice } from "../../components/PanelState";
+import { Loading, Notice } from "../../components/PanelState";
 import { useResource } from "../../hooks/useResource";
 import { describeError, readable } from "../../lib/presentation";
 import { submits } from "../../lib/submit-key";
-import type { Attempt } from "./LaunchReceipts";
+import type { Attempt } from "./launch-actions";
+import { retryLaunch, sendStart, useKeptLaunches } from "./launch-actions";
+import { LaunchInstructions } from "./LaunchInstructions";
+import type { Edit } from "./LaunchReceipts";
 import { LaunchReceiptCard, LaunchReceipts, StartedLaunches } from "./LaunchReceipts";
 import { LaunchRows, targetLabel } from "./LaunchRows";
 import { isMergeRequestUrl, LaunchTargetPicker } from "./LaunchTargetPicker";
@@ -26,13 +29,11 @@ import type { PendingLaunch } from "./pending-launches";
 import {
   holdsNewLaunch,
   pendingLaunches,
-  rememberPendingLaunch,
   resumedSubmission,
-  settleLaunchReceipt,
-  settleStartFailure,
   watchPendingLaunches,
 } from "./pending-launches";
 import type { LaunchMode, LaunchTarget } from "./types";
+import { useLaunchForm } from "./useLaunchForm";
 import "./launch.css";
 
 type Props = {
@@ -44,12 +45,26 @@ type Props = {
   readonly onClose: () => void;
   readonly headerActions?: ReactNode;
   readonly onOpen: (review: string, run: string) => void;
+  /** A refused start whose options the form opens with. */
+  readonly draft?: RunStartRequest | undefined;
+  /** Opens the form for a refused start's MR, from Pending launches. */
+  readonly onEdit?: Edit;
 };
 
 export default function BulkLaunch(props: Props) {
   if (props.mode === "receipts")
-    return <LaunchReceipts onOpen={props.onOpen} onClose={props.onClose} />;
-  const scope = JSON.stringify([props.mode, props.targets.map((target) => target.reviewId)]);
+    return (
+      <LaunchReceipts
+        onOpen={props.onOpen}
+        onEdit={props.onEdit ?? (() => {})}
+        onClose={props.onClose}
+      />
+    );
+  const scope = JSON.stringify([
+    props.mode,
+    props.targets.map((target) => target.reviewId),
+    props.draft?.submissionId,
+  ]);
   return <LaunchEditor key={scope} {...props} />;
 }
 
@@ -62,18 +77,15 @@ function LaunchEditor({
   onClose,
   headerActions,
   onOpen,
+  draft,
 }: Props) {
   const [targets, setTargets] = useState(initialTargets);
   const [provider, setProvider] = useState<HostProviderDto>(
-    mode === "register" ? "claude" : "codex",
+    mode === "register" ? "claude" : (draft?.provider ?? "codex"),
   );
-  const [skill, setSkill] = useState<string>();
-  const [preferredInvocation, setInvocation] = useState<"skill" | "custom">();
-  const [editedArgs, setArgs] = useState<string>();
-  const [prompt, setPrompt] = useState("");
-  const [context, setContext] = useState("");
-  const [model, setModel] = useState("");
-  const [effort, setEffort] = useState("");
+  const form = useLaunchForm(draft);
+  const { skill, setSkill, preferredInvocation, editedArgs, prompt, context } = form;
+  const { model, setModel, effort, setEffort } = form;
   const [search, setSearch] = useState("");
   const [url, setUrl] = useState("");
   const [choosing, setChoosing] = useState(mode === "pick" && initialTargets.length === 0);
@@ -96,11 +108,18 @@ function LaunchEditor({
     (item) =>
       targetIds.has(item.reviewId) &&
       !sending.has(item.submissionId) &&
-      !attempts.some((attempt) => attempt.request.submissionId === item.submissionId),
+      !attempts.some((attempt) => attempt.item.submissionId === item.submissionId),
   );
-  const prior = earlierResults.filter((record) => targetIds.has(record.item.reviewId));
-  const confirmedEarlier = prior.some(
-    ({ receipt }) => receipt.state === "confirmed" && receipt.runId,
+  const confirmedEarlier = earlierResults.some(
+    ({ item, receipt }) =>
+      targetIds.has(item.reviewId) && receipt.state === "confirmed" && receipt.runId,
+  );
+  // Earlier launches of these MRs keep their rows, refused ones included, until they leave.
+  const kept = useKeptLaunches(earlier);
+  const earlierRows = kept.rows.filter(
+    (item) =>
+      targetIds.has(item.reviewId) &&
+      !attempts.some((attempt) => attempt.item.submissionId === item.submissionId),
   );
   const blocked = confirmedEarlier || earlier.some((item) => holdsNewLaunch(item, noReceipt));
 
@@ -283,7 +302,7 @@ function LaunchEditor({
       const sent = currentPreview.flatMap((preview) => {
         const previous = earlier.find((item) => item.reviewId === preview.reviewId);
         if (previous && holdsNewLaunch(previous, noReceipt)) return [];
-        const item: RunStartRequest = {
+        const request: RunStartRequest = {
           reviewId: preview.reviewId,
           provider: preview.provider,
           sourceSha: preview.sourceSha,
@@ -294,32 +313,24 @@ function LaunchEditor({
           context: preview.context,
           submissionId: resumedSubmission(previous) ?? crypto.randomUUID(),
         };
-        const target = targets.find((entry) => entry.reviewId === item.reviewId);
-        const reference: PendingLaunch = {
-          reviewId: item.reviewId,
-          submissionId: item.submissionId,
-          request: item,
-          title: target?.title ?? item.reviewId,
-          label: target && targetLabel(target),
-        };
-        return [{ item, reference }];
+        const target = targets.find((entry) => entry.reviewId === request.reviewId);
+        return [
+          {
+            reviewId: request.reviewId,
+            submissionId: request.submissionId,
+            request,
+            title: target?.title ?? request.reviewId,
+            label: target && targetLabel(target),
+            sentAt: Date.now(),
+          },
+        ];
       });
-      setSending(new Set(sent.map(({ item }) => item.submissionId)));
+      setSending(new Set(sent.map((item) => item.submissionId)));
       await Promise.all(
-        sent.map(async ({ item, reference }) => {
-          if (!rememberPendingLaunch(reference)) {
-            setNotice("A launch for this review still needs to be reconciled.");
-            return;
-          }
-          try {
-            const receipt = await startRun(item);
-            settleLaunchReceipt(receipt);
-            setAttempts((known) => [...known, { request: item, receipt }]);
-          } catch (error) {
-            // A start the service did not take is sent again by itself; its row reads Queued.
-            const refused = settleStartFailure(reference, error);
-            setAttempts((known) => [...known, { request: item, error, refused }]);
-          }
+        sent.map(async (item) => {
+          const attempt = await sendStart(item);
+          if (attempt) setAttempts((known) => [...known, attempt]);
+          else setNotice("A launch for this review still needs to be reconciled.");
         }),
       );
     } finally {
@@ -327,6 +338,34 @@ function LaunchEditor({
       setBusy(false);
     }
   }
+
+  /**
+   * Retry from a refused row: the new start's row takes its place, among the panel's starts
+   * when `started`, or else among the earlier launches.
+   */
+  async function retry(
+    item: PendingLaunch & { readonly request: RunStartRequest },
+    started: boolean,
+  ) {
+    const attempt = await retryLaunch(item).catch(() => undefined);
+    if (!attempt) return;
+    if (!started) kept.replace(item.submissionId, attempt.item);
+    else
+      setAttempts((known) =>
+        known.map((value) => (value.item.submissionId === item.submissionId ? attempt : value)),
+      );
+  }
+
+  /** Edit from a refused row: back to the form for that MR, filled in with the start's options. */
+  const edit: Edit = (request) => {
+    const target = targets.find((value) => value.reviewId === request.reviewId);
+    if (target) setTargets([target]);
+    setProvider(request.provider);
+    form.fill(request);
+    setAttempts([]);
+    setChoosing(false);
+    clearPreview();
+  };
 
   async function registerSelected() {
     if (!advanced || !active || !nativeId.trim() || busy || registering.current) return;
@@ -447,11 +486,20 @@ function LaunchEditor({
         {notice && <Notice>{notice}</Notice>}
         {/* Once started, the launches come first and the previews follow, closed. */}
         {attempts.length > 0 && (
-          <StartedLaunches attempts={attempts} targets={targets} onOpen={onOpen} />
+          <StartedLaunches
+            attempts={attempts}
+            targets={targets}
+            onOpen={onOpen}
+            onRetry={(item) => void retry(item, true)}
+            onEdit={edit}
+            onGone={(id) =>
+              setAttempts((known) => known.filter((value) => value.item.submissionId !== id))
+            }
+          />
         )}
-        {!register && earlier.length > 0 && (
+        {!register && earlierRows.length > 0 && (
           <LaunchRows>
-            {earlier.map((item) => (
+            {earlierRows.map((item) => (
               <LaunchReceiptCard
                 key={item.submissionId}
                 item={item}
@@ -461,25 +509,13 @@ function LaunchEditor({
                   setNoReceipt(
                     (values) => new Set([...values].filter((id) => id !== item.submissionId)),
                   );
-                  if (
-                    receipt.state === "rejected" ||
-                    (receipt.state === "confirmed" && receipt.runId)
-                  ) {
+                  if (receipt.state === "confirmed" && receipt.runId) {
                     setEarlierResults((known) => [...known, { item, receipt }]);
                   }
                 }}
-              />
-            ))}
-          </LaunchRows>
-        )}
-        {!register && prior.length > 0 && (
-          <LaunchRows>
-            {prior.map(({ item, receipt }) => (
-              <LaunchReceiptCard
-                key={item.submissionId}
-                item={item}
-                onOpen={onOpen}
-                initialReceipt={receipt}
+                onGone={() => kept.drop(item.submissionId)}
+                onRetry={(value) => void retry(value, false)}
+                onEdit={edit}
               />
             ))}
           </LaunchRows>
@@ -600,168 +636,19 @@ function LaunchEditor({
               </Notice>
             )}
             {Boolean(catalogs.data?.length) && (
-              <fieldset className="launch-instructions stack" disabled={busy}>
-                <legend className="sr-only">Review instructions</legend>
-                <div className="launch-modes" role="group" aria-label="Launch type">
-                  <button
-                    type="button"
-                    aria-pressed={invocation === "skill"}
-                    onClick={() => {
-                      setInvocation("skill");
-                      clearPreview();
-                    }}
-                  >
-                    Existing skill
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={invocation === "custom"}
-                    onClick={() => {
-                      setInvocation("custom");
-                      clearPreview();
-                    }}
-                  >
-                    Custom prompt
-                  </button>
-                </div>
-                {invocation === "skill" ? (
-                  <>
-                    {skills.length ? (
-                      <label className="field">
-                        Skill
-                        <select
-                          value={selectedSkill?.id ?? ""}
-                          onChange={(event) => {
-                            setSkill(event.currentTarget.value);
-                            clearPreview();
-                          }}
-                        >
-                          <option value="">Choose a skill</option>
-                          {skills.map((choice) => (
-                            <option key={choice.id} value={choice.id}>
-                              {choice.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : (
-                      <Empty
-                        title={
-                          targets.length === 1
-                            ? "No skills in this checkout"
-                            : "No shared skills in these checkouts"
-                        }
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInvocation("custom");
-                            clearPreview();
-                          }}
-                        >
-                          Write a custom prompt
-                        </button>
-                      </Empty>
-                    )}
-                    {selectedSkill && (
-                      <details className="launch-disclosure launch-skill-source">
-                        <summary>Selected skill source</summary>
-                        <ul>
-                          {targets.map((target) => {
-                            const source = selectedSkill.sources.get(target.reviewId);
-                            return (
-                              <li key={target.reviewId}>
-                                {targets.length > 1 && (
-                                  <span>
-                                    {target.projectPath} !{target.iid}
-                                  </span>
-                                )}
-                                <code>{source?.path}</code>
-                                {source?.description && <p>{source.description}</p>}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </details>
-                    )}
-                    <label className="field">
-                      Skill arguments
-                      <input
-                        value={args}
-                        onKeyDown={submitFromField}
-                        onChange={(event) => {
-                          setArgs(event.currentTarget.value);
-                          clearPreview();
-                        }}
-                        placeholder="Use {ticket} for the current ticket key"
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <label className="field">
-                    Your prompt
-                    <textarea
-                      rows={6}
-                      placeholder="Describe the work you want this agent to do…"
-                      value={prompt}
-                      onKeyDown={submitFromField}
-                      onChange={(event) => {
-                        setPrompt(event.currentTarget.value);
-                        clearPreview();
-                      }}
-                    />
-                  </label>
-                )}
-                <label className="field">
-                  Additional context
-                  <textarea
-                    rows={5}
-                    placeholder="Add background, a specific concern, or instructions for this invocation…"
-                    value={context}
-                    onKeyDown={submitFromField}
-                    onChange={(event) => {
-                      setContext(event.currentTarget.value);
-                      clearPreview();
-                    }}
-                  />
-                </label>
-                <div className="launch-models fields">
-                  <label className="field">
-                    Lead model
-                    <select
-                      value={model}
-                      onChange={(event) => {
-                        setModel(event.currentTarget.value);
-                        setEffort("");
-                        clearPreview();
-                      }}
-                    >
-                      <option value="">Use CLI default</option>
-                      {models.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    Lead effort
-                    <select
-                      value={effort}
-                      disabled={!efforts.length}
-                      onChange={(event) => {
-                        setEffort(event.currentTarget.value);
-                        clearPreview();
-                      }}
-                    >
-                      <option value="">Use CLI default</option>
-                      {efforts.map((value) => (
-                        <option key={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>{" "}
-              </fieldset>
+              <LaunchInstructions
+                busy={busy}
+                form={form}
+                targets={targets}
+                skills={skills}
+                selectedSkill={selectedSkill}
+                invocation={invocation}
+                args={args}
+                models={models}
+                efforts={efforts}
+                onChange={clearPreview}
+                onSubmitKey={submitFromField}
+              />
             )}
           </>
         )}

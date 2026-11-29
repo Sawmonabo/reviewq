@@ -3,8 +3,9 @@ use reviewq_app::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     OriginalMonitorRequest,
 };
-use reviewq_app::launch::{LaunchDoor, LaunchStage};
+use reviewq_app::launch::{Cause, LaunchDoor, LaunchStage};
 use reviewq_domain::identity::{ReviewId, Revision, RunId, SessionKey, SubmissionId};
+use reviewq_domain::session::HostProvider;
 use reviewq_protocol::mcp::{AnswerAgentQuestion, FollowupAction, SetThreadFollowups, StartReview};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -59,18 +60,19 @@ pub(super) async fn start(
     let stage = Unsaved::of(entered.stage(), entered.since_ms());
     if entered.own() || matches!(entered.stage(), LaunchStage::Ended(_)) {
         let (reader, since) = (actor.clone(), entered.since_ms());
-        match timeout_at(until - ANSWER_MARGIN, launch::ended(entry, actor, entered)).await {
-            Ok(stored) => return launch_output(entry, stored?.value),
-            // Where it is at the cut: back in line after a passing failure, or starting, as
-            // one that just saved its attempt and left the line is.
-            Err(_) => {
-                let now = entry.launches.stage(&reader, &review, &submission);
-                let unsaved = now.map_or(Unsaved::Starting(since), |now| {
-                    Unsaved::of(now.stage, now.since_ms)
-                });
-                return Ok(unsaved_output(entry, &review, unsaved));
-            }
+        // Waited for until it ends, the cut comes, or it goes back in line to wait out a
+        // passing failure, which the agent reads as queued rather than waiting through it.
+        let settled = launch::settled(entry, actor, entered);
+        if let Ok(Some(stored)) = timeout_at(until - ANSWER_MARGIN, settled).await {
+            return launch_output(entry, stored?.value);
         }
+        // Where it is now: back in line, or starting, as one that just saved its attempt and
+        // left the line is.
+        let now = entry.launches.stage(&reader, &review, &submission);
+        let unsaved = now.map_or(Unsaved::Starting(since), |now| {
+            Unsaved::of(now.stage, now.since_ms)
+        });
+        return Ok(unsaved_output(entry, &review, unsaved));
     }
     Ok(unsaved_output(entry, &review, stage))
 }
@@ -115,7 +117,7 @@ fn unsaved_output(entry: &Entry, review: &ReviewId, unsaved: Unsaved) -> Value {
 /// What an agent reads of a launch with no saved attempt.
 pub(super) fn unsaved_status(unsaved: Unsaved) -> String {
     match unsaved {
-        Unsaved::Queued(_) => LAUNCH_QUEUED.to_owned(),
+        Unsaved::Queued(_, cause) => queued_status(cause),
         Unsaved::Starting(_) => LAUNCH_STARTING.to_owned(),
         Unsaved::Refused(error) => format!(
             "Not started, and nothing was saved. {}",
@@ -125,7 +127,25 @@ pub(super) fn unsaved_status(unsaved: Unsaved) -> String {
     }
 }
 
-const LAUNCH_QUEUED: &str = "Queued. ReviewQ starts it by itself when a slot frees, waiting out a busy or unreachable host or GitLab. Check it with get_review, launchSubmissionId set to this submissionId.";
+/// What an agent reads of a launch in line: what it waits for, as far as ReviewQ knows.
+fn queued_status(cause: Option<Cause>) -> String {
+    let waits = match cause {
+        None => "Queued for a free slot; ReviewQ starts it by itself when one frees.",
+        Some(Cause::Host(HostProvider::Codex)) => {
+            "Queued: Codex was busy or could not be reached, so ReviewQ waits and tries again by itself."
+        }
+        Some(Cause::Host(HostProvider::Claude)) => {
+            "Queued: Claude Code was busy or could not be reached, so ReviewQ waits and tries again by itself."
+        }
+        Some(Cause::GitLab) => {
+            "Queued: GitLab was busy or could not be reached, so ReviewQ waits and tries again by itself."
+        }
+        Some(Cause::ReviewQ) => "Queued: ReviewQ was busy, so it waits and tries again by itself.",
+    };
+    format!("{waits} {LAUNCH_QUEUED}")
+}
+
+const LAUNCH_QUEUED: &str = "A launch that has not started within a day of being queued ends. Check it with get_review, launchSubmissionId set to this submissionId.";
 const LAUNCH_STARTING: &str =
     "Starting. Check it with get_review, launchSubmissionId set to this submissionId.";
 const LAUNCH_UNKNOWN: &str = "ReviewQ has no launch for this submissionId.";

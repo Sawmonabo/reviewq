@@ -2,8 +2,8 @@
 import { func0 } from "../runtime.mjs";
 import { validate297 } from "./named-upstream-id.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
-import { validate1184 } from "./sprint-facet.mjs";
-function validate1178(
+import { validate1192 } from "./sprint-facet.mjs";
+function validate1186(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1178(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1178.evaluated;
+  const evaluated0 = validate1186.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -41,7 +41,7 @@ function validate1178(
           !func0.call(data, "hideInProgress")) &&
           (missing0 = "hideInProgress"))
       ) {
-        validate1178.errors = [
+        validate1186.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -81,7 +81,7 @@ function validate1178(
                 }
               }
             } else {
-              validate1178.errors = [
+              validate1186.errors = [
                 {
                   instancePath: instancePath + "/authors",
                   schemaPath: "#/properties/authors/type",
@@ -127,7 +127,7 @@ function validate1178(
                   }
                 }
               } else {
-                validate1178.errors = [
+                validate1186.errors = [
                   {
                     instancePath: instancePath + "/boards",
                     schemaPath: "#/properties/boards/type",
@@ -226,7 +226,7 @@ function validate1178(
                         }
                       }
                     } else {
-                      validate1178.errors = [
+                      validate1186.errors = [
                         {
                           instancePath: instancePath + "/projects",
                           schemaPath: "#/properties/projects/type",
@@ -255,7 +255,7 @@ function validate1178(
                         for (let i3 = 0; i3 < len3; i3++) {
                           const _errs14 = errors;
                           if (
-                            !validate1184(data8[i3], {
+                            !validate1192(data8[i3], {
                               instancePath: instancePath + "/sprints/" + i3,
                               parentData: data8,
                               parentDataProperty: i3,
@@ -265,8 +265,8 @@ function validate1178(
                           ) {
                             vErrors =
                               vErrors === null
-                                ? validate1184.errors
-                                : vErrors.concat(validate1184.errors);
+                                ? validate1192.errors
+                                : vErrors.concat(validate1192.errors);
                             errors = vErrors.length;
                           }
                           var valid4 = _errs14 === errors;
@@ -275,7 +275,7 @@ function validate1178(
                           }
                         }
                       } else {
-                        validate1178.errors = [
+                        validate1186.errors = [
                           {
                             instancePath: instancePath + "/sprints",
                             schemaPath: "#/properties/sprints/type",
@@ -297,7 +297,7 @@ function validate1178(
         }
       }
     } else {
-      validate1178.errors = [
+      validate1186.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -308,10 +308,10 @@ function validate1178(
       return false;
     }
   }
-  validate1178.errors = vErrors;
+  validate1186.errors = vErrors;
   return errors === 0;
 }
-validate1178.evaluated = {
+validate1186.evaluated = {
   props: {
     authors: true,
     boards: true,
@@ -323,4 +323,4 @@ validate1178.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1178 };
+export { validate1186 };

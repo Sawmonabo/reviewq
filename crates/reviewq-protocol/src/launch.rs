@@ -182,6 +182,35 @@ pub struct Receipt {
     pub observed_input: Option<ObservedInputDto>,
     pub created_at: UtcTimestampDto,
     pub updated_at: UtcTimestampDto,
+    /// What a `Queued` launch waits out before it tries again, when a passing failure holds
+    /// it, its own or another launch's on the same agent host. Absent while it only waits for
+    /// a slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+}
+
+/// What a launch in line waits out, as far as the step that failed tells.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Waiting {
+    Codex,
+    Claude,
+    Gitlab,
+    /// ReviewQ itself was busy, such as its store.
+    Reviewq,
 }
 
 pub type ReceiptResponse = Success<Receipt>;
+
+/// A launch withdrawn from the line before it started: it left the line and nothing of it
+/// runs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Cancelled {
+    pub review_id: ReviewIdDto,
+    pub submission_id: SubmissionIdDto,
+}
+
+pub type CancelResponse = Success<Cancelled>;

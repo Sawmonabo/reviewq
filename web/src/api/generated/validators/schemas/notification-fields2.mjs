@@ -3,8 +3,8 @@ import { func0 } from "../runtime.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
 import { validate148 } from "./review-id-dto.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
-import { validate994 } from "./tab.mjs";
-function validate989(
+import { validate1002 } from "./tab.mjs";
+function validate997(
   data,
   {
     instancePath = "",
@@ -16,7 +16,7 @@ function validate989(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate989.evaluated;
+  const evaluated0 = validate997.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -78,7 +78,7 @@ function validate989(
             vErrors.push(err1);
           }
           errors++;
-          validate989.errors = vErrors;
+          validate997.errors = vErrors;
           return false;
         } else {
           errors = _errs2;
@@ -170,7 +170,7 @@ function validate989(
                 vErrors.push(err3);
               }
               errors++;
-              validate989.errors = vErrors;
+              validate997.errors = vErrors;
               return false;
             } else {
               errors = _errs8;
@@ -243,7 +243,7 @@ function validate989(
                   vErrors.push(err5);
                 }
                 errors++;
-                validate989.errors = vErrors;
+                validate997.errors = vErrors;
                 return false;
               } else {
                 errors = _errs13;
@@ -263,7 +263,7 @@ function validate989(
               if (data.source !== undefined && func0.call(data, "source")) {
                 const _errs17 = errors;
                 if (typeof data.source !== "string") {
-                  validate989.errors = [
+                  validate997.errors = [
                     {
                       instancePath: instancePath + "/source",
                       schemaPath: "#/properties/source/type",
@@ -281,7 +281,7 @@ function validate989(
                 if (data.tab !== undefined && func0.call(data, "tab")) {
                   const _errs19 = errors;
                   if (
-                    !validate994(data.tab, {
+                    !validate1002(data.tab, {
                       instancePath: instancePath + "/tab",
                       parentData: data,
                       parentDataProperty: "tab",
@@ -291,8 +291,8 @@ function validate989(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate994.errors
-                        : vErrors.concat(validate994.errors);
+                        ? validate1002.errors
+                        : vErrors.concat(validate1002.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs19 === errors;
@@ -305,7 +305,7 @@ function validate989(
         }
       }
     } else {
-      validate989.errors = [
+      validate997.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -316,10 +316,10 @@ function validate989(
       return false;
     }
   }
-  validate989.errors = vErrors;
+  validate997.errors = vErrors;
   return errors === 0;
 }
-validate989.evaluated = {
+validate997.evaluated = {
   props: {
     readAt: true,
     reviewId: true,
@@ -331,4 +331,4 @@ validate989.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate989 };
+export { validate997 };

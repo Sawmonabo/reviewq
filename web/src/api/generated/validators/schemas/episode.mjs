@@ -3,10 +3,10 @@ import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate358 } from "./kind.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-import { schema376 } from "../metadata-8.mjs";
+import { schema379 } from "../metadata-8.mjs";
 import { validate66 } from "./event-cursor-dto.mjs";
 import { validate362 } from "./cancel-recovery-response-state.mjs";
-function validate1257(
+function validate1265(
   data,
   {
     instancePath = "",
@@ -18,7 +18,7 @@ function validate1257(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1257.evaluated;
+  const evaluated0 = validate1265.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -43,7 +43,7 @@ function validate1257(
         ((data.reason === undefined || !func0.call(data, "reason")) &&
           (missing0 = "reason"))
       ) {
-        validate1257.errors = [
+        validate1265.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -178,7 +178,7 @@ function validate1257(
                     vErrors.push(err1);
                   }
                   errors++;
-                  validate1257.errors = vErrors;
+                  validate1265.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs5;
@@ -199,12 +199,12 @@ function validate1257(
                   let data4 = data.reason;
                   const _errs9 = errors;
                   if (typeof data4 !== "string" && data4 !== null) {
-                    validate1257.errors = [
+                    validate1265.errors = [
                       {
                         instancePath: instancePath + "/reason",
                         schemaPath: "#/properties/reason/type",
                         keyword: "type",
-                        params: { type: schema376.properties.reason.type },
+                        params: { type: schema379.properties.reason.type },
                       },
                     ];
                     return false;
@@ -268,7 +268,7 @@ function validate1257(
         }
       }
     } else {
-      validate1257.errors = [
+      validate1265.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -279,10 +279,10 @@ function validate1257(
       return false;
     }
   }
-  validate1257.errors = vErrors;
+  validate1265.errors = vErrors;
   return errors === 0;
 }
-validate1257.evaluated = {
+validate1265.evaluated = {
   props: {
     episodeId: true,
     failedTurnId: true,
@@ -295,4 +295,4 @@ validate1257.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1257 };
+export { validate1265 };

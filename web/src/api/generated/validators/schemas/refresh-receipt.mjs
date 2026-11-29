@@ -3,9 +3,9 @@ import { func0 } from "../runtime.mjs";
 import { validate528 } from "./error-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
 import { validate66 } from "./event-cursor-dto.mjs";
-import { validate1272 } from "./refresh-state.mjs";
+import { validate1280 } from "./refresh-state.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
-function validate1267(
+function validate1275(
   data,
   {
     instancePath = "",
@@ -17,7 +17,7 @@ function validate1267(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1267.evaluated;
+  const evaluated0 = validate1275.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -42,7 +42,7 @@ function validate1267(
         ((data.error === undefined || !func0.call(data, "error")) &&
           (missing0 = "error"))
       ) {
-        validate1267.errors = [
+        validate1275.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -111,7 +111,7 @@ function validate1267(
               vErrors.push(err1);
             }
             errors++;
-            validate1267.errors = vErrors;
+            validate1275.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -181,7 +181,7 @@ function validate1267(
                 vErrors.push(err3);
               }
               errors++;
-              validate1267.errors = vErrors;
+              validate1275.errors = vErrors;
               return false;
             } else {
               errors = _errs7;
@@ -248,7 +248,7 @@ function validate1267(
                 if (data.state !== undefined && func0.call(data, "state")) {
                   const _errs13 = errors;
                   if (
-                    !validate1272(data.state, {
+                    !validate1280(data.state, {
                       instancePath: instancePath + "/state",
                       parentData: data,
                       parentDataProperty: "state",
@@ -258,8 +258,8 @@ function validate1267(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate1272.errors
-                        : vErrors.concat(validate1272.errors);
+                        ? validate1280.errors
+                        : vErrors.concat(validate1280.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs13 === errors;
@@ -323,7 +323,7 @@ function validate1267(
                         vErrors.push(err5);
                       }
                       errors++;
-                      validate1267.errors = vErrors;
+                      validate1275.errors = vErrors;
                       return false;
                     } else {
                       errors = _errs15;
@@ -346,7 +346,7 @@ function validate1267(
         }
       }
     } else {
-      validate1267.errors = [
+      validate1275.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -357,10 +357,10 @@ function validate1267(
       return false;
     }
   }
-  validate1267.errors = vErrors;
+  validate1275.errors = vErrors;
   return errors === 0;
 }
-validate1267.evaluated = {
+validate1275.evaluated = {
   props: {
     error: true,
     finishedAt: true,
@@ -372,4 +372,4 @@ validate1267.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1267 };
+export { validate1275 };

@@ -6,8 +6,8 @@ import { validate190 } from "./disposition.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate306 } from "./focused-activity.mjs";
 import { validate308 } from "./focused-launch.mjs";
-import { schema456 } from "../metadata-10.mjs";
-function validate1544(
+import { schema459 } from "../metadata-10.mjs";
+function validate1552(
   data,
   {
     instancePath = "",
@@ -19,7 +19,7 @@ function validate1544(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1544.evaluated;
+  const evaluated0 = validate1552.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -86,7 +86,7 @@ function validate1544(
             vErrors.push(err1);
           }
           errors++;
-          validate1544.errors = vErrors;
+          validate1552.errors = vErrors;
           return false;
         } else {
           errors = _errs2;
@@ -156,7 +156,7 @@ function validate1544(
               vErrors.push(err3);
             }
             errors++;
-            validate1544.errors = vErrors;
+            validate1552.errors = vErrors;
             return false;
           } else {
             errors = _errs7;
@@ -229,7 +229,7 @@ function validate1544(
                 vErrors.push(err5);
               }
               errors++;
-              validate1544.errors = vErrors;
+              validate1552.errors = vErrors;
               return false;
             } else {
               errors = _errs12;
@@ -249,7 +249,7 @@ function validate1544(
             if (data.draft !== undefined && func0.call(data, "draft")) {
               const _errs16 = errors;
               if (typeof data.draft !== "boolean") {
-                validate1544.errors = [
+                validate1552.errors = [
                   {
                     instancePath: instancePath + "/draft",
                     schemaPath: "#/properties/draft/type",
@@ -320,7 +320,7 @@ function validate1544(
                     vErrors.push(err7);
                   }
                   errors++;
-                  validate1544.errors = vErrors;
+                  validate1552.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs19;
@@ -393,7 +393,7 @@ function validate1544(
                       vErrors.push(err9);
                     }
                     errors++;
-                    validate1544.errors = vErrors;
+                    validate1552.errors = vErrors;
                     return false;
                   } else {
                     errors = _errs24;
@@ -473,7 +473,7 @@ function validate1544(
                         vErrors.push(err11);
                       }
                       errors++;
-                      validate1544.errors = vErrors;
+                      validate1552.errors = vErrors;
                       return false;
                     } else {
                       errors = _errs29;
@@ -497,13 +497,13 @@ function validate1544(
                       let data7 = data.focusedLeadName;
                       const _errs33 = errors;
                       if (typeof data7 !== "string" && data7 !== null) {
-                        validate1544.errors = [
+                        validate1552.errors = [
                           {
                             instancePath: instancePath + "/focusedLeadName",
                             schemaPath: "#/properties/focusedLeadName/type",
                             keyword: "type",
                             params: {
-                              type: schema456.properties.focusedLeadName.type,
+                              type: schema459.properties.focusedLeadName.type,
                             },
                           },
                         ];
@@ -521,7 +521,7 @@ function validate1544(
         }
       }
     } else {
-      validate1544.errors = [
+      validate1552.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -532,10 +532,10 @@ function validate1544(
       return false;
     }
   }
-  validate1544.errors = vErrors;
+  validate1552.errors = vErrors;
   return errors === 0;
 }
-validate1544.evaluated = {
+validate1552.evaluated = {
   props: {
     author: true,
     coverage: true,
@@ -549,4 +549,4 @@ validate1544.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1544 };
+export { validate1552 };

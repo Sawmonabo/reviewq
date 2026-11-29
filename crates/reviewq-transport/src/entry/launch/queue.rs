@@ -24,8 +24,9 @@ pub(in crate::entry) enum Found {
 
 /// A launch with no saved attempt.
 pub(in crate::entry) enum Unsaved {
-    /// Waiting for a slot since then, in Unix milliseconds.
-    Queued(i64),
+    /// Waiting for a slot since then, in Unix milliseconds, and waiting out this cause when a
+    /// passing failure holds it.
+    Queued(i64, Option<app::Cause>),
     /// Holding a slot, in line since then: being checked or claimed.
     Starting(i64),
     /// Ended with nothing saved, for this reason.
@@ -38,7 +39,8 @@ impl Unsaved {
     /// Where a launch is, from its stage in the line.
     pub(in crate::entry) fn of(stage: app::LaunchStage, since_ms: i64) -> Self {
         match stage {
-            app::LaunchStage::Queued => Self::Queued(since_ms),
+            app::LaunchStage::Queued(cause) => Self::Queued(since_ms, cause),
+            app::LaunchStage::Withdrawn => Self::Unknown,
             app::LaunchStage::Ended(ended) => match *ended {
                 Err(error) => Self::Refused(error),
                 // One that just ended saved is read from the store on the next read.
@@ -72,7 +74,7 @@ pub(in crate::entry) async fn find(
     let unsaved = match entry.launches.stage(&actor, review, submission) {
         Some(app::InLine { stage, since_ms }) => Unsaved::of(stage, since_ms),
         None => match record {
-            LaunchRecord::Queued(since_ms) => Unsaved::Queued(since_ms),
+            LaunchRecord::Queued(since_ms) => Unsaved::Queued(since_ms, None),
             _ => Unsaved::Unknown,
         },
     };
@@ -121,6 +123,9 @@ pub(in crate::entry) async fn resume_saved(
     }
     let (mut pause, mut waited) = (FIRST_PAUSE, false);
     loop {
+        if entry.launches.stopping() {
+            return;
+        }
         let left = match entry.store.queued_launches().await {
             Ok(saved) => Ok(enter_saved(&entry, saved).await),
             Err(error) => Err(error),
@@ -142,7 +147,15 @@ pub(in crate::entry) async fn resume_saved(
             }
             waited = true;
         }
-        tokio::time::sleep(pause).await;
+        // A service that stops enters the rest at its next start.
+        if entry
+            .launches
+            .unless_stopping(tokio::time::sleep(pause))
+            .await
+            .is_none()
+        {
+            return;
+        }
         pause = (pause * 2).min(LAST_PAUSE);
     }
 }
@@ -151,6 +164,9 @@ pub(in crate::entry) async fn resume_saved(
 async fn enter_saved(entry: &Entry, saved: Vec<app::QueuedLaunch>) -> usize {
     let mut left = 0;
     for app::QueuedLaunch { actor, request } in saved {
+        if entry.launches.stopping() {
+            return left + 1;
+        }
         let submission = request.submission.clone();
         let entered = match rebuild(&request) {
             Ok(command) => execute(entry, actor.clone(), command).await,

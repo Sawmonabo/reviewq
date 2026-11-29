@@ -41,6 +41,8 @@ export type RunStartRequestInvocation =
       prompt: string;
     };
 
+export type Waiting = ("codex" | "claude" | "gitlab") | "reviewq";
+
 export interface RunCatalogRequest {
   provider: HostProviderDto;
   reviewId: ReviewIdDto;
@@ -67,6 +69,18 @@ export interface RunStartRequest {
   submissionId: SubmissionIdDto;
 }
 
+export interface LaunchCancelResponse {
+  cursor: EventCursorDto;
+  data: Cancelled;
+  [k: string]: unknown;
+}
+
+export interface Cancelled {
+  reviewId: ReviewIdDto;
+  submissionId: SubmissionIdDto;
+  [k: string]: unknown;
+}
+
 export interface LaunchReceiptResponse {
   cursor: EventCursorDto;
   data: Receipt;
@@ -84,6 +98,12 @@ export interface Receipt {
   state: State;
   submissionId: SubmissionIdDto;
   updatedAt: UtcTimestampDto;
+  /**
+   * What a `Queued` launch waits out before it tries again, when a passing failure holds
+   * it, its own or another launch's on the same agent host. Absent while it only waits for
+   * a slot.
+   */
+  waiting?: Waiting | null;
   [k: string]: unknown;
 }
 

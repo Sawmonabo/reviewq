@@ -2,9 +2,9 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate102 } from "./host-provider-dto.mjs";
-import { schema381 } from "../metadata-8.mjs";
+import { schema384 } from "../metadata-8.mjs";
 import { validate148 } from "./review-id-dto.mjs";
-function validate1278(
+function validate1286(
   data,
   {
     instancePath = "",
@@ -16,7 +16,7 @@ function validate1278(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1278.evaluated;
+  const evaluated0 = validate1286.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -44,7 +44,7 @@ function validate1278(
           !func0.call(data, "reviewCheckout")) &&
           (missing0 = "reviewCheckout"))
       ) {
-        validate1278.errors = [
+        validate1286.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -57,7 +57,7 @@ function validate1278(
         if (data.cwd !== undefined && func0.call(data, "cwd")) {
           const _errs1 = errors;
           if (typeof data.cwd !== "string") {
-            validate1278.errors = [
+            validate1286.errors = [
               {
                 instancePath: instancePath + "/cwd",
                 schemaPath: "#/properties/cwd/type",
@@ -148,13 +148,13 @@ function validate1278(
                   let data4 = data.reviewCheckout;
                   const _errs6 = errors;
                   if (typeof data4 !== "string" && data4 !== null) {
-                    validate1278.errors = [
+                    validate1286.errors = [
                       {
                         instancePath: instancePath + "/reviewCheckout",
                         schemaPath: "#/properties/reviewCheckout/type",
                         keyword: "type",
                         params: {
-                          type: schema381.properties.reviewCheckout.type,
+                          type: schema384.properties.reviewCheckout.type,
                         },
                       },
                     ];
@@ -219,7 +219,7 @@ function validate1278(
         }
       }
     } else {
-      validate1278.errors = [
+      validate1286.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -230,10 +230,10 @@ function validate1278(
       return false;
     }
   }
-  validate1278.errors = vErrors;
+  validate1286.errors = vErrors;
   return errors === 0;
 }
-validate1278.evaluated = {
+validate1286.evaluated = {
   props: {
     cwd: true,
     leadSessionKey: true,
@@ -246,4 +246,4 @@ validate1278.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1278 };
+export { validate1286 };

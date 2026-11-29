@@ -2,7 +2,8 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-function validate936(
+import { validate945 } from "./waiting.mjs";
+function validate942(
   data,
   {
     instancePath = "",
@@ -14,7 +15,7 @@ function validate936(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate936.evaluated;
+  const evaluated0 = validate942.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -66,9 +67,80 @@ function validate936(
         } else {
           var valid0 = true;
         }
+        if (valid0) {
+          if (data.waiting !== undefined && func0.call(data, "waiting")) {
+            let data2 = data.waiting;
+            const _errs3 = errors;
+            const _errs4 = errors;
+            let valid1 = false;
+            const _errs5 = errors;
+            if (
+              !validate945(data2, {
+                instancePath: instancePath + "/waiting",
+                parentData: data,
+                parentDataProperty: "waiting",
+                rootData,
+                dynamicAnchors,
+              })
+            ) {
+              vErrors =
+                vErrors === null
+                  ? validate945.errors
+                  : vErrors.concat(validate945.errors);
+              errors = vErrors.length;
+            }
+            var _valid0 = _errs5 === errors;
+            valid1 = valid1 || _valid0;
+            const _errs6 = errors;
+            if (data2 !== null) {
+              const err0 = {
+                instancePath: instancePath + "/waiting",
+                schemaPath: "#/properties/waiting/anyOf/1/type",
+                keyword: "type",
+                params: { type: "null" },
+              };
+              if (vErrors === null) {
+                vErrors = [err0];
+              } else {
+                vErrors.push(err0);
+              }
+              errors++;
+            }
+            var _valid0 = _errs6 === errors;
+            valid1 = valid1 || _valid0;
+            if (!valid1) {
+              const err1 = {
+                instancePath: instancePath + "/waiting",
+                schemaPath: "#/properties/waiting/anyOf",
+                keyword: "anyOf",
+                params: {},
+              };
+              if (vErrors === null) {
+                vErrors = [err1];
+              } else {
+                vErrors.push(err1);
+              }
+              errors++;
+              validate942.errors = vErrors;
+              return false;
+            } else {
+              errors = _errs4;
+              if (vErrors !== null) {
+                if (_errs4) {
+                  vErrors.length = _errs4;
+                } else {
+                  vErrors = null;
+                }
+              }
+            }
+            var valid0 = _errs3 === errors;
+          } else {
+            var valid0 = true;
+          }
+        }
       }
     } else {
-      validate936.errors = [
+      validate942.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -79,12 +151,12 @@ function validate936(
       return false;
     }
   }
-  validate936.errors = vErrors;
+  validate942.errors = vErrors;
   return errors === 0;
 }
-validate936.evaluated = {
-  props: { submissionId: true, updatedAt: true },
+validate942.evaluated = {
+  props: { submissionId: true, updatedAt: true, waiting: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate936 };
+export { validate942 };

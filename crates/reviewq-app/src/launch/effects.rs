@@ -13,7 +13,7 @@ use crate::record::until_recorded;
 use super::LaunchInput;
 
 mod line;
-pub use line::{Entered, InLine, LaunchLine, Stage, passing};
+pub use line::{Blocked, Cause, Entered, InLine, LaunchLine, Stage, passing};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchState {

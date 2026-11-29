@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-function validate1576(
+function validate1584(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1576(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1576.evaluated;
+  const evaluated0 = validate1584.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -71,7 +71,7 @@ function validate1576(
         }
       }
     } else {
-      validate1576.errors = [
+      validate1584.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -82,12 +82,12 @@ function validate1576(
       return false;
     }
   }
-  validate1576.errors = vErrors;
+  validate1584.errors = vErrors;
   return errors === 0;
 }
-validate1576.evaluated = {
+validate1584.evaluated = {
   props: { unreadReplies: true, updatedAt: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1576 };
+export { validate1584 };

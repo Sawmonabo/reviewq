@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate165 } from "./offset-unit.mjs";
-function validate1381(
+function validate1389(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1381(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1381.evaluated;
+  const evaluated0 = validate1389.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -34,7 +34,7 @@ function validate1381(
         ((data.unit === undefined || !func0.call(data, "unit")) &&
           (missing0 = "unit"))
       ) {
-        validate1381.errors = [
+        validate1389.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -92,7 +92,7 @@ function validate1381(
               let data2 = data.state;
               const _errs3 = errors;
               if (typeof data2 !== "string") {
-                validate1381.errors = [
+                validate1389.errors = [
                   {
                     instancePath: instancePath + "/state",
                     schemaPath: "#/properties/state/type",
@@ -103,7 +103,7 @@ function validate1381(
                 return false;
               }
               if ("unique" !== data2) {
-                validate1381.errors = [
+                validate1389.errors = [
                   {
                     instancePath: instancePath + "/state",
                     schemaPath: "#/properties/state/const",
@@ -144,7 +144,7 @@ function validate1381(
         }
       }
     } else {
-      validate1381.errors = [
+      validate1389.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -155,12 +155,12 @@ function validate1381(
       return false;
     }
   }
-  validate1381.errors = vErrors;
+  validate1389.errors = vErrors;
   return errors === 0;
 }
-validate1381.evaluated = {
+validate1389.evaluated = {
   props: { length: true, offset: true, state: true, unit: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1381 };
+export { validate1389 };

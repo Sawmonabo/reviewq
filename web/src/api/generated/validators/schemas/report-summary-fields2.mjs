@@ -4,9 +4,9 @@ import { validate162 } from "./safe-count-dto.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
-import { schema405 } from "../metadata-9.mjs";
+import { schema408 } from "../metadata-9.mjs";
 import { validate169 } from "./report-hash-dto.mjs";
-function validate1355(
+function validate1363(
   data,
   {
     instancePath = "",
@@ -18,7 +18,7 @@ function validate1355(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1355.evaluated;
+  const evaluated0 = validate1363.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -130,7 +130,7 @@ function validate1355(
                 vErrors.push(err1);
               }
               errors++;
-              validate1355.errors = vErrors;
+              validate1363.errors = vErrors;
               return false;
             } else {
               errors = _errs4;
@@ -253,7 +253,7 @@ function validate1355(
                       vErrors.push(err3);
                     }
                     errors++;
-                    validate1355.errors = vErrors;
+                    validate1363.errors = vErrors;
                     return false;
                   } else {
                     errors = _errs11;
@@ -277,13 +277,13 @@ function validate1355(
                     let data6 = data.revisionReason;
                     const _errs15 = errors;
                     if (typeof data6 !== "string" && data6 !== null) {
-                      validate1355.errors = [
+                      validate1363.errors = [
                         {
                           instancePath: instancePath + "/revisionReason",
                           schemaPath: "#/properties/revisionReason/type",
                           keyword: "type",
                           params: {
-                            type: schema405.properties.revisionReason.type,
+                            type: schema408.properties.revisionReason.type,
                           },
                         },
                       ];
@@ -326,7 +326,7 @@ function validate1355(
         }
       }
     } else {
-      validate1355.errors = [
+      validate1363.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -337,10 +337,10 @@ function validate1355(
       return false;
     }
   }
-  validate1355.errors = vErrors;
+  validate1363.errors = vErrors;
   return errors === 0;
 }
-validate1355.evaluated = {
+validate1363.evaluated = {
   props: {
     lineCount: true,
     maxLineBytes: true,
@@ -354,4 +354,4 @@ validate1355.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1355 };
+export { validate1363 };

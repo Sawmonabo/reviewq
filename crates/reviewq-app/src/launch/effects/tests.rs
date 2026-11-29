@@ -12,6 +12,7 @@ use super::{
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
 use crate::hosts::{HostProof, ObservedInput};
+use crate::launch::{Blocked, Cause};
 use crate::launch::{Invocation, LaunchInput};
 use crate::queue::{MergeRequestState, ReviewSource};
 use reviewq_domain::identity::{
@@ -26,6 +27,12 @@ use reviewq_domain::settings::CheckoutBinding;
 struct Store {
     claims: AtomicUsize,
     queue: Mutex<HashMap<SubmissionId, i64>>,
+}
+
+/// The time now in Unix milliseconds, as the store saves when a launch entered the line.
+fn now_ms() -> i64 {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap();
+    i64::try_from(since.as_millis()).unwrap()
 }
 
 /// The `n`th ID of the form ReviewQ gives attempts and submissions.
@@ -149,7 +156,7 @@ impl LaunchStore for Store {
 
     fn queue_launch(&self, _: Actor, request: LaunchRequest) -> AppFuture<'_, i64> {
         let mut queue = self.queue.lock().unwrap();
-        let since = *queue.entry(request.submission).or_insert(1);
+        let since = *queue.entry(request.submission).or_insert_with(now_ms);
         Box::pin(async move { Ok(since) })
     }
 
@@ -166,9 +173,10 @@ impl LaunchStore for Store {
         &self,
         _: Actor,
         _: Option<ReviewId>,
-        _: SubmissionId,
+        submission: SubmissionId,
     ) -> AppFuture<'_, LaunchRecord> {
-        unreachable!()
+        let since = self.queue.lock().unwrap().get(&submission).copied();
+        Box::pin(async move { Ok(since.map_or(LaunchRecord::Unknown, LaunchRecord::Queued)) })
     }
 }
 
@@ -201,15 +209,154 @@ impl NativeLauncher for Host {
 /// ones ahead take, instead of being refused for having waited: with launches that take longer
 /// than any call waits for its turn, the last of two slots' worth and one more starts after two
 /// rounds. A launch found in the saved line after a restart keeps its time there, a repeat of
-/// it joins it and starts nothing, one that ReviewQ was too busy to prepare tries again and
-/// runs once, and every launch leaves the saved line once it ended.
+/// it joins it and starts nothing, and every launch leaves the saved line once it ended.
 #[tokio::test(start_paused = true)]
 async fn launches_beyond_the_slots_start_when_one_frees() {
     let store = Arc::new(Store::default());
     let host = Arc::new(Host::default());
     let (_running, stopping) = tokio::sync::watch::channel(false);
     let line = LaunchLine::new(true, stopping);
-    let busy_once = Arc::new(AtomicBool::new(true));
+    let input = input();
+    let enter = async |n: usize| {
+        let input = input.clone();
+        line.enter(
+            store.clone(),
+            host.clone(),
+            HostProvider::Codex,
+            Actor::local_operator(),
+            request(&input, n),
+            move || std::future::ready(Ok(input.clone())),
+        )
+        .await
+        .unwrap()
+    };
+    let started = tokio::time::Instant::now();
+    let total = SLOTS * 2 + 1;
+    // Saved an hour ago, well within the day a launch may wait.
+    let saved = now_ms() - 3_600_000;
+    store.queue.lock().unwrap().insert(nth(total - 1), saved);
+    let mut launches = Vec::new();
+    for n in 0..total {
+        launches.push(enter(n).await);
+    }
+    assert!(launches.iter().take(SLOTS).all(|launch| launch.own()));
+    let repeat = enter(total - 1).await;
+    assert!(!repeat.own() && matches!(repeat.stage(), Stage::Queued(None)));
+    assert_eq!(repeat.since_ms(), saved);
+    for launch in launches.into_iter().chain([repeat]) {
+        let Ok(LaunchStart::Finished(receipt)) = launch.ended().await else {
+            panic!("a launch beyond the slots was refused");
+        };
+        assert_eq!(receipt.value.state, LaunchState::Confirmed);
+    }
+    assert_eq!(host.most.load(Ordering::SeqCst), SLOTS);
+    assert_eq!(store.claims.load(Ordering::SeqCst), total);
+    assert_eq!(started.elapsed(), TAKES * 3);
+    assert!(
+        left_line(&store).await,
+        "an ended launch stayed in the saved line"
+    );
+}
+
+/// Many launches of one host waiting out one GitLab outage cost one try per wait, the wait
+/// doubling, and all run once each when it clears. One withdrawn while it waits never runs,
+/// leaves the saved line, and a later start of the same submission is refused.
+#[tokio::test(start_paused = true)]
+async fn an_outage_costs_one_try_per_wait() {
+    let store = Arc::new(Store::default());
+    let host = Arc::new(Host::default());
+    let (_running, stopping) = tokio::sync::watch::channel(false);
+    let line = LaunchLine::new(true, stopping);
+    let (outage, tries) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let input = input();
+    let enter = async |n: usize| {
+        let (input, outage, tries) = (input.clone(), outage.clone(), tries.clone());
+        line.enter(
+            store.clone(),
+            host.clone(),
+            HostProvider::Codex,
+            Actor::local_operator(),
+            request(&input, n),
+            move || {
+                tries.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(if outage.load(Ordering::SeqCst) {
+                    Err(Blocked {
+                        error: AppError::Unavailable,
+                        on: Cause::GitLab,
+                    })
+                } else {
+                    Ok(input.clone())
+                })
+            },
+        )
+        .await
+    };
+    let total = SLOTS + 4;
+    let mut launches = Vec::new();
+    for n in 0..total {
+        launches.push(enter(n).await.unwrap());
+    }
+    let pause = |seconds: u64| tokio::time::sleep(Duration::from_millis(seconds * 1000 + 500));
+    pause(1).await;
+    let burst = tries.load(Ordering::SeqCst);
+    assert!((1..=SLOTS).contains(&burst));
+    let withdrawn = enter(total).await.unwrap();
+    assert!(matches!(
+        withdrawn.stage(),
+        Stage::Queued(Some(Cause::GitLab))
+    ));
+    let (actor, review, last) = (Actor::local_operator(), input.review.clone(), nth(total));
+    line.withdraw(store.as_ref(), &actor, &review, &last)
+        .await
+        .unwrap();
+    let again = line.withdraw(store.as_ref(), &actor, &review, &last);
+    assert!(matches!(again.await, Err(AppError::NotFound)));
+    assert!(matches!(enter(total).await, Err(AppError::Conflict)));
+    // The probes at 2 s and 6 s fail; the one at 14 s gets going.
+    for (wait, tried) in [(1, 1), (4, 2)] {
+        pause(wait).await;
+        assert_eq!(tries.load(Ordering::SeqCst), burst + tried);
+    }
+    outage.store(false, Ordering::SeqCst);
+    for launch in launches {
+        let Ok(LaunchStart::Finished(receipt)) = launch.ended().await else {
+            panic!("a launch that waited out the outage was refused");
+        };
+        assert_eq!(receipt.value.state, LaunchState::Confirmed);
+    }
+    assert_eq!(tries.load(Ordering::SeqCst), burst + 2 + total);
+    assert_eq!(store.claims.load(Ordering::SeqCst), total);
+    assert!(matches!(withdrawn.stage(), Stage::Withdrawn));
+    assert!(left_line(&store).await, "a launch stayed in the saved line");
+}
+
+/// Whether every launch left the store's saved line, once its task had its turn.
+async fn left_line(store: &Store) -> bool {
+    for _ in 0..100 {
+        if store.queue.lock().unwrap().is_empty() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+/// The launch request `n` of `input`'s review.
+fn request(input: &LaunchInput, n: usize) -> LaunchRequest {
+    LaunchRequest {
+        review: input.review.clone(),
+        submission: nth(n),
+        digest: [0; 32],
+        door: LaunchDoor::Dashboard,
+        request: "{}".into(),
+    }
+}
+
+/// A launch of one Codex review.
+fn input() -> LaunchInput {
     let checkout = AbsolutePath::from_canonical("/checkout".into()).unwrap();
     let source = ReviewSource {
         identity: MrIdentity::new(
@@ -225,7 +372,7 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
         author: None,
         draft: false,
     };
-    let input = LaunchInput {
+    LaunchInput {
         review: "review".parse().unwrap(),
         prior_source: source.clone(),
         source,
@@ -241,61 +388,5 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
             prompt: "Review it.".into(),
         },
         context: None,
-    };
-    let enter = async |n: usize| {
-        line.enter(
-            store.clone(),
-            host.clone(),
-            Actor::local_operator(),
-            LaunchRequest {
-                review: input.review.clone(),
-                submission: nth(n),
-                digest: [0; 32],
-                door: LaunchDoor::Dashboard,
-                request: "{}".into(),
-            },
-            {
-                let (input, busy_once) = (input.clone(), busy_once.clone());
-                move || {
-                    let busy = n == 0 && busy_once.swap(false, Ordering::SeqCst);
-                    std::future::ready(if busy {
-                        Err(AppError::Busy)
-                    } else {
-                        Ok(input.clone())
-                    })
-                }
-            },
-        )
-        .await
-        .unwrap()
-    };
-    let started = tokio::time::Instant::now();
-    let total = SLOTS * 2 + 1;
-    let saved = 7;
-    store.queue.lock().unwrap().insert(nth(total - 1), saved);
-    let mut launches = Vec::new();
-    for n in 0..total {
-        launches.push(enter(n).await);
     }
-    assert!(launches.iter().take(SLOTS).all(|launch| launch.own()));
-    let repeat = enter(total - 1).await;
-    assert!(!repeat.own() && matches!(repeat.stage(), Stage::Queued));
-    assert_eq!(repeat.since_ms(), saved);
-    for launch in launches.into_iter().chain([repeat]) {
-        let Ok(LaunchStart::Finished(receipt)) = launch.ended().await else {
-            panic!("a launch beyond the slots was refused");
-        };
-        assert_eq!(receipt.value.state, LaunchState::Confirmed);
-    }
-    assert_eq!(host.most.load(Ordering::SeqCst), SLOTS);
-    assert!(!busy_once.load(Ordering::SeqCst));
-    assert_eq!(store.claims.load(Ordering::SeqCst), total);
-    assert_eq!(started.elapsed(), TAKES * 3);
-    for _ in 0..100 {
-        if store.queue.lock().unwrap().is_empty() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("an ended launch stayed in the saved line");
 }

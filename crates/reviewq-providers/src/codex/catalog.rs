@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use reviewq_app::access::{AppError, AppFuture};
+use reviewq_app::access::{AppError, AppFuture, Part};
 use reviewq_app::launch::{NativeModel, NativeModelReader};
 use reviewq_app::settings::{NativeSkillOption, NativeSkillReader};
 use reviewq_domain::session::AbsolutePath;
@@ -70,7 +70,7 @@ impl NativeModelReader for Codex {
             for _ in 0..MAX_MODEL_PAGES {
                 let page: Models = self
                     .connection
-                    .read(
+                    .read_catalogue(
                         "model/list",
                         json!({"cursor":cursor,"limit":MODEL_PAGE,"includeHidden":false}),
                         Some(Instant::now() + IN_LINE),
@@ -79,7 +79,7 @@ impl NativeModelReader for Codex {
                 if page.data.len() > MODEL_PAGE
                     || (page.next_cursor.is_some() && page.data.is_empty())
                 {
-                    return Err(AppError::Unavailable);
+                    return Err(AppError::Unusable(Part::Codex));
                 }
                 for row in page.data.into_iter().filter(|row| !row.hidden) {
                     if !visible(&row.model, 256)
@@ -87,7 +87,7 @@ impl NativeModelReader for Codex {
                         || !seen.insert(row.model.clone())
                         || row.supported_reasoning_efforts.len() > 8
                     {
-                        return Err(AppError::Unavailable);
+                        return Err(AppError::Unusable(Part::Codex));
                     }
                     let efforts: Vec<_> = row
                         .supported_reasoning_efforts
@@ -97,7 +97,7 @@ impl NativeModelReader for Codex {
                     if efforts.iter().any(|effort| !visible(effort, 64))
                         || !visible(&row.default_reasoning_effort, 64)
                     {
-                        return Err(AppError::Unavailable);
+                        return Err(AppError::Unusable(Part::Codex));
                     }
                     models.push(NativeModel {
                         id: row.model,
@@ -129,14 +129,14 @@ impl NativeSkillReader for Codex {
         Box::pin(async move {
             let reply: Catalog = self
                 .connection
-                .read(
+                .read_catalogue(
                     "skills/list",
                     json!({"cwds":[checkout.as_path()],"forceReload":true}),
                     Some(Instant::now() + IN_LINE),
                 )
                 .await?;
             let [selected] = reply.data.as_slice() else {
-                return Err(AppError::Unavailable);
+                return Err(AppError::Unusable(Part::Codex));
             };
             if selected.cwd != checkout.as_path() {
                 return Err(AppError::Conflict);
@@ -160,10 +160,10 @@ impl NativeSkillReader for Codex {
                         .to_str()
                         .is_none_or(|path| path.len() > 4096 || path.contains('\0'))
                 {
-                    return Err(AppError::Unavailable);
+                    return Err(AppError::Unusable(Part::Codex));
                 }
-                let path =
-                    AbsolutePath::from_canonical(skill.path).map_err(|_| AppError::Unavailable)?;
+                let path = AbsolutePath::from_canonical(skill.path)
+                    .map_err(|_| AppError::Unusable(Part::Codex))?;
                 if seen.insert((skill.name.clone(), path.clone())) {
                     result.push(NativeSkillOption::new(
                         NativeSkill {

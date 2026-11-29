@@ -2,9 +2,9 @@
 import { func0 } from "../runtime.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-import { validate1711 } from "./system-mode.mjs";
-import { schema498 } from "../metadata-11.mjs";
-function validate1708(
+import { validate1719 } from "./system-mode.mjs";
+import { schema501 } from "../metadata-11.mjs";
+function validate1716(
   data,
   {
     instancePath = "",
@@ -16,7 +16,7 @@ function validate1708(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1708.evaluated;
+  const evaluated0 = validate1716.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -44,7 +44,7 @@ function validate1708(
           !func0.call(data, "startAtLogin")) &&
           (missing0 = "startAtLogin"))
       ) {
-        validate1708.errors = [
+        validate1716.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -57,7 +57,7 @@ function validate1708(
         if (data.address !== undefined && func0.call(data, "address")) {
           const _errs1 = errors;
           if (typeof data.address !== "string") {
-            validate1708.errors = [
+            validate1716.errors = [
               {
                 instancePath: instancePath + "/address",
                 schemaPath: "#/properties/address/type",
@@ -125,7 +125,7 @@ function validate1708(
                 vErrors.push(err1);
               }
               errors++;
-              validate1708.errors = vErrors;
+              validate1716.errors = vErrors;
               return false;
             } else {
               errors = _errs4;
@@ -148,7 +148,7 @@ function validate1708(
             ) {
               const _errs8 = errors;
               if (typeof data.dataFolder !== "string") {
-                validate1708.errors = [
+                validate1716.errors = [
                   {
                     instancePath: instancePath + "/dataFolder",
                     schemaPath: "#/properties/dataFolder/type",
@@ -219,7 +219,7 @@ function validate1708(
                     vErrors.push(err3);
                   }
                   errors++;
-                  validate1708.errors = vErrors;
+                  validate1716.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs11;
@@ -239,7 +239,7 @@ function validate1708(
                 if (data.mode !== undefined && func0.call(data, "mode")) {
                   const _errs15 = errors;
                   if (
-                    !validate1711(data.mode, {
+                    !validate1719(data.mode, {
                       instancePath: instancePath + "/mode",
                       parentData: data,
                       parentDataProperty: "mode",
@@ -249,8 +249,8 @@ function validate1708(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate1711.errors
-                        : vErrors.concat(validate1711.errors);
+                        ? validate1719.errors
+                        : vErrors.concat(validate1719.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs15 === errors;
@@ -265,13 +265,13 @@ function validate1708(
                     let data5 = data.startAtLogin;
                     const _errs16 = errors;
                     if (typeof data5 !== "boolean" && data5 !== null) {
-                      validate1708.errors = [
+                      validate1716.errors = [
                         {
                           instancePath: instancePath + "/startAtLogin",
                           schemaPath: "#/properties/startAtLogin/type",
                           keyword: "type",
                           params: {
-                            type: schema498.properties.startAtLogin.type,
+                            type: schema501.properties.startAtLogin.type,
                           },
                         },
                       ];
@@ -288,7 +288,7 @@ function validate1708(
                     ) {
                       const _errs18 = errors;
                       if (typeof data.version !== "string") {
-                        validate1708.errors = [
+                        validate1716.errors = [
                           {
                             instancePath: instancePath + "/version",
                             schemaPath: "#/properties/version/type",
@@ -310,7 +310,7 @@ function validate1708(
         }
       }
     } else {
-      validate1708.errors = [
+      validate1716.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -321,10 +321,10 @@ function validate1708(
       return false;
     }
   }
-  validate1708.errors = vErrors;
+  validate1716.errors = vErrors;
   return errors === 0;
 }
-validate1708.evaluated = {
+validate1716.evaluated = {
   props: {
     address: true,
     dataBytes: true,
@@ -337,4 +337,4 @@ validate1708.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1708 };
+export { validate1716 };

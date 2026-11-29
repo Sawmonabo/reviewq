@@ -364,6 +364,10 @@ pub fn router(
             get(launch::receipt),
         )
         .route(
+            "/reviews/{review_id}/launches/{submission_id}/cancel",
+            post(launch::cancel),
+        )
+        .route(
             "/runs/{run_id}/sessions/{session_key}/terminal",
             get(terminal::read),
         )

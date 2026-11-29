@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate169 } from "./report-hash-dto.mjs";
-function validate1288(
+function validate1296(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1288(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1288.evaluated;
+  const evaluated0 = validate1296.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -30,7 +30,7 @@ function validate1288(
         ((data.sha256 === undefined || !func0.call(data, "sha256")) &&
           (missing0 = "sha256"))
       ) {
-        validate1288.errors = [
+        validate1296.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -86,7 +86,7 @@ function validate1288(
         }
       }
     } else {
-      validate1288.errors = [
+      validate1296.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -97,12 +97,12 @@ function validate1288(
       return false;
     }
   }
-  validate1288.errors = vErrors;
+  validate1296.errors = vErrors;
   return errors === 0;
 }
-validate1288.evaluated = {
+validate1296.evaluated = {
   props: { receiptId: true, sha256: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1288 };
+export { validate1296 };

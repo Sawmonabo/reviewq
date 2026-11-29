@@ -2,8 +2,8 @@
 import { func0, func96 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
-import { validate1050 } from "./patch-etag-dto.mjs";
-function validate1081(
+import { validate1058 } from "./patch-etag-dto.mjs";
+function validate1089(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1081(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1081.evaluated;
+  const evaluated0 = validate1089.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -146,7 +146,7 @@ function validate1081(
                   if (errors === _errs6) {
                     if (typeof data5 === "string") {
                       if (func96(data5) > 4096) {
-                        validate1081.errors = [
+                        validate1089.errors = [
                           {
                             instancePath: instancePath + "/newPath",
                             schemaPath: "#/properties/newPath/maxLength",
@@ -157,7 +157,7 @@ function validate1081(
                         return false;
                       }
                     } else {
-                      validate1081.errors = [
+                      validate1089.errors = [
                         {
                           instancePath: instancePath + "/newPath",
                           schemaPath: "#/properties/newPath/type",
@@ -182,7 +182,7 @@ function validate1081(
                     if (errors === _errs8) {
                       if (typeof data6 === "string") {
                         if (func96(data6) > 4096) {
-                          validate1081.errors = [
+                          validate1089.errors = [
                             {
                               instancePath: instancePath + "/oldPath",
                               schemaPath: "#/properties/oldPath/maxLength",
@@ -193,7 +193,7 @@ function validate1081(
                           return false;
                         }
                       } else {
-                        validate1081.errors = [
+                        validate1089.errors = [
                           {
                             instancePath: instancePath + "/oldPath",
                             schemaPath: "#/properties/oldPath/type",
@@ -215,7 +215,7 @@ function validate1081(
                     ) {
                       const _errs10 = errors;
                       if (
-                        !validate1050(data.patchETag, {
+                        !validate1058(data.patchETag, {
                           instancePath: instancePath + "/patchETag",
                           parentData: data,
                           parentDataProperty: "patchETag",
@@ -225,8 +225,8 @@ function validate1081(
                       ) {
                         vErrors =
                           vErrors === null
-                            ? validate1050.errors
-                            : vErrors.concat(validate1050.errors);
+                            ? validate1058.errors
+                            : vErrors.concat(validate1058.errors);
                         errors = vErrors.length;
                       }
                       var valid0 = _errs10 === errors;
@@ -241,7 +241,7 @@ function validate1081(
         }
       }
     } else {
-      validate1081.errors = [
+      validate1089.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -252,10 +252,10 @@ function validate1081(
       return false;
     }
   }
-  validate1081.errors = vErrors;
+  validate1089.errors = vErrors;
   return errors === 0;
 }
-validate1081.evaluated = {
+validate1089.evaluated = {
   props: {
     fileId: true,
     highlightEnd: true,
@@ -269,4 +269,4 @@ validate1081.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1081 };
+export { validate1089 };

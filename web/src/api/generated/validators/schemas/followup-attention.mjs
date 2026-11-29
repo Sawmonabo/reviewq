@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-function validate1482(
+function validate1490(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1482(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1482.evaluated;
+  const evaluated0 = validate1490.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -34,7 +34,7 @@ function validate1482(
         ((data.completedAt === undefined || !func0.call(data, "completedAt")) &&
           (missing0 = "completedAt"))
       ) {
-        validate1482.errors = [
+        validate1490.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -144,7 +144,7 @@ function validate1482(
                   vErrors.push(err1);
                 }
                 errors++;
-                validate1482.errors = vErrors;
+                validate1490.errors = vErrors;
                 return false;
               } else {
                 errors = _errs4;
@@ -187,7 +187,7 @@ function validate1482(
         }
       }
     } else {
-      validate1482.errors = [
+      validate1490.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -198,12 +198,12 @@ function validate1482(
       return false;
     }
   }
-  validate1482.errors = vErrors;
+  validate1490.errors = vErrors;
   return errors === 0;
 }
-validate1482.evaluated = {
+validate1490.evaluated = {
   props: { batchId: true, completedAt: true, receiptId: true, runId: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1482 };
+export { validate1490 };

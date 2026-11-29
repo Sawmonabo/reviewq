@@ -5,18 +5,21 @@ import type { Receipt } from "../../api/generated/contracts/launch";
 import { launchReceipt } from "../../api/launch";
 import { Modal } from "../../components/Modal";
 import { Empty } from "../../components/PanelState";
-import type { LaunchStatus } from "./LaunchRows";
+import type { Attempt } from "./launch-actions";
+import { retryLaunch, useKeptLaunches } from "./launch-actions";
+import type { LaunchStatus, RowAction } from "./LaunchRows";
 import {
   launchReason,
   LaunchRefusalRow,
   LaunchRow,
   LaunchRows,
   refusalStatus,
-  targetLabel,
   useLaunchStatuses,
+  waitingReason,
 } from "./LaunchRows";
 import type { PendingLaunch } from "./pending-launches";
 import {
+  cancelLaunch,
   deliveryOf,
   dropLaunch,
   pendingLaunches,
@@ -41,26 +44,40 @@ const UNCERTAIN_LAST_MS = 60_000;
 
 export function LaunchReceipts({
   onOpen,
+  onEdit,
   onClose,
 }: {
   readonly onOpen: Open;
+  readonly onEdit: Edit;
   readonly onClose: () => void;
 }) {
   const pending = useSyncExternalStore(watchPendingLaunches, pendingLaunches);
-  const [visible] = useState(() => pending);
+  const { rows, drop, replace } = useKeptLaunches(pending);
+  const [retried, setRetried] = useState<ReadonlyMap<string, Receipt>>(() => new Map());
   const [statuses, report] = useLaunchStatuses();
+  async function retry(item: Retriable) {
+    const attempt = await retryLaunch(item).catch(() => undefined);
+    if (!attempt) return;
+    const receipt = "receipt" in attempt ? attempt.receipt : undefined;
+    if (receipt) setRetried((known) => new Map(known).set(attempt.item.submissionId, receipt));
+    replace(item.submissionId, attempt.item);
+  }
   return (
     <Modal title="Pending launches" onClose={onClose}>
-      {visible.length === 0 ? (
+      {rows.length === 0 ? (
         <Empty title="No pending launches" />
       ) : (
-        <LaunchRows statuses={visible.flatMap((item) => statuses.get(item.submissionId) ?? [])}>
-          {visible.map((item) => (
+        <LaunchRows statuses={rows.flatMap((item) => statuses.get(item.submissionId) ?? [])}>
+          {rows.map((item) => (
             <LaunchReceiptCard
               key={item.submissionId}
               item={item}
               onOpen={onOpen}
               onStatus={report}
+              initialReceipt={retried.get(item.submissionId)}
+              onGone={() => drop(item.submissionId)}
+              onRetry={(value) => void retry(value)}
+              onEdit={onEdit}
             />
           ))}
         </LaunchRows>
@@ -69,59 +86,77 @@ export function LaunchReceipts({
   );
 }
 
-/** One start the launch panel sent, as it answered. */
-export type Attempt = {
-  readonly request: RunStartRequest;
-  readonly receipt?: Receipt;
-  readonly error?: unknown;
-  readonly refused?: boolean;
-};
+/** A launch with the options it was started with, which Retry and Edit start again from. */
+type Retriable = PendingLaunch & { readonly request: RunStartRequest };
+
+/** Opens the launch form for one MR, filled in with a refused start's options. */
+export type Edit = (request: RunStartRequest) => void;
+
+/** What a refused row offers: start again as the MR is now, or change the options first. */
+function refusedActions(
+  item: PendingLaunch,
+  onRetry: ((item: Retriable) => void) | undefined,
+  onEdit: Edit | undefined,
+): RowAction[] {
+  const { request } = item;
+  if (!request) return [];
+  return [
+    ...(onRetry ? [{ label: "Retry", run: () => onRetry({ ...item, request }) }] : []),
+    ...(onEdit ? [{ label: "Edit", run: () => onEdit(request) }] : []),
+  ];
+}
 
 /** The launches the panel started, in the order of `targets`, under their count. */
 export function StartedLaunches({
   attempts,
   targets,
   onOpen,
+  onRetry,
+  onEdit,
+  onGone,
 }: {
   readonly attempts: readonly Attempt[];
   readonly targets: readonly LaunchTarget[];
   readonly onOpen: Open;
+  readonly onRetry: (item: Retriable) => void;
+  readonly onEdit: Edit;
+  readonly onGone: (submissionId: string) => void;
 }) {
   const [statuses, report] = useLaunchStatuses();
   // Starts answer in any order; their rows keep the order of the targets.
   const place = (attempt: Attempt) =>
-    targets.findIndex((target) => target.reviewId === attempt.request.reviewId);
+    targets.findIndex((target) => target.reviewId === attempt.item.reviewId);
   return (
     <LaunchRows
       statuses={attempts.flatMap((attempt) =>
         attempt.refused
           ? [refusalStatus(attempt.error)]
-          : (statuses.get(attempt.request.submissionId) ?? []),
+          : (statuses.get(attempt.item.submissionId) ?? []),
       )}
     >
       {[...attempts]
         .sort((first, second) => place(first) - place(second))
-        .map((attempt) => {
-          const target = targets.find((item) => item.reviewId === attempt.request.reviewId);
-          const item: PendingLaunch = {
-            reviewId: attempt.request.reviewId,
-            submissionId: attempt.request.submissionId,
-            title: target?.title ?? attempt.request.reviewId,
-            label: target && targetLabel(target),
-            request: attempt.request,
-          };
-          return attempt.refused ? (
-            <LaunchRefusalRow key={item.submissionId} item={item} error={attempt.error} />
+        .map(({ item, refused, error, receipt }) =>
+          refused ? (
+            <LaunchRefusalRow
+              key={item.submissionId}
+              item={item}
+              error={error}
+              actions={refusedActions(item, onRetry, onEdit)}
+            />
           ) : (
             <LaunchReceiptCard
               key={item.submissionId}
               item={item}
               onOpen={onOpen}
-              initialReceipt={attempt.receipt}
+              initialReceipt={receipt}
               onStatus={report}
+              onGone={() => onGone(item.submissionId)}
+              onRetry={onRetry}
+              onEdit={onEdit}
             />
-          );
-        })}
+          ),
+        )}
     </LaunchRows>
   );
 }
@@ -138,6 +173,9 @@ export function LaunchReceiptCard({
   onNoReceipt,
   initialReceipt,
   onStatus,
+  onGone,
+  onRetry,
+  onEdit,
 }: {
   readonly item: PendingLaunch;
   readonly onOpen: Open;
@@ -146,6 +184,10 @@ export function LaunchReceiptCard({
   readonly onReceipt?: (receipt: Receipt) => void;
   readonly onNoReceipt?: () => void;
   readonly initialReceipt?: Receipt | undefined;
+  /** The row left the list: cancelled, or no longer known to the service or this tab. */
+  readonly onGone?: () => void;
+  readonly onRetry?: ((item: Retriable) => void) | undefined;
+  readonly onEdit?: Edit | undefined;
 }) {
   const [result, setResult] = useState(initialReceipt);
   const [busy, setBusy] = useState(false);
@@ -218,6 +260,7 @@ export function LaunchReceiptCard({
       dropLaunch(item);
       setMissing(true);
       onNoReceipt?.();
+      onGone?.();
     } else if (settleLaunchRefusal(item, error)) setRefusal({ error });
   }
 
@@ -283,19 +326,38 @@ export function LaunchReceiptCard({
               : "unconfirmed";
   const report = useEffectEvent(() => onStatus?.(item.submissionId, status));
   useEffect(() => report(), [status]);
+
+  /** Cancel: out of the line before it starts, or, when it got a slot first, read again. */
+  async function cancel() {
+    const outcome = await cancelLaunch(item).catch(() => undefined);
+    if (outcome === "gone") {
+      setMissing(true);
+      onGone?.();
+    } else if (outcome === "started") void reconcile();
+  }
+
+  const actions: RowAction[] =
+    status === "queued"
+      ? [{ label: "Cancel", run: () => void cancel() }]
+      : status === "changed" || status === "rejected"
+        ? refusedActions(item, onRetry, onEdit)
+        : status === "unconfirmed"
+          ? [{ label: busy ? "Checking…" : "Check", run: () => void reconcile(), disabled: busy }]
+          : [];
   if (missing) return null;
   return (
     <LaunchRow
       item={item}
       status={status}
-      why={refusal && launchReason(refusal.error)}
+      why={
+        refusal
+          ? launchReason(refusal.error)
+          : status === "queued"
+            ? waitingReason(result?.waiting ?? undefined)
+            : undefined
+      }
       onOpen={run ? () => onOpen(item.reviewId, run) : undefined}
-    >
-      {status === "unconfirmed" && (
-        <button type="button" disabled={busy} onClick={() => void reconcile()}>
-          Check
-        </button>
-      )}
-    </LaunchRow>
+      actions={actions}
+    />
   );
 }

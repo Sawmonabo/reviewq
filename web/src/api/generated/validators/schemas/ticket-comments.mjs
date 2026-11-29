@@ -3,9 +3,9 @@ import { func0 } from "../runtime.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate79 } from "./history-cursor-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-import { validate1738 } from "./ticket-comment.mjs";
+import { validate1746 } from "./ticket-comment.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
-function validate1734(
+function validate1742(
   data,
   {
     instancePath = "",
@@ -17,7 +17,7 @@ function validate1734(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1734.evaluated;
+  const evaluated0 = validate1742.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -43,7 +43,7 @@ function validate1734(
         ((data.nextCursor === undefined || !func0.call(data, "nextCursor")) &&
           (missing0 = "nextCursor"))
       ) {
-        validate1734.errors = [
+        validate1742.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -131,7 +131,7 @@ function validate1734(
                 if (errors === _errs4) {
                   if (Array.isArray(data3)) {
                     if (data3.length > 100) {
-                      validate1734.errors = [
+                      validate1742.errors = [
                         {
                           instancePath: instancePath + "/items",
                           schemaPath: "#/properties/items/maxItems",
@@ -146,7 +146,7 @@ function validate1734(
                       for (let i0 = 0; i0 < len0; i0++) {
                         const _errs6 = errors;
                         if (
-                          !validate1738(data3[i0], {
+                          !validate1746(data3[i0], {
                             instancePath: instancePath + "/items/" + i0,
                             parentData: data3,
                             parentDataProperty: i0,
@@ -156,8 +156,8 @@ function validate1734(
                         ) {
                           vErrors =
                             vErrors === null
-                              ? validate1738.errors
-                              : vErrors.concat(validate1738.errors);
+                              ? validate1746.errors
+                              : vErrors.concat(validate1746.errors);
                           errors = vErrors.length;
                         }
                         var valid1 = _errs6 === errors;
@@ -167,7 +167,7 @@ function validate1734(
                       }
                     }
                   } else {
-                    validate1734.errors = [
+                    validate1742.errors = [
                       {
                         instancePath: instancePath + "/items",
                         schemaPath: "#/properties/items/type",
@@ -261,7 +261,7 @@ function validate1734(
                         vErrors.push(err1);
                       }
                       errors++;
-                      validate1734.errors = vErrors;
+                      validate1742.errors = vErrors;
                       return false;
                     } else {
                       errors = _errs9;
@@ -284,7 +284,7 @@ function validate1734(
         }
       }
     } else {
-      validate1734.errors = [
+      validate1742.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -295,10 +295,10 @@ function validate1734(
       return false;
     }
   }
-  validate1734.errors = vErrors;
+  validate1742.errors = vErrors;
   return errors === 0;
 }
-validate1734.evaluated = {
+validate1742.evaluated = {
   props: {
     commentCount: true,
     commentScope: true,
@@ -310,4 +310,4 @@ validate1734.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1734 };
+export { validate1742 };

@@ -2,10 +2,10 @@
 import { func0 } from "../runtime.mjs";
 import { validate100 } from "./merge-request-iid-dto.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
-import { schema312 } from "../metadata-7.mjs";
+import { schema315 } from "../metadata-7.mjs";
 import { validate148 } from "./review-id-dto.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
-function validate1000(
+function validate1008(
   data,
   {
     instancePath = "",
@@ -17,7 +17,7 @@ function validate1000(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1000.evaluated;
+  const evaluated0 = validate1008.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77,12 +77,12 @@ function validate1000(
             let data2 = data.personalApproval;
             const _errs3 = errors;
             if (typeof data2 !== "boolean" && data2 !== null) {
-              validate1000.errors = [
+              validate1008.errors = [
                 {
                   instancePath: instancePath + "/personalApproval",
                   schemaPath: "#/properties/personalApproval/type",
                   keyword: "type",
-                  params: { type: schema312.properties.personalApproval.type },
+                  params: { type: schema315.properties.personalApproval.type },
                 },
               ];
               return false;
@@ -98,7 +98,7 @@ function validate1000(
             ) {
               const _errs5 = errors;
               if (typeof data.projectPath !== "string") {
-                validate1000.errors = [
+                validate1008.errors = [
                   {
                     instancePath: instancePath + "/projectPath",
                     schemaPath: "#/properties/projectPath/type",
@@ -144,7 +144,7 @@ function validate1000(
                   if (errors === _errs8) {
                     if (Array.isArray(data5)) {
                       if (data5.length > 16) {
-                        validate1000.errors = [
+                        validate1008.errors = [
                           {
                             instancePath: instancePath + "/ticketKeys",
                             schemaPath: "#/properties/ticketKeys/maxItems",
@@ -180,7 +180,7 @@ function validate1000(
                         }
                       }
                     } else {
-                      validate1000.errors = [
+                      validate1008.errors = [
                         {
                           instancePath: instancePath + "/ticketKeys",
                           schemaPath: "#/properties/ticketKeys/type",
@@ -203,13 +203,13 @@ function validate1000(
                     let data7 = data.ticketTitle;
                     const _errs11 = errors;
                     if (typeof data7 !== "string" && data7 !== null) {
-                      validate1000.errors = [
+                      validate1008.errors = [
                         {
                           instancePath: instancePath + "/ticketTitle",
                           schemaPath: "#/properties/ticketTitle/type",
                           keyword: "type",
                           params: {
-                            type: schema312.properties.ticketTitle.type,
+                            type: schema315.properties.ticketTitle.type,
                           },
                         },
                       ];
@@ -223,7 +223,7 @@ function validate1000(
                     if (data.title !== undefined && func0.call(data, "title")) {
                       const _errs13 = errors;
                       if (typeof data.title !== "string") {
-                        validate1000.errors = [
+                        validate1008.errors = [
                           {
                             instancePath: instancePath + "/title",
                             schemaPath: "#/properties/title/type",
@@ -245,7 +245,7 @@ function validate1000(
         }
       }
     } else {
-      validate1000.errors = [
+      validate1008.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -256,10 +256,10 @@ function validate1000(
       return false;
     }
   }
-  validate1000.errors = vErrors;
+  validate1008.errors = vErrors;
   return errors === 0;
 }
-validate1000.evaluated = {
+validate1008.evaluated = {
   props: {
     iid: true,
     ourComments: true,
@@ -273,4 +273,4 @@ validate1000.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1000 };
+export { validate1008 };

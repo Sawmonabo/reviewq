@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate130 } from "./sprint-pair.mjs";
 import { validate66 } from "./event-cursor-dto.mjs";
-function validate943(
+function validate951(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate943(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate943.evaluated;
+  const evaluated0 = validate951.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -31,7 +31,7 @@ function validate943(
         ((data.loadedPairs === undefined || !func0.call(data, "loadedPairs")) &&
           (missing0 = "loadedPairs"))
       ) {
-        validate943.errors = [
+        validate951.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -71,7 +71,7 @@ function validate943(
                 }
               }
             } else {
-              validate943.errors = [
+              validate951.errors = [
                 {
                   instancePath: instancePath + "/loadedPairs",
                   schemaPath: "#/properties/loadedPairs/type",
@@ -114,7 +114,7 @@ function validate943(
         }
       }
     } else {
-      validate943.errors = [
+      validate951.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -125,12 +125,12 @@ function validate943(
       return false;
     }
   }
-  validate943.errors = vErrors;
+  validate951.errors = vErrors;
   return errors === 0;
 }
-validate943.evaluated = {
+validate951.evaluated = {
   props: { loadedPairs: true, settingsRevision: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate943 };
+export { validate951 };

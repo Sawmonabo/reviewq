@@ -3,7 +3,7 @@ import { func0 } from "../runtime.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
 import { validate537 } from "./finding-conclusion.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
-function validate1313(
+function validate1321(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1313(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1313.evaluated;
+  const evaluated0 = validate1321.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -40,7 +40,7 @@ function validate1313(
           !func0.call(data, "discussionIds")) &&
           (missing0 = "discussionIds"))
       ) {
-        validate1313.errors = [
+        validate1321.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -103,7 +103,7 @@ function validate1313(
               vErrors.push(err1);
             }
             errors++;
-            validate1313.errors = vErrors;
+            validate1321.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -175,7 +175,7 @@ function validate1313(
                     }
                   }
                 } else {
-                  validate1313.errors = [
+                  validate1321.errors = [
                     {
                       instancePath: instancePath + "/discussionIds",
                       schemaPath: "#/properties/discussionIds/type",
@@ -197,7 +197,7 @@ function validate1313(
               ) {
                 const _errs10 = errors;
                 if (typeof data.findingId !== "string") {
-                  validate1313.errors = [
+                  validate1321.errors = [
                     {
                       instancePath: instancePath + "/findingId",
                       schemaPath: "#/properties/findingId/type",
@@ -216,7 +216,7 @@ function validate1313(
                   let data5 = data.kind;
                   const _errs12 = errors;
                   if (typeof data5 !== "string") {
-                    validate1313.errors = [
+                    validate1321.errors = [
                       {
                         instancePath: instancePath + "/kind",
                         schemaPath: "#/properties/kind/type",
@@ -227,7 +227,7 @@ function validate1313(
                     return false;
                   }
                   if ("change" !== data5) {
-                    validate1313.errors = [
+                    validate1321.errors = [
                       {
                         instancePath: instancePath + "/kind",
                         schemaPath: "#/properties/kind/const",
@@ -245,7 +245,7 @@ function validate1313(
                   if (data.reason !== undefined && func0.call(data, "reason")) {
                     const _errs14 = errors;
                     if (typeof data.reason !== "string") {
-                      validate1313.errors = [
+                      validate1321.errors = [
                         {
                           instancePath: instancePath + "/reason",
                           schemaPath: "#/properties/reason/type",
@@ -266,7 +266,7 @@ function validate1313(
         }
       }
     } else {
-      validate1313.errors = [
+      validate1321.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -277,10 +277,10 @@ function validate1313(
       return false;
     }
   }
-  validate1313.errors = vErrors;
+  validate1321.errors = vErrors;
   return errors === 0;
 }
-validate1313.evaluated = {
+validate1321.evaluated = {
   props: {
     checkedSha: true,
     conclusion: true,
@@ -292,4 +292,4 @@ validate1313.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1313 };
+export { validate1321 };

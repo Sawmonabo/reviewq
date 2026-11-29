@@ -2,11 +2,11 @@
 import { func0 } from "../runtime.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
-import { validate1107 } from "./patch-source-cursor.mjs";
-import { validate1050 } from "./patch-etag-dto.mjs";
+import { validate1115 } from "./patch-source-cursor.mjs";
+import { validate1058 } from "./patch-etag-dto.mjs";
 import { validate148 } from "./review-id-dto.mjs";
-import { validate1114 } from "./patch-source-row.mjs";
-function validate1103(
+import { validate1122 } from "./patch-source-row.mjs";
+function validate1111(
   data,
   {
     instancePath = "",
@@ -18,7 +18,7 @@ function validate1103(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1103.evaluated;
+  const evaluated0 = validate1111.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -100,7 +100,7 @@ function validate1103(
               let valid1 = false;
               const _errs6 = errors;
               if (
-                !validate1107(data3, {
+                !validate1115(data3, {
                   instancePath: instancePath + "/next",
                   parentData: data,
                   parentDataProperty: "next",
@@ -110,8 +110,8 @@ function validate1103(
               ) {
                 vErrors =
                   vErrors === null
-                    ? validate1107.errors
-                    : vErrors.concat(validate1107.errors);
+                    ? validate1115.errors
+                    : vErrors.concat(validate1115.errors);
                 errors = vErrors.length;
               }
               var _valid0 = _errs6 === errors;
@@ -151,7 +151,7 @@ function validate1103(
                   vErrors.push(err1);
                 }
                 errors++;
-                validate1103.errors = vErrors;
+                validate1111.errors = vErrors;
                 return false;
               } else {
                 errors = _errs5;
@@ -174,7 +174,7 @@ function validate1103(
               ) {
                 const _errs9 = errors;
                 if (
-                  !validate1050(data.patchETag, {
+                  !validate1058(data.patchETag, {
                     instancePath: instancePath + "/patchETag",
                     parentData: data,
                     parentDataProperty: "patchETag",
@@ -184,8 +184,8 @@ function validate1103(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate1050.errors
-                      : vErrors.concat(validate1050.errors);
+                      ? validate1058.errors
+                      : vErrors.concat(validate1058.errors);
                   errors = vErrors.length;
                 }
                 var valid0 = _errs9 === errors;
@@ -249,7 +249,7 @@ function validate1103(
                       if (errors === _errs12) {
                         if (Array.isArray(data7)) {
                           if (data7.length > 128) {
-                            validate1103.errors = [
+                            validate1111.errors = [
                               {
                                 instancePath: instancePath + "/rows",
                                 schemaPath: "#/properties/rows/maxItems",
@@ -264,7 +264,7 @@ function validate1103(
                             for (let i0 = 0; i0 < len0; i0++) {
                               const _errs14 = errors;
                               if (
-                                !validate1114(data7[i0], {
+                                !validate1122(data7[i0], {
                                   instancePath: instancePath + "/rows/" + i0,
                                   parentData: data7,
                                   parentDataProperty: i0,
@@ -274,8 +274,8 @@ function validate1103(
                               ) {
                                 vErrors =
                                   vErrors === null
-                                    ? validate1114.errors
-                                    : vErrors.concat(validate1114.errors);
+                                    ? validate1122.errors
+                                    : vErrors.concat(validate1122.errors);
                                 errors = vErrors.length;
                               }
                               var valid2 = _errs14 === errors;
@@ -285,7 +285,7 @@ function validate1103(
                             }
                           }
                         } else {
-                          validate1103.errors = [
+                          validate1111.errors = [
                             {
                               instancePath: instancePath + "/rows",
                               schemaPath: "#/properties/rows/type",
@@ -308,7 +308,7 @@ function validate1103(
         }
       }
     } else {
-      validate1103.errors = [
+      validate1111.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -319,10 +319,10 @@ function validate1103(
       return false;
     }
   }
-  validate1103.errors = vErrors;
+  validate1111.errors = vErrors;
   return errors === 0;
 }
-validate1103.evaluated = {
+validate1111.evaluated = {
   props: {
     baseSha: true,
     fileId: true,
@@ -336,4 +336,4 @@ validate1103.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1103 };
+export { validate1111 };

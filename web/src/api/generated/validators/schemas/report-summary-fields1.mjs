@@ -4,7 +4,7 @@ import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate300 } from "./coverage.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
-function validate1345(
+function validate1353(
   data,
   {
     instancePath = "",
@@ -16,7 +16,7 @@ function validate1345(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1345.evaluated;
+  const evaluated0 = validate1353.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -175,7 +175,7 @@ function validate1345(
                     vErrors.push(err1);
                   }
                   errors++;
-                  validate1345.errors = vErrors;
+                  validate1353.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs6;
@@ -248,7 +248,7 @@ function validate1345(
                       vErrors.push(err3);
                     }
                     errors++;
-                    validate1345.errors = vErrors;
+                    validate1353.errors = vErrors;
                     return false;
                   } else {
                     errors = _errs11;
@@ -347,7 +347,7 @@ function validate1345(
                           vErrors.push(err5);
                         }
                         errors++;
-                        validate1345.errors = vErrors;
+                        validate1353.errors = vErrors;
                         return false;
                       } else {
                         errors = _errs17;
@@ -371,7 +371,7 @@ function validate1345(
         }
       }
     } else {
-      validate1345.errors = [
+      validate1353.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -382,10 +382,10 @@ function validate1345(
       return false;
     }
   }
-  validate1345.errors = vErrors;
+  validate1353.errors = vErrors;
   return errors === 0;
 }
-validate1345.evaluated = {
+validate1353.evaluated = {
   props: {
     attentionReceiptId: true,
     byteLength: true,
@@ -399,4 +399,4 @@ validate1345.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1345 };
+export { validate1353 };

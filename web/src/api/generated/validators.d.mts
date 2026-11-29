@@ -59,6 +59,7 @@ import type {
   HistorySearchResponse,
   InterruptResponse,
   InterruptTargetResponse,
+  LaunchCancelResponse,
   LaunchReceiptResponse,
   LoadSprintsResponse,
   LoginStartResponse,
@@ -249,6 +250,9 @@ export function isInterruptResponse(value: unknown): value is InterruptResponse;
 export function isInterruptTargetResponse(
   value: unknown,
 ): value is InterruptTargetResponse;
+export function isLaunchCancelResponse(
+  value: unknown,
+): value is LaunchCancelResponse;
 export function isLaunchReceiptResponse(
   value: unknown,
 ): value is LaunchReceiptResponse;

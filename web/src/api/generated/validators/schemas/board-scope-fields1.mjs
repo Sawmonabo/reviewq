@@ -2,8 +2,8 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate100 } from "./merge-request-iid-dto.mjs";
-import { schema489 } from "../metadata-11.mjs";
-function validate1673(
+import { schema492 } from "../metadata-11.mjs";
+function validate1681(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1673(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1673.evaluated;
+  const evaluated0 = validate1681.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -49,7 +49,7 @@ function validate1673(
         if (data.enabled !== undefined && func0.call(data, "enabled")) {
           const _errs2 = errors;
           if (typeof data.enabled !== "boolean") {
-            validate1673.errors = [
+            validate1681.errors = [
               {
                 instancePath: instancePath + "/enabled",
                 schemaPath: "#/properties/enabled/type",
@@ -77,7 +77,7 @@ function validate1673(
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs6 = errors;
                   if (typeof data2[i0] !== "string") {
-                    validate1673.errors = [
+                    validate1681.errors = [
                       {
                         instancePath: instancePath + "/jiraProjectKeys/" + i0,
                         schemaPath: "#/properties/jiraProjectKeys/items/type",
@@ -93,7 +93,7 @@ function validate1673(
                   }
                 }
               } else {
-                validate1673.errors = [
+                validate1681.errors = [
                   {
                     instancePath: instancePath + "/jiraProjectKeys",
                     schemaPath: "#/properties/jiraProjectKeys/type",
@@ -112,7 +112,7 @@ function validate1673(
             if (data.name !== undefined && func0.call(data, "name")) {
               const _errs8 = errors;
               if (typeof data.name !== "string") {
-                validate1673.errors = [
+                validate1681.errors = [
                   {
                     instancePath: instancePath + "/name",
                     schemaPath: "#/properties/name/type",
@@ -160,7 +160,7 @@ function validate1673(
                       }
                     }
                   } else {
-                    validate1673.errors = [
+                    validate1681.errors = [
                       {
                         instancePath: instancePath + "/projectIds",
                         schemaPath: "#/properties/projectIds/type",
@@ -210,7 +210,7 @@ function validate1673(
                         }
                       }
                     } else {
-                      validate1673.errors = [
+                      validate1681.errors = [
                         {
                           instancePath: instancePath + "/reviewStatusIds",
                           schemaPath: "#/properties/reviewStatusIds/type",
@@ -258,13 +258,13 @@ function validate1673(
                       let data10 = data.storyPointsField;
                       const _errs17 = errors;
                       if (typeof data10 !== "string" && data10 !== null) {
-                        validate1673.errors = [
+                        validate1681.errors = [
                           {
                             instancePath: instancePath + "/storyPointsField",
                             schemaPath: "#/properties/storyPointsField/type",
                             keyword: "type",
                             params: {
-                              type: schema489.properties.storyPointsField.type,
+                              type: schema492.properties.storyPointsField.type,
                             },
                           },
                         ];
@@ -282,7 +282,7 @@ function validate1673(
         }
       }
     } else {
-      validate1673.errors = [
+      validate1681.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -293,10 +293,10 @@ function validate1673(
       return false;
     }
   }
-  validate1673.errors = vErrors;
+  validate1681.errors = vErrors;
   return errors === 0;
 }
-validate1673.evaluated = {
+validate1681.evaluated = {
   props: {
     boardId: true,
     enabled: true,
@@ -310,4 +310,4 @@ validate1673.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1673 };
+export { validate1681 };

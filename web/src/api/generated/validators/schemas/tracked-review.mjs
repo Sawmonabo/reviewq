@@ -3,7 +3,7 @@ import { func0 } from "../runtime.mjs";
 import { validate100 } from "./merge-request-iid-dto.mjs";
 import { validate148 } from "./review-id-dto.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
-function validate1765(
+function validate1773(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1765(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1765.evaluated;
+  const evaluated0 = validate1773.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -35,7 +35,7 @@ function validate1765(
         ((data.sourceSha === undefined || !func0.call(data, "sourceSha")) &&
           (missing0 = "sourceSha"))
       ) {
-        validate1765.errors = [
+        validate1773.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -140,7 +140,7 @@ function validate1765(
         }
       }
     } else {
-      validate1765.errors = [
+      validate1773.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -151,12 +151,12 @@ function validate1765(
       return false;
     }
   }
-  validate1765.errors = vErrors;
+  validate1773.errors = vErrors;
   return errors === 0;
 }
-validate1765.evaluated = {
+validate1773.evaluated = {
   props: { iid: true, projectId: true, reviewId: true, sourceSha: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1765 };
+export { validate1773 };

@@ -1,12 +1,16 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
+use reviewq_app::access::{AppError, Part};
 use reviewq_domain::session::AbsolutePath;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::ClaudeCli;
+use crate::checkout::spawn_failure;
+
+/// A catalogue Claude Code answered that ReviewQ cannot read.
+const UNREADABLE: AppError = AppError::Unusable(Part::Claude);
 
 const MAX_CONTROL_BYTES: u64 = 1024 * 1024;
 const MAX_CATALOGUE_ENTRIES: usize = 512;
@@ -63,7 +67,9 @@ pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Cat
         ])
         .stdin(Stdio::piped());
     cli.plugin_args(&mut command);
-    let mut child = command.spawn().map_err(|_| AppError::Unavailable)?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| spawn_failure(&error, Part::Claude))?;
     let request_id = format!("reviewq-{}", uuid::Uuid::new_v4());
     let request = serde_json::json!({
         "type": "control_request", "request_id": request_id,
@@ -111,18 +117,19 @@ async fn read_response(
         if length == 0 || !line.ends_with(b"\n") {
             return Err(AppError::Unavailable);
         }
-        let frame: Envelope = serde_json::from_slice(&line).map_err(|_| AppError::Unavailable)?;
+        // A reply ReviewQ cannot read reads the same when asked again.
+        let frame: Envelope = serde_json::from_slice(&line).map_err(|_| UNREADABLE)?;
         if frame.kind != "control_response" {
             continue;
         }
-        let control = frame.response.ok_or(AppError::Unavailable)?;
+        let control = frame.response.ok_or(UNREADABLE)?;
         if control.request_id != request {
             continue;
         }
         if control.subtype != "success" {
-            return Err(AppError::Unavailable);
+            return Err(UNREADABLE);
         }
-        let result = control.response.ok_or(AppError::Unavailable)?;
+        let result = control.response.ok_or(UNREADABLE)?;
         if result.commands.len() > MAX_CATALOGUE_ENTRIES
             || result.models.len() > MAX_CATALOGUE_ENTRIES
         {
@@ -152,7 +159,7 @@ impl NativeModelReader for ClaudeCli {
                     || !valid_native_label(&model.display_name, 256)
                     || !ids.insert(&model.value)
                 {
-                    return Err(AppError::Unavailable);
+                    return Err(UNREADABLE);
                 }
                 let efforts = model
                     .supported_effort_levels
@@ -172,7 +179,7 @@ impl NativeModelReader for ClaudeCli {
                 });
             }
             if models.is_empty() {
-                return Err(AppError::Unavailable);
+                return Err(UNREADABLE);
             }
             Ok(models)
         })

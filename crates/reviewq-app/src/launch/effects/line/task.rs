@@ -1,0 +1,304 @@
+//! One launch's task, from its place in line to its end: it waits for a slot, and at its
+//! host's gate while that is closed, then tries; a passing failure before anything reached
+//! the host sends it back to the gate. Every wait ends early when the service stops, the
+//! launch is withdrawn, or it has waited a day.
+
+use std::sync::Arc;
+use std::task::Poll;
+
+use reviewq_domain::session::HostProvider;
+use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::time::Instant;
+
+use super::gate::Probe;
+use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait, passing};
+use crate::access::{Actor, AppError};
+use crate::launch::effects::{
+    LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,
+};
+
+/// What a launch runs with.
+pub(in crate::launch::effects) struct Launch {
+    pub(super) store: Arc<dyn LaunchStore>,
+    pub(super) host: Arc<dyn NativeLauncher>,
+    pub(super) provider: HostProvider,
+    pub(super) actor: Actor,
+    pub(super) request: LaunchRequest,
+}
+
+/// How a try of a launch failed: before anything reached the host, so trying again cannot
+/// start it twice; after, when only its saved attempt can tell; or not at all, since the
+/// service began to stop before it was claimed.
+enum Failure {
+    Unstarted(Blocked),
+    Reached(AppError),
+    Stopped,
+}
+
+/// How a launch's task left it.
+enum Outcome {
+    Ended(Box<Result<LaunchStart, AppError>>),
+    Withdrawn,
+    /// Not started while the service stops, waiting out this cause if any: it keeps its saved
+    /// place for the next start.
+    Stopped(Option<Cause>),
+}
+
+/// Why a wait ended before what it waited for.
+enum Halt {
+    Stopping,
+    Withdrawn,
+    Expired,
+}
+
+impl Halt {
+    fn outcome(self, cause: Option<Cause>) -> Outcome {
+        match self {
+            Self::Stopping => Outcome::Stopped(cause),
+            Self::Withdrawn => Outcome::Withdrawn,
+            Self::Expired => Outcome::Ended(Box::new(Err(AppError::NotStartedInTime))),
+        }
+    }
+}
+
+/// What ends a launch's waits early.
+struct Watch {
+    stopping: watch::Receiver<bool>,
+    stage: watch::Receiver<Stage>,
+    expires: Instant,
+}
+
+impl Watch {
+    /// What `work` gives, unless the service stops, the launch is withdrawn or its longest
+    /// wait ends first. A sender gone never counts as either of the first two.
+    async fn hold<T>(&mut self, work: impl Future<Output = T>) -> Result<T, Halt> {
+        let Self {
+            stopping,
+            stage,
+            expires,
+        } = self;
+        let mut work = std::pin::pin!(work);
+        let mut stopped = std::pin::pin!(async {
+            if stopping.wait_for(|stopping| *stopping).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        });
+        let mut withdrawn = std::pin::pin!(async {
+            let found = stage.wait_for(|stage| matches!(stage, Stage::Withdrawn));
+            if found.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        });
+        let mut expired = std::pin::pin!(tokio::time::sleep_until(*expires));
+        std::future::poll_fn(|context| {
+            if let Poll::Ready(value) = work.as_mut().poll(context) {
+                return Poll::Ready(Ok(value));
+            }
+            if stopped.as_mut().poll(context).is_ready() {
+                return Poll::Ready(Err(Halt::Stopping));
+            }
+            if withdrawn.as_mut().poll(context).is_ready() {
+                return Poll::Ready(Err(Halt::Withdrawn));
+            }
+            expired.as_mut().poll(context).map(|()| Err(Halt::Expired))
+        })
+        .await
+    }
+}
+
+/// Runs the launch at `place` from `slot` to its end, and records that end.
+pub(super) async fn run<F>(
+    line: LaunchLine,
+    launch: Launch,
+    place: Arc<Place>,
+    end: End,
+    slot: Slot,
+    prepare: impl Fn() -> F + Send + Sync + 'static,
+) where
+    F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
+{
+    let submission = launch.request.submission.clone();
+    let mut watch = Watch {
+        stopping: line.stopping.clone(),
+        stage: place.stage.subscribe(),
+        expires: Instant::now() + left_to_wait(place.since_ms),
+    };
+    let (outcome, waited) = drive(&line, &launch, &place, &end, slot, &prepare, &mut watch).await;
+    let result = match outcome {
+        // Withdrawn, it left the line and the saved line already.
+        Outcome::Withdrawn => return end.keep(None),
+        Outcome::Stopped(cause) => return end.keep(cause),
+        Outcome::Ended(result) => *result,
+    };
+    if matches!(result, Err(AppError::NotStartedInTime)) {
+        eprintln!("Launch {submission} did not start within a day, so it left the line.");
+    } else if waited && !*line.stopping.borrow() {
+        eprintln!("Launch {submission} no longer waits.");
+    }
+    // The line's record changes first and the saved line second, so a read that misses the
+    // attempt finds the launch in one of them. A launch that ends while the service stops
+    // keeps its saved place, for the next start to enter it again.
+    let _door = line.door.lock().await;
+    end.finish(result);
+    if *line.stopping.borrow() {
+        return;
+    }
+    if launch
+        .store
+        .dequeue_launch(launch.actor, submission.clone())
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "Launch {submission} ended but stays in ReviewQ's saved line; the next start enters it again."
+        );
+    }
+}
+
+/// Takes the launch through its waits and tries to its outcome, and says whether it ever
+/// waited out a failure of its own.
+async fn drive<F>(
+    line: &LaunchLine,
+    launch: &Launch,
+    place: &Arc<Place>,
+    end: &End,
+    mut slot: Slot,
+    prepare: &(impl Fn() -> F + Send + Sync + 'static),
+    watch: &mut Watch,
+) -> (Outcome, bool)
+where
+    F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
+{
+    let gate = line.gates.of(launch.provider).clone();
+    let (mut probe, mut cause, mut waited): (Option<Probe>, Option<Cause>, bool) =
+        (None, None, false);
+    loop {
+        let permit = match slot {
+            Slot::Held(permit) => permit,
+            Slot::Closed => return (Outcome::Ended(Box::new(Err(AppError::Unavailable))), waited),
+            Slot::Waiting(waiting) => match watch.hold(waiting).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) => {
+                    return (Outcome::Ended(Box::new(Err(AppError::Unavailable))), waited);
+                }
+                Err(halt) => return (halt.outcome(cause), waited),
+            },
+            Slot::Gate => {
+                slot = match gate.wait(place.since_ms, place) {
+                    Some(go) => match watch.hold(go).await {
+                        Ok(Ok(go)) => {
+                            probe = go.probe;
+                            go.slot
+                        }
+                        Ok(Err(_)) => Slot::ask(&line.slots),
+                        Err(halt) => return (halt.outcome(cause), waited),
+                    },
+                    None => {
+                        place.waits_on(None);
+                        Slot::ask(&line.slots)
+                    }
+                };
+                continue;
+            }
+        };
+        // While its host's gate is closed only the one let through tries.
+        if probe.is_none() && gate.cause().is_some() {
+            drop(permit);
+            slot = Slot::Gate;
+            continue;
+        }
+        if Instant::now() >= watch.expires {
+            return (
+                Outcome::Ended(Box::new(Err(AppError::NotStartedInTime))),
+                waited,
+            );
+        }
+        if *watch.stopping.borrow() {
+            return (Outcome::Stopped(cause), waited);
+        }
+        if !end.start() {
+            return (Outcome::Withdrawn, waited);
+        }
+        let blocked = match try_once(permit, launch, prepare, &watch.stopping).await {
+            Err(Failure::Stopped) => return (Outcome::Stopped(cause), waited),
+            Err(Failure::Unstarted(blocked)) if passing(&blocked.error) => blocked,
+            result => {
+                gate.passed(probe.take());
+                return (
+                    Outcome::Ended(Box::new(result.map_err(|failure| match failure {
+                        Failure::Unstarted(blocked) => blocked.error,
+                        Failure::Reached(error) => error,
+                        Failure::Stopped => AppError::Unavailable,
+                    }))),
+                    waited,
+                );
+            }
+        };
+        // A passing failure before the host saved nothing, so the launch gives its slot back
+        // and waits at its host's gate, still in line, until it gets going.
+        cause = Some(blocked.on);
+        if *watch.stopping.borrow() {
+            return (Outcome::Stopped(cause), waited);
+        }
+        if !waited {
+            eprintln!(
+                "Launch {} could not start yet ({}); it waits in line and tries again by itself.",
+                launch.request.submission, blocked.error
+            );
+            waited = true;
+        }
+        gate.failed(probe.take(), blocked.on, &blocked.error);
+        end.queued(cause);
+        slot = Slot::Gate;
+    }
+}
+
+/// One try of the launch holding `slot`: prepared, claimed, and started on its host.
+async fn try_once<F>(
+    slot: OwnedSemaphorePermit,
+    launch: &Launch,
+    prepare: &(impl Fn() -> F + Send + Sync + 'static),
+    stopping: &watch::Receiver<bool>,
+) -> Result<LaunchStart, Failure>
+where
+    F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
+{
+    let _slot = slot;
+    let input = prepare().await.map_err(Failure::Unstarted)?;
+    // A launch the service began to stop while it was prepared is not claimed.
+    if *stopping.borrow() {
+        return Err(Failure::Stopped);
+    }
+    let LaunchRequest {
+        submission, digest, ..
+    } = launch.request.clone();
+    let claim = launch
+        .store
+        .claim_launch(launch.actor.clone(), input.clone(), submission, digest)
+        .await
+        .map_err(|error| {
+            Failure::Unstarted(Blocked {
+                error,
+                on: Cause::ReviewQ,
+            })
+        })?;
+    Ok(match claim {
+        LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
+        LaunchClaim::Admitted { id, created_at_ms } => {
+            let (store, host) = (launch.store.clone(), launch.host.clone());
+            LaunchStart::Finished(
+                run_launch(store, host, launch.actor.clone(), id, created_at_ms, input)
+                    .await
+                    // `Busy` is how it answers an attempt the host never started, which it
+                    // withdrew; any other failure may have reached it.
+                    .map_err(|error| match error {
+                        AppError::Busy => Failure::Unstarted(Blocked {
+                            error,
+                            on: Cause::Host(launch.provider),
+                        }),
+                        error => Failure::Reached(error),
+                    })?,
+            )
+        }
+    })
+}

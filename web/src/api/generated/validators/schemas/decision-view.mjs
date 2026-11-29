@@ -3,7 +3,7 @@ import { func0 } from "../runtime.mjs";
 import { validate190 } from "./disposition.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
-function validate1503(
+function validate1511(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1503(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1503.evaluated;
+  const evaluated0 = validate1511.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -33,7 +33,7 @@ function validate1503(
         ((data.reviewedAt === undefined || !func0.call(data, "reviewedAt")) &&
           (missing0 = "reviewedAt"))
       ) {
-        validate1503.errors = [
+        validate1511.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -96,7 +96,7 @@ function validate1503(
               vErrors.push(err1);
             }
             errors++;
-            validate1503.errors = vErrors;
+            validate1511.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -166,7 +166,7 @@ function validate1503(
                 vErrors.push(err3);
               }
               errors++;
-              validate1503.errors = vErrors;
+              validate1511.errors = vErrors;
               return false;
             } else {
               errors = _errs7;
@@ -239,7 +239,7 @@ function validate1503(
                   vErrors.push(err5);
                 }
                 errors++;
-                validate1503.errors = vErrors;
+                validate1511.errors = vErrors;
                 return false;
               } else {
                 errors = _errs12;
@@ -259,7 +259,7 @@ function validate1503(
         }
       }
     } else {
-      validate1503.errors = [
+      validate1511.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -270,12 +270,12 @@ function validate1503(
       return false;
     }
   }
-  validate1503.errors = vErrors;
+  validate1511.errors = vErrors;
   return errors === 0;
 }
-validate1503.evaluated = {
+validate1511.evaluated = {
   props: { disposition: true, reviewedAt: true, reviewedSha: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1503 };
+export { validate1511 };

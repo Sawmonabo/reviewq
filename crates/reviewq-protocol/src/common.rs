@@ -72,6 +72,10 @@ pub enum ErrorCode {
     IdempotencyConflict,
     CursorExpired,
     PreconditionFailed,
+    // Settings hold no GitLab token.
+    NotConnected,
+    // A launch that did not start within a day of entering ReviewQ's line.
+    Expired,
     // A call from a host session that still holds the tools of an earlier ReviewQ plugin.
     OutdatedTool,
     PayloadTooLarge,

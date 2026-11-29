@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
-function validate1015(
+function validate1023(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1015(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1015.evaluated;
+  const evaluated0 = validate1023.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -34,7 +34,7 @@ function validate1015(
           !func0.call(data, "unreadMrCount")) &&
           (missing0 = "unreadMrCount"))
       ) {
-        validate1015.errors = [
+        validate1023.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -74,7 +74,7 @@ function validate1015(
                 }
               }
             } else {
-              validate1015.errors = [
+              validate1023.errors = [
                 {
                   instancePath: instancePath + "/affectedIds",
                   schemaPath: "#/properties/affectedIds/type",
@@ -143,7 +143,7 @@ function validate1015(
         }
       }
     } else {
-      validate1015.errors = [
+      validate1023.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -154,12 +154,12 @@ function validate1015(
       return false;
     }
   }
-  validate1015.errors = vErrors;
+  validate1023.errors = vErrors;
   return errors === 0;
 }
-validate1015.evaluated = {
+validate1023.evaluated = {
   props: { affectedIds: true, unreadEventCount: true, unreadMrCount: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1015 };
+export { validate1023 };

@@ -11,7 +11,7 @@ const schema285 = {
   enum: ["interrupted", "deferred", "rejected", "uncertain"],
   type: "string",
 };
-const schema291 = {
+const schema293 = {
   oneOf: [
     { enum: ["pending", "confirmed", "rejected", "uncertain"], type: "string" },
     {
@@ -22,7 +22,19 @@ const schema291 = {
     },
   ],
 };
-const schema300 = {
+const schema295 = {
+  description:
+    "What a launch in line waits out, as far as the step that failed tells.",
+  oneOf: [
+    { enum: ["codex", "claude", "gitlab"], type: "string" },
+    {
+      const: "reviewq",
+      description: "ReviewQ itself was busy, such as its store.",
+      type: "string",
+    },
+  ],
+};
+const schema303 = {
   type: "object",
   properties: {
     attachment: {
@@ -43,7 +55,7 @@ const schema300 = {
     purpose: { $ref: "#/$defs/RecordedPurpose" },
   },
 };
-const schema301 = {
+const schema304 = {
   properties: {
     currentReceiptId: {
       anyOf: [{ $ref: "#/$defs/CheckpointIdDto" }, { type: "null" }],
@@ -68,7 +80,7 @@ const schema301 = {
   ],
   type: "object",
 };
-const schema302 = {
+const schema305 = {
   enum: [
     "user",
     "report_feedback",
@@ -78,35 +90,18 @@ const schema302 = {
   ],
   type: "string",
 };
-const schema304 = {
+const schema307 = {
   enum: ["queued", "dispatching", "started", "rejected", "uncertain"],
   type: "string",
-};
-const schema308 = {
-  type: "object",
-  properties: {
-    desktopReason: { type: ["string", "null"] },
-    desktopStatus: { type: ["string", "null"] },
-    eventRef: {
-      anyOf: [{ $ref: "#/$defs/CheckpointIdDto" }, { type: "null" }],
-    },
-    id: { $ref: "#/$defs/CheckpointIdDto" },
-    kind: { type: "string" },
-    label: { type: "string" },
-    notifiedAt: {
-      anyOf: [{ $ref: "#/$defs/UtcTimestampDto" }, { type: "null" }],
-    },
-    occurredAt: { $ref: "#/$defs/UtcTimestampDto" },
-  },
 };
 export {
   schema269,
   schema277,
   schema285,
-  schema291,
-  schema300,
-  schema301,
-  schema302,
+  schema293,
+  schema295,
+  schema303,
   schema304,
-  schema308,
+  schema305,
+  schema307,
 };

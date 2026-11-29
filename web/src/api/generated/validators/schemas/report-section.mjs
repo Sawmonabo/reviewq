@@ -4,7 +4,7 @@ import { validate162 } from "./safe-count-dto.mjs";
 import { validate165 } from "./offset-unit.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate169 } from "./report-hash-dto.mjs";
-function validate1391(
+function validate1399(
   data,
   {
     instancePath = "",
@@ -16,7 +16,7 @@ function validate1391(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1391.evaluated;
+  const evaluated0 = validate1399.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -43,7 +43,7 @@ function validate1391(
         ((data.offsetUnit === undefined || !func0.call(data, "offsetUnit")) &&
           (missing0 = "offsetUnit"))
       ) {
-        validate1391.errors = [
+        validate1399.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -106,7 +106,7 @@ function validate1391(
               vErrors.push(err1);
             }
             errors++;
-            validate1391.errors = vErrors;
+            validate1399.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -220,7 +220,7 @@ function validate1391(
                   if (data.text !== undefined && func0.call(data, "text")) {
                     const _errs10 = errors;
                     if (typeof data.text !== "string") {
-                      validate1391.errors = [
+                      validate1399.errors = [
                         {
                           instancePath: instancePath + "/text",
                           schemaPath: "#/properties/text/type",
@@ -267,7 +267,7 @@ function validate1391(
         }
       }
     } else {
-      validate1391.errors = [
+      validate1399.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -278,10 +278,10 @@ function validate1391(
       return false;
     }
   }
-  validate1391.errors = vErrors;
+  validate1399.errors = vErrors;
   return errors === 0;
 }
-validate1391.evaluated = {
+validate1399.evaluated = {
   props: {
     nextOffset: true,
     offset: true,
@@ -294,4 +294,4 @@ validate1391.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1391 };
+export { validate1399 };

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
+use reviewq_app::access::{AppError, Part};
 use reviewq_domain::session::AbsolutePath;
 use reviewq_domain::settings::CheckoutBinding;
 use tokio::io::AsyncReadExt;
@@ -10,9 +10,20 @@ use tokio::process::Command;
 
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 
+/// Why a program `part` names did not start: missing or not allowed to run lasts, and anything
+/// else, such as too many processes for now, passes.
+pub(crate) fn spawn_failure(error: &std::io::Error, part: Part) -> AppError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+            AppError::Unusable(part)
+        }
+        _ => AppError::Unavailable,
+    }
+}
+
 /// Runs Git using a trusted static argument list against one explicit checkout. Git's refusal
-/// is `NotFound`, output past its cap `PayloadTooLarge`, and Git not answering, such as a
-/// timeout, `Unavailable`.
+/// is `NotFound`, output past its cap `PayloadTooLarge`, Git missing `Unusable`, and Git not
+/// answering, such as a timeout, `Unavailable`.
 async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, AppError> {
     tokio::time::timeout(Duration::from_secs(4), async {
         let mut command = Command::new("git");
@@ -35,7 +46,9 @@ async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, App
         ] {
             command.env_remove(key);
         }
-        let mut child = command.spawn().map_err(|_| AppError::Unavailable)?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| spawn_failure(&error, Part::Git))?;
         let mut stdout = child
             .stdout
             .take()

@@ -166,6 +166,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     registry.response::<launch::CatalogResponse>("launch", "RunCatalogResponse")?;
     registry.response::<launch::PreviewResponse>("launch", "RunPreviewResponse")?;
     registry.response::<launch::ReceiptResponse>("launch", "LaunchReceiptResponse")?;
+    registry.response::<launch::CancelResponse>("launch", "LaunchCancelResponse")?;
     registry.request::<launch::CatalogRequest>("launch", "RunCatalogRequest")?;
     registry.request::<launch::PrepareRequest>("launch", "RunPrepareRequest")?;
     registry.request::<launch::StartRequest>("launch", "RunStartRequest")?;

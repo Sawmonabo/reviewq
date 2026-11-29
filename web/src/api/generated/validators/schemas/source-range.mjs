@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
 import { validate169 } from "./report-hash-dto.mjs";
-function validate1307(
+function validate1315(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1307(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1307.evaluated;
+  const evaluated0 = validate1315.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -32,7 +32,7 @@ function validate1307(
         ((data.sha256 === undefined || !func0.call(data, "sha256")) &&
           (missing0 = "sha256"))
       ) {
-        validate1307.errors = [
+        validate1315.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -111,7 +111,7 @@ function validate1307(
         }
       }
     } else {
-      validate1307.errors = [
+      validate1315.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -122,12 +122,12 @@ function validate1307(
       return false;
     }
   }
-  validate1307.errors = vErrors;
+  validate1315.errors = vErrors;
   return errors === 0;
 }
-validate1307.evaluated = {
+validate1315.evaluated = {
   props: { length: true, offset: true, sha256: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1307 };
+export { validate1315 };

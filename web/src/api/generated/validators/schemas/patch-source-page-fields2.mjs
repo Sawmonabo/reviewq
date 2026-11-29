@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
 import { validate162 } from "./safe-count-dto.mjs";
-function validate1129(
+function validate1137(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1129(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1129.evaluated;
+  const evaluated0 = validate1137.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -91,7 +91,7 @@ function validate1129(
         }
       }
     } else {
-      validate1129.errors = [
+      validate1137.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -102,12 +102,12 @@ function validate1129(
       return false;
     }
   }
-  validate1129.errors = vErrors;
+  validate1137.errors = vErrors;
   return errors === 0;
 }
-validate1129.evaluated = {
+validate1137.evaluated = {
   props: { startSha: true, totalBytes: true, totalRows: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1129 };
+export { validate1137 };

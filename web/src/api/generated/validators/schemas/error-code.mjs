@@ -41,6 +41,8 @@ function validate529(
     data === "idempotency_conflict" ||
     data === "cursor_expired" ||
     data === "precondition_failed" ||
+    data === "not_connected" ||
+    data === "expired" ||
     data === "outdated_tool" ||
     data === "payload_too_large" ||
     data === "range_not_satisfiable" ||

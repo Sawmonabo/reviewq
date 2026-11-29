@@ -1,6 +1,8 @@
-import { useCallback, useState } from "react";
-import type { ReactNode } from "react";
+import { useCallback, useRef, useState } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { ApiResponseError } from "../../api/client";
+import type { Waiting } from "../../api/generated/contracts/launch";
+import { ActionMenu } from "../../components/ActionMenu";
 import type { PendingLaunch } from "./pending-launches";
 import type { LaunchTarget } from "./types";
 
@@ -23,19 +25,37 @@ const BADGES: Record<LaunchStatus, { readonly label: string; readonly tone: stri
  * launch routes `precondition_failed` means the agent's launcher, model list or skill list, or
  * the MR project's checkout, is not set up; `stale_revision` that the MR, the settings, the
  * chosen model or skill, or the review's place in the queue changed; `conflict` that the MR is
- * no longer open, its checkout moved, or the submission was sent with another request; and a
- * start's `not_found` that the review is not in the queue.
+ * no longer open, its checkout moved, the skill name matches two skills, or the submission was
+ * sent with another request or cancelled; a start's `not_found` that the review is not in the
+ * queue; and a final `unavailable` that the GitLab address, the agent or Git answers the same
+ * way each time.
  */
 const REASONS: Readonly<Partial<Record<string, string>>> = {
   stale_revision: "MR or setup changed since preview",
   precondition_failed: "Agent or project checkout not set up",
+  not_connected: "GitLab not connected",
+  expired: "Not started within a day",
   invalid_request: "Options or setup not valid",
-  conflict: "MR closed, or checkout or request changed",
+  conflict: "Conflicts with MR, checkout, skills or earlier start",
   unauthorized: "Session expired, reload the page",
   forbidden: "Not allowed by ReviewQ or GitLab",
   not_found: "Review no longer in the queue",
+  unavailable: "GitLab, agent or Git not usable",
   internal: "ReviewQ hit an error",
 };
+
+/** What a queued row says it waits out, when a passing failure holds it. */
+const WAITING: Readonly<Record<Waiting, string>> = {
+  codex: "Waiting for Codex",
+  claude: "Waiting for Claude Code",
+  gitlab: "Waiting for GitLab",
+  reviewq: "ReviewQ busy",
+};
+
+/** What a queued row says it waits out, if anything holds it. */
+export function waitingReason(waiting: Waiting | undefined) {
+  return waiting && WAITING[waiting];
+}
 
 /** What a launch's row says about the final refusal `error`, if anything. */
 export function launchReason(error: unknown): string | undefined {
@@ -119,44 +139,135 @@ function LaunchBadge({ status }: { readonly status: LaunchStatus }) {
   );
 }
 
+/** One thing a row's pop-up does, named for the row it acts on. */
+export type RowAction = {
+  readonly label: string;
+  readonly run: () => void;
+  readonly disabled?: boolean;
+};
+
+/** The space between a row's pop-up and the tags, in pixels. */
+const MENU_GAP = 8;
+
+/** The modal dialog `node` is in, which a pop-up opens inside to show above it. */
+function modalOf(node: Element | null) {
+  const dialog = node?.closest("dialog");
+  return dialog?.matches(":modal") ? dialog : undefined;
+}
+
 /**
- * One launch's row. With `onOpen` the whole row is the control that opens its run, named by its
- * key, title and state. Its hover title holds the full title, then the submission ID.
+ * One launch's row. With `onOpen` the whole row is the control that opens its run; with
+ * `actions` it opens a pop-up of them under the row, left of every row's tag, and a right-click
+ * opens the same pop-up at the pointer. Either way it is named by its key, title and state. Its
+ * hover title holds the full title, then the submission ID.
  */
 export function LaunchRow({
   item,
   status,
   why,
   onOpen,
-  children,
+  actions = [],
 }: {
   readonly item: PendingLaunch;
   readonly status: LaunchStatus;
   readonly why?: string | undefined;
   readonly onOpen?: (() => void) | undefined;
-  readonly children?: ReactNode;
+  readonly actions?: readonly RowAction[];
 }) {
   const className = why ? "launch-row with-why" : "launch-row";
+  const row = useRef<HTMLLIElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const [place, setPlace] = useState<{
+    readonly container: HTMLElement | undefined;
+    readonly boundary: Element | null;
+    readonly offset: number;
+  }>();
+  const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number }>();
+  const key = item.label ?? item.title;
+  const name = `${[item.label, item.title].filter(Boolean).join(" ")}, ${BADGES[status].label}`;
+  const items = actions.map((action) => ({ ...action, name: `${action.label} ${key}` }));
+  /** Where the pop-up goes: inside the row's dialog, and right-aligned left of the widest tag. */
+  function measure() {
+    const list = row.current?.closest("ul");
+    const right = button.current?.getBoundingClientRect().right ?? 0;
+    const tags = [...(list?.querySelectorAll(".launch-row-end") ?? [])].map(
+      (tag) => tag.getBoundingClientRect().left,
+    );
+    setPlace({
+      container: modalOf(row.current),
+      boundary: row.current?.closest("dialog, .work-pane") ?? null,
+      offset: tags.length ? right - Math.min(...tags) + MENU_GAP : 0,
+    });
+  }
+  function openAtPointer(event: MouseEvent<HTMLLIElement>) {
+    if (!items.length) return;
+    event.preventDefault();
+    measure();
+    setPointer({ x: event.clientX, y: event.clientY });
+  }
   const content = (
     <>
       <span className="launch-row-key">{item.label}</span>
       <span className="launch-row-title truncate">{item.title}</span>
       <span className="launch-row-end">
         <LaunchBadge status={status} />
-        {children}
       </span>
       {why && <span className="launch-row-why">{why}</span>}
     </>
   );
+  const menu = {
+    contentClassName: "workspace-action-menu launch-row-menu",
+    items,
+    container: place?.container,
+  };
   return (
-    <li title={`${item.title}\nSubmission ${item.submissionId}`}>
-      {onOpen ? (
-        <button
-          type="button"
-          className={className}
-          aria-label={`Open ${[item.label, item.title].filter(Boolean).join(" ")}, ${BADGES[status].label}`}
-          onClick={onOpen}
-        >
+    <li
+      ref={row}
+      title={`${item.title}\nSubmission ${item.submissionId}`}
+      onContextMenu={openAtPointer}
+    >
+      {pointer && (
+        <ActionMenu
+          {...menu}
+          label={`Actions for ${name}`}
+          trigger={null}
+          triggerClassName="launch-row-pointer"
+          triggerStyle={{ left: pointer.x, top: pointer.y }}
+          open
+          onOpenChange={(open) => {
+            if (!open) setPointer(undefined);
+          }}
+          placement={{
+            align: "start",
+            sideOffset: 2,
+            collisionBoundary: place?.boundary,
+            // Closed, it hands focus back to the row rather than to the pointer's anchor.
+            onCloseAutoFocus: (event) => {
+              event.preventDefault();
+              button.current?.focus();
+            },
+          }}
+        />
+      )}
+      {items.length > 0 ? (
+        <ActionMenu
+          {...menu}
+          label={name}
+          trigger={content}
+          triggerClassName={className}
+          triggerRef={button}
+          onOpenChange={(open) => {
+            if (open) measure();
+          }}
+          placement={{
+            align: "end",
+            alignOffset: place?.offset ?? 0,
+            sideOffset: 2,
+            collisionBoundary: place?.boundary,
+          }}
+        />
+      ) : onOpen ? (
+        <button type="button" className={className} aria-label={`Open ${name}`} onClick={onOpen}>
           {content}
         </button>
       ) : (
@@ -170,11 +281,20 @@ export function LaunchRow({
 export function LaunchRefusalRow({
   item,
   error,
+  actions,
 }: {
   readonly item: PendingLaunch;
   readonly error: unknown;
+  readonly actions?: readonly RowAction[];
 }) {
-  return <LaunchRow item={item} status={refusalStatus(error)} why={launchReason(error)} />;
+  return (
+    <LaunchRow
+      item={item}
+      status={refusalStatus(error)}
+      why={launchReason(error)}
+      {...(actions ? { actions } : {})}
+    />
+  );
 }
 
 /** What a row names its merge request by: its first ticket's key, or else `!iid`. */

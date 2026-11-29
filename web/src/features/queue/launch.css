@@ -218,11 +218,6 @@ button.launch-row:focus-visible {
   align-items: center;
   gap: 8px;
 }
-.launch-row-end button {
-  min-height: 0;
-  padding: 3px 10px;
-  font-size: 12px;
-}
 /* A row with a reason keeps the plain rows' padding above and below its two lines. */
 .launch-row.with-why {
   row-gap: 2px;
@@ -240,4 +235,22 @@ button.launch-row:focus-visible {
   border-top-color: transparent;
   border-radius: 50%;
   animation: spinner 0.85s linear infinite;
+}
+/* A row whose pop-up is open keeps its hover look. */
+button.launch-row[data-state="open"] {
+  background: var(--row-selected);
+}
+/* The point a right-click opens a row's pop-up at. */
+.launch-row-pointer {
+  position: fixed;
+  width: 0;
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.action-menu.launch-row-menu {
+  min-width: 120px;
 }

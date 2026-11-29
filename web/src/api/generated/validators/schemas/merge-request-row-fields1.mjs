@@ -6,8 +6,8 @@ import { validate190 } from "./disposition.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate306 } from "./focused-activity.mjs";
 import { validate308 } from "./focused-launch.mjs";
-import { schema363 } from "../metadata-8.mjs";
-function validate1192(
+import { schema366 } from "../metadata-8.mjs";
+function validate1200(
   data,
   {
     instancePath = "",
@@ -19,7 +19,7 @@ function validate1192(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1192.evaluated;
+  const evaluated0 = validate1200.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -86,7 +86,7 @@ function validate1192(
             vErrors.push(err1);
           }
           errors++;
-          validate1192.errors = vErrors;
+          validate1200.errors = vErrors;
           return false;
         } else {
           errors = _errs2;
@@ -156,7 +156,7 @@ function validate1192(
               vErrors.push(err3);
             }
             errors++;
-            validate1192.errors = vErrors;
+            validate1200.errors = vErrors;
             return false;
           } else {
             errors = _errs7;
@@ -229,7 +229,7 @@ function validate1192(
                 vErrors.push(err5);
               }
               errors++;
-              validate1192.errors = vErrors;
+              validate1200.errors = vErrors;
               return false;
             } else {
               errors = _errs12;
@@ -249,7 +249,7 @@ function validate1192(
             if (data.draft !== undefined && func0.call(data, "draft")) {
               const _errs16 = errors;
               if (typeof data.draft !== "boolean") {
-                validate1192.errors = [
+                validate1200.errors = [
                   {
                     instancePath: instancePath + "/draft",
                     schemaPath: "#/properties/draft/type",
@@ -320,7 +320,7 @@ function validate1192(
                     vErrors.push(err7);
                   }
                   errors++;
-                  validate1192.errors = vErrors;
+                  validate1200.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs19;
@@ -393,7 +393,7 @@ function validate1192(
                       vErrors.push(err9);
                     }
                     errors++;
-                    validate1192.errors = vErrors;
+                    validate1200.errors = vErrors;
                     return false;
                   } else {
                     errors = _errs24;
@@ -473,7 +473,7 @@ function validate1192(
                         vErrors.push(err11);
                       }
                       errors++;
-                      validate1192.errors = vErrors;
+                      validate1200.errors = vErrors;
                       return false;
                     } else {
                       errors = _errs29;
@@ -497,13 +497,13 @@ function validate1192(
                       let data7 = data.focusedLeadName;
                       const _errs33 = errors;
                       if (typeof data7 !== "string" && data7 !== null) {
-                        validate1192.errors = [
+                        validate1200.errors = [
                           {
                             instancePath: instancePath + "/focusedLeadName",
                             schemaPath: "#/properties/focusedLeadName/type",
                             keyword: "type",
                             params: {
-                              type: schema363.properties.focusedLeadName.type,
+                              type: schema366.properties.focusedLeadName.type,
                             },
                           },
                         ];
@@ -521,7 +521,7 @@ function validate1192(
         }
       }
     } else {
-      validate1192.errors = [
+      validate1200.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -532,10 +532,10 @@ function validate1192(
       return false;
     }
   }
-  validate1192.errors = vErrors;
+  validate1200.errors = vErrors;
   return errors === 0;
 }
-validate1192.evaluated = {
+validate1200.evaluated = {
   props: {
     author: true,
     coverage: true,
@@ -549,4 +549,4 @@ validate1192.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1192 };
+export { validate1200 };

@@ -7,6 +7,7 @@ import type {
   RunStartRequest,
 } from "./generated/contracts";
 import {
+  isLaunchCancelResponse,
   isLaunchReceiptResponse,
   isRegisteredSessionResponse,
   isRunCatalogResponse,
@@ -42,6 +43,18 @@ export async function launchReceipt(reviewId: string, submissionId: string, sign
     signal,
   );
   return verifyLaunch(result, reviewId, submissionId);
+}
+
+/** Cancels a launch still waiting in ReviewQ's line, before it starts. */
+export async function cancelRun(reviewId: string, submissionId: string) {
+  const { data } = await write(
+    `/reviews/${encodeURIComponent(reviewId)}/launches/${encodeURIComponent(submissionId)}/cancel`,
+    "POST",
+    undefined,
+    isLaunchCancelResponse,
+  );
+  if (data.reviewId !== reviewId || data.submissionId !== submissionId)
+    throw new Error("ReviewQ could not confirm this cancel.");
 }
 
 export async function registerRun(body: RegisterSessionRequest) {

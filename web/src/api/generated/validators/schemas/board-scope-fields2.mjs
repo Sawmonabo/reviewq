@@ -2,7 +2,7 @@
 import { func0 } from "../runtime.mjs";
 import { validate56 } from "./checkpoint-id-dto.mjs";
 import { validate233 } from "./board-type.mjs";
-function validate1679(
+function validate1687(
   data,
   {
     instancePath = "",
@@ -14,7 +14,7 @@ function validate1679(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1679.evaluated;
+  const evaluated0 = validate1687.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76,7 +76,7 @@ function validate1679(
             vErrors.push(err1);
           }
           errors++;
-          validate1679.errors = vErrors;
+          validate1687.errors = vErrors;
           return false;
         } else {
           errors = _errs2;
@@ -116,7 +116,7 @@ function validate1679(
         }
       }
     } else {
-      validate1679.errors = [
+      validate1687.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -127,12 +127,12 @@ function validate1679(
       return false;
     }
   }
-  validate1679.errors = vErrors;
+  validate1687.errors = vErrors;
   return errors === 0;
 }
-validate1679.evaluated = {
+validate1687.evaluated = {
   props: { teamFilterId: true, type: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1679 };
+export { validate1687 };

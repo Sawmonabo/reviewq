@@ -2,8 +2,8 @@
 import { func0 } from "../runtime.mjs";
 import { validate528 } from "./error-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
-import { validate1241 } from "./mode.mjs";
-function validate1237(
+import { validate1249 } from "./mode.mjs";
+function validate1245(
   data,
   {
     instancePath = "",
@@ -15,7 +15,7 @@ function validate1237(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1237.evaluated;
+  const evaluated0 = validate1245.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -41,7 +41,7 @@ function validate1237(
         ((data.error === undefined || !func0.call(data, "error")) &&
           (missing0 = "error"))
       ) {
-        validate1237.errors = [
+        validate1245.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -54,7 +54,7 @@ function validate1237(
         if (data.active !== undefined && func0.call(data, "active")) {
           const _errs1 = errors;
           if (typeof data.active !== "boolean") {
-            validate1237.errors = [
+            validate1245.errors = [
               {
                 instancePath: instancePath + "/active",
                 schemaPath: "#/properties/active/type",
@@ -128,7 +128,7 @@ function validate1237(
                 vErrors.push(err1);
               }
               errors++;
-              validate1237.errors = vErrors;
+              validate1245.errors = vErrors;
               return false;
             } else {
               errors = _errs4;
@@ -201,7 +201,7 @@ function validate1237(
                   vErrors.push(err3);
                 }
                 errors++;
-                validate1237.errors = vErrors;
+                validate1245.errors = vErrors;
                 return false;
               } else {
                 errors = _errs9;
@@ -274,7 +274,7 @@ function validate1237(
                     vErrors.push(err5);
                   }
                   errors++;
-                  validate1237.errors = vErrors;
+                  validate1245.errors = vErrors;
                   return false;
                 } else {
                   errors = _errs14;
@@ -294,7 +294,7 @@ function validate1237(
                 if (data.mode !== undefined && func0.call(data, "mode")) {
                   const _errs18 = errors;
                   if (
-                    !validate1241(data.mode, {
+                    !validate1249(data.mode, {
                       instancePath: instancePath + "/mode",
                       parentData: data,
                       parentDataProperty: "mode",
@@ -304,8 +304,8 @@ function validate1237(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate1241.errors
-                        : vErrors.concat(validate1241.errors);
+                        ? validate1249.errors
+                        : vErrors.concat(validate1249.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs18 === errors;
@@ -316,7 +316,7 @@ function validate1237(
                   if (data.stale !== undefined && func0.call(data, "stale")) {
                     const _errs19 = errors;
                     if (typeof data.stale !== "boolean") {
-                      validate1237.errors = [
+                      validate1245.errors = [
                         {
                           instancePath: instancePath + "/stale",
                           schemaPath: "#/properties/stale/type",
@@ -337,7 +337,7 @@ function validate1237(
         }
       }
     } else {
-      validate1237.errors = [
+      validate1245.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -348,10 +348,10 @@ function validate1237(
       return false;
     }
   }
-  validate1237.errors = vErrors;
+  validate1245.errors = vErrors;
   return errors === 0;
 }
-validate1237.evaluated = {
+validate1245.evaluated = {
   props: {
     active: true,
     error: true,
@@ -363,4 +363,4 @@ validate1237.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1237 };
+export { validate1245 };

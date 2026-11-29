@@ -6,7 +6,7 @@ import { validate190 } from "./disposition.mjs";
 import { validate148 } from "./review-id-dto.mjs";
 import { validate271 } from "./utc-timestamp-dto.mjs";
 import { validate185 } from "./git-sha-dto.mjs";
-function validate1469(
+function validate1477(
   data,
   {
     instancePath = "",
@@ -18,7 +18,7 @@ function validate1469(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate1469.evaluated;
+  const evaluated0 = validate1477.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -44,7 +44,7 @@ function validate1469(
           !func0.call(data, "checkpointId")) &&
           (missing0 = "checkpointId"))
       ) {
-        validate1469.errors = [
+        validate1477.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -110,7 +110,7 @@ function validate1469(
               vErrors.push(err1);
             }
             errors++;
-            validate1469.errors = vErrors;
+            validate1477.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -208,7 +208,7 @@ function validate1469(
                   vErrors.push(err3);
                 }
                 errors++;
-                validate1469.errors = vErrors;
+                validate1477.errors = vErrors;
                 return false;
               } else {
                 errors = _errs8;
@@ -303,7 +303,7 @@ function validate1469(
                       vErrors.push(err5);
                     }
                     errors++;
-                    validate1469.errors = vErrors;
+                    validate1477.errors = vErrors;
                     return false;
                   } else {
                     errors = _errs14;
@@ -376,7 +376,7 @@ function validate1469(
                         vErrors.push(err7);
                       }
                       errors++;
-                      validate1469.errors = vErrors;
+                      validate1477.errors = vErrors;
                       return false;
                     } else {
                       errors = _errs19;
@@ -399,7 +399,7 @@ function validate1469(
         }
       }
     } else {
-      validate1469.errors = [
+      validate1477.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -410,10 +410,10 @@ function validate1469(
       return false;
     }
   }
-  validate1469.errors = vErrors;
+  validate1477.errors = vErrors;
   return errors === 0;
 }
-validate1469.evaluated = {
+validate1477.evaluated = {
   props: {
     checkpointId: true,
     decisionRevision: true,
@@ -425,4 +425,4 @@ validate1469.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export { validate1469 };
+export { validate1477 };

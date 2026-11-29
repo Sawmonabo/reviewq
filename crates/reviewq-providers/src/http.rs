@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode, Url, header};
-use reviewq_app::access::{AppError, Service, SourceProblem};
+use reviewq_app::access::{AppError, Part, Service, SourceProblem};
 use reviewq_app::settings::SourceLease;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -167,7 +167,12 @@ impl SourceNetwork {
                     }
                     drop(response);
                     drop(permit);
-                    if !transient || retry == MAX_RETRIES {
+                    // Any other status, such as 400, 409 or 422, refuses the request itself:
+                    // the same request gets the same answer.
+                    if !transient {
+                        return Err(AppError::Unusable(Part::Source(service)));
+                    }
+                    if retry == MAX_RETRIES {
                         return Err(if limited {
                             self.wait(service, &origin)
                         } else {

@@ -1017,6 +1017,22 @@
       "title": "CancelRecoveryResponseState",
       "type": "string"
     },
+    "Cancelled": {
+      "description": "A launch withdrawn from the line before it started: it left the line and nothing of it\nruns.",
+      "properties": {
+        "reviewId": {
+          "$ref": "#/$defs/ReviewIdDto"
+        },
+        "submissionId": {
+          "$ref": "#/$defs/SubmissionIdDto"
+        }
+      },
+      "required": [
+        "reviewId",
+        "submissionId"
+      ],
+      "type": "object"
+    },
     "Catalog": {
       "properties": {
         "checkout": {
@@ -2847,6 +2863,8 @@
         "idempotency_conflict",
         "cursor_expired",
         "precondition_failed",
+        "not_connected",
+        "expired",
         "outdated_tool",
         "payload_too_large",
         "range_not_satisfiable",
@@ -5040,6 +5058,23 @@
         "access"
       ],
       "type": "string"
+    },
+    "LaunchCancelResponse": {
+      "description": "The resource and event head from the same authorized snapshot.",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/EventCursorDto"
+        },
+        "data": {
+          "$ref": "#/$defs/Cancelled"
+        }
+      },
+      "required": [
+        "data",
+        "cursor"
+      ],
+      "title": "LaunchCancelResponse",
+      "type": "object"
     },
     "LaunchReceiptResponse": {
       "description": "The resource and event head from the same authorized snapshot.",
@@ -7818,6 +7853,17 @@
         },
         "updatedAt": {
           "$ref": "#/$defs/UtcTimestampDto"
+        },
+        "waiting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Waiting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a `Queued` launch waits out before it tries again, when a passing failure holds\nit, its own or another launch's on the same agent host. Absent while it only waits for\na slot."
         }
       },
       "required": [
@@ -11881,6 +11927,24 @@
         "renderedBatchId"
       ],
       "type": "object"
+    },
+    "Waiting": {
+      "description": "What a launch in line waits out, as far as the step that failed tells.",
+      "oneOf": [
+        {
+          "enum": [
+            "codex",
+            "claude",
+            "gitlab"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "reviewq",
+          "description": "ReviewQ itself was busy, such as its store.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -11922,6 +11986,7 @@
     "InterruptResponse": "recovery",
     "InterruptTargetResponse": "recovery",
     "InvalidateEvent": "common",
+    "LaunchCancelResponse": "launch",
     "LaunchReceiptResponse": "launch",
     "LoadSprintsRequest": "queue",
     "LoadSprintsResponse": "queue",
@@ -12052,6 +12117,7 @@
       "HistorySearchResponse": "#/$defs/HistorySearchResponse",
       "InterruptResponse": "#/$defs/InterruptResponse",
       "InterruptTargetResponse": "#/$defs/InterruptTargetResponse",
+      "LaunchCancelResponse": "#/$defs/LaunchCancelResponse",
       "LaunchReceiptResponse": "#/$defs/LaunchReceiptResponse",
       "LoadSprintsResponse": "#/$defs/LoadSprintsResponse",
       "LoginStartResponse": "#/$defs/LoginStartResponse",

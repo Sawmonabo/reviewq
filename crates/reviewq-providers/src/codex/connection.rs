@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
-use reviewq_app::access::AppError;
+use reviewq_app::access::{AppError, Part};
 use reviewq_app::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
 use reviewq_app::launch::LaunchProgress;
 use reviewq_app::wait;
@@ -344,6 +344,26 @@ impl Connection {
             .await
             .map_err(CallError::app)?;
         serde_json::from_value(rpc_result(frame)?).map_err(|_| AppError::Unavailable)
+    }
+
+    /// Like `read`, for a catalogue a launch checks: an error Codex answered, other than the
+    /// ones `rpc_result` names, or a reply ReviewQ cannot read, is `Unusable`, since asking
+    /// again gets the same answer, such as a method a newer Codex no longer has.
+    pub(super) async fn read_catalogue<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: Value,
+        write_by: Option<Instant>,
+    ) -> Result<T, AppError> {
+        let (frame, _) = self
+            .round_trip(method, params, None, write_by)
+            .await
+            .map_err(CallError::app)?;
+        let value = rpc_result(frame).map_err(|error| match error {
+            AppError::Unavailable => AppError::Unusable(Part::Codex),
+            error => error,
+        })?;
+        serde_json::from_value(value).map_err(|_| AppError::Unusable(Part::Codex))
     }
 
     /// Submits a delivery, written only by `write_by`: past it the delivery is answered
