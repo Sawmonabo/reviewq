@@ -23,6 +23,8 @@ pub static RULE: LazyLock<String> = LazyLock::new(|| {
             "the end, and set what became of a finding from an earlier review with {outcome}. ",
             "When a finding's proposed comment answers an existing GitLab comment, name that ",
             "comment's note ID in replyToNote; leave it out for a new comment. ",
+            "Every finding still open when you submit needs a proposedComment, the concise and ",
+            "brief comment you would post; {submit_review} is refused while one has none. ",
             "Write the report's sections with {save_section}. A first or full review cannot be ",
             "submitted until its summary, rationale, flow, changes and verification sections are ",
             "saved; the flow section holds a Mermaid diagram, and the changes section a table ",

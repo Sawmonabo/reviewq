@@ -119,7 +119,8 @@ pub struct SaveFinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "FindingBasis"))]
     pub evidence: Option<FindingBasis>,
-    /// Markdown starting with a paragraph: the comment the lead would post. An empty string
+    /// Markdown starting with a paragraph: the comment the lead would post, concise and
+    /// brief. Every finding still open needs one before `submit_review`. An empty string
     /// removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(

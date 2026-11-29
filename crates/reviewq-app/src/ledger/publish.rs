@@ -71,8 +71,8 @@ fn kept_changing_for_agent() -> String {
 /// Fails with `InvalidFields` for anything the lead corrects in its turn: a missing verdict
 /// or revision, `fullReview` or assessments that do not fit the open pass, a revision other
 /// than the selected-thread batch's, a first version or full review without every required
-/// note (`required`), findings a full review left untouched, assessments that do not cover the
-/// batch, or text over 4 MiB. Every other refusal is also one root field
+/// note (`required`), an open finding with no proposed comment, findings a full review left
+/// untouched, assessments that do not cover the batch, or text over 4 MiB. Every other refusal is also one root field
 /// error worded for the agent: after recording `closing_refused` when the run's workspace,
 /// settings or follow-up binding changed; for a child or an unattributed call,
 /// which records nothing; and when the records kept changing through three recomposes. Calls
@@ -391,14 +391,19 @@ fn prepare_closing(
         assessments: !input.assessments.is_empty(),
     })
     .map_err(|errors| AppError::InvalidFields(errors.into_iter().map(closing_error).collect()))?;
-    let errors = match kind {
-        // The notes error comes first, so the transport's cap on the list never drops it.
+    // The single errors come first, so the transport's cap on the list never drops one.
+    let uncommented = required::uncommented_error(&snapshot.findings);
+    let errors: Vec<_> = match kind {
         VersionKind::FullReview => missing_notes_error(&snapshot)
             .into_iter()
+            .chain(uncommented)
             .chain(untouched_errors(&snapshot))
             .collect(),
-        VersionKind::SelectedThreads => revision_errors(&snapshot, input),
-        VersionKind::Update => Vec::new(),
+        VersionKind::SelectedThreads => uncommented
+            .into_iter()
+            .chain(revision_errors(&snapshot, input))
+            .collect(),
+        VersionKind::Update => uncommented.into_iter().collect(),
     };
     if !errors.is_empty() {
         return Err(AppError::InvalidFields(errors));

@@ -207,7 +207,7 @@
         "type": "array"
       },
       "proposedComment": {
-        "description": "Markdown starting with a paragraph: the comment the lead would post. An empty string removes it.",
+        "description": "Markdown starting with a paragraph: the comment the lead would post, concise and brief. Every finding still open needs one before `submit_review`. An empty string removes it.",
         "maxLength": 8192,
         "type": "string"
       },

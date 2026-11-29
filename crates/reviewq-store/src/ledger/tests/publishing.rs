@@ -36,7 +36,7 @@ fn publish_is_conditional() {
         let store = open(path).await;
         let actor = Actor::local_operator();
         let run_id: RunId = "run".parse().unwrap();
-        file(&store, "file", &fields().title).await;
+        file(&store, "file", &fields().title, true).await;
         let ledger = store.read_ledger(lead(), short());
         let pass = ledger.await.unwrap().pass.unwrap();
         store
@@ -194,7 +194,7 @@ fn publish_is_conditional() {
         // A full review covers what the lead did since it last closed, even when settling
         // published an update in between.
         assess(&store, "assess-1", 1).await;
-        file(&store, "file-2", "Refund skips the ledger lock").await;
+        file(&store, "file-2", "Refund skips the ledger lock", false).await;
         // Until a version publishes them, the new F-02 and F-01's outcome are the lead's
         // draft: the managing reads see the published F-01 alone, and no search finds F-02.
         assert_eq!(
@@ -209,7 +209,8 @@ fn publish_is_conditional() {
         activity(&store, "idle").await;
         settle_due(&store).await.unwrap();
         assert_eq!(versions(&store).await, ["full_review", "update"]);
-        // A full review is refused, keeping every record, until the sections it needs are saved.
+        // A full review is refused, keeping every record, until the sections it needs are saved
+        // and every finding still open has a proposed comment.
         let Err(AppError::InvalidFields(errors)) =
             finish_full_review(&store, "close-without-notes").await
         else {
@@ -221,9 +222,15 @@ fn publish_is_conditional() {
                 .map(|error| &*error.message)
                 .collect::<Vec<_>>(),
             [
-                "A full review, which includes the first version of a review, needs the rationale, flow, changes and verification sections, which are not saved yet. Save each with save_section, then call submit_review again. Everything already saved is kept."
+                "A full review, which includes the first version of a review, needs the rationale, flow, changes and verification sections, which are not saved yet. Save each with save_section, then call submit_review again. Everything already saved is kept.",
+                "F-02 \"Refund skips the ledger lock\" is still open with no proposed comment. Please draft one for it with save_finding: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call submit_review again. Everything already saved is kept."
             ]
         );
+        let comment = FindingPatch {
+            proposed_comment: Some(Some("Take the ledger lock before the refund.".into())),
+            ..FindingPatch::default()
+        };
+        change(&store, "comment-2", 1, comment).await;
         let needed = [
             NoteSection::Rationale,
             NoteSection::Flow,
@@ -234,11 +241,11 @@ fn publish_is_conditional() {
         finish_full_review(&store, "close-full").await.unwrap();
         // A finding on the current version that the lead neither changed nor assessed since
         // that close still refuses one. An assessment equal to the stored one counts.
-        file(&store, "file-3", "Export drops the currency").await;
+        file(&store, "file-3", "Export drops the currency", true).await;
         assert_eq!(untouched(&store, "close-skipped").await, ["F-01", "F-02"]);
         assess(&store, "assess-1-again", 2).await;
         assert_eq!(untouched(&store, "close-one-left").await, ["F-02"]);
-        reseverity(&store, "reseverity-2", 1, Severity::P2).await;
+        reseverity(&store, "reseverity-2", 2, Severity::P2).await;
         let closed = finish_full_review(&store, "close-all").await.unwrap();
         assert_eq!(
             versions(&store).await,
@@ -258,7 +265,7 @@ fn publish_is_conditional() {
         assert_eq!(answered.unwrap().receipt, closed.receipt);
         let raced = store.commit_publish(full_review(racing)).await;
         assert_eq!(raced.unwrap(), PublishOutcome::Stale);
-        reseverity(&store, "reseverity-2-again", 2, Severity::P1).await;
+        reseverity(&store, "reseverity-2-again", 3, Severity::P1).await;
         let refused = untouched(&store, "close-after-answer").await;
         assert_eq!(refused, ["F-01", "F-03"]);
         store.close(SqliteStore::CLOSE_DEADLINE).await.unwrap();
@@ -425,10 +432,12 @@ async fn assess(store: &SqliteStore, id: &str, revision: i64) {
         .unwrap();
 }
 
-/// The lead files a finding like `fields()` titled `title`.
-async fn file(store: &SqliteStore, id: &str, title: &str) {
+/// The lead files a finding like `fields()` titled `title`, with a proposed comment when
+/// `commented`.
+async fn file(store: &SqliteStore, id: &str, title: &str, commented: bool) {
     let mut fields = fields();
     fields.title = title.into();
+    fields.body.proposed_comment = commented.then(|| "Reuse the stored key.".into());
     let create = RecordWrite::CreateFinding(Box::new(fields));
     store.write_record(call(id), create).await.unwrap().unwrap();
 }
@@ -450,6 +459,11 @@ async fn reseverity(store: &SqliteStore, id: &str, revision: i64, severity: Seve
         severity: Some(severity),
         ..FindingPatch::default()
     };
+    change(store, id, revision, patch).await;
+}
+
+/// The lead changes F-02 with `patch`, expecting `revision`.
+async fn change(store: &SqliteStore, id: &str, revision: i64, patch: FindingPatch) {
     let change = RecordWrite::ChangeFinding {
         id: FindingId::FIRST.next().unwrap(),
         expected_revision: RecordRevision::try_from(revision).unwrap(),

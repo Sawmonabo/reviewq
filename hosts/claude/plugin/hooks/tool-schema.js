@@ -3,7 +3,7 @@ import { manageReads } from "./tool-schema/manage-reads.js";
 import { manageChanges } from "./tool-schema/manage-changes.js";
 export const ledgerTools = [
   {
-    "description": "Saves one confirmed finding of this review, or changes a finding already saved. Call it as soon as a finding is confirmed rather than at the end. A new finding leaves out id and expectedRevision and must give title, severity, blocking, kind, issue, consequence and evidence; category, locations, proposedComment, replyToNote and details are optional. When the proposed comment answers an existing GitLab comment, name that comment's note ID in replyToNote; leave it out for a new comment. A change gives id, the expectedRevision you last read, and only the fields it changes. Saving posts nothing to GitLab. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct.",
+    "description": "Saves one confirmed finding of this review, or changes a finding already saved. Call it as soon as a finding is confirmed rather than at the end. A new finding leaves out id and expectedRevision and must give title, severity, blocking, kind, issue, consequence and evidence; category, locations, proposedComment, replyToNote and details are optional. proposedComment is the comment you would post on GitLab, concise and brief; it can be added in a later call, but submit_review is refused while a finding still open has none. When the proposed comment answers an existing GitLab comment, name that comment's note ID in replyToNote; leave it out for a new comment. A change gives id, the expectedRevision you last read, and only the fields it changes. Saving posts nothing to GitLab. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
@@ -146,7 +146,7 @@ export const ledgerTools = [
           "type": "array"
         },
         "proposedComment": {
-          "description": "Markdown starting with a paragraph: the comment the lead would post. An empty string removes it.",
+          "description": "Markdown starting with a paragraph: the comment the lead would post, concise and brief. Every finding still open needs one before `submit_review`. An empty string removes it.",
           "maxLength": 8192,
           "type": "string"
         },
@@ -397,7 +397,7 @@ export const ledgerTools = [
     "waitMs": 60000
   },
   {
-    "description": "Closes the review and publishes a new version of the report from the saved findings and sections; while a review is open, only this call shows the user what was saved. For the lead agent only. A first or full review needs verdict, which is approve, request_changes or blocked, and revision: {\"sha\":\"<full SHA of the reviewed commit>\"}, or {\"sha\":null,\"reason\":\"...\"} when it is unknown. A first or full review also needs the summary, rationale, flow, changes and verification sections, so save them with save_section first. A full review of a report that already has a version also needs each finding active on that version changed with save_finding or given an outcome with set_finding_outcome first. A selected-thread check needs one assessment per selected discussion and takes no fullReview; ReviewQ sets its revision, and verdict is optional. With no review open, verdict and revision default to the current version's, and fullReview:true makes the call a full review. Returns the version's receipt and which findings are new, updated, retired or carried. A refused call says what to do next.",
+    "description": "Closes the review and publishes a new version of the report from the saved findings and sections; while a review is open, only this call shows the user what was saved. For the lead agent only. A first or full review needs verdict, which is approve, request_changes or blocked, and revision: {\"sha\":\"<full SHA of the reviewed commit>\"}, or {\"sha\":null,\"reason\":\"...\"} when it is unknown. A first or full review also needs the summary, rationale, flow, changes and verification sections, so save them with save_section first. A full review of a report that already has a version also needs each finding active on that version changed with save_finding or given an outcome with set_finding_outcome first. Every review needs a proposedComment, concise and brief, on each finding still open, whether new or kept from an earlier version, so add a missing one with save_finding first. A selected-thread check needs one assessment per selected discussion and takes no fullReview; ReviewQ sets its revision, and verdict is optional. With no review open, verdict and revision default to the current version's, and fullReview:true makes the call a full review. Returns the version's receipt and which findings are new, updated, retired or carried. A refused call says what to do next.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
