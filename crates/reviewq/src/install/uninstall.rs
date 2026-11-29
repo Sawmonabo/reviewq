@@ -21,6 +21,7 @@ use super::{
     paths::{self, Paths},
     probe, refused, retention, start_door,
 };
+use crate::runtime::agent_key;
 use crate::{runtime_settings, service};
 
 /// What `reviewq uninstall` was asked to do.
@@ -534,12 +535,18 @@ fn codex_executable(paths: &Paths) -> Option<PathBuf> {
 }
 
 /// Removes what gives agent hosts the management tools: ReviewQ's Codex plugin and its
-/// marketplace, then the agent key, which the service creates again when it starts.
+/// marketplace, then the agent key, which the service creates again when it starts. What Codex
+/// refuses is reported and does not stop the uninstall.
 async fn retire_agent_tools(paths: &Paths) -> Result<(), Failure> {
     codex_plugin::remove(paths, codex_executable(paths).as_deref()).await?;
-    let key = paths.profile.join(crate::runtime::agent_key::FILE);
-    if paths::exists(&key)? {
-        std::fs::remove_file(&key)?;
+    let key = paths.profile.join(agent_key::FILE);
+    let removed = agent_key::remove(&key).map_err(|error| {
+        format!(
+            "ReviewQ could not remove its agent key at {}: {error}",
+            key.display()
+        )
+    })?;
+    if removed {
         paths::sync(&paths.profile)?;
     }
     Ok(())

@@ -431,7 +431,15 @@ pub(crate) async fn run(mut command: Command, errors: bool) -> Result<Ran, Failu
             .take(OUTPUT_LIMIT as u64 + 1);
         let stderr = child.stderr.take();
         let (mut text, mut kept) = (Vec::new(), Vec::new());
-        let read_output = stdout.read_to_end(&mut text);
+        // Output past the limit ends the run at once, without waiting for the error output to
+        // close; the child is killed when it is dropped.
+        let read_output = async {
+            stdout.read_to_end(&mut text).await?;
+            if text.len() > OUTPUT_LIMIT {
+                return Err::<_, Failure>("Command output exceeded the 512 KiB limit.".into());
+            }
+            Ok(())
+        };
         let read_errors = async {
             if let Some(mut stderr) = stderr {
                 (&mut stderr)
@@ -440,12 +448,9 @@ pub(crate) async fn run(mut command: Command, errors: bool) -> Result<Ran, Failu
                     .await?;
                 tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
             }
-            Ok::<_, std::io::Error>(())
+            Ok::<_, Failure>(())
         };
         tokio::try_join!(read_output, read_errors)?;
-        if text.len() > OUTPUT_LIMIT {
-            return Err("Command output exceeded the 512 KiB limit.".into());
-        }
         let success = child.wait().await?.success();
         Ok(Ran {
             program,
@@ -456,4 +461,21 @@ pub(crate) async fn run(mut command: Command, errors: bool) -> Result<Ran, Failu
     })
     .await
     .map_err(|_| "A local lifecycle command timed out.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::process::Command;
+
+    /// A command that overflows its output while its error output stays open fails with the
+    /// limit at once, rather than waiting out the timeout for the error output to close.
+    #[tokio::test]
+    async fn overflowing_output_fails_with_the_limit() {
+        let refused = super::run(Command::new("yes"), true)
+            .await
+            .err()
+            .expect("the output exceeds the limit")
+            .to_string();
+        assert!(refused.contains("512 KiB"), "{refused}");
+    }
 }

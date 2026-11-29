@@ -159,9 +159,10 @@ impl Wanted {
                 .all(|(path, bytes)| fs::read(folder.join(path)).is_ok_and(|held| held == *bytes))
     }
 
-    /// Replaces `folder` with this marketplace, unstamped. It is assembled beside it first and
-    /// swapped in whole, so no file of an earlier one stays behind.
-    fn write(&self, folder: &Path) -> Result<(), Failure> {
+    /// Replaces `folder` with this marketplace and `stamp`. It is assembled beside it first and
+    /// swapped in whole, so no file of an earlier one stays behind, and the stamp goes in with
+    /// it, so no crash leaves the folder without the record of the homes to clear.
+    fn write(&self, folder: &Path, stamp: &Stamp) -> Result<(), Failure> {
         let parent = paths::parent(folder)?;
         let stage = tempfile::Builder::new()
             .prefix(".reviewq-stage-codex-")
@@ -171,6 +172,7 @@ impl Wanted {
             paths::ensure_dir(paths::parent(&file)?, false)?;
             paths::atomic_file(&file, bytes, false)?;
         }
+        stamp.write(stage.path())?;
         let assembled = stage.path();
         if paths::exists(folder)? {
             rustix::fs::renameat_with(
@@ -232,20 +234,26 @@ struct Codex<'a> {
     home: &'a Path,
 }
 
-/// ReviewQ's entry in the array `list` of Codex's JSON `listed`, by the `key` that names it.
-/// Only that entry is decoded, so an entry of another shape, as from a remote marketplace, is
-/// never a reason to fail.
+/// The array `list` of Codex's JSON `listed`, or `None` when the output is not a JSON object
+/// with that array.
+fn entries(listed: &str, list: &str) -> Option<Vec<Value>> {
+    let mut listed: serde_json::Map<String, Value> = serde_json::from_str(listed).ok()?;
+    match listed.remove(list) {
+        Some(Value::Array(entries)) => Some(entries),
+        _ => None,
+    }
+}
+
+/// ReviewQ's entry among Codex's `entries`, by the `key` that names it. Only that entry is
+/// decoded, so an entry of another shape, as from a remote marketplace, is never a reason to
+/// fail; a failure names ReviewQ's entry.
 fn entry<T: serde::de::DeserializeOwned>(
-    listed: &str,
-    list: &str,
+    entries: Vec<Value>,
     key: &str,
     name: &str,
 ) -> Result<Option<T>, Failure> {
-    let mut listed: serde_json::Map<String, Value> = serde_json::from_str(listed)?;
-    let Some(Value::Array(entries)) = listed.remove(list) else {
-        return Err(format!("Codex's list has no {list}.").into());
-    };
     own(entries, key, name)
+        .map_err(|error| format!("Codex lists {name} in a way ReviewQ cannot read: {error}").into())
 }
 
 #[derive(Deserialize)]
@@ -257,7 +265,6 @@ struct Marketplace {
 struct Plugin {
     version: String,
     installed: bool,
-    enabled: bool,
     source: PluginSource,
 }
 
@@ -300,10 +307,10 @@ impl Codex<'_> {
             .await?;
         if listed.success {
             // A Codex that does not list marketplaces as JSON has no plugin commands to use.
-            let market = entry::<Marketplace>(&listed.output, "marketplaces", "name", MARKETPLACE);
-            let Ok(market) = market else {
+            let Some(markets) = entries(&listed.output, "marketplaces") else {
                 return Ok(Listing::Unsupported);
             };
+            let market = entry::<Marketplace>(markets, "name", MARKETPLACE)?;
             return Ok(match market.map(|market| market.root) {
                 None => Listing::Absent,
                 Some(Some(root)) if root == folder => Listing::Ours,
@@ -328,23 +335,40 @@ impl Codex<'_> {
         .into())
     }
 
-    /// Removes ReviewQ's plugin and the marketplace named `reviewq` from Codex.
+    /// Removes ReviewQ's plugin and the marketplace named `reviewq` from Codex. Both are tried
+    /// and every failure is named: when the marketplace does not load, Codex lists no plugin,
+    /// and a plugin removal that fails must not keep the marketplace there.
     async fn forget(&self) -> Result<(), Failure> {
-        self.must(&["plugin", "remove", PLUGIN]).await?;
-        self.must(&["plugin", "marketplace", "remove", MARKETPLACE])
-            .await?;
-        Ok(())
+        let plugin = self.must(&["plugin", "remove", PLUGIN]).await;
+        let marketplace = self
+            .must(&["plugin", "marketplace", "remove", MARKETPLACE])
+            .await;
+        let failed = [("plugin", plugin), ("marketplace", marketplace)]
+            .into_iter()
+            .filter_map(|(what, removed)| {
+                removed
+                    .err()
+                    .map(|error| format!("removing the {what}: {error}"))
+            })
+            .collect::<Vec<_>>();
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(format!("Codex failed {}", failed.join("; ")).into())
     }
 
     async fn plugin(&self) -> Result<Option<Plugin>, Failure> {
         let listed = self.must(&["plugin", "list", "--json"]).await?;
-        entry(&listed, "installed", "pluginId", PLUGIN)
+        let installed = entries(&listed, "installed")
+            .ok_or("Codex's plugin list is not the JSON ReviewQ reads.")?;
+        entry(installed, "pluginId", PLUGIN)
     }
 }
 
 /// Assembles the marketplace for the service at `mcp_url` and installs the plugin with the
 /// Codex at `executable`, then confirms from Codex's own lists that its marketplace is this
-/// folder and the plugin is installed and enabled at the release's version. Running it again
+/// folder and the plugin is installed at the release's version; whether it is enabled stays the
+/// user's choice. The marketplace is added only when Codex does not list it. Running it again
 /// refreshes Codex's copy, and takes the plugin out of the Codex home it was installed into
 /// before, when that home changed. Fails, changing nothing in Codex, when Codex already has
 /// another marketplace by ReviewQ's name.
@@ -363,52 +387,50 @@ pub(super) async fn install(
     // A record that does not load, such as one an earlier profile or an uninstall that could
     // not ask Codex left, is ReviewQ's to replace; a marketplace that loads may be someone
     // else's.
-    match codex.marketplace(&folder).await? {
+    let in_codex = match codex.marketplace(&folder).await? {
         Listing::Unsupported => return Ok(Installed::Unsupported),
-        Listing::Broken => codex.forget().await?,
+        Listing::Broken => {
+            codex.forget().await?;
+            false
+        }
         Listing::Other(root) => {
             return Err(format!(
                 "Codex already has a marketplace named {MARKETPLACE} from {root}."
             )
             .into());
         }
-        Listing::Absent | Listing::Ours => {}
-    }
+        Listing::Absent => false,
+        // Codex names the folder, which the swap below keeps, so it reads the new files there.
+        Listing::Ours => true,
+    };
     // Earlier homes are cleared before the folder that records them is replaced. One that
     // cannot be cleared stays in the record for the next try, and does not keep the plugin
     // from this home.
     let mut uncleared = Vec::new();
     for earlier in earlier_homes(&folder, home) {
-        match retire(paths, Some(executable), &earlier, &folder).await {
-            Ok(true) => {}
-            Ok(false) => uncleared.push(earlier),
-            Err(error) => {
-                eprintln!(
-                    "ReviewQ could not remove its Codex plugin from {}: {error}",
-                    earlier.display()
-                );
-                uncleared.push(earlier);
-            }
+        if !retired(paths, Some(executable), &earlier, &folder).await {
+            uncleared.push(earlier);
         }
     }
     let wanted = Wanted::read(paths, mcp_url)?;
-    wanted.write(&folder)?;
     let mut stamp = Stamp {
         home: home.clone(),
         uncleared,
         digest: None,
     };
-    stamp.write(&folder)?;
-    let path = folder
-        .to_str()
-        .ok_or("ReviewQ's profile path is not UTF-8.")?;
-    codex.must(&["plugin", "marketplace", "add", path]).await?;
+    wanted.write(&folder, &stamp)?;
+    if !in_codex {
+        let path = folder
+            .to_str()
+            .ok_or("ReviewQ's profile path is not UTF-8.")?;
+        codex.must(&["plugin", "marketplace", "add", path]).await?;
+    }
     codex.must(&["plugin", "add", PLUGIN, "--json"]).await?;
     let listed = matches!(codex.marketplace(&folder).await?, Listing::Ours);
     let confirmed = codex
         .plugin()
         .await?
-        .is_some_and(|plugin| plugin.enabled && plugin.serves(&wanted, &folder));
+        .is_some_and(|plugin| plugin.serves(&wanted, &folder));
     if !listed || !confirmed {
         return Err("Codex could not confirm the installed ReviewQ plugin and version.".into());
     }
@@ -447,28 +469,48 @@ pub(crate) async fn repair_after_start(paths: Paths, executable: PathBuf, mcp_ur
         if !recorded && Wanted::read(&paths, &mcp_url)?.installed(&folder) {
             return Ok(());
         }
-        install(&paths, &executable, &mcp_url).await.map(|_| ())
+        if let Installed::Unsupported = install(&paths, &executable, &mcp_url).await? {
+            eprintln!(
+                "This Codex has no plugin commands, so ReviewQ's tools are not in Codex. Update Codex and restart ReviewQ."
+            );
+        }
+        Ok::<_, Failure>(())
     };
     if let Err(error) = repaired.await {
         eprintln!("ReviewQ could not repair its Codex plugin: {error}");
     }
 }
 
-/// Removes the plugin and ReviewQ's marketplace from the Codex home and from the earlier one
+/// Removes the plugin and ReviewQ's marketplace from the Codex home and from the earlier ones
 /// the folder records, then the assembled folder. `executable` is `None` when Codex cannot be
-/// found. When Codex cannot be asked, the folder still goes, and one line gives the commands
-/// that remove what may remain in Codex; the next install replaces a record left that way.
+/// found. When Codex cannot be asked, or refuses, the uninstall goes on: the folder still goes,
+/// and one line says what failed or gives the commands that remove what may remain in Codex;
+/// the next install replaces a record left that way.
 pub(super) async fn remove(paths: &Paths, executable: Option<&Path>) -> Result<(), Failure> {
     let folder = real_folder(paths);
     let earlier = earlier_homes(&folder, &paths.codex_home);
     for home in std::iter::once(&paths.codex_home).chain(&earlier) {
-        retire(paths, executable, home, &folder).await?;
+        retired(paths, executable, home, &folder).await;
     }
     if paths::exists(&folder)? {
         fs::remove_dir_all(&folder)?;
         paths::sync(&paths.profile)?;
     }
     Ok(())
+}
+
+/// Runs `retire` for a caller that goes on without it, saying what failed. Returns whether
+/// Codex was asked and did it.
+async fn retired(paths: &Paths, executable: Option<&Path>, home: &Path, folder: &Path) -> bool {
+    retire(paths, executable, home, folder)
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!(
+                "ReviewQ could not remove its Codex plugin from {}: {error}",
+                home.display()
+            );
+            false
+        })
 }
 
 /// Takes ReviewQ's plugin and its marketplace in `folder` out of the Codex home `home`. A
@@ -493,9 +535,13 @@ async fn retire(
     let mut asked = true;
     match (&codex, listing) {
         (Some(codex), Ok(Listing::Broken | Listing::Ours)) => codex.forget().await?,
-        // Without a marketplace of ReviewQ's name, only a plugin can be left.
+        // Without a marketplace of ReviewQ's name, only a plugin can be left, and Codex is
+        // asked first whether it is. A list that fails does not settle it, so the removal is
+        // tried then too; only the removal's own failure is returned.
         (Some(codex), Ok(Listing::Absent)) => {
-            codex.must(&["plugin", "remove", PLUGIN]).await?;
+            if !matches!(codex.plugin().await, Ok(None)) {
+                codex.must(&["plugin", "remove", PLUGIN]).await?;
+            }
         }
         (_, Ok(Listing::Other(_))) => {}
         (_, listing) if paths::exists(folder)? => {

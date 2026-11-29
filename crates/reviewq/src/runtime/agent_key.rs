@@ -59,14 +59,14 @@ pub(crate) fn headers(profile: &Path) -> Result<String, Failure> {
         Held::Key(key) => key,
         Held::Missing => {
             return Err(format!(
-                "ReviewQ has no agent key at {} yet; start ReviewQ to create it.",
+                "ReviewQ has no agent key at {} yet; restart ReviewQ to create it: run `reviewq stop`, then `reviewq start`.",
                 path.display()
             )
             .into());
         }
         Held::Unsound(reason) => {
             return Err(format!(
-                "ReviewQ's agent key is unusable: {reason}; start ReviewQ to replace it."
+                "ReviewQ's agent key is unusable: {reason}; restart ReviewQ to replace it: run `reviewq stop`, then `reviewq start`."
             )
             .into());
         }
@@ -108,12 +108,13 @@ fn read(path: &Path) -> Held {
 }
 
 /// Removes the entry at `path` itself: an empty folder, or anything else that is not a folder,
-/// a symlink included. A folder that holds files stays, and fails.
-fn remove(path: &Path) -> std::io::Result<()> {
+/// a symlink included, and returns whether there was one. A folder that holds files stays, and
+/// fails.
+pub(crate) fn remove(path: &Path) -> std::io::Result<bool> {
     match path.symlink_metadata() {
-        Ok(entry) if entry.is_dir() => fs::remove_dir(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Ok(entry) if entry.is_dir() => fs::remove_dir(path).map(|()| true),
+        Ok(_) => fs::remove_file(path).map(|()| true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }
