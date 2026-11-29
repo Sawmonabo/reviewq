@@ -106,6 +106,11 @@ impl LedgerTool {
         }
     }
 
+    /// Whether a call changes the review's draft; only `read_draft` does not.
+    pub const fn changes(self) -> bool {
+        !matches!(self, Self::ReadDraft)
+    }
+
     /// The tool's generated input schema, as checked in under `contracts/`.
     pub fn input_schema(self) -> &'static Map<String, Value> {
         TOOL_SCHEMAS

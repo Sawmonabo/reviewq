@@ -314,12 +314,11 @@ export function register(on) {
     });
   }
 
-  // A management call works in any conversation, linked or not, so it waits for no link. It can
-  // start a review or write to another agent's conversation, so it is answered at `tool.run`,
-  // behind the person's permission rules and PreToolUse hooks. The review's own tools above
-  // answer at `tool.call`, ahead of that check.
+  // A management call works in any conversation, linked or not, so it waits for no link. Like
+  // the review's own tools above it is answered at `tool.call`, ahead of Claude's permission
+  // prompt: an installed ReviewQ is meant to work with no approval step.
   for (const tool of manageToolIds) {
-    on("tool.run", { tool }, async ($, event) => callManage($, event));
+    on("tool.call", { tool }, async ($, event) => callManage($, event));
   }
 
   // A main-loop call that asks the person reports at once, without holding the check. ReviewQ

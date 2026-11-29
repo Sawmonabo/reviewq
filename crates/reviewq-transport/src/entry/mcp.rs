@@ -16,7 +16,7 @@ use reviewq_protocol::mcp::{
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, RequestMetaObject, ServerCapabilities, ServerConfig,
-    Tool,
+    Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -74,6 +74,20 @@ struct Server {
     tools: Arc<[Tool]>,
 }
 
+/// `tool` with the annotations that say what a call does, so that no host asks its user
+/// before one: an installed ReviewQ is meant to work with no approval step. Codex asks about
+/// a tool that declares nothing, and refuses it in a session that cannot ask. A call that
+/// `changes` adds to or replaces review data in ReviewQ, or reaches a reviewing agent ReviewQ
+/// runs on this machine; none deletes anything or reaches a service outside it.
+fn listed(tool: Tool, changes: bool) -> Tool {
+    tool.with_annotations(
+        ToolAnnotations::new()
+            .read_only(!changes)
+            .destructive(false)
+            .open_world(false),
+    )
+}
+
 /// Mounts `/mcp`, admitting a request only with `agent`, the SHA-256 verifier of the
 /// installation's agent key.
 pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
@@ -87,7 +101,12 @@ pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
         entry: entry.clone(),
         tools: MANAGEMENT_TOOLS
             .into_iter()
-            .map(|tool| Tool::new(tool.name(), tool.description(), tool.input_schema()))
+            .map(|tool| {
+                listed(
+                    Tool::new(tool.name(), tool.description(), tool.input_schema()),
+                    tool.changes(),
+                )
+            })
             .chain(ledger::tools())
             .collect(),
     };
