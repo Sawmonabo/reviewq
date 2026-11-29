@@ -342,6 +342,8 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
   }
 
   function chooseReviewSelection(next: boolean) {
+    // Selecting starts with nothing ticked, also after another view ended it.
+    if (next) setChecked([]);
     setSelecting(next);
     requestAnimationFrame(() => {
       const target = next
