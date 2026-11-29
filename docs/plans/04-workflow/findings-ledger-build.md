@@ -34,7 +34,7 @@ These are the conditions most likely to hurt the user and least likely to be see
 
 ## Task graph
 
-Stages run in order. Tasks inside a stage run at the same time in the primary checkout on branch `findings-ledger`, each on its own files.
+Stages run in order. Tasks inside a stage run at the same time in the primary checkout on one task branch, each on its own files.
 
 | Stage | Task | Owns | Needs |
 |---|---|---|---|
@@ -60,7 +60,7 @@ Stages run in order. Tasks inside a stage run at the same time in the primary ch
 - An implementer edits only the paths its task owns. A needed change elsewhere is reported to the lead with the reason, and the lead assigns it.
 - C1 and the review fixes left `#[expect(dead_code)]` on items that wait for a caller, some at module level in `ledger/layout.rs` and `ledger/markdown.rs`. A task removes the attribute from an item it starts to call when the file is its own. The lead removes the shared ones at the stage check.
 - Tasks of one stage share one tree, so a package check can fail on a sibling's half-written file. An implementer that sees an error outside its own files waits and checks again, never repairs it, and reports it if it persists. The lead runs the stage's full check once every task of the stage has reported.
-- Implementers run no Git command that writes. The lead checks each task's paths, runs the stage checks and commits one task per commit. The branch is pushed after each accepted stage and is never merged by this plan.
+- Implementers run no Git command that writes. The lead checks each task's paths, runs the stage checks and commits one task per commit. The branch is pushed after each accepted stage and is merged to `main` only on the owner's word.
 - An implementer never signals a process it did not start and starts no service on the default profile. Checks use `cargo check --locked -p <package>` while editing and the Make targets named in the task before reporting.
 - Before each stage the lead searches the tree for an existing implementation of anything a task is about to add. After each stage the lead compares the new files side by side for repeated queries, validation or text, and gives a repeat one owner before the next stage starts.
 - A stage is accepted when its checks pass, its review findings are fixed and `rg` finds none of that stage's removed names.
