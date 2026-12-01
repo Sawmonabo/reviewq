@@ -1,0 +1,32 @@
+# Runs the full cross-stack check, `make check`, on every push to main and every pull
+# request. The README's CI badge shows the result for main.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces the run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: make check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The version the checks are run with locally; the tools script below brings the rest.
+      - name: Install cargo-nextest
+        run: curl -LsSf https://get.nexte.st/0.9.152/linux | tar -xzf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+
+      - name: Run the full check
+        run: sh tools/package/with-tools.sh "$RUNNER_TEMP/build-tools" make web-install check BUILD_JOBS="$(nproc)" TEST_THREADS="$(nproc)"

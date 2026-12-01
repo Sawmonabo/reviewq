@@ -17,7 +17,7 @@ Agentic Code reviews  Review queue                 New review ▾  Retain review
 Review queue          Author ▾  State ▾  Hide ▾  Sort ▾  Clear    ──────────────────────────────────
 Review runs           Search ticket or title…                    Files  ·  General comments
                       Review                       Details       src/clock.rs ▾              +12 −3
-                      ENG-41  parser !27            SL Sam Lee    18  18   fn read_clock() {
+                      ENG-41  parser !27            SA Sawmon     18  18   fn read_clock() {
                       Retain review timestamps        Author        19 +     clock.sample()
                       Codex · Lead working                            ▾  1 open thread
 Notifications 2

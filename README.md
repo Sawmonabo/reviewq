@@ -1,60 +1,62 @@
 # ReviewQ
 
-ReviewQ is a local workspace for reviewing GitLab merge requests alongside their Jira tickets and native Codex or Claude conversations. Start in a terminal, read the selected file and its discussions in the browser, and send feedback to the same review run. The browser, CLI and Model Context Protocol (MCP) clients share one Rust service backed by SQLite. Native hosts retain their transcripts.
+**AI code reviews for your merge requests, run on your own machine.**
 
-## Build and install
+[![CI](https://img.shields.io/github/actions/workflow/status/Sawmonabo/reviewq/ci.yml?branch=main&label=CI)](https://github.com/Sawmonabo/reviewq/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Sawmonabo/reviewq?label=release)](https://github.com/Sawmonabo/reviewq/releases)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![Platform: Linux | WSL2](https://img.shields.io/badge/platform-Linux%20%7C%20WSL2-lightgrey)](docs/guide.md#what-you-need)
+[![Rust](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FSawmonabo%2Freviewq%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=rust&color=orange)](rust-toolchain.toml)
+[![Works with: Claude Code | Codex](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex-blueviolet)](docs/guide.md#what-you-need)
 
-On native Linux or WSL with a running systemd user manager, build from a clean checkout. Use GNU Make, Rust 1.100.0, Node.js 24.19.0 or newer, pnpm 12.15.0 and `readelf` from GNU binutils. Build with a Linux runtime compatible with the target machine.
+ReviewQ lists the merge requests waiting on you and has an AI agent review each one in your local checkout. You read the findings in one dashboard, talk them through with the agent, and decide what gets posted.
 
-```sh
-make web-install
-make package
-```
+**Supported today:** GitLab and Jira for your reviews, Claude Code and Codex as the agent. More are coming.
 
-The package target prints its directory, manifest digest and required platform loader. It validates the Claude plugin and marketplace with `~/.local/bin/claude` when present. Set `REVIEWQ_PACKAGE_CLAUDE` to select another executable. Use the printed package directory, an absolute path, as `<release folder>`.
+## How it works
 
-```sh
-<release folder>/bin/reviewq install --from <release folder>
-~/.local/bin/reviewq
-```
+1. **It finds your reviews.** ReviewQ watches your boards and repositories and lists the merge requests waiting on you.
+2. **You start one, or ten.** ReviewQ opens an agent session in your local clone and hands it the instructions: a skill from the repository, one from your own setup, or a prompt you type.
+3. **The agent reports back.** It saves its findings into ReviewQ as it works.
+4. **You decide.** Read the report, question it, and tell the agent what to post. ReviewQ itself posts nothing.
 
-The first command installs and starts the user service. The second opens the dashboard. Open the address printed by your installation or `reviewq open --print-url` directly in any local browser profile while the service is running. Use `reviewq status` to check the running profile, `reviewq stop` and `reviewq start` to control it, and `reviewq logs` for the service journal. The CLI lives in `~/.local/bin`. Install a new verified bundle with the same command to update. After the new service is ready, ReviewQ retires verified older bundles. Keep a separate verified bundle if you need to downgrade later. `reviewq uninstall` removes the installed software and retains the local database and runtime settings.
+## What a review gives you
 
-The installer prints the runtime configuration path and reports missing native providers by name. Configure exact native executables there with `codexCommand` and `claudeCommand` if they live outside `~/.local/bin`. In an open Claude Code session, use `/reload-plugins` after installation or an update. Run `reviewq notify-test` to check the local desktop notification service. [Runtime configuration and recovery](docs/specs/operations.md)
+- **A verdict** (`APPROVE`, `REQUEST CHANGES` or `BLOCKED`) with one line on why, and counts by severity, `P0` to `P3`.
+- **A map of the change:** a diagram of the code it touches, and what behaves differently before and after.
+- **One card per finding:** the file and line, the issue, why it matters, what the agent checked to confirm it, and the comment it would post.
+- **A conversation.** Message the agent, answer its questions, push back on a finding. It updates the report and keeps the earlier versions.
 
-ReviewQ adds two user hooks to Codex, `Stop` and `SessionStart`. The first reminds a lead that ends its turn without closing its review, and the second gives it the saved findings again after its context is compacted. Codex runs only hooks it trusts, so ReviewQ trusts these two, and no others, in Codex's `config.toml`; you can review or turn them off on Codex's `/hooks` screen. Codex sessions started after that run them, and ReviewQ asks Codex's running app-server to load them into the sessions it already holds open. A session Codex runs in a process of its own picks them up once Codex loads it again, as after Codex restarts. Uninstalling removes that trust again. A Codex older than 0.129.0 cannot be asked, and there you trust them on `/hooks` yourself. Without the hooks ReviewQ still saves a review's findings and sections and the lead can still submit it; a review that is not submitted still shows as unfinished. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+## Day to day
 
-## Develop
+- **One queue** with a status on every row, such as `Working`, `Awaiting input`, `Agent report ready` or `New reply`.
+- **Follow-ups.** When the author replies or pushes new commits, the row says so. ReviewQ can re-check replies by itself.
+- **Local.** The dashboard runs on `127.0.0.1`, your tokens stay on your machine, and ReviewQ only reads from GitLab and Jira.
 
-For UI development against your installed ReviewQ service, run `pnpm --dir web run dev --installed` and open the printed loopback URL. Vite updates the UI live and forwards read-only requests to the running service. The installed backend updates when you install a new package.
+## Install
 
-Install the locked browser dependencies once. The development URL serves the current checkout through Vite. Saving browser code or applying a branch change there uses hot module replacement when possible. The installed ReviewQ URL serves its packaged release until the next installation.
-
-```sh
-make web-install
-pnpm --dir web run dev --profile "$PWD/.agents/tmp/reviewq-dev-profile"
-```
-
-The runner prints its loopback frontend URL and uses port 5173 by default. Set `REVIEWQ_WEB_PORT=0` to bind an available port. Run without `--profile` for browser-only development. With an explicit separate profile, the same URL also proxies the Rust API. Save Rust sources or merge a branch that changes them to rebuild the checkout's backend. The current backend keeps serving during the build and stays available if compilation fails. After a successful build the runner restarts its backend against the same profile and browser port. Ctrl+C stops the development processes.
-
-Use `--backend-port 8790` to select a fixed backend port across runner launches. The backend selects an available loopback port by default and keeps it across restarts; it listens on IPv4 and IPv6 loopback at that port. Add `--read-only` to limit the frontend to reads and report quote lookup. Add `--validation` for a disposable runtime with background provider polling and native actions disabled. Use a separate profile for development, with its own SQLite state. Stop an existing daemon for that profile before starting the runner.
-
-Run checks from a second terminal. Use cargo-nextest, rustfmt and Clippy. The browser suite uses the Chromium build that matches the locked Playwright version.
+You need Linux or WSL2, Claude Code or Codex signed in, and access to GitLab and Jira.
 
 ```sh
-make check
-make web-build
-make web-test
+curl -fsSL https://raw.githubusercontent.com/Sawmonabo/reviewq/main/install.sh | sh
+reviewq
 ```
 
-`make check` runs crate boundary checks, Rust formatting/lints/tests/doctests and web static checks. The next two commands build production assets and run Playwright. On a fresh development machine, `pnpm --dir web exec playwright install chromium` provisions the browser. `make check-low` uses one Rust build job and one test slot. Developers using mbx can run `make check-cached`. [Make targets](Makefile) · [Rust toolchain](rust-toolchain.toml) · [Web tooling](web/package.json)
+The first line installs ReviewQ into your own profile, without sudo. The second opens the dashboard. Run the first line again to update. The [guide](docs/guide.md#what-you-need) lists what you need and the install options.
 
-## Find the design or the next task
+## Your first review
 
-| Question | Start here |
-| --- | --- |
-| What owns the review, its data and the user interaction? | [Architecture](docs/architecture.md) and [source layout](docs/project-layout.md) |
-| Which behaviors must survive implementation? | [Data contracts](docs/specs/data-contracts.md), [persistence](docs/specs/persistence.md), [native sessions](docs/specs/agent-sessions.md), [queue and settings](docs/specs/queue-and-settings.md), [review workflow](docs/specs/review-workflow.md), [browser experience](docs/specs/browser-experience.md) and [operations](docs/specs/operations.md) |
-| How do I choose a package or place code? | [Dependency decisions](docs/dependency-decisions.md), [Rust conventions](docs/rust-conventions.md), [React and TypeScript conventions](docs/react-typescript-conventions.md) and [repository rules](AGENTS.md) |
-| Which work can run independently? | The [implementation roadmap](docs/plans/roadmap.md) lists prerequisite revisions, file owners and a brief for each task. The integration owner wires shared files. A separate reviewer exercises the resulting revision before dependent work advances. |
-| What qualifies the product for release? | [Acceptance criteria](docs/specs/acceptance.md), [browser qualification](docs/plans/06-release/browser-qualification.md) and the [installed release check](docs/plans/06-release/release-check.md) define the fixture, real-host and desktop evidence required from the built artifact. |
+1. Run `reviewq` and press **Open settings**.
+2. In **Connections**, fill in GitLab and Jira, press **Test connection** on each, then **Save changes**.
+3. In **Review scope**, press **+ Add board**. In **Repositories**, press **+ Add repository** and set **Local review checkout** to your clone.
+4. In **Review queue**, press **New review → Review MR**, choose a merge request and press **Prepare review**. Pick a **Skill** or a **Custom prompt**, then press **Preview review** and **Start review**.
+5. Open the row. **Agent** shows the agent at work. **Findings** shows its report.
+
+## Learn more
+
+- [Guide](docs/guide.md): what you need, every screen, and what ReviewQ touches on your machine.
+- [Development](docs/development.md): build from a checkout, run the checks, cut a release.
+
+## Licence
+
+ReviewQ is licensed under the [Apache License 2.0](LICENSE). You may use, change and share it. Keep the [NOTICE](NOTICE) file with any copy you pass on.

@@ -1,0 +1,74 @@
+# Publishes one ReviewQ release when a version tag is pushed.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# The tag must name the workspace version in Cargo.toml. The build runs in an old Linux
+# base so the program starts on older distributions too, and `make release-assets` writes
+# everything the release holds: the bundle archive, install.sh and checksums.txt.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the Linux bundle
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    steps:
+      - name: Install the system build tools
+        run: dnf install -y gcc make git binutils curl tar gzip
+
+      - uses: actions/checkout@v7
+
+      # The job runs as root in the container and the checkout belongs to the runner's user.
+      - name: Let Git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Match the tag to the version
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not name the workspace version $version" >&2
+            exit 1
+          fi
+
+      - name: Build the release files
+        run: sh tools/package/with-tools.sh target/build-tools make web-install release-assets BUILD_JOBS="$(nproc)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: target/release-assets
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Check the files against their checksums
+        run: cd release-assets && sha256sum -c checksums.txt
+
+      # A tag with a suffix, such as v0.2.0-rc.1, is a pre-release and never becomes "latest".
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- --title "ReviewQ ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
+          case "$GITHUB_REF_NAME" in
+            *-*) set -- "$@" --prerelease ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" "$@"

@@ -68,6 +68,10 @@ async function stampCodex(hosts, version) {
 
 export function validateClaude(marketplace) {
   const selected = process.env.REVIEWQ_PACKAGE_CLAUDE;
+  if (selected === "skip") {
+    console.log("Claude validation skipped.");
+    return;
+  }
   const executable = selected || join(homedir(), ".local/bin/claude");
   if (!existsSync(executable)) {
     if (selected) throw new Error("REVIEWQ_PACKAGE_CLAUDE does not exist");

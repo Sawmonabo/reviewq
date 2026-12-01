@@ -4,6 +4,7 @@ CARGO_DRIVER ?= cargo
 BUILD_JOBS ?= 2
 TEST_THREADS ?= 2
 PACKAGE ?= reviewq
+RELEASE_OUT ?= target/release-assets
 override CONTRACT_SCHEMA := contracts/v1.schema.json
 override CONTRACT_OUTPUT := web/src/api/generated
 override LEDGER_CONTRACT_SCHEMA := contracts/ledger-tools.schema.json
@@ -18,7 +19,7 @@ else
 RUST_COMMAND = $(CARGO_DRIVER)
 endif
 
-.PHONY: check crate-deps rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package
+.PHONY: check crate-deps rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
 .PHONY: contracts contracts-check contracts-verify contracts-verify-browser
 
 check: crate-deps rust-check web-check contracts-check contracts-verify
@@ -113,6 +114,29 @@ web-build:
 package: web-build
 	cargo build --locked --release -p reviewq -j $(BUILD_JOBS)
 	node tools/package/assemble.mjs $(if $(PACKAGE_OUT),"$(PACKAGE_OUT)")
+
+# The files of one GitHub release: the bundle as an archive, install.sh and their checksums.
+# LICENSE and NOTICE travel beside the bundle folder, because the bundle check rejects any
+# file its manifest does not list.
+release-assets:
+	@set -eu; \
+		if [ -e "$(RELEASE_OUT)" ] && [ -n "$$(ls -A "$(RELEASE_OUT)")" ]; then \
+			printf '%s\n' 'The release output folder is not empty' >&2; exit 1; \
+		fi
+	$(MAKE) package PACKAGE_OUT="$(RELEASE_OUT)/bundle"
+	@set -eu; \
+		cd "$(RELEASE_OUT)"; \
+		set -- bundle/reviewq-*; \
+		if [ $$# -ne 1 ] || [ ! -d "$$1" ]; then \
+			printf '%s\n' 'Expected exactly one packaged bundle' >&2; exit 1; \
+		fi; \
+		name=$${1#bundle/}; \
+		cp "$(CURDIR)/LICENSE" "$(CURDIR)/NOTICE" bundle/; \
+		tar -C bundle --owner=0 --group=0 --numeric-owner -czf "$$name.tar.gz" "$$name" LICENSE NOTICE; \
+		cp "$(CURDIR)/install.sh" install.sh; \
+		find bundle -depth -delete; \
+		sha256sum "$$name.tar.gz" install.sh > checksums.txt; \
+		cat checksums.txt
 
 check-low:
 	$(MAKE) check BUILD_JOBS=1 TEST_THREADS=1
