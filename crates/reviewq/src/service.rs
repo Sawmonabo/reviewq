@@ -87,9 +87,33 @@ fn replace_once(text: &mut String, placeholder: &str, value: &str) -> Result<(),
     Ok(())
 }
 
-pub(crate) async fn manager() -> Result<(), Failure> {
-    systemctl(&["show", "--property=Version", "--value"], false).await?;
-    Ok(())
+/// The user manager's version as it reports it, or the failure when it does not answer.
+pub(crate) async fn manager() -> Result<String, Failure> {
+    Ok(systemctl(&["show", "--property=Version", "--value"], false)
+        .await?
+        .1)
+}
+
+/// The oldest systemd that loads ReviewQ's units: the `:` their `ExecStart` begins with
+/// arrived in 242, after every other setting they use.
+const OLDEST_SYSTEMD: u32 = 242;
+
+/// Fails when the user manager does not answer or is too old to load ReviewQ's units, so an
+/// install there stops before it writes one. A version ReviewQ cannot read passes.
+pub(crate) async fn loads_unit() -> Result<(), Failure> {
+    let digits: String = manager()
+        .await?
+        .trim()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    match digits.parse::<u32>() {
+        Ok(found) if found < OLDEST_SYSTEMD => Err(format!(
+            "ReviewQ needs systemd {OLDEST_SYSTEMD} or newer, and this machine has {found}."
+        )
+        .into()),
+        _ => Ok(()),
+    }
 }
 
 /// Fails when the user manager loads ReviewQ's service, start socket or start door template

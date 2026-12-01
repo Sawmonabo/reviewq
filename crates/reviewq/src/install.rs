@@ -210,7 +210,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         .as_ref()
         .and_then(|release| release.windows.clone())
         .or_else(|| inventory.windows_left.clone());
-    service::manager().await?;
+    service::loads_unit().await?;
     service::unit_location(&paths).await?;
     let unit = service::unit(
         &paths,
