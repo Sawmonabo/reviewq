@@ -35,7 +35,7 @@ const reviewReasons: Readonly<Record<string, string>> = {
   discussion_update: "Discussion updated",
   awaiting_merge: "Reviewed · awaiting merge",
   report_ready: "Agent report ready",
-  decision_required: "Review decision needed",
+  decision_required: "Needs decision",
 };
 /**
  * Stored reason and delivery codes whose words `readable` would get wrong. The codes keep the

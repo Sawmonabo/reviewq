@@ -385,13 +385,14 @@
   border-color: var(--control-line);
   background: var(--control);
 }
-.row-tag[data-review-kind="commented"] {
+.row-tag:is([data-review-kind="commented"], [data-review-kind="decision_required"]) {
   border-color: #4c3f62;
   background: #1e1828;
   color: #c3b6df;
 }
 /*
- * A tag's kind is a review's `StageReason` or `QueueStatus`. Tags that wait on the user are amber.
+ * A tag's kind is a review's `StageReason` or `QueueStatus`. Amber: an agent or a thread is stopped
+ * until the user acts. Teal: results to read. Violet: the user's own comments or pending decision.
  * The review drawer's thread tags share the thread reply and reviewed colours.
  */
 .row-tag:is(
@@ -402,9 +403,7 @@
   [data-review-kind="permission_required"],
   [data-review-kind="action_needs_input"],
   [data-review-kind="approval_withdrawn"],
-  [data-review-kind="followup_ready"],
-  [data-review-kind="recovery_required"],
-  [data-review-kind="decision_required"]
+  [data-review-kind="recovery_required"]
 ) {
   border-color: #5b4c2c;
   background: var(--amber-bg);
@@ -425,7 +424,7 @@
   background: var(--selected);
   color: var(--link);
 }
-.row-tag[data-review-kind="report_ready"] {
+.row-tag:is([data-review-kind="report_ready"], [data-review-kind="followup_ready"]) {
   border-color: var(--report-line);
   background: var(--report-bg);
   color: var(--report-text);
