@@ -233,7 +233,6 @@ mod tests {
                 store_application_id: 0,
                 store_schema: 0,
             },
-            [0; 32],
         )
         .unwrap();
         let before = Auth::new(endpoint.clone()).unwrap();

@@ -431,6 +431,35 @@ mod tests {
         (release, holder, queued)
     }
 
+    /// An installation that brings a previous release back asks only whose store it is, and
+    /// the store may be one a build from before `store_meta` made, which kept its ID in
+    /// `service_state`.
+    #[test]
+    fn the_identity_check_reads_a_store_made_before_store_meta() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = temp.path().join("older.sqlite3");
+        let id = "0b0e6d2c-8f0a-4c56-9a57-3c1f0f3f8a11";
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA application_id={};
+             CREATE TABLE service_state (singleton INTEGER PRIMARY KEY, store_id TEXT NOT NULL);
+             INSERT INTO service_state VALUES (1, '{id}');",
+            0x5256_5132
+        ))
+        .unwrap();
+        drop(db);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let identity = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(Store::probe_identity(
+                AbsolutePath::from_canonical(path).unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(identity.store_id.to_string(), id);
+    }
+
     /// A write that finds the writer's queue full waits for room and completes, instead of
     /// being refused as busy. Once `close` begins, a write still waiting for room leaves at
     /// once as unavailable, and `close` still drains every write the queue accepted.

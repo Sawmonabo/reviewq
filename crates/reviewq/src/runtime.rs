@@ -146,7 +146,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             store_application_id: identity.application_id,
             store_schema: STORE_FORMAT,
         },
-        cursor_key,
     )?;
     let network = Arc::new(HttpClient::new()?);
     let settings_sources = Arc::new(SourceAccounts::new(
@@ -684,7 +683,8 @@ fn read_descriptor(profile: &Path) -> Result<ServiceEndpoint, Failure> {
     if data.len() as u64 > MAX_DESCRIPTOR {
         return Err("service descriptor exceeds limit".into());
     }
-    let endpoint: ServiceEndpoint = serde_json::from_slice(&data)?;
+    // A descriptor with other fields is another build's.
+    let endpoint: ServiceEndpoint = serde_json::from_slice(&data).map_err(|_| MISMATCH)?;
     if !endpoint.is_valid() || endpoint.identity().profile_id != profile_id(profile) {
         return Err(MISMATCH.into());
     }

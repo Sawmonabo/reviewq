@@ -31,7 +31,6 @@ pub struct ServiceEndpoint {
     identity: ServiceIdentity,
     control_key: [u8; 32],
     bridge_key: [u8; 32],
-    cursor_key: [u8; 32],
 }
 
 /// Owner-private locator for installed native callbacks.
@@ -72,7 +71,6 @@ impl ServiceEndpoint {
         browser: SocketAddr,
         native: SocketAddr,
         identity: ServiceIdentity,
-        cursor_key: [u8; 32],
     ) -> Result<Self, Error> {
         if !browser.ip().is_loopback()
             || !native.ip().is_loopback()
@@ -87,7 +85,6 @@ impl ServiceEndpoint {
             identity,
             control_key: random()?,
             bridge_key: random()?,
-            cursor_key,
         })
     }
 

@@ -278,18 +278,11 @@ pub(super) fn run_summary(entry: &Entry, review: &ReviewId, run: &RunSummary) ->
     json!({
         "runId":run.run_id.as_str(),
         "leadSessionKey":run.lead_session_key.as_str(),
-        "provider":provider_label(run.provider),
+        "provider":run.provider.as_str(),
         "leadName":run.lead_name,
         "startedAt":reviewq_protocol::timestamp::Timestamp::from_unix_milliseconds(run.started_at_ms),
         "dashboard":dashboard(entry, review, Some(&run.run_id)),
     })
-}
-
-fn provider_label(provider: reviewq_core::hosts::identity::HostProvider) -> &'static str {
-    match provider {
-        reviewq_core::hosts::identity::HostProvider::Codex => "codex",
-        reviewq_core::hosts::identity::HostProvider::Claude => "claude",
-    }
 }
 
 pub(super) fn alternatives(urls: Vec<String>) -> Value {
