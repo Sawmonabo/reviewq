@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { ReportSummary } from "../../../api/generated/contracts/reports";
+import type { ReportSummary } from "../../../api/generated";
 import { reportSection } from "../../../api/reports";
 import { Loading, Notice } from "../../../components/PanelState";
 import { useResource } from "../../../hooks/useResource";

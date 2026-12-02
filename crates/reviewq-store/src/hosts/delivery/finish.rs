@@ -1,11 +1,11 @@
 //! Recording how a claimed delivery attempt ended.
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{
     DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt, DeliveryWork,
 };
-use reviewq_domain::session::HostProvider;
+use reviewq_protocol::events::ResourceKey;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{ErrorCode, params};
 

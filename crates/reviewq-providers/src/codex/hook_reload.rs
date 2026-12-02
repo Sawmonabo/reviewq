@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reviewq_app::hosts::LiveHooks;
-use reviewq_domain::identity::NativeSessionId;
+use reviewq_protocol::ids::AgentSessionId;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
@@ -103,7 +103,7 @@ impl Codex {
     /// a few times. When the deadline ends the lists, the last one after a pause stands.
     /// `Unconfirmed` whenever it cannot show either, saying whether the conversation was
     /// created before ReviewQ last wrote Codex's trust in them.
-    pub(super) async fn own_hooks_live(&self, thread: &NativeSessionId) -> LiveHooks {
+    pub(super) async fn own_hooks_live(&self, thread: &AgentSessionId) -> LiveHooks {
         let mut shown = None;
         if let Some(command) = self.hook_command.as_deref() {
             let _ = timeout(
@@ -123,7 +123,7 @@ impl Codex {
     /// list fails or comes from another session.
     async fn shown_hooks(
         &self,
-        thread: &NativeSessionId,
+        thread: &AgentSessionId,
         command: &str,
         shown: &mut Option<LiveHooks>,
     ) {
@@ -168,7 +168,7 @@ impl Codex {
     /// that session cannot list one conversation's hooks.
     async fn thread_hooks(
         &self,
-        thread: &NativeSessionId,
+        thread: &AgentSessionId,
         command: &str,
     ) -> Option<(ThreadHooks, Arc<Served>)> {
         let list = self
@@ -203,7 +203,7 @@ impl Codex {
     /// Whether the conversation `thread` was created before ReviewQ last wrote Codex's trust
     /// in its hooks. False whenever either time is unknown. The creation time stands in for
     /// when Codex opened the conversation, which Codex does not say.
-    fn predates_trust(&self, thread: &NativeSessionId) -> bool {
+    fn predates_trust(&self, thread: &AgentSessionId) -> bool {
         match (created_at(thread.as_str()), self.trusted_at()) {
             (Some(created), Some(trusted)) => created < trusted,
             _ => false,

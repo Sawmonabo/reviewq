@@ -4,16 +4,17 @@
 //! report.
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
+use reviewq_app::ledger::rules::{GateDecision, GateFacts, gate, may_call};
 use reviewq_app::ledger::{
     CallBinding, FindingLine, FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession,
     OpenPass, PassId, ReadBack,
 };
-use reviewq_app::notifications::{Kind, Observation, Source};
-use reviewq_domain::identity::{NativeTurnId, ReviewId, RunId};
-use reviewq_domain::ledger::{
-    CallerRole, GateDecision, GateFacts, PassKind, PassState, Tool, gate, may_call,
-};
+use reviewq_app::notifications::Observation;
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::api::reports::{CallerRole, PassKind, PassState};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{ReviewId, RunId, TurnId};
+use reviewq_protocol::tools::Tool;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -80,10 +81,14 @@ pub(super) fn current(db: &Connection, run: &str) -> Result<Option<PassRow>, Sto
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let state = PassState::from_label(text(row, 2)?).ok_or(AppError::Internal)?;
+    let state = text(row, 2)?
+        .parse::<PassState>()
+        .map_err(|_| AppError::Internal)?;
     Ok(Some(PassRow {
         id: PassId::try_from(row.get::<_, i64>(0)?).map_err(|_| AppError::Internal)?,
-        kind: PassKind::from_label(text(row, 1)?).ok_or(AppError::Internal)?,
+        kind: text(row, 1)?
+            .parse::<PassKind>()
+            .map_err(|_| AppError::Internal)?,
         state,
         opened_sequence: row.get(3)?,
         batch: row.get(4)?,
@@ -238,7 +243,7 @@ pub(crate) fn end_for_review(
 pub(super) fn lead_seen(
     db: &Connection,
     run: &str,
-    turn: Option<&NativeTurnId>,
+    turn: Option<&TurnId>,
     time: i64,
 ) -> Result<(), StoreError> {
     mark_started(db, run, time)?;
@@ -272,7 +277,7 @@ pub(crate) fn mark_started(db: &Connection, run: &str, time: i64) -> Result<(), 
 pub(super) fn reopen(
     db: &Connection,
     run: &str,
-    turn: Option<&NativeTurnId>,
+    turn: Option<&TurnId>,
     input: bool,
 ) -> Result<(), StoreError> {
     let sql = format!(
@@ -381,9 +386,9 @@ pub(super) fn hold(
         let notification = insert_notification(
             db,
             Observation {
-                source: Source::Report,
+                source: NotificationSource::Report,
                 occurrence_id: occurrence.clone(),
-                kind: Kind::AgentQuestion,
+                kind: NotificationKind::AgentQuestion,
                 review: lead.review_id().clone(),
                 run: Some(lead.run_id().clone()),
                 session: Some(lead.session_key().clone()),

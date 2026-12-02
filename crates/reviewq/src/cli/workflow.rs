@@ -4,16 +4,15 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use reqwest::{Client, StatusCode};
-use reviewq_domain::identity::NativeSessionId;
-use reviewq_protocol::{ResourceIdDto, SessionKeyDto, Success};
+use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey};
+use reviewq_protocol::reply::Success;
 use reviewq_transport::ServiceEndpoint;
 use rustix::fs::{Mode, OFlags};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{native_client, runtime};
-
 use super::Failure;
+use crate::{native_client, runtime};
 
 #[derive(Args)]
 pub(super) struct Profile {
@@ -26,8 +25,8 @@ pub(super) struct Profile {
 pub(super) struct Context {
     client: Client,
     endpoint: ServiceEndpoint,
-    pub session: SessionKeyDto,
-    pub call: Option<ResourceIdDto>,
+    pub session: SessionKey,
+    pub call: Option<ResourceId>,
 }
 
 pub(super) enum ReplyError {
@@ -41,7 +40,7 @@ impl Context {
         scope: Profile,
         needs_call: bool,
     ) -> Result<Self, Failure> {
-        let thread: NativeSessionId = std::env::var("CODEX_THREAD_ID")
+        let thread: AgentSessionId = std::env::var("CODEX_THREAD_ID")
             .ok()
             .and_then(|id| id.parse().ok())
             .ok_or("Run this command from the registered Codex conversation.")?;
@@ -49,7 +48,7 @@ impl Context {
             Some(
                 std::env::var("CODEX_TOOL_CALL_ID")
                     .ok()
-                    .and_then(ResourceIdDto::new)
+                    .and_then(|id| ResourceId::new(&id).ok())
                     .ok_or("Run this command inside the original Codex tool call.")?,
             )
         } else {
@@ -88,7 +87,7 @@ impl Context {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Registration {
-            lead_session_key: SessionKeyDto,
+            lead_session_key: SessionKey,
         }
         let session = serde_json::from_slice::<Success<Registration>>(&body)?
             .data
@@ -121,7 +120,7 @@ impl Context {
             .map_err(|_| ReplyError::ReplyLost)
     }
 
-    pub(super) fn call(&self) -> Result<ResourceIdDto, Failure> {
+    pub(super) fn call(&self) -> Result<ResourceId, Failure> {
         self.call
             .clone()
             .ok_or_else(|| "Missing original native call identity.".into())
@@ -129,7 +128,7 @@ impl Context {
 }
 
 impl ReplyError {
-    pub(super) fn report(self, operation: &str, session: &SessionKeyDto) -> Failure {
+    pub(super) fn report(self, operation: &str, session: &SessionKey) -> Failure {
         match self {
             Self::Rejected(status) => format!("ReviewQ {operation} for lead {} returned HTTP {}.", session.as_str(), status.as_u16()).into(),
             Self::ReplyLost => format!("ReviewQ could not confirm {operation} for lead {}. Read the saved state before retrying.", session.as_str()).into(),

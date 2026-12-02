@@ -3,16 +3,17 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
+use reviewq_app::hosts::identity::{
+    HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
+};
 use reviewq_app::hosts::{
     DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, HostActivity,
     HostPhase, LeadStore, MAX_RECOVERY_LIMIT, MessageReplay, RecoverableDelivery,
     RecoverableDeliveryState, RegisterLead, SubmitMessage,
 };
-use reviewq_domain::identity::{DeliveryId, NativeSessionId, RunId, SessionKey, SubmissionId};
-use reviewq_domain::session::{
-    HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
-};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, RunId, SessionKey, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -202,7 +203,7 @@ impl LeadStore for SqliteStore {
     fn authorize_followup_dispatch(
         &self,
         claim: DeliveryClaim,
-        pending_threads: Vec<NativeSessionId>,
+        pending_threads: Vec<AgentSessionId>,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {

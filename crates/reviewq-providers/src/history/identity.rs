@@ -2,7 +2,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use reviewq_app::access::AppError;
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::reader::NameBudget;

@@ -31,9 +31,9 @@ use reviewq_app::sources::SourceRefreshStore;
 use reviewq_app::system::SystemControl;
 use reviewq_app::workflow::NativeWorkflowProof;
 use reviewq_app::workspace::WorkspaceStore;
-use reviewq_domain::identity::EventCursor;
-use reviewq_protocol::queue::QueueSync;
-use reviewq_protocol::{EventCursorDto, Success};
+use reviewq_protocol::api::queue::QueueSync;
+use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::reply::Success;
 use serde::Serialize;
 use tokio::sync::{Notify, Semaphore, watch};
 use tower_http::services::{ServeDir, ServeFile};
@@ -71,6 +71,7 @@ pub use error::{field_error_text, refusal_text, tool_refusal_text};
 
 use auth::Auth;
 use error::ApiError;
+use reviewq_protocol::ids::numbers::Revision;
 
 /// Shared application ports for one ReviewQ listener pair.
 pub trait Store:
@@ -191,7 +192,7 @@ struct Status<'a> {
     identity: &'a ServiceIdentity,
     ready: bool,
     recovery_complete: bool,
-    settings_revision: reviewq_protocol::RevisionDto,
+    settings_revision: Revision,
     configured_projects: usize,
     total_mrs: u64,
     sync: QueueSync,
@@ -601,13 +602,12 @@ async fn status(
             identity: endpoint.identity(),
             ready: startup == StartupState::Operational,
             recovery_complete: startup != StartupState::Verifying,
-            settings_revision: reviewq_protocol::RevisionDto::new(queue.value.settings.get())
-                .ok_or(AppError::Internal)?,
+            settings_revision: queue.value.settings,
             configured_projects: queue.value.projects,
             total_mrs: queue.value.total_mrs,
             sync: pages::queue_sync(&active, queue.value.sync),
         },
-        cursor: EventCursorDto::new(queue.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: queue.cursor,
     };
     let body = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
     let mut response_headers = HeaderMap::new();
@@ -627,12 +627,12 @@ async fn browser_proof(
 }
 
 impl Entry {
-    async fn head(&self) -> Result<EventCursorDto, AppError> {
+    async fn head(&self) -> Result<EventCursor, AppError> {
         let snapshot = self
             .store
             .workspace_context(Actor::local_operator())
             .await?;
-        EventCursorDto::new(snapshot.cursor.get()).ok_or(AppError::Internal)
+        Ok(snapshot.cursor)
     }
 }
 

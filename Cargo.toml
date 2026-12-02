@@ -2,7 +2,6 @@
 members = [
     "crates/reviewq-utils",
     "crates/reviewq-platform",
-    "crates/reviewq-domain",
     "crates/reviewq-protocol",
     "crates/reviewq-app",
     "crates/reviewq-store",

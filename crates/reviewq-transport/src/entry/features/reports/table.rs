@@ -5,11 +5,10 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::reports::ReportReference;
-use reviewq_domain::identity::RunId;
-use reviewq_protocol::ResourceIdDto;
-use reviewq_protocol::reports::{
-    ReportHashDto, ReportTable, ReportTableContent, ReportTableRange, ReportTableResponse,
+use reviewq_protocol::api::reports::table::{
+    ReportTable, ReportTableContent, ReportTableRange, ReportTableResponse,
 };
+use reviewq_protocol::ids::{ResourceId, RunId};
 use serde::Deserialize;
 
 use crate::entry::document_display::project_table;
@@ -111,8 +110,8 @@ pub(in crate::entry) async fn read(
     }
     Ok(Json(success(
         ReportTable {
-            receipt_id: ResourceIdDto::new(receipt).ok_or(AppError::Internal)?,
-            sha256: ReportHashDto::new(reference.hash.as_str()).ok_or(AppError::Internal)?,
+            receipt_id: ResourceId::new(&receipt).map_err(|_| AppError::Internal)?,
+            sha256: reference.hash.clone(),
             table_start,
             table_end,
             range,

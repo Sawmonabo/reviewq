@@ -5,8 +5,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_app::access::{AppError, SourceProblem};
-use reviewq_protocol::field_errors::{FieldError, bounded_field_errors};
-use reviewq_protocol::{ErrorCode, ErrorDto, Failure};
+use reviewq_protocol::reply::{ErrorBody, ErrorCode, Failure};
+use reviewq_protocol::tools::field_errors::{FieldError, bounded_field_errors};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -249,7 +249,7 @@ pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
         status,
         Failure {
             cursor: None,
-            error: ErrorDto {
+            error: ErrorBody {
                 code,
                 message: error.to_string(),
                 retryable: match error {

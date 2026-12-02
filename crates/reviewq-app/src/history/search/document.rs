@@ -1,9 +1,8 @@
 //! Project the same authorized Markdown selection that the browser will open.
 
+use super::{DocumentMatch, DocumentMatchMode};
 use crate::history::document::{Window, WindowResult};
 use crate::reading::{FoldedText, Literal, TextMatch, displayed_document, displayed_markdown};
-
-use super::{DocumentMatch, DocumentMatchMode};
 
 pub struct Projection {
     pub proof: DocumentMatch,

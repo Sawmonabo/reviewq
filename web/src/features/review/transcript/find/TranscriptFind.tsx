@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../../../api/client";
-import type {
-  HistorySearchHit,
-  HistorySearchPage,
-} from "../../../../api/generated/contracts/history";
+import type { TranscriptSearchHit, TranscriptSearchPage } from "../../../../api/generated";
 import { historySearch } from "../../../../api/history";
 import type { SessionAddress } from "../../../../api/history";
 import { Icon } from "../../../../components/Icon";
@@ -22,7 +19,9 @@ type Props = {
   readonly onReveal: () => void;
   readonly onRelease: () => void;
 };
-type ResultPage = Omit<HistorySearchPage, "hits"> & { readonly hits: readonly HistorySearchHit[] };
+type ResultPage = Omit<TranscriptSearchPage, "hits"> & {
+  readonly hits: readonly TranscriptSearchHit[];
+};
 
 export function TranscriptFind({
   target,
@@ -44,7 +43,7 @@ export function TranscriptFind({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<ResultPage>();
-  const [active, setActive] = useState<HistorySearchHit>();
+  const [active, setActive] = useState<TranscriptSearchHit>();
   const [pending, setPending] = useState(false);
   const [partial, setPartial] = useState(false);
   const [notice, setNotice] = useState<string>();
@@ -185,7 +184,7 @@ export function TranscriptFind({
     setQuery(value);
   }
 
-  async function choose(hit: HistorySearchHit, request: AbortController) {
+  async function choose(hit: TranscriptSearchHit, request: AbortController) {
     const destination = await prepareDestination(target, hit, request.signal);
     request.signal.throwIfAborted();
     if (!onChoose(destination)) {
@@ -205,7 +204,7 @@ export function TranscriptFind({
       );
   }
 
-  async function select(hit: HistorySearchHit) {
+  async function select(hit: TranscriptSearchHit) {
     jumps.current?.abort();
     const request = new AbortController();
     jumps.current = request;

@@ -11,8 +11,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::system::{SystemControl, SystemMode, SystemRefusal};
-use reviewq_protocol::UtcTimestampDto;
-use reviewq_protocol::system as dto;
+use reviewq_protocol::api::system as dto;
+use reviewq_protocol::timestamp::Timestamp;
 use serde::de::DeserializeOwned;
 
 use super::error::ApiBytes;
@@ -49,7 +49,7 @@ async fn facts(
         Some(sync) => (
             sync.value
                 .last_success_at_ms
-                .and_then(UtcTimestampDto::from_unix_milliseconds),
+                .and_then(Timestamp::from_unix_milliseconds),
             sync.cursor,
         ),
         None => (None, *entry.commits.borrow()),

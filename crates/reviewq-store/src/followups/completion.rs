@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reviewq_app::access::{AppError, FieldError};
-use reviewq_app::events::ResourceKey;
 use reviewq_app::followups::ResultKind;
-use reviewq_app::reports::{Assessment, FindingConclusion, FindingEdit, ReportEdits};
-use reviewq_domain::session::LeadTarget;
+use reviewq_app::hosts::identity::LeadTarget;
+use reviewq_app::reports::{Assessment, FindingEdit, ReportEdits};
+use reviewq_protocol::api::reports::FindingConclusion;
+use reviewq_protocol::events::ResourceKey;
 use rusqlite::{Connection, params};
 
 use super::reconciliation;
@@ -273,7 +274,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use reviewq_app::followups::NextAction;
-    use reviewq_app::reports::{Assessment, FindingConclusion, FindingEdit, ReportEdits};
+    use reviewq_app::reports::{Assessment, FindingEdit, ReportEdits};
+    use reviewq_protocol::api::reports::FindingConclusion;
 
     use super::conclusion_errors;
 

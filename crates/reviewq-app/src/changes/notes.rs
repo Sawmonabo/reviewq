@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use reviewq_domain::identity::{EventCursor, ReviewId, Revision};
-
-use crate::access::AppFuture;
-use crate::reading::TextMatch;
+use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 
 use super::{Discussion, DiscussionAnchor, PatchRevision};
+use crate::access::AppFuture;
+use crate::reading::TextMatch;
 
 pub struct DiscussionScope {
     pub revision: String,

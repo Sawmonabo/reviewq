@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { DrawingHint } from "../../api/generated/contracts/common";
+import type { DrawingHint } from "../../api/generated";
 
 const MAX_DRAWINGS = 4;
 const MAX_BYTES = 192 * 1024;

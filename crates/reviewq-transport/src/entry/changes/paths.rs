@@ -5,8 +5,9 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::changes::PatchPathCursor;
-use reviewq_protocol::changes as dto;
-use reviewq_protocol::{EventCursorDto, FileIdDto, Page, PageCursorDto, ReviewIdDto, Success};
+use reviewq_protocol::api::changes as dto;
+use reviewq_protocol::ids::{FileId, PageCursor, ReviewId};
+use reviewq_protocol::reply::{Page, Success};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -87,8 +88,8 @@ pub(in crate::entry) async fn paths(
                 after: cursor.after,
                 partial: cursor.partial,
             };
-            PageCursorDto::new(entry.auth.endpoint.encode_cursor(PATH_CURSOR, &position)?)
-                .ok_or(AppError::Internal)
+            PageCursor::new(&entry.auth.endpoint.encode_cursor(PATH_CURSOR, &position)?)
+                .map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = response
@@ -98,14 +99,14 @@ pub(in crate::entry) async fn paths(
             Ok(dto::PatchPath {
                 old_path: path.old_path,
                 new_path: path.new_path,
-                lookup_key: FileIdDto::new(path.lookup_key).ok_or(AppError::Internal)?,
+                lookup_key: FileId::new(&path.lookup_key).map_err(|_| AppError::Internal)?,
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     Ok(Json(Success {
-        cursor: EventCursorDto::new(source.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
         data: dto::PatchPaths {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision: patch_revision(&response.revision.id)?,
             partial: response.partial,
             page: Page::new(items, next).ok_or(AppError::Internal)?,

@@ -2,10 +2,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use reviewq_app::access::{AppError, AppFuture};
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::recovery::{
     InterruptClaim, InterruptGuard, InterruptState, NativeJobInterrupt,
 };
-use reviewq_domain::session::HostProvider;
 
 use super::ClaudeCli;
 use crate::claude::jobs::{Job, JobKind, claude_job};

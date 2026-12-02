@@ -1,5 +1,5 @@
 import { readPatch } from "../../../../api/changes";
-import type { PatchFile } from "../../../../api/generated/contracts";
+import type { PatchFile } from "../../../../api/generated";
 import { indexAtByte } from "../patch-rows";
 import type { PatchReadQueue } from "./read-queue";
 

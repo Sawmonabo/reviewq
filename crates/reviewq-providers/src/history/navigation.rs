@@ -7,16 +7,17 @@ use reviewq_app::history::{
     PromptOverviewCheckpoint, PromptPosition, PromptPreview, SourceAnchor, VisibleKind,
     VisiblePart, VisiblePartKind,
 };
-use reviewq_domain::identity::NativeInputId;
+use reviewq_protocol::ids::InputId;
 
 use super::file::{self, Lines, MAX_RECORDS, READ_BUDGET};
-use super::{locator::Source, records};
+use super::locator::Source;
+use super::records;
 
 const MAX_CHECKPOINTS: usize = 4096;
 
 pub(super) fn around(
     source: &Source,
-    entry: &NativeInputId,
+    entry: &InputId,
     anchor: Option<SourceAnchor>,
     limit: u16,
     cancel: &AtomicBool,

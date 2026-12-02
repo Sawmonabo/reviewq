@@ -3,12 +3,11 @@ use std::io::{self, Cursor, Read};
 use std::sync::{Arc, Mutex, Weak};
 
 use reviewq_app::access::AppError;
-use reviewq_domain::identity::MrIdentity;
+use reviewq_app::git_hosting::MrIdentity;
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::http::{Response, ResponseReader};
-
 use super::GitLab;
+use crate::http::{Response, ResponseReader};
 
 const MAX_FLIGHTS: usize = 4;
 const MAX_SUBSCRIBERS: usize = 4;

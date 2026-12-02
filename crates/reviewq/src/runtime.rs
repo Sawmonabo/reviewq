@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
 use reviewq_app::access::Actor;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{ClaudeCompanion, LeadStore, NativeHost, recover_delivery};
 use reviewq_app::launch::{
     LaunchStore, NativeLauncher, NativeLaunchers, NativeModelReader, NativeModels,
@@ -18,7 +19,6 @@ use reviewq_app::reports::DrawingRenderer;
 use reviewq_app::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
 use reviewq_app::sources::{ReviewSourceReader, SourceRefreshStore};
 use reviewq_app::workspace::{WorkspaceConfig, WorkspaceStore};
-use reviewq_domain::session::HostProvider;
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
     Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, SourceNetwork,
@@ -33,7 +33,8 @@ use reviewq_utils::hash::sha256;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::{cli::Serve, install, runtime_settings};
+use crate::cli::Serve;
+use crate::{install, runtime_settings};
 
 pub(crate) mod agent_key;
 mod desktop;

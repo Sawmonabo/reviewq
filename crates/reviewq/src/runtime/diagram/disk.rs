@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use reviewq_app::access::AppError;
 use reviewq_app::reports::{DRAWING_RECIPE, DrawingOutput, MAX_DRAWING_BYTES};
-use reviewq_domain::identity::ReportHash;
+use reviewq_protocol::ids::ReportHash;
 use sha2::{Digest, Sha256};
 
 const DIRECTORY: &str = "diagram-cache";

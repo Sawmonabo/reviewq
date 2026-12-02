@@ -12,9 +12,12 @@ mod tests;
 
 use std::fmt::{self, Write};
 
-use reviewq_domain::identity::GitSha;
-use reviewq_domain::ledger::{VersionState, version_state};
-
+use output::{
+    Cell, Output, UtcSeconds, without_blank_lines, write_code, write_heading_text, write_link,
+    write_literal,
+};
+use reviewq_protocol::api::reports::{FindingBasisKind, Severity, VersionState};
+use reviewq_protocol::ids::GitSha;
 use url::Url;
 
 use super::layout::{
@@ -28,11 +31,8 @@ use super::{
     Composed, CoverFacts, FindingOutcome, NoteRecord, NoteSection, SnapshotFinding, VersionFacts,
     default_category,
 };
-use crate::reports::{FindingBasisKind, FindingLocation, RevisionEvidence, Severity};
-use output::{
-    Cell, Output, UtcSeconds, without_blank_lines, write_code, write_heading_text, write_link,
-    write_literal,
-};
+use crate::ledger::rules::version_state;
+use crate::reports::{FindingLocation, RevisionEvidence};
 
 /// Bytes reserved per card or note beyond its record's own text: labels, the card line and
 /// the blank lines between blocks.

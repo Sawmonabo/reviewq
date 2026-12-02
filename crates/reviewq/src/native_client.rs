@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Client;
-use reviewq_domain::identity::{NativeSessionId, ReviewId, RunId, SessionKey};
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_platform::browser;
-use reviewq_protocol::EventCursorDto;
+use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
 use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
 use serde::Deserialize;
 
@@ -73,7 +73,7 @@ struct AmbiguousTarget {
 }
 
 pub(crate) async fn link(profile: &Path, target: String) -> Result<(), Failure> {
-    let native: NativeSessionId = std::env::var("CODEX_THREAD_ID")
+    let native: AgentSessionId = std::env::var("CODEX_THREAD_ID")
         .ok()
         .and_then(|id| id.parse().ok())
         .ok_or("Run reviewq link from inside the Codex conversation you want to link.")?;
@@ -152,7 +152,7 @@ pub(crate) async fn claude(
     proof_stdin: bool,
     transcript: Option<PathBuf>,
 ) -> Result<(), Failure> {
-    let native: NativeSessionId = session_id.parse()?;
+    let native: AgentSessionId = session_id.parse()?;
     let proof = if proof_stdin {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -353,7 +353,7 @@ pub(crate) async fn refresh(profile: &Path) -> Result<(), Failure> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Refresh {
-        refresh_id: EventCursorDto,
+        refresh_id: EventCursor,
         state: RefreshState,
     }
     #[derive(Deserialize, Eq, PartialEq)]

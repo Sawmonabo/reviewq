@@ -1,8 +1,4 @@
-import type {
-  DiscussionDestination,
-  PatchDiscussion,
-  PatchPath,
-} from "../../../api/generated/contracts";
+import type { DiscussionDestination, PatchDiscussion, PatchPath } from "../../../api/generated";
 import { removeValue, savedValue, saveValue } from "../../../lib/view-preferences";
 import { patchDocument } from "./patch-document";
 import type { PatchDocument } from "./patch-document";

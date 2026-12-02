@@ -1,5 +1,6 @@
 use reviewq_app::access::AppError;
-use reviewq_app::changes::{PatchSide, PatchSourceCursor, PatchSourceTarget};
+use reviewq_app::changes::{PatchSourceCursor, PatchSourceTarget};
+use reviewq_protocol::api::changes::PatchSide;
 
 use super::super::wire::{HUNK_HEADER_PREFIX, hunk_ranges};
 use super::SourceRead;

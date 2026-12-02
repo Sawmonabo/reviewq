@@ -10,7 +10,7 @@ import type {
   SettingsDraft,
   SettingsView,
   TokenInput,
-} from "../../api/generated/contracts/settings";
+} from "../../api/generated";
 import { Modal, ModalFrame } from "../../components/Modal";
 import { Loading, Notice } from "../../components/PanelState";
 import { Wordmark } from "../../components/Wordmark";

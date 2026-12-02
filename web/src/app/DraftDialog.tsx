@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import type { Tab } from "../api/generated/contracts/notifications";
+import type { Tab } from "../api/generated";
 import { Modal } from "../components/Modal";
 import { Notice } from "../components/PanelState";
 import type { DraftStore } from "../lib/drafts";

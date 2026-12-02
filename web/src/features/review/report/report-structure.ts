@@ -1,6 +1,5 @@
 import type { Element, ElementContent, RootContent, Text } from "hast";
-import type { Descriptor, Verdict } from "../../../api/generated/contracts/reports";
-import type { FindingConclusion } from "../../../api/generated/contracts/common";
+import type { Descriptor, FindingConclusion, Verdict } from "../../../api/generated";
 
 export type AcceptedFindingChange = Extract<Descriptor, { kind: "change" }>;
 export const outcomeLabels: Readonly<Record<FindingConclusion, string>> = {

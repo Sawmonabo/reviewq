@@ -10,8 +10,8 @@ use reviewq_app::hosts::{
     DeliveryWork, ObservedInput,
 };
 use reviewq_app::ledger::{GateRequest, HookSession};
-use reviewq_protocol::Success;
-use reviewq_protocol::ledger::GateReply;
+use reviewq_protocol::reply::Success;
+use reviewq_protocol::tools::calls::StopCheckReply;
 use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
 
@@ -283,7 +283,7 @@ enum Outcome {
 }
 
 /// The Claude plugin's hook events. Replies `{data:null}`, except `stopping`, which gets the
-/// gate's `GateReply`, and `compacted`, which gets the read-back's `ReadbackReply`. A session
+/// gate's `StopCheckReply`, and `compacted`, which gets the read-back's `ReadbackReply`. A session
 /// that leads no review gets `{block:false}` and an empty text for those two.
 pub(super) async fn hook(
     State(entry): State<Arc<Entry>>,
@@ -446,7 +446,7 @@ async fn gate_hook(
             };
             answer_gate(entry, request).await?
         }
-        None => GateReply::allow(),
+        None => StopCheckReply::allow(),
     };
     answered(entry, reply)
 }

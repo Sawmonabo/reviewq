@@ -1,7 +1,5 @@
 import { ApiResponseError } from "../../api/client";
-import type { RunStartRequest } from "../../api/generated/contracts";
-import type { Preview, Receipt } from "../../api/generated/contracts/launch";
-import { isRunStartRequest } from "../../api/generated/validators.mjs";
+import type { Preview, Receipt, RunStartRequest } from "../../api/generated";
 import { cancelRun, prepareRun, startRun } from "../../api/launch";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 
@@ -48,8 +46,8 @@ export type PendingLaunch = {
 /**
  * How long after the first uncertain receipt check a second one can settle the launch. It is the
  * service's wait between its two reads of a turnless conversation, `deadlines::LONG` in
- * `crates/reviewq-protocol/src/deadlines.rs`; no shared constant reaches the browser, so change
- * both.
+ * `crates/reviewq-protocol/src/tools/deadlines.rs`; no shared constant reaches the browser, so
+ * change both.
  */
 const SECOND_CHECK_MS = 55_000;
 
@@ -526,12 +524,9 @@ function restoreLocator(item: unknown): PendingLaunch | undefined {
   const args = field("args");
   const refusal = field("refusal");
   const request = field("request");
+  const start = savedRequest(request);
   const valid =
-    isRunStartRequest(request) &&
-    request.reviewId === reviewId &&
-    request.submissionId === submissionId
-      ? request
-      : undefined;
+    start?.reviewId === reviewId && start.submissionId === submissionId ? start : undefined;
   const saved =
     typeof refusal === "object" &&
     refusal !== null &&
@@ -577,6 +572,70 @@ function savedText(value: unknown, limit: number) {
   return typeof value === "string" && [...value].length <= limit && /^[^\p{Cc}]+$/u.test(value)
     ? value
     : undefined;
+}
+
+/** The keys a start request may hold; the service refuses any other. */
+const REQUEST_KEYS = new Set([
+  "reviewId",
+  "provider",
+  "expectedSettingsRevision",
+  "sourceSha",
+  "submissionId",
+  "invocation",
+  "context",
+  "model",
+  "effort",
+]);
+
+/** A saved start request, when it still has the shape the service accepts. */
+function savedRequest(value: unknown): RunStartRequest | undefined {
+  if (!plainObject(value) || !Object.keys(value).every((key) => REQUEST_KEYS.has(key)))
+    return undefined;
+  const { reviewId, provider, expectedSettingsRevision, sourceSha, submissionId, invocation } =
+    value;
+  const optionalText = (key: string) =>
+    value[key] === undefined || value[key] === null || typeof value[key] === "string";
+  const valid =
+    typeof reviewId === "string" &&
+    /^[A-Za-z0-9_-]{1,512}$/.test(reviewId) &&
+    typeof provider === "string" &&
+    /^[a-z0-9-]{1,32}$/.test(provider) &&
+    typeof expectedSettingsRevision === "string" &&
+    /^(?:0|[1-9][0-9]{0,18})$/.test(expectedSettingsRevision) &&
+    BigInt(expectedSettingsRevision) <= 9223372036854775807n &&
+    typeof sourceSha === "string" &&
+    /^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$/.test(sourceSha) &&
+    typeof submissionId === "string" &&
+    /^[^\p{Cc}\p{Cs}]+$/u.test(submissionId) &&
+    new TextEncoder().encode(submissionId).length <= 512 &&
+    optionalText("context") &&
+    optionalText("model") &&
+    optionalText("effort") &&
+    savedInvocation(invocation);
+  return valid ? (value as unknown as RunStartRequest) : undefined;
+}
+
+/** Whether `value` is a skill or custom invocation with only the keys the service accepts. */
+function savedInvocation(value: unknown) {
+  if (!plainObject(value)) return false;
+  const keys = Object.keys(value);
+  if (value.kind === "custom")
+    return (
+      keys.every((key) => key === "kind" || key === "prompt") && typeof value.prompt === "string"
+    );
+  const optionalText = (key: string) =>
+    value[key] === undefined || value[key] === null || typeof value[key] === "string";
+  return (
+    value.kind === "skill" &&
+    keys.every((key) => ["kind", "name", "args", "path"].includes(key)) &&
+    typeof value.name === "string" &&
+    optionalText("args") &&
+    optionalText("path")
+  );
+}
+
+function plainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 // Undelivered starts are sent when the app loads and again whenever the tab is shown, cancels

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_app::access::AppError;
-use reviewq_domain::session::{HostProvider, NativeBinding};
+use reviewq_app::hosts::identity::{HostProvider, NativeBinding};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::reader::NameBudget;

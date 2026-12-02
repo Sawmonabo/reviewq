@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reviewq_app::access::{AppError, Service};
+use reviewq_app::settings::scope::{Connection, Identity, JiraTokenType};
 use reviewq_app::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, SecretToken};
-use reviewq_domain::settings::{Connection, Identity, JiraTokenType};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;

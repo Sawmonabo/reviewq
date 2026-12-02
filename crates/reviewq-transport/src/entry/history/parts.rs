@@ -5,9 +5,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::history::FileContentRef;
-use reviewq_domain::identity::{RunId, SessionKey};
-use reviewq_protocol::history::{HistoryPartPage, HistoryPartPageResponse};
-use reviewq_protocol::{HistoryCursorDto, HistoryEntryIdDto};
+use reviewq_protocol::api::transcripts::{TranscriptPartPage, TranscriptPartPageResponse};
+use reviewq_protocol::ids::{RunId, SessionKey, TranscriptCursor, TranscriptItemId};
 use serde::{Deserialize, Serialize};
 
 use super::drawing_hints::InlineDisplay;
@@ -39,7 +38,7 @@ pub(super) fn cursor(
     session: &SessionKey,
     reference: &FileContentRef,
     first: u16,
-) -> Result<HistoryCursorDto, AppError> {
+) -> Result<TranscriptCursor, AppError> {
     let value = Address {
         run: run.to_string(),
         session: session.to_string(),
@@ -48,7 +47,7 @@ pub(super) fn cursor(
         point: reference.position.clone().into(),
         first,
     };
-    HistoryCursorDto::new(endpoint.encode_cursor(KIND, &value)?).ok_or(AppError::Internal)
+    TranscriptCursor::new(&endpoint.encode_cursor(KIND, &value)?).map_err(|_| AppError::Internal)
 }
 
 pub(in crate::entry) async fn read(
@@ -56,7 +55,7 @@ pub(in crate::entry) async fn read(
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     Query(request): Query<Request>,
-) -> Result<Json<HistoryPartPageResponse>, ApiError> {
+) -> Result<Json<TranscriptPartPageResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
@@ -109,8 +108,9 @@ pub(in crate::entry) async fn read(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(success(
-        HistoryPartPage {
-            entry_id: HistoryEntryIdDto::new(reference.entry.as_str()).ok_or(AppError::Internal)?,
+        TranscriptPartPage {
+            entry_id: TranscriptItemId::new(reference.entry.as_str())
+                .map_err(|_| AppError::Internal)?,
             parts,
             next_cursor,
         },

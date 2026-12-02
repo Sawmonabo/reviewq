@@ -1,14 +1,12 @@
 import type {
   DisplayBlock,
-  DocumentDisplay,
-  DrawingHint,
-} from "../../../api/generated/contracts/common";
-import { reportWindow } from "../../../api/reports";
-import type {
   DisplayLayout,
   DisplayResult,
+  DocumentDisplay,
+  DrawingHint,
   ReportSummary,
-} from "../../../api/generated/contracts/reports";
+} from "../../../api/generated";
+import { reportWindow } from "../../../api/reports";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
 import { parseSettledMarkdown, tableCost } from "../../../components/markdown/settled";
 import { groupReportItems, reportBlocks } from "./report-presentation";

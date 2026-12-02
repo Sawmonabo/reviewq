@@ -2,30 +2,30 @@
 
 mod commands;
 mod work;
+pub use commands::{
+    FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest,
+    OriginalMonitorRequest, Selection, UpdatePreferences, execute_monitor_command,
+};
 pub use work::{
     CheckMember, ExecutingCheck, FollowupWorkerStore, MAX_FROZEN_OBSERVATIONS, PendingCheck,
     PreparedCheck, run_due_followups,
 };
 
-pub use commands::{
-    FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest,
-    OriginalMonitorRequest, Selection, UpdatePreferences, execute_monitor_command,
-};
-
-use reviewq_domain::identity::{GitSha, ReceiptId, ReviewId, Revision, RunId, SubmissionId};
+use reviewq_protocol::api::reports::FindingConclusion;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::{GitSha, ReceiptId, ReviewId, RunId, SubmissionId};
+use reviewq_protocol::labelled;
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
-use crate::labels::labels;
-use crate::reports::FindingConclusion;
 
-labels!(MonitorState { Enabled => "enabled", Paused => "paused", Archived => "archived" });
-labels!(BatchState {
+labelled!(MonitorState { Enabled => "enabled", Paused => "paused", Archived => "archived" });
+labelled!(BatchState {
     Pending => "pending", Reserved => "reserved", Executing => "executing",
     Completed => "completed", Cancelled => "cancelled", Reconciliation => "reconciliation",
 });
-labels!(ResultKind { Final => "final", Unchanged => "unchanged" });
-labels!(NextAction { Review => "review", WaitingAuthor => "waiting_author" });
+labelled!(ResultKind { Final => "final", Unchanged => "unchanged" });
+labelled!(NextAction { Review => "review", WaitingAuthor => "waiting_author" });
 
 pub const MAX_SELECTED_NOTES: u16 = 500;
 pub const MAX_RESULTS: u16 = 20;
@@ -162,7 +162,7 @@ pub trait FollowupStore: Send + Sync {
 pub struct MonitoredReview {
     pub review: ReviewId,
     pub run: RunId,
-    pub identity: reviewq_domain::identity::MrIdentity,
+    pub identity: crate::git_hosting::MrIdentity,
     pub generation: Revision,
     pub settings: Revision,
 }
@@ -170,11 +170,11 @@ pub struct MonitoredReview {
 /// One tracked provider review and its current optional automatic monitor.
 pub struct TrackedReview {
     pub review: ReviewId,
-    pub identity: reviewq_domain::identity::MrIdentity,
+    pub identity: crate::git_hosting::MrIdentity,
     pub settings: Revision,
-    pub observed_before: reviewq_domain::identity::EventCursor,
+    pub observed_before: EventCursor,
     pub monitor: Option<MonitoredReview>,
-    pub discovery_head: Option<reviewq_domain::identity::GitSha>,
+    pub discovery_head: Option<reviewq_protocol::ids::GitSha>,
 }
 
 pub trait FollowupObservationStore: Send + Sync {

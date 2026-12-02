@@ -1,11 +1,19 @@
 use std::sync::Arc;
 
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
-use axum::{Json, Router, extract::State};
+use axum::{Json, Router};
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::recovery as app;
-use reviewq_protocol::{HistoryTurnIdDto, ResourceIdDto, RevisionDto, recovery as dto};
+use reviewq_protocol::api::sessions::recovery::{
+    CancelRecovery, CancelRecoveryResponse, Episode, InterruptReceipt, InterruptRequest,
+    InterruptResponse, InterruptTarget, InterruptTargetResponse, RecoveryPreferences,
+    RecoveryPreferencesResponse, RecoveryStateResponse, SavePreferences,
+};
+use reviewq_protocol::api::sessions::{InterruptOutcome, RecoveryState};
+use reviewq_protocol::ids::{ResourceId, RunId, SessionKey};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::de::DeserializeOwned;
 
 use crate::entry::error::{ApiBytes, ApiPath as Path};
@@ -29,7 +37,7 @@ pub(super) fn routes() -> Router<Arc<Entry>> {
 async fn preferences(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
-) -> Result<Json<dto::RecoveryPreferencesResponse>, ApiError> {
+) -> Result<Json<RecoveryPreferencesResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let stored = entry.store.recovery_preferences(actor).await?;
     Ok(Json(success(project(stored.value)?, stored.cursor)?))
@@ -39,15 +47,14 @@ async fn save(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<dto::RecoveryPreferencesResponse>, ApiError> {
+) -> Result<Json<RecoveryPreferencesResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let input: dto::SavePreferences = read(&bytes)?;
+    let input: SavePreferences = read(&bytes)?;
     let stored = entry
         .store
         .save_recovery_preferences(
             actor,
-            reviewq_domain::identity::Revision::try_from(input.expected_revision.get())
-                .map_err(|_| AppError::InvalidRequest)?,
+            input.expected_revision,
             input.auto_resume_codex_reviews,
         )
         .await?;
@@ -58,7 +65,7 @@ async fn current(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
-) -> Result<Json<dto::RecoveryStateResponse>, ApiError> {
+) -> Result<Json<RecoveryStateResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let stored = entry
         .store
@@ -75,9 +82,9 @@ async fn cancel(
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<dto::CancelRecoveryResponse>, ApiError> {
+) -> Result<Json<CancelRecoveryResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let input: dto::CancelRecovery = read(&bytes)?;
+    let input: CancelRecovery = read(&bytes)?;
     let stored = entry
         .store
         .cancel_recovery(
@@ -85,8 +92,7 @@ async fn cancel(
             parse(&run)?,
             parse(&session)?,
             input.episode_id.as_str().to_owned(),
-            reviewq_domain::identity::Revision::try_from(input.expected_revision.get())
-                .map_err(|_| AppError::InvalidRequest)?,
+            input.expected_revision,
         )
         .await?;
     Ok(Json(success(episode(stored.value)?, stored.cursor)?))
@@ -96,7 +102,7 @@ async fn interrupt_target(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
-) -> Result<Json<dto::InterruptTargetResponse>, ApiError> {
+) -> Result<Json<InterruptTargetResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let stored = entry
         .store
@@ -115,13 +121,10 @@ async fn interrupt_target(
         _ => None,
     };
     Ok(Json(success(
-        dto::InterruptTarget {
-            run_id: reviewq_protocol::RunIdDto::new(run).ok_or(AppError::InvalidRequest)?,
-            session_key: reviewq_protocol::SessionKeyDto::new(session)
-                .ok_or(AppError::InvalidRequest)?,
-            turn_id: turn
-                .map(|id| HistoryTurnIdDto::new(id.as_str()).ok_or(AppError::Internal))
-                .transpose()?,
+        InterruptTarget {
+            run_id: RunId::new(&run).map_err(|_| AppError::InvalidRequest)?,
+            session_key: SessionKey::new(&session).map_err(|_| AppError::InvalidRequest)?,
+            turn_id: turn,
         },
         stored.cursor,
     )?))
@@ -132,12 +135,12 @@ async fn interrupt(
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<dto::InterruptResponse>, ApiError> {
+) -> Result<Json<InterruptResponse>, ApiError> {
     if !entry.sends_allowed {
         return Err(AppError::Unavailable.into());
     }
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let input: dto::InterruptRequest = read(&bytes)?;
+    let input: InterruptRequest = read(&bytes)?;
     let claim = entry
         .store
         .claim_interrupt(
@@ -180,13 +183,13 @@ async fn interrupt(
             cursor: claim.cursor,
         }
     };
-    let receipt = dto::InterruptReceipt {
+    let receipt = InterruptReceipt {
         turn_id: input.expected_turn_id,
         state: match state.value {
-            app::InterruptState::Interrupted => dto::InterruptState::Interrupted,
-            app::InterruptState::Rejected => dto::InterruptState::Rejected,
-            app::InterruptState::Deferred => dto::InterruptState::Deferred,
-            _ => dto::InterruptState::Uncertain,
+            app::InterruptState::Interrupted => InterruptOutcome::Interrupted,
+            app::InterruptState::Rejected => InterruptOutcome::Rejected,
+            app::InterruptState::Deferred => InterruptOutcome::Deferred,
+            _ => InterruptOutcome::Uncertain,
         },
     };
     Ok(Json(success(receipt, state.cursor)?))
@@ -216,41 +219,38 @@ fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
     }
     serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)
 }
-fn project(value: app::Preferences) -> Result<dto::Preferences, AppError> {
-    Ok(dto::Preferences {
-        revision: RevisionDto::new(value.revision.get()).ok_or(AppError::Internal)?,
+fn project(value: app::Preferences) -> Result<RecoveryPreferences, AppError> {
+    Ok(RecoveryPreferences {
+        revision: value.revision,
         auto_resume_codex_reviews: value.automatic,
     })
 }
-pub(in crate::entry) fn episode(value: app::Episode) -> Result<dto::Episode, AppError> {
-    use app::RecoveryKind as Kind;
-    use app::RecoveryState as Status;
-    Ok(dto::Episode {
-        episode_id: ResourceIdDto::new(value.id).ok_or(AppError::Internal)?,
-        revision: RevisionDto::new(value.revision.get()).ok_or(AppError::Internal)?,
-        failed_turn_id: HistoryTurnIdDto::new(value.turn.as_str()).ok_or(AppError::Internal)?,
+pub(in crate::entry) fn episode(value: app::Episode) -> Result<Episode, AppError> {
+    use app::{RecoveryKind as Kind, RecoveryState as Status};
+    Ok(Episode {
+        episode_id: ResourceId::new(&value.id).map_err(|_| AppError::Internal)?,
+        revision: value.revision,
+        failed_turn_id: value.turn.clone(),
         kind: match value.kind {
-            Kind::UsageLimit => dto::Kind::UsageLimit,
-            Kind::ModelCapacity => dto::Kind::ModelCapacity,
-            Kind::Access => dto::Kind::Access,
+            Kind::UsageLimit => reviewq_protocol::api::sessions::Kind::UsageLimit,
+            Kind::ModelCapacity => reviewq_protocol::api::sessions::Kind::ModelCapacity,
+            Kind::Access => reviewq_protocol::api::sessions::Kind::Access,
         },
         state: match value.state {
-            Status::Disabled => dto::State::Disabled,
-            Status::Waiting => dto::State::Waiting,
-            Status::Queued => dto::State::Queued,
-            Status::Started => dto::State::Started,
-            Status::Uncertain => dto::State::Uncertain,
-            Status::Cancelled => dto::State::Cancelled,
-            Status::Complete => dto::State::Complete,
+            Status::Disabled => RecoveryState::Disabled,
+            Status::Waiting => RecoveryState::Waiting,
+            Status::Queued => RecoveryState::Queued,
+            Status::Started => RecoveryState::Started,
+            Status::Uncertain => RecoveryState::Uncertain,
+            Status::Cancelled => RecoveryState::Cancelled,
+            Status::Complete => RecoveryState::Complete,
         },
         reason: value.reason,
         next_attempt_at: if matches!(
             (value.kind, value.state),
             (Kind::ModelCapacity, Status::Waiting)
         ) {
-            value
-                .due_at_ms
-                .and_then(reviewq_protocol::UtcTimestampDto::from_unix_milliseconds)
+            value.due_at_ms.and_then(Timestamp::from_unix_milliseconds)
         } else {
             None
         },

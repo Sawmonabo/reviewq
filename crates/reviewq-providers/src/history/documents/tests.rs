@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use reviewq_app::history::FilePosition;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait;
 
 use super::*;

@@ -4,7 +4,7 @@ import type {
   CatalogResponse,
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
-} from "../../api/generated/contracts/settings";
+} from "../../api/generated";
 import { browseCatalog } from "../../api/settings";
 import { Icon } from "../../components/Icon";
 import { Loading, Notice } from "../../components/PanelState";

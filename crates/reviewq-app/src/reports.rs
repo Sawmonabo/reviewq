@@ -19,7 +19,12 @@ pub(crate) use drawings::{Undrawable, diagram_source, is_mermaid, js_space, undr
 
 pub use revision::{FindingEdit, ReportEdits};
 
-use reviewq_domain::identity::{GitSha, ReceiptId, ReportHash, Revision, RunId};
+use reviewq_protocol::api::reports::{
+    Coverage, FindingBasisKind, FindingConclusion, FindingKind, Publication, ReportDeliveryState,
+    Severity, Verdict,
+};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
 use satteri_pulldown_cmark::Options;
 
 use crate::access::{Actor, AppError, AppFuture};
@@ -38,50 +43,6 @@ pub(crate) const REPORT_MARKDOWN: Options = Options::ENABLE_GFM
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_FOOTNOTES);
-
-use crate::labels::labels;
-
-labels!(Verdict {
-    Approve => "approve",
-    RequestChanges => "request_changes",
-    Blocked => "blocked",
-    NotSpecified => "not_specified",
-});
-labels!(Coverage {
-    FullMr => "full_mr",
-    SelectedThreads => "selected_threads",
-});
-labels!(ReportDeliveryState {
-    Failed => "failed",
-    Saved => "saved",
-});
-labels!(Publication {
-    Withheld => "withheld",
-    Authorized => "authorized",
-    Published => "published",
-});
-labels!(FindingConclusion {
-    Fixed => "fixed",
-    ClarifiedWithdrawn => "clarified_withdrawn",
-    Superseded => "superseded",
-    PartlyAddressed => "partly_addressed",
-    StillPresent => "still_present",
-    Unverified => "unverified",
-});
-labels!(Severity {
-    P0 => "P0",
-    P1 => "P1",
-    P2 => "P2",
-    P3 => "P3",
-});
-labels!(FindingKind {
-    Functional => "functional",
-    Quality => "quality",
-});
-labels!(FindingBasisKind {
-    Observed => "observed",
-    Gap => "gap",
-});
 
 /// The reviewed revision a version or a closing call names.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -461,7 +422,7 @@ pub struct DispositionEdit {
     pub receipt: ReceiptId,
     pub expected_revision: Revision,
     pub finding_id: String,
-    pub submission: reviewq_domain::identity::SubmissionId,
+    pub submission: SubmissionId,
     pub blocking: Option<bool>,
     pub publication: Option<Publication>,
     pub reason: String,
@@ -476,7 +437,7 @@ pub struct DispositionReceipt {
 pub struct ViewedReport {
     pub run: RunId,
     pub receipt: ReceiptId,
-    pub submission: reviewq_domain::identity::SubmissionId,
+    pub submission: SubmissionId,
     pub rendered_batch_id: Option<String>,
 }
 
@@ -503,7 +464,7 @@ pub async fn send_feedback(
     store: &(impl crate::hosts::LeadStore + crate::queue::QueueStore + ?Sized),
     actor: Actor,
     run: RunId,
-    submission_id: reviewq_domain::identity::SubmissionId,
+    submission_id: SubmissionId,
     text: crate::hosts::MessageBody,
     reference: crate::hosts::ReportRef,
 ) -> Result<Snapshot<crate::hosts::DeliveryReceipt>, AppError> {

@@ -2,12 +2,11 @@ use std::path::Path;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::hosts::DispatchGuard;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::workflow::{
     NativeCall, NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness,
 };
-use reviewq_domain::identity::{NativeInputId, NativeTurnId};
-use reviewq_domain::session::LeadTarget;
-
+use reviewq_protocol::ids::{InputId, TurnId};
 use tokio::time::Instant;
 
 use super::Codex;
@@ -26,7 +25,7 @@ impl NativeWorkflowProof for Codex {
         Box::pin(async move { self.dispatch_thread_readiness(&lead, true).await })
     }
 
-    fn ended_and_idle(&self, lead: LeadTarget, turn: NativeTurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
         Box::pin(async move {
             let thread = self.retained_thread(&lead).await?;
             if !matches!(thread.status, ThreadStatus::Idle) {
@@ -48,7 +47,7 @@ impl NativeWorkflowProof for Codex {
     fn verify_active_call(
         &self,
         lead: LeadTarget,
-        turn: Option<NativeTurnId>,
+        turn: Option<TurnId>,
         call_id: String,
     ) -> AppFuture<'_, NativeCall> {
         Box::pin(async move {
@@ -154,7 +153,7 @@ impl Codex {
     async fn active_workflow_turn(
         &self,
         lead: &LeadTarget,
-        turn: Option<&NativeTurnId>,
+        turn: Option<&TurnId>,
     ) -> Result<(Thread, Turn), AppError> {
         let thread = self.verified_thread(lead).await?;
         if !matches!(thread.status, ThreadStatus::Active { .. }) {
@@ -183,7 +182,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         thread: &Thread,
-        failed: Option<&NativeTurnId>,
+        failed: Option<&TurnId>,
     ) -> Result<WorkflowReadiness, AppError> {
         use WorkflowReadiness::Held;
         match &thread.status {
@@ -202,7 +201,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         thread: &Thread,
-        failed: Option<&NativeTurnId>,
+        failed: Option<&TurnId>,
     ) -> Result<WorkflowReadiness, AppError> {
         use WorkflowReadiness::{Held, Ready};
         let mut page = self.turns(&thread.id, None, false, 1, true).await?;
@@ -216,7 +215,7 @@ impl Codex {
             None if turn.status != "completed" => return Ok(Held(WorkflowHold::ActiveWork)),
             _ => {}
         }
-        let mut latest: Option<NativeInputId> = None;
+        let mut latest: Option<InputId> = None;
         for item in turn.items.iter().rev() {
             match item {
                 Item::AgentMessage {
@@ -298,7 +297,7 @@ fn call_position(turn: &Turn, call_id: &str) -> Option<usize> {
             if id == call_id && matches!(source.as_deref(), Some("agent" | "unifiedExecStartup")) && action_command(command)))
 }
 
-fn request_address(turn: &Turn, index: usize) -> Result<Option<NativeInputId>, AppError> {
+fn request_address(turn: &Turn, index: usize) -> Result<Option<InputId>, AppError> {
     turn.items[..index]
         .iter()
         .rev()

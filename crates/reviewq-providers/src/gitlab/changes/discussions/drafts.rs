@@ -6,9 +6,9 @@ use reviewq_app::changes::{
     DiscussionDraft, DiscussionDrafts, DiscussionScope, DiscussionTarget, NoteAddress,
     PatchRevision,
 };
-use reviewq_domain::identity::MrIdentity;
-use reviewq_domain::settings::Identity;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_app::settings::scope::Identity;
+use reviewq_protocol::tools::deadlines::LONG;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

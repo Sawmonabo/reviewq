@@ -1,25 +1,27 @@
+use std::time::Duration;
+
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     OriginalMonitorRequest,
 };
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::launch::{Cause, LaunchDoor, LaunchStage};
-use reviewq_domain::identity::{ReviewId, Revision, RunId, SessionKey, SubmissionId};
-use reviewq_domain::session::HostProvider;
-use reviewq_protocol::mcp::{AnswerAgentQuestion, FollowupAction, SetThreadFollowups, StartReview};
+use reviewq_protocol::api::launch::LaunchState;
+use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
+use reviewq_protocol::tools::managing::{
+    AnswerAgentQuestion, FollowupAction, SetThreadFollowups, StartReview,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
+use super::operations::{ResolvedReview, alternatives, dashboard, resolve, run_summary};
 use crate::entry::error::refusal_text;
 use crate::entry::features::followups::{execute, project_receipt, selection};
 use crate::entry::launch::queue::Unsaved;
 use crate::entry::pages::parse;
-use crate::entry::questions;
-use crate::entry::{Entry, launch, targets};
-
-use super::operations::{ResolvedReview, alternatives, dashboard, resolve, run_summary};
+use crate::entry::{Entry, launch, questions, targets};
 
 /// How long before its cut a `start_review` that waits for its own launch answers anyway, so
 /// the answer is written before the call is cut off.
@@ -156,7 +158,7 @@ fn launch_output(
 ) -> Result<Value, AppError> {
     let url = dashboard(entry, &stored.review, stored.run.as_ref());
     let receipt = launch::project_receipt(stored)?;
-    let session = if matches!(receipt.state, reviewq_protocol::launch::State::Confirmed) {
+    let session = if matches!(receipt.state, LaunchState::Confirmed) {
         Some(
             json!({"runId":receipt.run_id, "sessionKey":receipt.session_key,"nativeId":receipt.native_id}),
         )
@@ -230,10 +232,10 @@ pub(super) async fn followups(
             };
             let state = match args
                 .state
-                .unwrap_or(reviewq_protocol::followups::EnrollmentState::Enabled)
+                .unwrap_or(reviewq_protocol::api::followups::EnrollmentState::Enabled)
             {
-                reviewq_protocol::followups::EnrollmentState::Enabled => MonitorState::Enabled,
-                reviewq_protocol::followups::EnrollmentState::Paused => MonitorState::Paused,
+                reviewq_protocol::api::followups::EnrollmentState::Enabled => MonitorState::Enabled,
+                reviewq_protocol::api::followups::EnrollmentState::Paused => MonitorState::Paused,
             };
             let selections = args
                 .threads
@@ -269,10 +271,7 @@ pub(super) async fn followups(
         MonitorRequest {
             review,
             submission,
-            expected_generation: args
-                .expected_generation
-                .map(|value| Revision::try_from(value.get()).map_err(|_| AppError::InvalidRequest))
-                .transpose()?,
+            expected_generation: args.expected_generation,
             command,
             original: Some(OriginalMonitorRequest {
                 digest,

@@ -4,13 +4,12 @@ use reviewq_app::access::Actor;
 use reviewq_app::history::{
     ContentReference, FileContentRef, RpcContentRef, VisibleEntry, VisiblePart,
 };
-use reviewq_domain::identity::{ReportHash, RunId, SessionKey};
-use reviewq_protocol::history::HistoryPart;
-
-use crate::entry::Entry;
-use crate::entry::diagrams::{self, Owner};
+use reviewq_protocol::api::transcripts::TranscriptPart;
+use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
 
 use super::content;
+use crate::entry::Entry;
+use crate::entry::diagrams::{self, Owner};
 
 pub(super) struct InlineDisplay<'a> {
     pub entry: &'a Arc<Entry>,
@@ -23,7 +22,7 @@ pub(super) struct InlineDisplay<'a> {
 impl InlineDisplay<'_> {
     pub(super) fn entry(
         &self,
-        projected: &mut HistoryPart,
+        projected: &mut TranscriptPart,
         entry: &VisibleEntry,
         generation: &str,
         part: Option<&VisiblePart>,
@@ -62,7 +61,7 @@ impl InlineDisplay<'_> {
 
     pub(super) fn part(
         &self,
-        projected: &mut HistoryPart,
+        projected: &mut TranscriptPart,
         file: &FileContentRef,
         part: &VisiblePart,
     ) {
@@ -78,7 +77,7 @@ impl InlineDisplay<'_> {
 
     fn enrich(
         &self,
-        projected: &mut HistoryPart,
+        projected: &mut TranscriptPart,
         complete: bool,
         witness: impl FnOnce(&str) -> Option<ContentReference>,
     ) {
@@ -86,13 +85,13 @@ impl InlineDisplay<'_> {
             return;
         }
         let (text, display) = match projected {
-            HistoryPart::AssistantText { text, display, .. }
-            | HistoryPart::UserPrompt { text, display, .. }
-            | HistoryPart::Assignment { text, display, .. }
-            | HistoryPart::Plan { text, display, .. } => (text.as_str(), display),
-            HistoryPart::ToolCall { .. }
-            | HistoryPart::ToolResult { .. }
-            | HistoryPart::UserQuestion { .. } => return,
+            TranscriptPart::AssistantText { text, display, .. }
+            | TranscriptPart::UserPrompt { text, display, .. }
+            | TranscriptPart::Assignment { text, display, .. }
+            | TranscriptPart::Plan { text, display, .. } => (text.as_str(), display),
+            TranscriptPart::ToolCall { .. }
+            | TranscriptPart::ToolResult { .. }
+            | TranscriptPart::UserQuestion { .. } => return,
         };
         if !text.contains("mermaid") {
             return;

@@ -7,7 +7,7 @@ import type {
   PatchFile,
   PatchPath,
   PatchSearchMatch,
-} from "../../../api/generated/contracts";
+} from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
 import { Loading, Notice } from "../../../components/PanelState";
 import { useResource } from "../../../hooks/useResource";

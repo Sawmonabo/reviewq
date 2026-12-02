@@ -4,8 +4,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
-use reviewq_protocol::changes as dto;
-use reviewq_protocol::{EventCursorDto, RevisionDto, SafeCountDto, Success};
+use reviewq_protocol::api::changes as dto;
+use reviewq_protocol::ids::numbers::{Revision, SafeCount};
+use reviewq_protocol::reply::Success;
 
 use super::{
     ApiError, ChangeQuery, Entry, Path, Position, Query, check_source, encode, file_metadata,
@@ -72,12 +73,12 @@ pub(in crate::entry) async fn selected(
         )
     };
     Ok(Json(Success {
-        cursor: EventCursorDto::new(source.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
         data: dto::SelectedPatch {
-            settings_revision: RevisionDto::new(settings).ok_or(AppError::Internal)?,
+            settings_revision: Revision::try_from(settings).map_err(|_| AppError::Internal)?,
             previous_cursor: cursor((result.ordinal > 1).then(|| result.ordinal - 1))?,
             next_cursor: cursor(result.next)?,
-            ordinal: SafeCountDto::new(u64::from(result.ordinal)).ok_or(AppError::Internal)?,
+            ordinal: SafeCount::new(u64::from(result.ordinal)).ok_or(AppError::Internal)?,
             file: file_metadata(&review, &patch_revision(&result.revision.id)?, result.file)?,
             text: result.text,
         },

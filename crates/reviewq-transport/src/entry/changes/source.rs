@@ -5,13 +5,19 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_app::access::AppError;
 use reviewq_app::changes::{
-    PATCH_SOURCE_BYTES, PatchSide, PatchSourceRequest, PatchSourceRow, PatchSourceTarget,
+    PATCH_SOURCE_BYTES, PatchSourceRequest, PatchSourceRow, PatchSourceTarget,
 };
+use reviewq_protocol::api::changes::PatchSide;
+use reviewq_protocol::api::changes::source::{
+    PatchSourceCursor, PatchSourcePage, PatchSourceResponse,
+};
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::{FileId, GitSha, PatchETag, ReviewId};
 use serde::Deserialize;
 
 use super::{
-    ApiError, Entry, EventCursorDto, FileIdDto, GitShaDto, PatchETagDto, Path, Query, ReviewIdDto,
-    SafeCountDto, check_source, dto, parse_review, patch_revision, read_source, valid_revision,
+    ApiError, Entry, Path, Query, check_source, parse_review, patch_revision, read_source,
+    valid_revision,
 };
 
 #[derive(Deserialize)]
@@ -68,7 +74,7 @@ pub(in crate::entry) async fn source(
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
-    if !valid_revision(&query.revision) || FileIdDto::new(query.file_id.as_str()).is_none() {
+    if !valid_revision(&query.revision) || FileId::new(query.file_id.as_str()).is_err() {
         return Err(AppError::InvalidRequest.into());
     }
     let target = query.target()?;
@@ -77,7 +83,7 @@ pub(in crate::entry) async fn source(
         .next()
         .and_then(|value| value.to_str().ok())
         .filter(|_| matches.next().is_none())
-        .and_then(PatchETagDto::new)
+        .and_then(|value| PatchETag::new(value).ok())
         .ok_or(AppError::PreconditionFailed)?;
     let selected = read_source(&entry, &actor, &review_id).await?;
     let provider = selected
@@ -97,16 +103,19 @@ pub(in crate::entry) async fn source(
         )
         .await?;
     check_source(&entry, &actor, &review_id, &selected).await?;
-    let response = dto::PatchSourceResponse {
-        cursor: EventCursorDto::new(selected.cursor.get()).ok_or(AppError::Internal)?,
-        data: dto::PatchSourcePage {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+    let response = PatchSourceResponse {
+        cursor: selected.cursor,
+        data: PatchSourcePage {
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision: patch_revision(&page.revision.id)?,
-            file_id: FileIdDto::new(page.file_id).ok_or(AppError::Internal)?,
-            base_sha: GitShaDto::new(page.revision.base.to_string()).ok_or(AppError::Internal)?,
-            start_sha: GitShaDto::new(page.revision.start.to_string()).ok_or(AppError::Internal)?,
-            head_sha: GitShaDto::new(page.revision.head.to_string()).ok_or(AppError::Internal)?,
-            patch_etag: PatchETagDto::new(page.etag.as_str()).ok_or(AppError::Internal)?,
+            file_id: FileId::new(&page.file_id).map_err(|_| AppError::Internal)?,
+            base_sha: GitSha::new(&page.revision.base.to_string())
+                .map_err(|_| AppError::Internal)?,
+            start_sha: GitSha::new(&page.revision.start.to_string())
+                .map_err(|_| AppError::Internal)?,
+            head_sha: GitSha::new(&page.revision.head.to_string())
+                .map_err(|_| AppError::Internal)?,
+            patch_etag: PatchETag::new(page.etag.as_str()).map_err(|_| AppError::Internal)?,
             total_bytes: count(page.window.total.byte)?,
             total_rows: count(page.window.total.row)?,
             rows: page
@@ -119,7 +128,7 @@ pub(in crate::entry) async fn source(
                 .window
                 .next
                 .map(|next| {
-                    Ok::<_, AppError>(dto::PatchSourceCursor {
+                    Ok::<_, AppError>(PatchSourceCursor {
                         row: count(next.row)?,
                         byte: count(next.byte)?,
                     })
@@ -143,8 +152,10 @@ pub(in crate::entry) async fn source(
     Ok(response)
 }
 
-fn source_row(row: PatchSourceRow) -> Result<dto::PatchSourceRow, AppError> {
-    Ok(dto::PatchSourceRow {
+fn source_row(
+    row: PatchSourceRow,
+) -> Result<reviewq_protocol::api::changes::source::PatchSourceRow, AppError> {
+    Ok(reviewq_protocol::api::changes::source::PatchSourceRow {
         row: count(row.row)?,
         hunk: row.hunk.map(count).transpose()?,
         old_line: row
@@ -163,6 +174,6 @@ fn source_row(row: PatchSourceRow) -> Result<dto::PatchSourceRow, AppError> {
     })
 }
 
-fn count(value: usize) -> Result<SafeCountDto, AppError> {
-    SafeCountDto::new(value as u64).ok_or(AppError::Internal)
+fn count(value: usize) -> Result<SafeCount, AppError> {
+    SafeCount::new(value as u64).ok_or(AppError::Internal)
 }

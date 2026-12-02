@@ -3,14 +3,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
-use reviewq_domain::identity::NativeTurnId;
+use reviewq_protocol::ids::TurnId;
 
-use super::{Codex, history::Turn, session::Thread};
+use super::Codex;
+use super::history::Turn;
+use super::session::Thread;
 
 const MAX_LOOKUPS: usize = 64;
 const KEEP_PROGRESS: Duration = Duration::from_secs(10 * 60);
 
-type Key = (String, NativeTurnId);
+type Key = (String, TurnId);
 
 #[derive(Default)]
 pub(super) struct TurnLookups(Mutex<HashMap<Key, Position>>);
@@ -25,7 +27,7 @@ impl Codex {
     pub(super) async fn original_turn(
         &self,
         thread: &Thread,
-        id: &NativeTurnId,
+        id: &TurnId,
     ) -> Result<Option<Turn>, AppError> {
         let generation = self.history_generation(thread).await?;
         let key = (thread.id.clone(), id.clone());

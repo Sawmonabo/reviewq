@@ -15,8 +15,9 @@ use reviewq_app::reports::{
     MAX_SECTION_SCALARS, QuoteResolution, ReportContext, ReportDelivery, ReportHistory,
     ReportPosition, ReportReference, ReportSection, ReportStore, ReportSummary, ReportView,
 };
-use reviewq_domain::identity::{ReceiptId, Revision, RunId};
-use reviewq_domain::ledger::VersionKind;
+use reviewq_protocol::api::reports::VersionKind;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReceiptId, RunId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::events::snapshot;
@@ -392,7 +393,9 @@ pub(crate) fn version(
 fn decode_version(row: &Row<'_>) -> Result<Version, StoreError> {
     Ok(Version {
         artifact_id: row.get(12)?,
-        kind: VersionKind::from_label(text(row, 19)?).ok_or(AppError::Internal)?,
+        kind: text(row, 19)?
+            .parse::<VersionKind>()
+            .map_err(|_| AppError::Internal)?,
         ledger_sequence: Revision::try_from(row.get::<_, i64>(20)?)
             .map_err(|_| AppError::Internal)?,
         checked_at_ms: row.get(21)?,

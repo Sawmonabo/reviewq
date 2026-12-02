@@ -1,13 +1,16 @@
-use reviewq_domain::identity::{
-    EventCursor, GitLabOrigin, GitSha, MergeRequestIid, MrIdentity, Revision, TicketKey,
-};
-use reviewq_domain::settings::{BoardScope, CheckoutBinding};
+use reviewq_protocol::api::changes::DiscussionResolution;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{GitSha, ReportHash, TicketKey};
 
 use crate::access::{Actor, AppError, AppFuture, Service};
 use crate::changes::ChangeSource;
 use crate::events::Snapshot;
-use crate::queue::{MergeRequestState, ReviewLookup, ReviewSource};
+use crate::git_hosting::{GitLabOrigin, MrIdentity};
+use crate::queue::{ReviewLookup, ReviewSource};
 use crate::settings::ActiveSource;
+use crate::settings::scope::{BoardScope, CheckoutBinding};
 use crate::workspace::{ConfiguredProject, WorkspaceStore};
 
 mod project_history;
@@ -383,7 +386,7 @@ pub struct DiscoveryEvidence {
 }
 
 pub struct DiscoveryDiscussion {
-    pub resolution: crate::changes::DiscussionResolution,
+    pub resolution: DiscussionResolution,
     pub notes: Vec<DiscussionNoteTime>,
 }
 
@@ -413,14 +416,14 @@ pub struct WorkflowDiscussion {
     pub id: String,
     pub root_note_id: Option<u64>,
     pub resolved_by: Option<u64>,
-    pub resolution: crate::changes::DiscussionResolution,
+    pub resolution: DiscussionResolution,
     pub notes: Vec<WorkflowNote>,
 }
 
 pub struct WorkflowNote {
     pub id: u64,
     pub author: u64,
-    pub body_hash: reviewq_domain::identity::ReportHash,
-    pub positioned_head: Option<reviewq_domain::identity::GitSha>,
+    pub body_hash: ReportHash,
+    pub positioned_head: Option<reviewq_protocol::ids::GitSha>,
     pub created_at_ms: i64,
 }

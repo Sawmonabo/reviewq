@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{NativeTask, TaskStatus};
-use reviewq_domain::session::{HostProvider, NativeBinding};
+use reviewq_app::hosts::identity::{HostProvider, NativeBinding};
 use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
 

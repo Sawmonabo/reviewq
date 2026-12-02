@@ -1,9 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
 import { findRunSession, readOverview, readRun, resolveReview } from "../api/client";
-import type { Notification, RunDetail, SessionSummary } from "../api/generated/contracts";
-import type { RunStartRequest } from "../api/generated/contracts/launch";
-import type { Tab } from "../api/generated/contracts/notifications";
+import type {
+  Notification,
+  RunDetail,
+  RunStartRequest,
+  SessionSummary,
+  Tab,
+} from "../api/generated";
 import { readNotifications } from "../api/workspace";
 import { ActionMenu } from "../components/ActionMenu";
 import { Icon } from "../components/Icon";

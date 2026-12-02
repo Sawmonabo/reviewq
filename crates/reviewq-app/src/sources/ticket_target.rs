@@ -6,16 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::TicketKey;
 use tokio::time::timeout;
-
-use reviewq_domain::identity::TicketKey;
-
-use crate::access::AppError;
-use crate::queue::{MergeRequestState, ReviewSource};
-use crate::workspace::ConfiguredProject;
 
 use super::project_history::{HISTORY_PAGES, catch_up, open_matches};
 use super::{HistoryCandidate, ProjectHistoryStore, ReviewResolution, ReviewSourceReader};
+use crate::access::AppError;
+use crate::queue::ReviewSource;
+use crate::workspace::ConfiguredProject;
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
 /// lookup reads at a time to confirm them: a ticket that a hundred closed merge requests name

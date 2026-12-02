@@ -1,4 +1,4 @@
-use reviewq_domain::identity::{NativeInputId, ReportHash};
+use reviewq_protocol::ids::{InputId, ReportHash};
 
 use super::FileContentRef;
 use crate::reading::Literal;
@@ -55,7 +55,7 @@ pub enum DocumentMatchMode {
 pub struct SearchHit<Reference = FileContentRef, Position = SearchPoint> {
     pub reference: Reference,
     pub point: Position,
-    pub tool_call: Option<NativeInputId>,
+    pub tool_call: Option<InputId>,
     pub before: String,
     pub matched: String,
     pub after: String,

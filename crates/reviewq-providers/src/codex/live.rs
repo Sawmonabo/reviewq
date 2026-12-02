@@ -3,8 +3,8 @@ use std::sync::Mutex;
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{HistorySession, NativeLiveSignal, SourceAnchor};
-use reviewq_domain::identity::{NativeInputId, NativeTurnId};
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
+use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -24,8 +24,8 @@ struct Source {
 }
 
 struct ActiveItem {
-    turn: NativeTurnId,
-    entry: NativeInputId,
+    turn: TurnId,
+    entry: InputId,
     offset: u64,
 }
 

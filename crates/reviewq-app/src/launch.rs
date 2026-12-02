@@ -2,24 +2,26 @@
 
 use std::sync::Arc;
 
-use reviewq_domain::identity::{ReviewId, Revision};
-use reviewq_domain::session::HostProvider;
-use reviewq_domain::settings::{CheckoutBinding, NativeSkill};
+use reviewq_protocol::api::launch::LaunchState;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, InputId, ReviewId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::settings::NativeSkillOption;
-
 use crate::access::{AppError, AppFuture};
+use crate::hosts::identity::HostProvider;
 use crate::ledger::readback::append_rule;
-use crate::queue::{MergeRequestState, ReviewSource};
+use crate::queue::ReviewSource;
+use crate::settings::NativeSkillOption;
+use crate::settings::scope::{CheckoutBinding, NativeSkill};
 
 mod effects;
 mod readback;
-pub use effects::{Blocked, Cause, Entered, InLine, LaunchLine, Stage as LaunchStage, passing};
 pub use effects::{
-    ClaudeLaunchLocator, LaunchClaim, LaunchDoor, LaunchProgress, LaunchReadback, LaunchReceipt,
-    LaunchRecord, LaunchRequest, LaunchStart, LaunchState, LaunchStore, NativeLaunchResult,
-    NativeLauncher, NativeLaunchers, ObservedLaunchSettings, QueuedCancel, QueuedLaunch,
+    Blocked, Cause, ClaudeLaunchLocator, Entered, InLine, LaunchClaim, LaunchDoor, LaunchLine,
+    LaunchProgress, LaunchReadback, LaunchReceipt, LaunchRecord, LaunchRequest, LaunchStart,
+    LaunchStore, NativeLaunchResult, NativeLauncher, NativeLaunchers, ObservedLaunchSettings,
+    QueuedCancel, QueuedLaunch, Stage as LaunchStage, passing,
 };
 pub use readback::NeverStartedReads;
 
@@ -86,7 +88,7 @@ pub enum Invocation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaunchDetails {
-    pub source: reviewq_domain::identity::GitSha,
+    pub source: GitSha,
     pub state: LaunchState,
     pub invocation: Invocation,
     pub context: Option<String>,
@@ -108,8 +110,8 @@ pub struct RequestEvidence {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RequestInput {
     pub slot: RequestInputSlot,
-    pub turn: reviewq_domain::identity::NativeTurnId,
-    pub entry: reviewq_domain::identity::NativeInputId,
+    pub turn: TurnId,
+    pub entry: InputId,
     pub generation: String,
 }
 

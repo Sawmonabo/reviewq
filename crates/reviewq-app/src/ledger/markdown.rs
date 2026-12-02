@@ -9,11 +9,11 @@ use std::fmt::{self, Display, Formatter};
 use std::ops::Range;
 
 use satteri_pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use shown::ShownText;
 
 use super::NoteSection;
 use super::layout::{COVER_LABELS, CardLabel, CountsLine};
 use crate::reports::{REPORT_MARKDOWN, Undrawable};
-use shown::ShownText;
 
 mod content;
 mod shown;

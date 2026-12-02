@@ -7,13 +7,11 @@
 
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::launch::{LaunchDoor, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
-use reviewq_domain::identity::{ReviewId, SubmissionId};
+use reviewq_protocol::ids::{ReviewId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
-use rusqlite::Connection;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{authorize, previous};
-
 use crate::queue::parse;
 use crate::workspace::actor_key;
 use crate::{SqliteStore, StoreError};

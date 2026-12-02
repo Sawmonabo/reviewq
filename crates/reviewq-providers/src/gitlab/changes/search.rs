@@ -1,10 +1,11 @@
 use regex::bytes::{Regex, RegexBuilder};
 use reviewq_app::access::AppError;
 use reviewq_app::changes::{
-    PatchAvailability, PatchBytes, PatchFile, PatchMetrics, PatchSearchCursor, PatchSearchMatch,
-    PatchSearchPage, PatchSearchRequest,
+    PatchBytes, PatchFile, PatchMetrics, PatchSearchCursor, PatchSearchMatch, PatchSearchPage,
+    PatchSearchRequest,
 };
-use reviewq_domain::identity::MrIdentity;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_protocol::api::changes::PatchAvailability;
 
 use super::lease::Key;
 use super::{GitLab, MAX_PATCH_FILES, first_ordinal, ordinal, wire};

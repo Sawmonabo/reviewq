@@ -5,9 +5,13 @@ use reviewq_app::decisions::{
     Decision, DecisionRequest, DecisionResult, DecisionStore, Disposition, FollowupFrontier,
     Frontier, ObservedAttention, ReportFrontier, SessionFrontier, TerminalDecision,
 };
-use reviewq_app::events::{ResourceKey, Snapshot};
-use reviewq_app::queue::{MergeRequestState, ReviewSource, RunSummary};
-use reviewq_domain::identity::{MrIdentity, NotificationId, ReviewId, Revision, SubmissionId};
+use reviewq_app::events::Snapshot;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_app::queue::{ReviewSource, RunSummary};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -229,11 +233,7 @@ fn digest(input: &DecisionRequest) -> [u8; 32] {
     digest.finalize().into()
 }
 
-fn terminal_digest(
-    target: &str,
-    sha: &reviewq_domain::identity::GitSha,
-    disposition: Disposition,
-) -> [u8; 32] {
+fn terminal_digest(target: &str, sha: &GitSha, disposition: Disposition) -> [u8; 32] {
     let mut digest = Sha256::new();
     update_framed(&mut digest, target.as_bytes());
     update_framed(&mut digest, sha.as_str().as_bytes());

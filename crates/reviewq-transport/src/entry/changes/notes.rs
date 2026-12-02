@@ -8,13 +8,18 @@ use reviewq_app::changes::{
     DiscussionDraft, DiscussionInvalidation, DiscussionScope, DiscussionTarget, NoteAddress,
 };
 use reviewq_app::reading::displayed_markdown;
-use reviewq_domain::identity::{EventCursor, ReviewId};
+use reviewq_protocol::api::changes::notes::{DiscussionDestination, DiscussionDestinationResponse};
+use reviewq_protocol::api::changes::{
+    DiscussionResolution, NoteKind, PatchDiscussion, PatchDiscussionNote,
+};
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
+use reviewq_protocol::ids::{PageCursor, ReviewId};
+use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ApiError, Entry, EventCursorDto, PageCursorDto, Path, Query, ReviewIdDto, SafeCountDto,
-    SelectedSource, Success, check_discussions, discussion, dto, parse_review, patch_revision,
-    project_anchor, read_source, valid_revision,
+    ApiError, Entry, Path, Query, SelectedSource, check_discussions, discussion, parse_review,
+    patch_revision, project_anchor, read_source, valid_revision,
 };
 
 mod search;
@@ -121,7 +126,7 @@ pub(in crate::entry) async fn note_destination(
     headers: HeaderMap,
     Path(review): Path<String>,
     Query(query): Query<DestinationQuery>,
-) -> Result<Json<dto::DiscussionDestinationResponse>, ApiError> {
+) -> Result<Json<DiscussionDestinationResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     if !valid_revision(&query.revision) {
@@ -170,9 +175,9 @@ pub(in crate::entry) async fn note_destination(
     };
     check_discussions(&entry, &actor, &review_id, &source, epoch).await?;
     Ok(Json(Success {
-        cursor: event_cursor(source.cursor)?,
-        data: dto::DiscussionDestination {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
+        data: DiscussionDestination {
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision: patch_revision(&scope.revision)?,
             thread: destination.0,
             note_id: destination.1,
@@ -186,7 +191,7 @@ pub(in crate::entry) async fn note_destination(
     }))
 }
 
-type Destination = (dto::PatchDiscussion, String, dto::NoteKind, Option<String>);
+type Destination = (PatchDiscussion, String, NoteKind, Option<String>);
 
 fn resolve(
     target: DiscussionTarget,
@@ -221,7 +226,7 @@ fn resolve(
             Ok((
                 draft_thread(draft, note_id.clone(), mr_url)?,
                 note_id,
-                dto::NoteKind::Draft,
+                NoteKind::Draft,
                 parent,
             ))
         }
@@ -247,19 +252,19 @@ fn draft_thread(
     draft: DiscussionDraft,
     note_id: String,
     web_url: String,
-) -> Result<dto::PatchDiscussion, AppError> {
-    Ok(dto::PatchDiscussion {
+) -> Result<PatchDiscussion, AppError> {
+    Ok(PatchDiscussion {
         discussion_id: note_id.clone(),
         anchor: draft.anchor.as_ref().map(project_anchor).transpose()?,
         outdated: draft.outdated,
         web_url,
         our_participation: true,
-        resolution: dto::DiscussionResolution::Comment,
-        notes: vec![dto::PatchDiscussionNote {
+        resolution: DiscussionResolution::Comment,
+        notes: vec![PatchDiscussionNote {
             note_id,
             web_url: String::new(),
             author: draft.author,
-            author_id: reviewq_protocol::UpstreamIdDto::new(draft.account),
+            author_id: reviewq_protocol::ids::provider::UpstreamIdDto::try_from(draft.account).ok(),
             ours: false,
             body: draft.body,
             created_at: None,
@@ -270,13 +275,13 @@ fn draft_thread(
     })
 }
 
-fn note_kind(outdated: bool, positioned: bool) -> dto::NoteKind {
+fn note_kind(outdated: bool, positioned: bool) -> NoteKind {
     if outdated {
-        dto::NoteKind::Outdated
+        NoteKind::Outdated
     } else if positioned {
-        dto::NoteKind::Inline
+        NoteKind::Inline
     } else {
-        dto::NoteKind::General
+        NoteKind::General
     }
 }
 
@@ -284,19 +289,15 @@ fn invalidates(error: &AppError) -> bool {
     error.refuses_access() || matches!(error, AppError::CursorExpired | AppError::NotFound)
 }
 
-fn count(value: usize) -> Result<SafeCountDto, AppError> {
-    SafeCountDto::new(value as u64).ok_or(AppError::Internal)
-}
-
-fn event_cursor(cursor: EventCursor) -> Result<EventCursorDto, AppError> {
-    EventCursorDto::new(cursor.get()).ok_or(AppError::Internal)
+fn count(value: usize) -> Result<SafeCount, AppError> {
+    SafeCount::new(value as u64).ok_or(AppError::Internal)
 }
 
 fn token<T: Serialize>(
     entry: &Entry,
     purpose: &[u8],
     position: &T,
-) -> Result<PageCursorDto, AppError> {
-    PageCursorDto::new(entry.auth.endpoint.encode_cursor(purpose, position)?)
-        .ok_or(AppError::Internal)
+) -> Result<PageCursor, AppError> {
+    PageCursor::new(&entry.auth.endpoint.encode_cursor(purpose, position)?)
+        .map_err(|_| AppError::Internal)
 }

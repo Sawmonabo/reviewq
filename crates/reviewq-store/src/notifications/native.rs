@@ -1,13 +1,14 @@
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::ResourceKey;
 use reviewq_app::history::HistorySession;
 use reviewq_app::hosts::NativeSessionMetadata;
+use reviewq_app::hosts::identity::{HostProvider, SessionTarget};
 use reviewq_app::notifications::{
-    Kind, NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence, Observation,
-    Source, TrackedNative,
+    NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence, Observation,
+    TrackedNative,
 };
-use reviewq_domain::identity::{NotificationId, ReportHash, SessionKey};
-use reviewq_domain::session::{HostProvider, SessionTarget};
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{NotificationId, ReportHash, SessionKey};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, params};
@@ -164,7 +165,7 @@ fn record(
                 HostProvider::Codex,
                 target,
                 NativeOccurrence {
-                    kind: Kind::AgentQuestion,
+                    kind: NotificationKind::AgentQuestion,
                     native_ref: evidence.key.request,
                     at_ms: Some(evidence.occurred_at_ms),
                     desktop_episode: None,
@@ -175,8 +176,10 @@ fn record(
         }
     }
     for event in observed.events {
-        if matches!(event.kind, Kind::AgentFailure | Kind::Quota)
-            && event.at_ms.is_none_or(|time| time < started)
+        if matches!(
+            event.kind,
+            NotificationKind::AgentFailure | NotificationKind::Quota
+        ) && event.at_ms.is_none_or(|time| time < started)
         {
             continue;
         }
@@ -220,20 +223,20 @@ pub(crate) fn insert(
         return Err(AppError::InvalidRequest.into());
     }
     let label = match event.kind {
-        Kind::AgentQuestion => "An agent has a question",
-        Kind::AgentPermission => "An agent is waiting on permission",
-        Kind::AgentFailure => "An agent turn failed",
-        Kind::Quota => "Codex usage is limited",
+        NotificationKind::AgentQuestion => "An agent has a question",
+        NotificationKind::AgentPermission => "An agent is waiting on permission",
+        NotificationKind::AgentFailure => "An agent turn failed",
+        NotificationKind::Quota => "Codex usage is limited",
         _ => return Err(AppError::InvalidRequest.into()),
     };
     let source = match provider {
-        HostProvider::Claude => Source::Claude,
-        HostProvider::Codex => Source::Codex,
+        HostProvider::Claude => NotificationSource::Claude,
+        HostProvider::Codex => NotificationSource::Codex,
     };
     let mut identity = Sha256::new();
     let kind = event.kind.to_string();
     let (scope, occurrence) = match (event.kind, event.desktop_episode.as_deref()) {
-        (Kind::Quota, Some(episode)) => (target.review_id().as_str(), episode),
+        (NotificationKind::Quota, Some(episode)) => (target.review_id().as_str(), episode),
         _ => (target.session_key().as_str(), event.native_ref.as_str()),
     };
     for part in [scope, kind.as_str(), occurrence] {

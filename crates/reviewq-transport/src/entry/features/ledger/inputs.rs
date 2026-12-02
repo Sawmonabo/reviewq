@@ -7,17 +7,18 @@ use reviewq_app::followups::NextAction;
 use reviewq_app::ledger::record::FindingInput;
 use reviewq_app::ledger::{
     FindingAssessment, FindingFields, FindingOutcome, FindingPatch, LedgerRead, LedgerSelection,
-    NoteKey, NoteSection, NoteWrite, SubmitReview,
+    NoteKey, NoteWrite, SubmitReview,
 };
 use reviewq_app::reports::{
-    Assessment, FindingBasis, FindingBasisKind, FindingConclusion, FindingDetails, FindingKind,
-    FindingLocation, RevisionEvidence, Severity, Verdict,
+    Assessment, FindingBasis, FindingDetails, FindingLocation, RevisionEvidence,
 };
-use reviewq_domain::ledger::RecordRevision;
-use reviewq_protocol::NoteIdDto;
-use reviewq_protocol::followups as followup_dto;
-use reviewq_protocol::ledger as dto;
-use reviewq_protocol::reports as report_dto;
+use reviewq_protocol::api::reports::{
+    FindingBasisKind, FindingConclusion, FindingKind, NoteSection, Severity, Verdict,
+};
+use reviewq_protocol::api::{followups as followup_dto, reports as report_dto};
+use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::ids::provider::NoteId;
+use reviewq_protocol::tools::reviewing::{ReadDraft, SaveFinding, SaveSection, SetFindingOutcome};
 
 use super::cursor;
 use crate::entry::ServiceEndpoint;
@@ -26,7 +27,7 @@ use crate::entry::pages::parse;
 /// `save_finding`: a new finding without `id`, otherwise a patch of the fields given. An
 /// empty `proposedComment`, `replyToNote` or `details` removes the field and `locations: []`
 /// clears the locations; a new finding stores no empty text.
-pub(super) fn finding(input: dto::SaveFinding) -> Result<FindingInput, AppError> {
+pub(super) fn finding(input: SaveFinding) -> Result<FindingInput, AppError> {
     let Some(id) = input.id else {
         let fields = FindingFields {
             title: given(input.title)?,
@@ -52,7 +53,7 @@ pub(super) fn finding(input: dto::SaveFinding) -> Result<FindingInput, AppError>
         return Ok(FindingInput::New(fields));
     };
     Ok(FindingInput::Change {
-        id: parse(id.as_str())?,
+        id,
         expected_revision: revision(given(input.expected_revision)?)?,
         patch: FindingPatch {
             title: input.title,
@@ -74,9 +75,9 @@ pub(super) fn finding(input: dto::SaveFinding) -> Result<FindingInput, AppError>
 }
 
 /// `set_finding_outcome`.
-pub(super) fn assessment(input: dto::SetFindingOutcome) -> Result<FindingAssessment, AppError> {
+pub(super) fn assessment(input: SetFindingOutcome) -> Result<FindingAssessment, AppError> {
     Ok(FindingAssessment {
-        id: parse(input.id.as_str())?,
+        id: input.id,
         expected_revision: revision(input.expected_revision)?,
         outcome: FindingOutcome {
             conclusion: conclusion(input.outcome),
@@ -95,7 +96,7 @@ pub(super) fn assessment(input: dto::SetFindingOutcome) -> Result<FindingAssessm
 }
 
 /// `save_section`: an `extra` note by its title, any other section by its name.
-pub(super) fn note(input: dto::SaveSection) -> Result<NoteWrite, AppError> {
+pub(super) fn note(input: SaveSection) -> Result<NoteWrite, AppError> {
     let key = match note_section(input.section) {
         NoteSection::Extra => NoteKey::extra(given(input.title)?),
         section => NoteKey::fixed(section).ok_or(AppError::InvalidRequest)?,
@@ -109,18 +110,9 @@ pub(super) fn note(input: dto::SaveSection) -> Result<NoteWrite, AppError> {
 
 /// `read_draft`: the findings named by `ids`, the notes named by `sections`, or the short
 /// list when neither is given, continued after `cursor`.
-pub(super) fn read(
-    endpoint: &ServiceEndpoint,
-    input: dto::ReadDraft,
-) -> Result<LedgerRead, AppError> {
+pub(super) fn read(endpoint: &ServiceEndpoint, input: ReadDraft) -> Result<LedgerRead, AppError> {
     let selection = if !input.ids.is_empty() {
-        LedgerSelection::Findings(
-            input
-                .ids
-                .iter()
-                .map(|id| parse(id.as_str()))
-                .collect::<Result<_, _>>()?,
-        )
+        LedgerSelection::Findings(input.ids.to_vec())
     } else if !input.sections.is_empty() {
         LedgerSelection::Notes(input.sections.into_iter().map(note_section).collect())
     } else {
@@ -136,7 +128,9 @@ pub(super) fn read(
 }
 
 /// `submit_review`.
-pub(super) fn submit(input: dto::SubmitReview) -> Result<SubmitReview, AppError> {
+pub(super) fn submit(
+    input: reviewq_protocol::tools::reviewing::SubmitReview,
+) -> Result<SubmitReview, AppError> {
     Ok(SubmitReview {
         verdict: input.verdict.map(verdict),
         revision: input.revision.map(reviewed_revision).transpose()?,
@@ -151,7 +145,7 @@ pub(super) fn submit(input: dto::SubmitReview) -> Result<SubmitReview, AppError>
                 finding_ids: assessment
                     .finding_ids
                     .iter()
-                    .map(|id| id.as_str().to_owned())
+                    .map(ToString::to_string)
                     .collect(),
                 next_action: match assessment.next_action {
                     followup_dto::NextAction::Review => NextAction::Review,
@@ -177,9 +171,9 @@ fn written(text: String) -> Option<String> {
 fn reply_target(text: String) -> Result<Option<String>, AppError> {
     match written(text) {
         None => Ok(None),
-        Some(text) => NoteIdDto::new(text)
+        Some(text) => NoteId::new(&text)
             .map(|note| Some(note.as_str().to_owned()))
-            .ok_or(AppError::InvalidRequest),
+            .map_err(|_| AppError::InvalidRequest),
     }
 }
 
@@ -239,25 +233,25 @@ fn conclusion(value: report_dto::FindingConclusion) -> FindingConclusion {
     }
 }
 
-fn verdict(value: dto::ClosingVerdict) -> Verdict {
+fn verdict(value: report_dto::ClosingVerdict) -> Verdict {
     match value {
-        dto::ClosingVerdict::Approve => Verdict::Approve,
-        dto::ClosingVerdict::RequestChanges => Verdict::RequestChanges,
-        dto::ClosingVerdict::Blocked => Verdict::Blocked,
+        report_dto::ClosingVerdict::Approve => Verdict::Approve,
+        report_dto::ClosingVerdict::RequestChanges => Verdict::RequestChanges,
+        report_dto::ClosingVerdict::Blocked => Verdict::Blocked,
     }
 }
 
-fn note_section(value: dto::NoteSection) -> NoteSection {
+fn note_section(value: report_dto::NoteSection) -> NoteSection {
     match value {
-        dto::NoteSection::Title => NoteSection::Title,
-        dto::NoteSection::Summary => NoteSection::Summary,
-        dto::NoteSection::Rationale => NoteSection::Rationale,
-        dto::NoteSection::Flow => NoteSection::Flow,
-        dto::NoteSection::Changes => NoteSection::Changes,
-        dto::NoteSection::Threads => NoteSection::Threads,
-        dto::NoteSection::Questions => NoteSection::Questions,
-        dto::NoteSection::Verification => NoteSection::Verification,
-        dto::NoteSection::Publication => NoteSection::Publication,
-        dto::NoteSection::Extra => NoteSection::Extra,
+        report_dto::NoteSection::Title => NoteSection::Title,
+        report_dto::NoteSection::Summary => NoteSection::Summary,
+        report_dto::NoteSection::Rationale => NoteSection::Rationale,
+        report_dto::NoteSection::Flow => NoteSection::Flow,
+        report_dto::NoteSection::Changes => NoteSection::Changes,
+        report_dto::NoteSection::Threads => NoteSection::Threads,
+        report_dto::NoteSection::Questions => NoteSection::Questions,
+        report_dto::NoteSection::Verification => NoteSection::Verification,
+        report_dto::NoteSection::Publication => NoteSection::Publication,
+        report_dto::NoteSection::Extra => NoteSection::Extra,
     }
 }

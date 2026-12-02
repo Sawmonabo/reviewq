@@ -9,7 +9,7 @@ Paths below are relative to `web/src/`. Create them as each production feature l
 | Responsibility | Example | Ownership |
 | --- | --- | --- |
 | Browser entry, navigation, selection | `main.tsx`, `app/App.tsx`, `app/views/QueueView.tsx` | Mount once. The app confirms one selected run, composes sibling features and owns navigation callbacks. |
-| API transport and wire shapes | `api/client.ts`, `api/history.ts`, `api/generated/contracts.ts` | Decode unknown data, enforce size and identity, return typed results/errors. Keep generated declarations under the contract owner's control. |
+| API transport and wire shapes | `api/client.ts`, `api/history.ts`, `api/generated.ts` | Decode unknown data, enforce size and identity, return typed results/errors. Keep generated declarations under the contract owner's control. |
 | Feature behavior | `features/review/ReviewDrawer.tsx`, `features/review/transcript/useHistory.ts`, `features/review/changes/patch-document.ts` | Keep single-feature hooks, ordinary functions, props and styles here. Multiple tabs within review may share a discussion component at their nearest common owner. |
 | Shared JSX | `components/markdown/MarkdownContent.tsx` | Used by both review and ticket content. Keep a diagram-only hook beside the component that needs it. |
 | Shared React behavior | `hooks/useScrollPosition.ts` | Use for shared stateful behavior such as maintaining independently scrolling panes. Each call has its own state unless connected to a shared owner. |

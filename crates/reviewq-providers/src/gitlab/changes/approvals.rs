@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use reviewq_app::access::AppError;
 use reviewq_app::changes::{ApprovalFacts, ApprovalRule, ApprovalView, Approver};
-use reviewq_domain::identity::{GitSha, MrIdentity};
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_protocol::ids::GitSha;
 use serde::Deserialize;
 
 use super::GitLab;

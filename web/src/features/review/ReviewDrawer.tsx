@@ -4,12 +4,12 @@ import { readOverview } from "../../api/client";
 import type {
   Disposition,
   MergeRequestRow,
+  ResultSummary,
   ReviewOverview,
   RunDetail,
   SessionSummary,
-} from "../../api/generated/contracts";
-import type { ResultSummary } from "../../api/generated/contracts/followups";
-import type { Tab } from "../../api/generated/contracts/notifications";
+  Tab,
+} from "../../api/generated";
 import {
   cancelRecovery,
   changeFollowup,
@@ -812,7 +812,7 @@ function DrawerSummary({
     decision_required: ["Review ready", "blue"],
   };
   const native = session?.metadata;
-  const archived = reason === "closed_mr" || reason === "archive";
+  const archived = reason === "closed_mr";
   const state = archived
     ? review.focusedReportReviewedSha
       ? known.report_ready

@@ -1,21 +1,19 @@
 import { decodeUtf8, readBoundedBytes } from "./bounded-bytes";
 import { ApiResponseError, queryString, read, request } from "./client";
 import type {
+  ApprovalViewResponse,
+  CurrentPatchRevisionResponse,
   PatchDiscussionNote,
   PatchDiscussionText,
+  PatchDiscussionsResponse,
   PatchFile,
   PatchFileIndex,
+  PatchFileIndexResponse,
   PatchPath,
+  PatchPathsResponse,
   PatchSourcePage,
-} from "./generated/contracts";
-import {
-  isApprovalViewResponse,
-  isCurrentPatchRevisionResponse,
-  isPatchDiscussionsResponse,
-  isPatchFileIndexResponse,
-  isPatchPathsResponse,
-  isPatchSourceResponse,
-} from "./generated/validators.mjs";
+  PatchSourceResponse,
+} from "./generated";
 
 export const PATCH_WINDOW_BYTES = 64 * 1024;
 export const PATCH_SOURCE_WINDOW_BYTES = 128 * 1024;
@@ -61,9 +59,8 @@ export async function readPatchFiles(
   if (preferredFileId) query.set("preferredFileId", preferredFileId);
   const includeSelected = !position || !("cursor" in position);
   if (includeSelected) query.set("includeSelectedPreview", "1");
-  const result = await read(
+  const result = await read<PatchFileIndexResponse>(
     `${changesRoute(reviewId)}/files?${query}`,
-    isPatchFileIndexResponse,
     signal,
   );
   const { data } = result;
@@ -222,9 +219,8 @@ async function scanPatchPaths(
   const query = new URLSearchParams({ revision });
   let count = 0;
   for (let page = 0; page < 100; page++) {
-    const { cursor, data } = await read(
+    const { cursor, data } = await read<PatchPathsResponse>(
       `${changesRoute(reviewId)}/paths?${query}`,
-      isPatchPathsResponse,
       signal,
     );
     if (data.reviewId !== reviewId || data.revision !== revision) {
@@ -239,9 +235,8 @@ async function scanPatchPaths(
 }
 
 export async function readPatchRevision(reviewId: string, signal: AbortSignal) {
-  const result = await read(
+  const result = await read<CurrentPatchRevisionResponse>(
     `${changesRoute(reviewId)}/revision`,
-    isCurrentPatchRevisionResponse,
     signal,
   );
   if (result.data.reviewId !== reviewId) throw new Error("The selected review changed.");
@@ -269,9 +264,8 @@ export async function readPatchDiscussions(
     anchor: position?.anchor,
   });
   const wantsText = includeTextProjection && !cursor;
-  const result = await read(
+  const result = await read<PatchDiscussionsResponse>(
     `${changesRoute(reviewId)}/discussions${query}`,
-    isPatchDiscussionsResponse,
     signal,
     undefined,
     wantsText ? { "X-ReviewQ-Discussion-Text": "1" } : undefined,
@@ -376,9 +370,8 @@ export async function readPatchSource(
     fileId: file.fileId,
     ...("last" in target ? { last: 1 } : target),
   });
-  const { data } = await read(
+  const { data } = await read<PatchSourceResponse>(
     `${changesRoute(file.reviewId)}/source${query}`,
-    isPatchSourceResponse,
     signal,
     PATCH_SOURCE_WINDOW_BYTES,
     { "If-Match": file.patchETag },
@@ -603,7 +596,7 @@ function patchRoute(file: PatchFile, download = false): string {
 }
 
 export async function readApprovals(reviewId: string, signal: AbortSignal) {
-  const result = await read(`${changesRoute(reviewId)}/approvals`, isApprovalViewResponse, signal);
+  const result = await read<ApprovalViewResponse>(`${changesRoute(reviewId)}/approvals`, signal);
   if (result.data.reviewId !== reviewId) throw new Error("The approval scope changed.");
   return result;
 }

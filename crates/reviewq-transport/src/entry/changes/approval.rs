@@ -5,18 +5,19 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::changes::ApprovalFacts;
-use reviewq_protocol::changes as dto;
-use reviewq_protocol::{GitShaDto, ReviewIdDto, UpstreamIdDto, UtcTimestampDto};
+use reviewq_protocol::api::changes as dto;
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::{GitSha, ReviewId};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::Deserialize;
 
-use crate::entry::pages::{count, parse, success};
-
 use super::{ApiError, Entry, Path, Query, check_source, parse_review, read_source};
+use crate::entry::pages::{count, parse, success};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::entry) struct ApprovalQuery {
-    source_sha: Option<GitShaDto>,
+    source_sha: Option<GitSha>,
 }
 
 pub(in crate::entry) async fn approvals(
@@ -24,7 +25,7 @@ pub(in crate::entry) async fn approvals(
     headers: HeaderMap,
     Path(review): Path<String>,
     Query(query): Query<ApprovalQuery>,
-) -> Result<Json<dto::ApprovalViewResponse>, ApiError> {
+) -> Result<Json<dto::approvals::ApprovalViewResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     let source = read_source(&entry, &actor, &review_id).await?;
@@ -57,8 +58,8 @@ pub(in crate::entry) async fn approvals(
         .map(|rows| {
             rows.into_iter()
                 .map(|row| {
-                    Ok(dto::ApprovalRule {
-                        id: UpstreamIdDto::new(row.id).ok_or(AppError::Unavailable)?,
+                    Ok(dto::approvals::ApprovalRule {
+                        id: UpstreamIdDto::try_from(row.id).map_err(|_| AppError::Unavailable)?,
                         name: row.name,
                         approved: row.approved,
                         required: count(u64::from(row.required))?,
@@ -72,9 +73,9 @@ pub(in crate::entry) async fn approvals(
         })
         .transpose()?;
     Ok(Json(success(
-        dto::ApprovalView {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
-            source_sha: GitShaDto::new(current.head.as_str()).ok_or(AppError::Internal)?,
+        dto::approvals::ApprovalView {
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
+            source_sha: current.head.clone(),
             observed_at: timestamp(current.observed_at_ms)?,
             personal_approval: current.personal_approval,
             approvals: current
@@ -88,8 +89,11 @@ pub(in crate::entry) async fn approvals(
     )?))
 }
 
-fn facts(facts: ApprovalFacts, account: Option<u64>) -> Result<dto::ApprovalFacts, AppError> {
-    Ok(dto::ApprovalFacts {
+fn facts(
+    facts: ApprovalFacts,
+    account: Option<u64>,
+) -> Result<dto::approvals::ApprovalFacts, AppError> {
+    Ok(dto::approvals::ApprovalFacts {
         approved: facts.approved,
         required: facts
             .required
@@ -103,8 +107,8 @@ fn facts(facts: ApprovalFacts, account: Option<u64>) -> Result<dto::ApprovalFact
             .approvers
             .into_iter()
             .map(|person| {
-                Ok(dto::Approver {
-                    id: UpstreamIdDto::new(person.id).ok_or(AppError::Unavailable)?,
+                Ok(dto::approvals::Approver {
+                    id: UpstreamIdDto::try_from(person.id).map_err(|_| AppError::Unavailable)?,
                     username: person.username,
                     name: person.name,
                     is_you: account.map(|id| id == person.id),
@@ -115,6 +119,6 @@ fn facts(facts: ApprovalFacts, account: Option<u64>) -> Result<dto::ApprovalFact
     })
 }
 
-fn timestamp(value: i64) -> Result<UtcTimestampDto, AppError> {
-    UtcTimestampDto::from_unix_milliseconds(value).ok_or(AppError::Unavailable)
+fn timestamp(value: i64) -> Result<Timestamp, AppError> {
+    Timestamp::from_unix_milliseconds(value).ok_or(AppError::Unavailable)
 }

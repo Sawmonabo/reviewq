@@ -5,9 +5,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::queue::{SprintPair, collect_sprint_pairs};
-use reviewq_domain::identity::Revision;
-use reviewq_protocol::queue as dto;
-use reviewq_protocol::{RevisionDto, UpstreamIdDto};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::ids::provider::UpstreamIdDto;
 
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::success;
@@ -17,15 +16,14 @@ pub(in crate::entry) async fn load(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     ApiBytes(body): ApiBytes,
-) -> Result<Json<dto::LoadSprintsResponse>, ApiError> {
+) -> Result<Json<dto::sprints::LoadSprintsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let query: dto::LoadSprintsRequest =
+    let query: dto::sprints::LoadSprintsRequest =
         serde_json::from_slice(&body).map_err(|_| AppError::InvalidRequest)?;
     if query.pairs.is_empty() || query.pairs.len() > 32 {
         return Err(AppError::InvalidRequest.into());
     }
-    let expected =
-        Revision::try_from(query.expected_revision.get()).map_err(|_| AppError::InvalidRequest)?;
+    let expected = query.expected_revision;
     let _permit =
         tokio::time::timeout(std::time::Duration::from_secs(30), entry.sprint_load.lock())
             .await
@@ -60,17 +58,17 @@ pub(in crate::entry) async fn load(
         .map(project)
         .collect::<Result<_, _>>()?;
     Ok(Json(success(
-        dto::LoadedSprints {
-            settings_revision: RevisionDto::new(expected.get()).ok_or(AppError::Internal)?,
+        dto::sprints::LoadedSprints {
+            settings_revision: expected,
             loaded_pairs,
         },
         saved.cursor,
     )?))
 }
 
-pub(super) fn project(pair: SprintPair) -> Result<dto::SprintPair, AppError> {
-    Ok(dto::SprintPair {
-        board_id: UpstreamIdDto::new(pair.board).ok_or(AppError::Internal)?,
-        sprint_id: UpstreamIdDto::new(pair.sprint).ok_or(AppError::Internal)?,
+pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, AppError> {
+    Ok(dto::sprints::SprintPair {
+        board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| AppError::Internal)?,
+        sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| AppError::Internal)?,
     })
 }

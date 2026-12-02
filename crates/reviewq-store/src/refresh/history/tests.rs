@@ -1,9 +1,11 @@
 use std::os::unix::fs::PermissionsExt;
 
 use reviewq_app::access::AppError;
+use reviewq_app::git_hosting::GitLabOrigin;
 use reviewq_app::sources::{HistoryPage, ProjectHistoryRow, ProjectHistoryStore};
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::{GitLabOrigin, MergeRequestIid, ProjectId, TicketKey};
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::SqliteStore;

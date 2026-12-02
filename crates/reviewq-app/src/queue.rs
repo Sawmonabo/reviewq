@@ -1,19 +1,23 @@
 //! Verified review observations and scoped selection reads.
 
-use reviewq_domain::identity::{
-    GitSha, MrIdentity, ReceiptId, ReviewId, Revision, RunId, SessionKey, TicketKey,
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{
+    AgentSessionId, GitSha, ReceiptId, ReviewId, RunId, SessionKey, TicketKey,
 };
-use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::decisions::{Decision, Frontier};
 use crate::events::Snapshot;
+use crate::git_hosting::MrIdentity;
 use crate::hosts::HostPhase;
+use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use crate::sources::{MergeRequestAddress, SourceSync};
 
 mod archive;
 mod filters;
 mod sprints;
+pub mod stage;
 mod tracking;
 mod workspace;
 pub use archive::{
@@ -59,14 +63,6 @@ impl ReviewSource {
 pub struct ReviewAuthor {
     pub id: u64,
     pub username: String,
-}
-
-/// Authoritative provider lifecycle of a merge request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MergeRequestState {
-    Open,
-    Closed,
-    Merged,
 }
 
 /// One scoped review and its requested or default registered lead.
@@ -330,7 +326,7 @@ pub struct SessionSummary {
     pub session_key: SessionKey,
     pub parent: Option<SessionKey>,
     pub provider: HostProvider,
-    pub native_id: reviewq_domain::identity::NativeSessionId,
+    pub native_id: AgentSessionId,
     pub cwd: reviewq_utils::fs::AbsolutePath,
     pub metadata: crate::hosts::NativeSessionMetadata,
 }

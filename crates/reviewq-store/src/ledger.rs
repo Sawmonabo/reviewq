@@ -17,7 +17,8 @@ use reviewq_app::ledger::{
     HostSession, LedgerPage, LedgerRead, LedgerSnapshot, LedgerStore, PublishCommit,
     PublishOutcome, ReadBack, RecordWrite, Recorded, SettleCandidate, WriteRefusal,
 };
-use reviewq_domain::identity::{ReceiptId, Revision, RunId};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReceiptId, RunId};
 use rusqlite::{Connection, OptionalExtension};
 
 pub(crate) use rows::locations;

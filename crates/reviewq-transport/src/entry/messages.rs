@@ -3,16 +3,18 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_app::access::AppError;
 use reviewq_app::events::Snapshot;
 use reviewq_app::hosts::{DeliveryOutcome, DeliveryReceipt, MessageBody, receipt, send_message};
-use reviewq_domain::identity::{RunId, SessionKey};
-use reviewq_protocol::{
-    DeliveryReceipt as ReceiptDto, DeliveryReceiptResponse, DeliveryState, EventCursorDto,
-    HistoryEntryIdDto, HistoryTurnIdDto, ObservedInputDto, ResourceIdDto, RunIdDto,
-    SendMessageRequest, SessionKeyDto, SubmissionIdDto, Success, UtcTimestampDto,
+use reviewq_protocol::api::sessions::{
+    DeliveryReceipt as ReceiptDto, DeliveryReceiptResponse, DeliveryReceiptState, ObservedInputDto,
+    SendMessageRequest,
 };
+use reviewq_protocol::ids::{ReceiptId, ResourceId, RunId, SessionKey, TranscriptItemId};
+use reviewq_protocol::reply::Success;
+use reviewq_protocol::timestamp::Timestamp;
 use sha2::{Digest, Sha256};
 
 use super::error::{ApiBytes, ApiPath as Path};
@@ -65,30 +67,27 @@ pub(in crate::entry) fn project(
 ) -> Result<DeliveryReceiptResponse, AppError> {
     let row = stored.value;
     let state = match row.outcome {
-        DeliveryOutcome::Queued => DeliveryState::Queued { observed_input: () },
-        DeliveryOutcome::Dispatching => DeliveryState::Dispatching { observed_input: () },
-        DeliveryOutcome::Started(input) => DeliveryState::Started {
+        DeliveryOutcome::Queued => DeliveryReceiptState::Queued { observed_input: () },
+        DeliveryOutcome::Dispatching => DeliveryReceiptState::Dispatching { observed_input: () },
+        DeliveryOutcome::Started(input) => DeliveryReceiptState::Started {
             observed_input: ObservedInputDto {
-                turn_id: HistoryTurnIdDto::new(input.turn_id.as_str()).ok_or(AppError::Internal)?,
-                entry_id: HistoryEntryIdDto::new(input.entry_id.as_str())
-                    .ok_or(AppError::Internal)?,
+                turn_id: input.turn_id.clone(),
+                entry_id: TranscriptItemId::new(input.entry_id.as_str())
+                    .map_err(|_| AppError::Internal)?,
             },
         },
-        DeliveryOutcome::Rejected => DeliveryState::Rejected { observed_input: () },
-        DeliveryOutcome::Uncertain => DeliveryState::Uncertain { observed_input: () },
+        DeliveryOutcome::Rejected => DeliveryReceiptState::Rejected { observed_input: () },
+        DeliveryOutcome::Uncertain => DeliveryReceiptState::Uncertain { observed_input: () },
     };
     let report_ref = row
         .report_ref
         .map(|reference| {
-            let resource = |id: &reviewq_domain::identity::ReceiptId| {
-                reviewq_protocol::ResourceIdDto::new(id.as_str()).ok_or(AppError::Internal)
+            let resource = |id: &ReceiptId| {
+                reviewq_protocol::ids::ResourceId::new(id.as_str()).map_err(|_| AppError::Internal)
             };
-            Ok::<_, AppError>(reviewq_protocol::DeliveryReportRef {
+            Ok::<_, AppError>(reviewq_protocol::api::sessions::DeliveryReportRef {
                 receipt_id: resource(&reference.receipt_id)?,
-                report_hash: reviewq_protocol::reports::ReportHashDto::new(
-                    reference.report_hash.as_str(),
-                )
-                .ok_or(AppError::Internal)?,
+                report_hash: reference.report_hash.clone(),
                 current_receipt_id: reference
                     .current_receipt_id
                     .as_ref()
@@ -98,18 +97,16 @@ pub(in crate::entry) fn project(
         })
         .transpose()?;
     Ok(Success {
-        cursor: EventCursorDto::new(stored.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: stored.cursor,
         data: ReceiptDto {
-            submission_id: SubmissionIdDto::new(row.submission_id.as_str())
-                .ok_or(AppError::Internal)?,
-            run_id: RunIdDto::new(row.target.run_id().as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(row.target.session_key().as_str())
-                .ok_or(AppError::Internal)?,
+            submission_id: row.submission_id.clone(),
+            run_id: row.target.run_id().clone(),
+            session_key: row.target.session_key().clone(),
             state,
             report_ref,
-            created_at: UtcTimestampDto::from_unix_milliseconds(row.created_at_ms)
+            created_at: Timestamp::from_unix_milliseconds(row.created_at_ms)
                 .ok_or(AppError::Internal)?,
-            updated_at: UtcTimestampDto::from_unix_milliseconds(row.updated_at_ms)
+            updated_at: Timestamp::from_unix_milliseconds(row.updated_at_ms)
                 .ok_or(AppError::Internal)?,
         },
     })
@@ -123,16 +120,18 @@ pub(super) struct MessageQuery {
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
-struct MessageCursor(i64, i64, ResourceIdDto);
+struct MessageCursor(i64, i64, ResourceId);
 
 pub(super) async fn list(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     super::error::ApiQuery(query): super::error::ApiQuery<MessageQuery>,
-) -> Result<Json<Success<reviewq_protocol::MessageHistoryPage>>, ApiError> {
+) -> Result<Json<Success<reviewq_protocol::api::sessions::messages::MessageHistoryPage>>, ApiError>
+{
     use reviewq_app::hosts::{MAX_MESSAGE_HISTORY_PAGE, MessagePosition};
-    use reviewq_protocol::{Page, PageCursorDto};
+    use reviewq_protocol::ids::PageCursor;
+    use reviewq_protocol::reply::Page;
 
     let actor = entry.auth.browser_actor(&headers, false)?;
     let limit = query.limit.unwrap_or(MAX_MESSAGE_HISTORY_PAGE);
@@ -189,7 +188,7 @@ pub(super) async fn list(
     let next_cursor = has_more
         .then(|| {
             let last = last.ok_or(AppError::PayloadTooLarge)?;
-            PageCursorDto::new(endpoint.encode_cursor(&scope, &last)?).ok_or(AppError::Internal)
+            PageCursor::new(&endpoint.encode_cursor(&scope, &last)?).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let page = Page::new(items, next_cursor).ok_or(AppError::Internal)?;
@@ -200,24 +199,21 @@ fn project_message(
     run: &RunId,
     session: &SessionKey,
     value: reviewq_app::hosts::RecordedMessage,
-) -> Result<reviewq_protocol::MessageHistoryItem, AppError> {
-    use super::pages::count;
+) -> Result<reviewq_protocol::api::sessions::messages::MessageHistoryItem, AppError> {
     use reviewq_app::hosts::RecordedPurpose as Purpose;
-    use reviewq_protocol::reports::ReportHashDto;
-    use reviewq_protocol::{MessageAttachment, MessageHistoryItem, RecordedPurpose};
+    use reviewq_protocol::api::sessions::RecordedPurpose;
+    use reviewq_protocol::api::sessions::messages::{MessageAttachment, MessageHistoryItem};
 
-    let resource = |value: reviewq_domain::identity::ReceiptId| {
-        ResourceIdDto::new(value.as_str()).ok_or(AppError::Internal)
-    };
+    use super::pages::count;
+
+    let resource =
+        |value: ReceiptId| ResourceId::new(value.as_str()).map_err(|_| AppError::Internal);
     let attachment = value
         .attachment
         .map(|value| -> Result<_, AppError> {
             Ok(MessageAttachment {
                 receipt_id: value.receipt_id.map(resource).transpose()?,
-                report_hash: value
-                    .report_hash
-                    .map(|hash| ReportHashDto::new(hash.as_str()).ok_or(AppError::Internal))
-                    .transpose()?,
+                report_hash: value.report_hash,
                 current_receipt_id: value.current_receipt_id.map(resource).transpose()?,
                 quote: value.quote,
                 quote_offset: value.quote_offset.map(count).transpose()?,
@@ -226,8 +222,7 @@ fn project_message(
         .transpose()?;
     Ok(MessageHistoryItem {
         message_id: display_message_id(run, session, value.message_id.as_str())?,
-        submission_id: SubmissionIdDto::new(value.submission_id.as_str())
-            .ok_or(AppError::Internal)?,
+        submission_id: value.submission_id.clone(),
         purpose: match value.purpose {
             Purpose::User => RecordedPurpose::User,
             Purpose::ReportFeedback => RecordedPurpose::ReportFeedback,
@@ -239,22 +234,19 @@ fn project_message(
         outcome_detail: value.outcome_detail,
         followup_batch_id: value
             .followup_batch_id
-            .map(|id| ResourceIdDto::new(id).ok_or(AppError::Internal))
+            .map(|id| ResourceId::new(&id).map_err(|_| AppError::Internal))
             .transpose()?,
         text: value.text,
         attachment,
-        native_turn_id: value
-            .native_turn_id
-            .map(|id| HistoryTurnIdDto::new(id.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        native_turn_id: value.native_turn_id,
         native_entry_id: value
             .native_entry_id
-            .map(|id| HistoryEntryIdDto::new(id.as_str()).ok_or(AppError::Internal))
+            .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| AppError::Internal))
             .transpose()?,
         service_admitted: value.service_admitted,
-        created_at: UtcTimestampDto::from_unix_milliseconds(value.position.created_at_ms)
+        created_at: Timestamp::from_unix_milliseconds(value.position.created_at_ms)
             .ok_or(AppError::Internal)?,
-        updated_at: UtcTimestampDto::from_unix_milliseconds(value.updated_at_ms)
+        updated_at: Timestamp::from_unix_milliseconds(value.updated_at_ms)
             .ok_or(AppError::Internal)?,
     })
 }
@@ -263,26 +255,26 @@ pub(super) fn display_message_id(
     run: &RunId,
     session: &SessionKey,
     native_correlation: &str,
-) -> Result<ResourceIdDto, AppError> {
+) -> Result<ResourceId, AppError> {
     let mut hash = Sha256::new();
     hash.update(b"reviewq-message-display-v1");
     for value in [run.as_str(), session.as_str(), native_correlation] {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value.as_bytes());
     }
-    ResourceIdDto::new(URL_SAFE_NO_PAD.encode(hash.finalize())).ok_or(AppError::Internal)
+    ResourceId::new(&URL_SAFE_NO_PAD.encode(hash.finalize())).map_err(|_| AppError::Internal)
 }
 
 pub(in crate::entry) fn recorded_state(
     value: reviewq_app::hosts::DeliveryState,
-) -> reviewq_protocol::RecordedState {
+) -> reviewq_protocol::api::sessions::DeliveryState {
     use reviewq_app::hosts::DeliveryState as State;
-    use reviewq_protocol::RecordedState;
+    use reviewq_protocol::api::sessions::DeliveryState;
     match value {
-        State::Queued => RecordedState::Queued,
-        State::Dispatching => RecordedState::Dispatching,
-        State::Started => RecordedState::Started,
-        State::Rejected => RecordedState::Rejected,
-        State::Uncertain => RecordedState::Uncertain,
+        State::Queued => DeliveryState::Queued,
+        State::Dispatching => DeliveryState::Dispatching,
+        State::Started => DeliveryState::Started,
+        State::Rejected => DeliveryState::Rejected,
+        State::Uncertain => DeliveryState::Uncertain,
     }
 }

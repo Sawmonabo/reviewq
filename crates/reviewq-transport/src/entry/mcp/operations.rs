@@ -2,20 +2,17 @@ use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
 use reviewq_app::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
 use reviewq_app::queue::{ManagementFilter, RunSummary};
-use reviewq_domain::identity::{ReviewId, RunId, SessionKey, SubmissionId};
-use reviewq_protocol::mcp::{
+use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
+use reviewq_protocol::tools::managing::{
     GetReview, ReadAgentTranscript, ReportRead, ReviewFilter, SearchReviews, SendAgentMessage,
     TranscriptRead,
 };
 use serde_json::{Value, json};
 
-use crate::entry::Entry;
 use crate::entry::features::{actions, followups, recovery, reports};
 use crate::entry::history::{ContentQuery, HistoryQuery, read, read_content};
-use crate::entry::launch;
-use crate::entry::messages;
 use crate::entry::pages::{PageQuery, parse, project_review, queue_sync, read_run};
-use crate::entry::{questions, targets};
+use crate::entry::{Entry, launch, messages, questions, targets};
 
 pub(super) use crate::entry::targets::{ResolvedReview, resolve};
 
@@ -161,7 +158,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
                 "submissionId":value.submission_id.as_str(),
                 "state": messages::recorded_state(value.state),
                 "serviceAdmitted":value.service_admitted,
-                "updatedAt":reviewq_protocol::UtcTimestampDto::from_unix_milliseconds(value.updated_at_ms),
+                "updatedAt":reviewq_protocol::timestamp::Timestamp::from_unix_milliseconds(value.updated_at_ms),
                 "outcomeDetail":value.outcome_detail,
             }))
         };
@@ -286,15 +283,15 @@ pub(super) fn run_summary(entry: &Entry, review: &ReviewId, run: &RunSummary) ->
         "leadSessionKey":run.lead_session_key.as_str(),
         "provider":provider_label(run.provider),
         "leadName":run.lead_name,
-        "startedAt":reviewq_protocol::UtcTimestampDto::from_unix_milliseconds(run.started_at_ms),
+        "startedAt":reviewq_protocol::timestamp::Timestamp::from_unix_milliseconds(run.started_at_ms),
         "dashboard":dashboard(entry, review, Some(&run.run_id)),
     })
 }
 
-fn provider_label(provider: reviewq_domain::session::HostProvider) -> &'static str {
+fn provider_label(provider: reviewq_app::hosts::identity::HostProvider) -> &'static str {
     match provider {
-        reviewq_domain::session::HostProvider::Codex => "codex",
-        reviewq_domain::session::HostProvider::Claude => "claude",
+        reviewq_app::hosts::identity::HostProvider::Codex => "codex",
+        reviewq_app::hosts::identity::HostProvider::Claude => "claude",
     }
 }
 

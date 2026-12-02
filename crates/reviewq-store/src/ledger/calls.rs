@@ -7,8 +7,10 @@ use reviewq_app::ledger::{
     Caller, ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt,
 };
 use reviewq_app::reports::Assessment;
-use reviewq_domain::identity::Revision;
-use reviewq_domain::ledger::{FindingId, PassKind, Tool};
+use reviewq_protocol::api::reports::PassKind;
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::tools::Tool;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -170,7 +172,9 @@ pub(super) fn hold_from(value: &Value) -> Result<Option<HoldReceipt>, StoreError
         return Ok(None);
     }
     Ok(Some(HoldReceipt {
-        pass: PassKind::from_label(string(&value["pass"])?).ok_or(AppError::Internal)?,
+        pass: string(&value["pass"])?
+            .parse::<PassKind>()
+            .map_err(|_| AppError::Internal)?,
         unpublished: count(&value["unpublished"])?,
     }))
 }

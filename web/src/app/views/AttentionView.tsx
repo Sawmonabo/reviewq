@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../api/client";
-import type { Notification } from "../../api/generated/contracts";
-import type { Action, ReviewContext } from "../../api/generated/contracts/notifications";
+import type { Notification, NotificationAction, ReviewContext } from "../../api/generated";
 import { assignNotifications, readNotification, readNotifications } from "../../api/workspace";
 import { Icon } from "../../components/Icon";
 import { Empty, Loading, Notice } from "../../components/PanelState";
@@ -267,7 +266,11 @@ export function AttentionView({
     }
   }
 
-  async function assign(action: Action, ids: readonly string[], control: HTMLButtonElement) {
+  async function assign(
+    action: NotificationAction,
+    ids: readonly string[],
+    control: HTMLButtonElement,
+  ) {
     if (!ids.length || busy) return;
     rememberFocus(control);
     setBusy(true);
@@ -565,7 +568,7 @@ function InboxEvent({
   readonly busy: boolean;
   readonly onSelect?: (checked: boolean) => void;
   readonly onOpen: (item: Notification) => void;
-  readonly onAssign: (action: Action, control: HTMLButtonElement) => void;
+  readonly onAssign: (action: NotificationAction, control: HTMLButtonElement) => void;
 }) {
   return (
     <li

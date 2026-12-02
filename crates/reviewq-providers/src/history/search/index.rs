@@ -12,8 +12,9 @@ use reviewq_app::history::search::index::{
     CandidateIndex, CandidateWriter, IndexProof, SearchIndex,
 };
 use reviewq_app::history::search::{HistorySearch, SourceObservation};
+use reviewq_app::hosts::identity::SessionTarget;
 use reviewq_app::reading::{FoldedText, displayed_markdown};
-use reviewq_domain::session::SessionTarget;
+use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -477,7 +478,7 @@ fn cover_document(
 
 struct BodyProjection<'a> {
     source: &'a Source,
-    record: &'a reviewq_domain::identity::NativeInputId,
+    record: &'a InputId,
     span: Range<u64>,
     body: Body,
     native: Option<NativeValue>,

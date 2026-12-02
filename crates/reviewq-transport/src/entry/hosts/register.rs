@@ -4,13 +4,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{authorize_registration, register_proven};
-use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::HostProvider;
-use reviewq_protocol::registration::{
-    RegisterSessionRequest, RegisteredSession, RegisteredSessionResponse,
+use reviewq_protocol::api::sessions::{
+    HostProviderDto, RegisterSessionRequest, RegisteredSession, RegisteredSessionResponse,
 };
-use reviewq_protocol::{HostProviderDto, RunIdDto, SessionKeyDto};
+use reviewq_protocol::ids::AgentSessionId;
 
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::{parse, success};
@@ -28,7 +27,7 @@ pub(in crate::entry) async fn register(
     let input: RegisterSessionRequest =
         serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
     let review_id = parse(input.review_id.as_str())?;
-    let native: NativeSessionId = parse(input.native_id.as_str())?;
+    let native: AgentSessionId = parse(input.native_id.as_str())?;
     let (revision, review) = authorize_registration(entry.store.as_ref(), actor, review_id).await?;
     let source = entry.active_source().await?;
     if source.revision != revision {
@@ -74,9 +73,8 @@ pub(in crate::entry) async fn register(
     Ok(Json(success(
         RegisteredSession {
             review_id: input.review_id,
-            run_id: RunIdDto::new(lead.run_id().as_str()).ok_or(AppError::Internal)?,
-            lead_session_key: SessionKeyDto::new(lead.session_key().as_str())
-                .ok_or(AppError::Internal)?,
+            run_id: lead.run_id().clone(),
+            lead_session_key: lead.session_key().clone(),
             provider: input.provider,
             native_id: input.native_id,
             cwd: lead

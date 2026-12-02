@@ -1,8 +1,8 @@
 // Holds the tools the Claude plugin registers to one valid schema. The model reads each tool's
 // input schema, the MCP server lists it and the service checks every call against it, so it
-// must be a valid draft 2020-12 schema that compiles, and the reviewing tools' examples must pass
-// it. Claude Code does not check a plugin tool's input itself. The plugin's draft 7 fallback must
-// also reproduce schemars' own draft 7 output for every generated tool.
+// must be a valid draft 2020-12 schema that compiles. Claude Code does not check a plugin tool's
+// input itself. The plugin's draft 7 fallback must also reproduce schemars' own draft 7 output
+// for every generated tool.
 // Usage: node tools/check-claude-tools.mjs <folder with the freshly generated contracts>
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -20,7 +20,6 @@ const { actionTool, ledgerTools, manageTools } = await load(join(generated, "too
 const { draft07 } = await load(join(root, "hosts/claude/plugin/hooks/tools.js"));
 const { actionInput } = await load(join(root, "hosts/claude/plugin/hooks/workflow.js"));
 const fallback = readJson(join(generated, "tool-fallback.json"));
-const examples = readJson(join(generated, "ledger-tools.json"));
 
 // Not strict, because the schemas carry the service's own keywords, such as `maxUtf8Bytes`.
 const compile = schema => new Ajv2020({ allErrors: true, strict: false, validateFormats: false }).compile(schema);
@@ -36,15 +35,10 @@ for (const { name, inputSchema } of [...generatedTools, { name: actionTool.name,
   if (!metaSchema(inputSchema)) {
     failures.push(`${name}: not a valid draft 2020-12 schema: ${JSON.stringify(metaSchema.errors?.[0])}`);
   }
-  let validate;
   try {
-    validate = compile(inputSchema);
+    compile(inputSchema);
   } catch (error) {
     failures.push(`${name}: Ajv cannot compile the schema: ${error.message}`);
-    continue;
-  }
-  if (Object.hasOwn(examples, name) && !validate(examples[name])) {
-    failures.push(`${name}: the example fails its own schema: ${JSON.stringify(validate.errors)}`);
   }
 }
 for (const { name, inputSchema } of generatedTools) {

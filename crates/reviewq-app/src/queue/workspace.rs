@@ -1,10 +1,9 @@
-use reviewq_domain::identity::{ReviewId, RunId};
-use reviewq_domain::review_stage::RunStage;
-
-use crate::access::{Actor, AppFuture};
-use crate::events::Snapshot;
+use reviewq_protocol::api::queue::RunStage;
+use reviewq_protocol::ids::{ReviewId, RunId};
 
 use super::{PageContext, QueueItem};
+use crate::access::{Actor, AppFuture};
+use crate::events::Snapshot;
 
 pub struct RunCardsFilter {
     pub stage: Option<RunStage>,

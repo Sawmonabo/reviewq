@@ -1,11 +1,10 @@
 use std::collections::HashSet;
 
-use reviewq_domain::identity::Revision;
-use reviewq_domain::settings::{DefaultSkills, Provider, WorkspaceDraft, WorkspaceScope};
-
-use crate::access::AppError;
+use reviewq_protocol::ids::numbers::Revision;
 
 use super::{ConnectionSources, DraftConnection, SavedCredentials, TokenChange};
+use crate::access::AppError;
+use crate::settings::scope::{DefaultSkills, Provider, WorkspaceDraft, WorkspaceScope};
 
 /// A subset of the already verified workspace. Only the local proof builds this value.
 pub struct ReducedWorkspace(WorkspaceScope);

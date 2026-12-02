@@ -1,10 +1,5 @@
 import { useState } from "react";
-import type { RunDetail } from "../../../api/generated/contracts";
-import type {
-  Descriptor,
-  ReportSummary,
-  SourceRange,
-} from "../../../api/generated/contracts/reports";
+import type { Descriptor, ReportSummary, RunDetail, SourceRange } from "../../../api/generated";
 import { reportContext, saveDisposition } from "../../../api/reports";
 import { Pagination } from "../../../components/Pagination";
 import { Empty, Loading, Notice } from "../../../components/PanelState";

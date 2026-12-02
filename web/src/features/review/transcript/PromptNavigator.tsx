@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { HistoryNavigation } from "../../../api/generated/contracts/history";
-import type { PromptGroup, PromptPreview } from "../../../api/generated/contracts/history";
+import type { PromptGroup, PromptPreview, TranscriptNavigation } from "../../../api/generated";
 import { historyPrompts } from "../../../api/history";
 import type { SessionAddress } from "../../../api/history";
 import { Loading, Notice } from "../../../components/PanelState";
@@ -9,7 +8,7 @@ import { HistoryTimestamp } from "./HistoryTimestamp";
 import "./prompt-navigator.css";
 
 type PreviewPath = { readonly group: string; readonly pages?: readonly string[] };
-type PreviewPage = Extract<HistoryNavigation, { kind: "previews" }>;
+type PreviewPage = Extract<TranscriptNavigation, { kind: "previews" }>;
 const MAX_PREVIEW_ITEMS = 24;
 const MAX_CACHED_PREVIEWS = 2;
 const MARKER_HEIGHT = 12;

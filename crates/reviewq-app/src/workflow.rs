@@ -1,30 +1,30 @@
 //! Provider-established native call identity and workflow readiness.
 
-use reviewq_domain::identity::{
-    ActionId, GitSha, MrIdentity, NativeInputId, NativeTurnId, Revision, SubmissionId,
-};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ActionId, GitSha, InputId, SubmissionId, TurnId};
 
 use crate::access::{AppError, AppFuture};
+use crate::git_hosting::MrIdentity;
+use crate::hosts::identity::LeadTarget;
 use crate::hosts::{MessageBody, MessagePurpose};
-use crate::queue::MergeRequestState;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCall {
     pub lead: LeadTarget,
-    pub turn_id: NativeTurnId,
+    pub turn_id: TurnId,
     pub call_id: String,
     pub source_generation: String,
     pub source_position: u64,
-    pub request_entry_id: Option<NativeInputId>,
+    pub request_entry_id: Option<InputId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadyWorkflow {
     pub model: String,
     pub effort: String,
-    pub latest_user_entry_id: Option<NativeInputId>,
-    pub latest_user_turn_id: Option<NativeTurnId>,
+    pub latest_user_entry_id: Option<InputId>,
+    pub latest_user_turn_id: Option<TurnId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -219,7 +219,7 @@ pub trait NativeWorkflowProof: Send + Sync {
     }
 
     /// Reads current idle state and proves this exact turn has ended.
-    fn ended_and_idle(&self, _lead: LeadTarget, _turn: NativeTurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, _lead: LeadTarget, _turn: TurnId) -> AppFuture<'_, bool> {
         Box::pin(async { Ok(false) })
     }
 
@@ -227,7 +227,7 @@ pub trait NativeWorkflowProof: Send + Sync {
     fn verify_active_call(
         &self,
         lead: LeadTarget,
-        turn: Option<NativeTurnId>,
+        turn: Option<TurnId>,
         call_id: String,
     ) -> AppFuture<'_, NativeCall>;
 }

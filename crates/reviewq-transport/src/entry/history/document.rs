@@ -8,20 +8,22 @@ use reviewq_app::events::Snapshot;
 use reviewq_app::history::ContentReference;
 use reviewq_app::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
 use reviewq_app::reports::{DISPLAY_INDEX_FORMAT, DisplayBlockKind};
-use reviewq_domain::identity::{ReportHash, RunId, SessionKey};
-use reviewq_protocol::history::{HistoryDocument, HistoryDocumentResult, HistoryText};
-use reviewq_protocol::reports::ReportHashDto;
-use reviewq_protocol::{HistoryEntryIdDto, HistoryGenerationDto, RunIdDto, SessionKeyDto};
+use reviewq_protocol::api::transcripts::{
+    TranscriptDocument, TranscriptDocumentResult, TranscriptText,
+};
+use reviewq_protocol::ids::{
+    ReportHash, RunId, SessionKey, TranscriptGeneration, TranscriptItemId,
+};
 use serde::Deserialize;
 
+use super::Entry;
+use super::content::Locator;
 use crate::entry::diagrams::{self, Owner};
 use crate::entry::document_display::{
     MAX_WINDOW_JSON_BYTES, project_block, project_fallback, project_table, remove_tables,
 };
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
-
-use super::{Entry, content::Locator};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -110,9 +112,9 @@ pub(in crate::entry) async fn document(
                 }
                 output.push(project_block(block, display)?);
             }
-            HistoryDocumentResult::Ready { blocks: output }
+            TranscriptDocumentResult::Ready { blocks: output }
         }
-        WindowResult::Table(page) => HistoryDocumentResult::Table {
+        WindowResult::Table(page) => TranscriptDocumentResult::Table {
             page: project_table(page)?,
         },
         WindowResult::Canonical(_) => return Err(AppError::Internal.into()),
@@ -126,22 +128,22 @@ pub(in crate::entry) async fn document(
                     diagrams::observe(&entry, &actor, drawing_owner(0), &markdown, font.as_ref())
                 })
                 .flatten();
-            HistoryDocumentResult::Source {
+            TranscriptDocumentResult::Source {
                 reason: project_fallback(reason),
                 canonical: canonical.then_some(true),
-                markdown: HistoryText::new(markdown).ok_or(AppError::Internal)?,
+                markdown: TranscriptText::new(markdown).ok_or(AppError::Internal)?,
                 display,
             }
         }
     };
     let mut response = success(
-        HistoryDocument {
-            run_id: RunIdDto::new(run).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session).ok_or(AppError::Internal)?,
-            entry_id: HistoryEntryIdDto::new(reference.item).ok_or(AppError::Internal)?,
-            generation: HistoryGenerationDto::new(reference.generation)
-                .ok_or(AppError::Internal)?,
-            sha256: ReportHashDto::new(hash.as_str()).ok_or(AppError::Internal)?,
+        TranscriptDocument {
+            run_id: RunId::new(&run).map_err(|_| AppError::Internal)?,
+            session_key: SessionKey::new(&session).map_err(|_| AppError::Internal)?,
+            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| AppError::Internal)?,
+            generation: TranscriptGeneration::new(&reference.generation)
+                .map_err(|_| AppError::Internal)?,
+            sha256: hash.clone(),
             index_format: count(u64::from(DISPLAY_INDEX_FORMAT))?,
             byte_length: count(byte_length)?,
             table_start: table_start.map(count).transpose()?,
@@ -155,7 +157,7 @@ pub(in crate::entry) async fn document(
     )?;
     let mut bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
     if bytes.len() > MAX_WINDOW_JSON_BYTES
-        && let HistoryDocumentResult::Ready { blocks } = &mut response.data.result
+        && let TranscriptDocumentResult::Ready { blocks } = &mut response.data.result
     {
         remove_tables(blocks);
         bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;

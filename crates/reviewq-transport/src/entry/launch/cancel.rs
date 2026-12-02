@@ -6,10 +6,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_domain::identity::{ReviewId, SubmissionId};
-use reviewq_protocol::launch as dto;
-use reviewq_protocol::{ReviewIdDto, SubmissionIdDto};
+use reviewq_protocol::api::launch as dto;
+use reviewq_protocol::ids::{ReviewId, SubmissionId};
 
 use crate::entry::error::ApiPath as Path;
 use crate::entry::pages::{parse, success};
@@ -31,8 +29,8 @@ pub(in crate::entry) async fn cancel(
         .withdraw(entry.store.as_ref(), &actor, &review, &submission)
         .await?;
     let cancelled = dto::Cancelled {
-        review_id: ReviewIdDto::new(review.as_str()).ok_or(AppError::Internal)?,
-        submission_id: SubmissionIdDto::new(submission.as_str()).ok_or(AppError::Internal)?,
+        review_id: review.clone(),
+        submission_id: submission.clone(),
     };
     Ok(Json(success(cancelled, *entry.commits.borrow())?))
 }

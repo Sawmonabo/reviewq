@@ -8,22 +8,17 @@ use reviewq_app::reports::{
     self as app, Collection, ContextKey, ContextPosition, ContextRequest, Descriptor,
     FindingSelection, ReportPosition,
 };
-use reviewq_domain::identity::{ReceiptId, Revision, RunId, SessionKey};
-use reviewq_protocol::history::Direction;
-use reviewq_protocol::mcp::{FindingState, GetFindings};
-use reviewq_protocol::reports::FindingKind;
+use reviewq_protocol::api::transcripts::Direction;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReceiptId, RunId, SessionKey};
+use reviewq_protocol::tools::managing::{FindingState, GetFindings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::operations::{ResolvedReview, alternatives, fit, resolve, select};
-use crate::entry::Entry;
-use crate::entry::features::reports::{
-    project_basis, project_conclusion, project_finding_kind, project_location, project_severity,
-    summary,
-};
-use crate::entry::history;
+use crate::entry::features::reports::{project_basis, project_location, summary};
 use crate::entry::pages::parse;
-use crate::entry::targets;
+use crate::entry::{Entry, history, targets};
 
 /// Findings per page when the call names no limit; a finding with its full text can run to
 /// about 40 KiB, so a default page stays near the size of a transcript page.
@@ -64,10 +59,7 @@ pub(super) async fn findings(
             FindingState::Retired => app::FindingState::Retired,
             FindingState::All => app::FindingState::All,
         },
-        kind: args.kind.map(|kind| match kind {
-            FindingKind::Functional => app::FindingKind::Functional,
-            FindingKind::Quality => app::FindingKind::Quality,
-        }),
+        kind: args.kind,
         full_text: true,
     };
     let purpose = format!("mcp-findings:{run}:{selection:?}:{limit}");
@@ -166,12 +158,12 @@ fn finding(item: Descriptor) -> Result<Value, AppError> {
     Ok(json!({
         "findingId": id,
         "title": title,
-        "severity": project_severity(severity),
+        "severity": severity,
         "blocking": blocking,
-        "kind": project_finding_kind(details.kind),
+        "kind": details.kind,
         "state": if retired { "retired" } else { "open" },
         "outcome": outcome.map(|outcome| json!({
-            "conclusion": project_conclusion(outcome.conclusion),
+            "conclusion": outcome.conclusion,
             "reason": outcome.reason,
             "checkedSha": outcome.checked_sha.as_ref().map(|sha| sha.as_str()),
         })),

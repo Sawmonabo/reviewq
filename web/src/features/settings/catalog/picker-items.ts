@@ -1,4 +1,4 @@
-import type { CatalogItem } from "../../../api/generated/contracts/settings";
+import type { CatalogItem } from "../../../api/generated";
 import { readable } from "../../../lib/presentation";
 
 export const pickerText = {

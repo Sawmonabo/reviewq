@@ -23,11 +23,11 @@ use reviewq_app::reports::{
     self as app, ContextKey, ContextPosition, ContextRequest, Descriptor, MAX_REPORT_PAGE,
     ReportPosition,
 };
-use reviewq_domain::identity::{ReceiptId, Revision, RunId};
-use reviewq_protocol::reports::{self as dto, ReportHashDto};
-use reviewq_protocol::{
-    GitShaDto, Page, PageCursorDto, ResourceIdDto, RevisionDto, Success, UtcTimestampDto,
-};
+use reviewq_protocol::api::reports as dto;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::{GitSha, PageCursor, ReceiptId, ReportHash, ResourceId, RunId};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::entry::diagrams::{self, Owner};
@@ -302,8 +302,7 @@ pub(super) async fn context(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let base_report = data.report.as_ref().cloned().map(reference).transpose()?;
-    let user_disposition_version =
-        RevisionDto::new(data.disposition_version.get()).ok_or(AppError::Internal)?;
+    let user_disposition_version = data.disposition_version;
     Ok(encode_page(
         &items,
         data.next.is_some(),
@@ -420,8 +419,8 @@ fn page_limit(limit: Option<u16>) -> Result<u16, AppError> {
 fn encode_page<'a, T, K, D: Serialize>(
     items: &'a [(T, K)],
     has_more: bool,
-    watermark: reviewq_domain::identity::EventCursor,
-    encode_cursor: impl Fn(&K) -> Result<PageCursorDto, AppError>,
+    watermark: EventCursor,
+    encode_cursor: impl Fn(&K) -> Result<PageCursor, AppError>,
     project: impl Fn(Page<&'a T>) -> D,
 ) -> Result<Response, AppError> {
     let mut length = items.len();
@@ -451,20 +450,20 @@ fn encode_page<'a, T, K, D: Serialize>(
     }
 }
 
-fn cursor(value: String) -> Result<PageCursorDto, AppError> {
-    PageCursorDto::new(value).ok_or(AppError::Internal)
+fn cursor(value: String) -> Result<PageCursor, AppError> {
+    PageCursor::new(&value).map_err(|_| AppError::Internal)
 }
 
-fn hash(value: &str) -> Result<ReportHashDto, AppError> {
-    ReportHashDto::new(value).ok_or(AppError::Internal)
+fn hash(value: &str) -> Result<ReportHash, AppError> {
+    ReportHash::new(value).map_err(|_| AppError::Internal)
 }
 
-fn resource(value: &str) -> Result<ResourceIdDto, AppError> {
-    ResourceIdDto::new(value).ok_or(AppError::Internal)
+fn resource(value: &str) -> Result<ResourceId, AppError> {
+    ResourceId::new(value).map_err(|_| AppError::Internal)
 }
 
-fn sha(value: &reviewq_domain::identity::GitSha) -> Result<GitShaDto, AppError> {
-    GitShaDto::new(value.as_str()).ok_or(AppError::Internal)
+fn sha(value: &reviewq_protocol::ids::GitSha) -> Result<GitSha, AppError> {
+    Ok(value.clone())
 }
 
 fn reference(value: app::ReportReference) -> Result<dto::ReportReference, AppError> {
@@ -509,19 +508,11 @@ pub(in crate::entry) fn summary(value: app::ReportSummary) -> Result<dto::Report
         full_mr_reviewed_sha: value.full_mr_reviewed_sha.as_ref().map(sha).transpose()?,
         coverage_source_sha: value.coverage_source_sha.as_ref().map(sha).transpose()?,
         coverage_target_sha: value.coverage_target_sha.as_ref().map(sha).transpose()?,
-        coverage: match value.coverage {
-            app::Coverage::FullMr => dto::Coverage::FullMr,
-            app::Coverage::SelectedThreads => dto::Coverage::SelectedThreads,
-        },
-        verdict: match value.verdict {
-            app::Verdict::Approve => dto::Verdict::Approve,
-            app::Verdict::RequestChanges => dto::Verdict::RequestChanges,
-            app::Verdict::Blocked => dto::Verdict::Blocked,
-            app::Verdict::NotSpecified => dto::Verdict::NotSpecified,
-        },
+        coverage: value.coverage,
+        verdict: value.verdict,
         finding_count: count(value.finding_count)?,
         change_count: count(value.change_count)?,
-        published_at: UtcTimestampDto::from_unix_milliseconds(value.published_at_ms)
+        published_at: Timestamp::from_unix_milliseconds(value.published_at_ms)
             .ok_or(AppError::Internal)?,
         stats: stats(value.stats)?,
     })
@@ -534,10 +525,7 @@ fn delivery(value: app::ReportDelivery) -> Result<dto::ReportDelivery, AppError>
             .as_ref()
             .map(|id| resource(id.as_str()))
             .transpose()?,
-        state: match value.state {
-            app::ReportDeliveryState::Failed => dto::DeliveryState::Failed,
-            app::ReportDeliveryState::Saved => dto::DeliveryState::Saved,
-        },
+        state: value.state,
         reason: value.reason,
     })
 }
@@ -563,14 +551,14 @@ fn descriptor(value: Descriptor) -> Result<dto::Descriptor, AppError> {
         } => dto::Descriptor::Finding {
             finding_id: id,
             title,
-            severity: project_severity(severity),
+            severity,
             blocking,
             // The panel reads only the findings a version shows, each with its card.
             source: range(source.ok_or(AppError::Internal)?)?,
             disposition: disposition.map(|value| {
                 Box::new(dto::FindingDisposition {
                     blocking: value.blocking,
-                    publication: value.publication.map(project_publication),
+                    publication: value.publication,
                     reason: value.reason,
                 })
             }),
@@ -604,7 +592,7 @@ fn descriptor(value: Descriptor) -> Result<dto::Descriptor, AppError> {
                 .iter()
                 .map(|id| resource(id))
                 .collect::<Result<_, _>>()?,
-            conclusion: project_conclusion(conclusion),
+            conclusion,
         },
         Descriptor::Disposition {
             id,
@@ -615,25 +603,9 @@ fn descriptor(value: Descriptor) -> Result<dto::Descriptor, AppError> {
             finding_id: id,
             blocking,
             reason,
-            publication: publication.map(project_publication),
+            publication,
         },
     })
-}
-
-pub(in crate::entry) fn project_severity(value: app::Severity) -> dto::Severity {
-    match value {
-        app::Severity::P0 => dto::Severity::P0,
-        app::Severity::P1 => dto::Severity::P1,
-        app::Severity::P2 => dto::Severity::P2,
-        app::Severity::P3 => dto::Severity::P3,
-    }
-}
-
-pub(in crate::entry) fn project_finding_kind(value: app::FindingKind) -> dto::FindingKind {
-    match value {
-        app::FindingKind::Functional => dto::FindingKind::Functional,
-        app::FindingKind::Quality => dto::FindingKind::Quality,
-    }
 }
 
 pub(in crate::entry) fn project_location(value: app::FindingLocation) -> dto::FindingLocation {
@@ -645,31 +617,7 @@ pub(in crate::entry) fn project_location(value: app::FindingLocation) -> dto::Fi
 
 pub(in crate::entry) fn project_basis(value: app::FindingBasis) -> dto::FindingBasis {
     dto::FindingBasis {
-        kind: match value.kind {
-            app::FindingBasisKind::Observed => dto::FindingBasisKind::Observed,
-            app::FindingBasisKind::Gap => dto::FindingBasisKind::Gap,
-        },
+        kind: value.kind,
         text: value.text,
-    }
-}
-
-pub(in crate::entry) fn project_conclusion(
-    value: app::FindingConclusion,
-) -> dto::FindingConclusion {
-    match value {
-        app::FindingConclusion::Fixed => dto::FindingConclusion::Fixed,
-        app::FindingConclusion::ClarifiedWithdrawn => dto::FindingConclusion::ClarifiedWithdrawn,
-        app::FindingConclusion::Superseded => dto::FindingConclusion::Superseded,
-        app::FindingConclusion::PartlyAddressed => dto::FindingConclusion::PartlyAddressed,
-        app::FindingConclusion::StillPresent => dto::FindingConclusion::StillPresent,
-        app::FindingConclusion::Unverified => dto::FindingConclusion::Unverified,
-    }
-}
-
-fn project_publication(publication: app::Publication) -> dto::Publication {
-    match publication {
-        app::Publication::Withheld => dto::Publication::Withheld,
-        app::Publication::Authorized => dto::Publication::Authorized,
-        app::Publication::Published => dto::Publication::Published,
     }
 }

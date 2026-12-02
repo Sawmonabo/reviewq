@@ -3,28 +3,26 @@ import { queryString, read, request, write } from "./client";
 import { drawingFontHeaders } from "./drawing-font";
 import { validateTablePage } from "./table-page";
 import type {
-  HistoryContent,
-  HistoryNavigation,
-  HistoryPage,
+  DeliveryReceipt,
+  DeliveryReceiptResponse,
+  Form,
+  MessageHistoryPageResponse,
   QuestionAnswerRequest,
+  QuestionAnswerResponse,
+  QuestionFormsResponse,
   SendMessageRequest,
-} from "./generated/contracts";
-import type { DeliveryReceipt } from "./generated/contracts/delivery";
-import type { Form } from "./generated/contracts/questions";
-import {
-  isDeliveryReceiptResponse,
-  isHistoryContentResponse,
-  isHistoryDocumentResponse,
-  isHistoryNavigationResponse,
-  isHistoryPageResponse,
-  isHistoryPartPageResponse,
-  isHistoryResultResponse,
-  isHistorySearchDestinationResponse,
-  isHistorySearchResponse,
-  isMessageHistoryPageResponse,
-  isQuestionAnswerResponse,
-  isQuestionFormsResponse,
-} from "./generated/validators.mjs";
+  TranscriptContent,
+  TranscriptContentResponse,
+  TranscriptDocumentResponse,
+  TranscriptNavigation,
+  TranscriptNavigationResponse,
+  TranscriptPage,
+  TranscriptPageResponse,
+  TranscriptPartPageResponse,
+  TranscriptResultResponse,
+  TranscriptSearchDestinationResponse,
+  TranscriptSearchResponse,
+} from "./generated";
 import { sessionPath } from "./review";
 
 export type SessionAddress = { readonly runId: string; readonly sessionKey: string };
@@ -36,9 +34,8 @@ export async function historyPage(
   params: { cursor?: string; aroundId?: string; locator?: string; limit?: number },
   signal: AbortSignal,
 ) {
-  const result = await read(
+  const result = await read<TranscriptPageResponse>(
     `${path(target)}/history/page${queryString(params)}`,
-    isHistoryPageResponse,
     signal,
     65_536,
     drawingFontHeaders(),
@@ -55,9 +52,8 @@ export async function historyContent(
   cursor: string | undefined,
   signal: AbortSignal,
 ) {
-  const { data } = await read(
+  const { data } = await read<TranscriptContentResponse>(
     `${path(target)}/history/content${queryString({ ref: reference, cursor })}`,
-    isHistoryContentResponse,
     signal,
     384 * 1024,
     drawingFontHeaders(),
@@ -79,9 +75,8 @@ export async function historyDocument(
   position: { byteOffset: number; sha256?: string },
   signal: AbortSignal,
 ) {
-  const result = await read(
+  const result = await read<TranscriptDocumentResponse>(
     `${path(target)}/history/content/window${queryString({ ref, ...position })}`,
-    isHistoryDocumentResponse,
     signal,
     640 * 1024,
     drawingFontHeaders(),
@@ -152,9 +147,8 @@ export async function canonicalHistoryMarkdown(
 }
 
 export async function historyResult(target: SessionAddress, signal: AbortSignal) {
-  const result = await read(
+  const result = await read<TranscriptResultResponse>(
     `${path(target)}/history/result`,
-    isHistoryResultResponse,
     signal,
     65_536,
     drawingFontHeaders(),
@@ -171,9 +165,8 @@ export async function historyParts(
   cursor: string,
   signal: AbortSignal,
 ) {
-  const { data } = await read(
+  const { data } = await read<TranscriptPartPageResponse>(
     `${path(target)}/history/parts${queryString({ cursor })}`,
-    isHistoryPartPageResponse,
     signal,
     128 * 1024,
     drawingFontHeaders(),
@@ -187,9 +180,8 @@ export async function historyPrompts(
   params: { cursor?: string; overviewCursor?: string; limit?: number; maxGroups?: number },
   signal: AbortSignal,
 ) {
-  const result = await read(
+  const result = await read<TranscriptNavigationResponse>(
     `${path(target)}/history/navigation${queryString(params)}`,
-    isHistoryNavigationResponse,
     signal,
     64 * 1024,
   );
@@ -202,9 +194,8 @@ export async function historySearch(
   params: { q: string; cursor?: string; reverse?: boolean },
   signal: AbortSignal,
 ) {
-  const { data } = await read(
+  const { data } = await read<TranscriptSearchResponse>(
     `${path(target)}/history/search${queryString(params)}`,
-    isHistorySearchResponse,
     signal,
     256 * 1024,
   );
@@ -217,9 +208,8 @@ export async function historySearchDestination(
   hit: string,
   signal: AbortSignal,
 ) {
-  const { data } = await read(
+  const { data } = await read<TranscriptSearchDestinationResponse>(
     `${path(target)}/history/search/locate${queryString({ hit })}`,
-    isHistorySearchDestinationResponse,
     signal,
     16 * 1024,
   );
@@ -236,16 +226,15 @@ export function messageHistory(
   cursor: string | undefined,
   signal: AbortSignal,
 ) {
-  return read(
+  return read<MessageHistoryPageResponse>(
     `${path(target)}/messages${queryString({ cursor, limit: 12 })}`,
-    isMessageHistoryPageResponse,
     signal,
     1024 * 1024,
   );
 }
 
 export async function sendMessage(target: SessionAddress, body: SendMessageRequest) {
-  const { data } = await write(`${path(target)}/messages`, "POST", body, isDeliveryReceiptResponse);
+  const { data } = await write<DeliveryReceiptResponse>(`${path(target)}/messages`, "POST", body);
   return verifyReceipt(target, body.submissionId, data);
 }
 
@@ -254,9 +243,8 @@ export async function readReceipt(
   submissionId: string,
   signal: AbortSignal,
 ) {
-  const result = await read(
+  const result = await read<DeliveryReceiptResponse>(
     `${path(target)}/messages/${encodeURIComponent(submissionId)}`,
-    isDeliveryReceiptResponse,
     signal,
   );
   return { ...result, data: verifyReceipt(target, submissionId, result.data) };
@@ -277,9 +265,8 @@ export async function readQuestions(
   signal: AbortSignal,
   requestId?: string,
 ) {
-  const result = await read(
+  const result = await read<QuestionFormsResponse>(
     `${path(target)}/questions${queryString({ requestId })}`,
-    isQuestionFormsResponse,
     signal,
   );
   verify(target, result.data);
@@ -305,11 +292,10 @@ export async function answerQuestion(
   body: Pick<QuestionAnswerRequest, "submissionId" | "answers">,
 ) {
   const { requestId, turnId, itemId } = address;
-  const { data } = await write(
+  const { data } = await write<QuestionAnswerResponse>(
     `${path(target)}/questions/${encodeURIComponent(requestId)}/answer`,
     "POST",
     { ...body, turnId, itemId },
-    isQuestionAnswerResponse,
     AbortSignal.timeout(15_000),
   );
   verify(target, data);
@@ -331,7 +317,7 @@ function path(target: SessionAddress) {
 
 function verify(
   target: SessionAddress,
-  value: HistoryPage | HistoryNavigation | HistoryContent | ReadAddress,
+  value: TranscriptPage | TranscriptNavigation | TranscriptContent | ReadAddress,
 ) {
   if (value.runId !== target.runId || value.sessionKey !== target.sessionKey)
     throw new Error("The selected native conversation changed.");

@@ -1,15 +1,17 @@
 //! Revision-bound source reads for a selected merge request.
 
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
+use std::sync::Arc;
 
-use reviewq_domain::identity::{GitSha, MrIdentity};
+use reviewq_protocol::api::changes::{PatchAvailability, PatchSide};
+use reviewq_protocol::ids::GitSha;
 
 use crate::access::AppFuture;
+use crate::git_hosting::MrIdentity;
 
 mod notes;
 mod source;
 
-pub use crate::reading::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
 pub use notes::{
     DiscussionDraft, DiscussionDrafts, DiscussionEpoch, DiscussionEpochStore,
     DiscussionInvalidation, DiscussionPage, DiscussionPageRequest, DiscussionScope,
@@ -19,6 +21,8 @@ pub use source::{
     PATCH_SOURCE_BYTES, PATCH_SOURCE_ROWS, PatchSourceCursor, PatchSourcePage, PatchSourceRequest,
     PatchSourceRow, PatchSourceTarget, PatchSourceWindow,
 };
+
+pub use crate::reading::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PatchRevision {
@@ -94,12 +98,6 @@ pub struct PatchSearchPage {
     pub partial: bool,
 }
 
-#[derive(Clone, Copy)]
-pub enum PatchSide {
-    Old,
-    New,
-}
-
 pub struct PatchSearchMatch {
     pub file_id: String,
     pub patch_etag: String,
@@ -127,14 +125,6 @@ impl PatchFileSelection {
             Self::Exact(key) | Self::PathHint(key) => key,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PatchAvailability {
-    Complete,
-    Incomplete,
-    Binary,
-    ProviderLimited,
 }
 
 /// Optional original bytes from this verified file page.
@@ -226,47 +216,6 @@ pub struct Discussion {
     pub anchor: Option<DiscussionAnchor>,
     pub outdated: bool,
     pub notes: Vec<DiscussionNote>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DiscussionResolution {
-    Open,
-    Resolved,
-    Comment,
-    Unknown,
-}
-
-impl DiscussionResolution {
-    pub fn from_notes(notes: impl IntoIterator<Item = (Option<bool>, Option<bool>)>) -> Self {
-        let mut saw_resolved = false;
-        let mut saw_comment = false;
-        let mut uncertain = false;
-        for (resolvable, resolved) in notes {
-            match (resolvable, resolved) {
-                (Some(true), Some(false)) => return Self::Open,
-                (Some(true), Some(true)) => saw_resolved = true,
-                (Some(false), _) => saw_comment = true,
-                _ => uncertain = true,
-            }
-        }
-        if uncertain {
-            Self::Unknown
-        } else if saw_resolved {
-            Self::Resolved
-        } else if saw_comment {
-            Self::Comment
-        } else {
-            Self::Unknown
-        }
-    }
-
-    pub fn resolved(self) -> Option<bool> {
-        match self {
-            Self::Open => Some(false),
-            Self::Resolved => Some(true),
-            Self::Comment | Self::Unknown => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

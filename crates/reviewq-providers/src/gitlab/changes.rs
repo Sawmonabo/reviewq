@@ -8,7 +8,8 @@ use reviewq_app::changes::{
     PatchPagePreview, PatchPathCursor, PatchPathPage, PatchRead, PatchRevision, PatchSearchPage,
     PatchSearchRequest, PatchSourcePage, PatchSourceRequest, SourcePage,
 };
-use reviewq_domain::identity::{GitSha, MrIdentity};
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_protocol::ids::GitSha;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

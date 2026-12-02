@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { PatchSearch } from "../../../api/generated/contracts";
+import type { PatchSearch } from "../../../api/generated";
 import { readPatchSearch } from "../../../api/patch-search";
 import { useResource } from "../../../hooks/useResource";
 

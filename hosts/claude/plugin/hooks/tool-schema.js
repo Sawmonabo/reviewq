@@ -32,7 +32,7 @@ export const ledgerTools = [
           ],
           "type": "string"
         },
-        "FindingIdDto": {
+        "FindingId": {
           "description": "A report finding ID: `F-` and the finding's number, written with at least two digits and no other leading zero, such as `F-01` or `F-100`.",
           "maxLength": 11,
           "pattern": "^F-(0[1-9]|[1-9][0-9]{1,8})$",
@@ -116,7 +116,7 @@ export const ledgerTools = [
           "type": "integer"
         },
         "id": {
-          "$ref": "#/$defs/FindingIdDto",
+          "$ref": "#/$defs/FindingId",
           "description": "The finding to change. Leave it out to save a new finding."
         },
         "issue": {
@@ -167,7 +167,7 @@ export const ledgerTools = [
     "description": "Sets what became of a finding already saved, such as one from an earlier version of the report, once you have checked it again. Give its id, the expectedRevision you last read, an outcome and a one-line reason; discussionIds and checkedSha are optional. fixed, clarified_withdrawn and superseded retire the finding, while partly_addressed, still_present and unverified keep it active. A full review must set an outcome for, or change with save_finding, every finding that is active on the current version. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct.",
     "inputSchema": {
       "$defs": {
-        "DiscussionIdDto": {
+        "DiscussionId": {
           "description": "A GitLab discussion ID of a selected-thread batch.",
           "maxLength": 256,
           "maxUtf8Bytes": 256,
@@ -185,13 +185,13 @@ export const ledgerTools = [
           ],
           "type": "string"
         },
-        "FindingIdDto": {
+        "FindingId": {
           "description": "A report finding ID: `F-` and the finding's number, written with at least two digits and no other leading zero, such as `F-01` or `F-100`.",
           "maxLength": 11,
           "pattern": "^F-(0[1-9]|[1-9][0-9]{1,8})$",
           "type": "string"
         },
-        "GitShaDto": {
+        "GitSha": {
           "description": "A full SHA-1 or SHA-256 Git object name.",
           "pattern": "^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$",
           "type": "string"
@@ -202,13 +202,13 @@ export const ledgerTools = [
       "description": "Sets what became of a finding already saved.",
       "properties": {
         "checkedSha": {
-          "$ref": "#/$defs/GitShaDto",
+          "$ref": "#/$defs/GitSha",
           "description": "The commit you checked, when it differs from the revision you give to submit_review."
         },
         "discussionIds": {
           "description": "The GitLab discussions this outcome answers.",
           "items": {
-            "$ref": "#/$defs/DiscussionIdDto"
+            "$ref": "#/$defs/DiscussionId"
           },
           "maxItems": 10,
           "type": "array",
@@ -222,7 +222,7 @@ export const ledgerTools = [
           "type": "integer"
         },
         "id": {
-          "$ref": "#/$defs/FindingIdDto"
+          "$ref": "#/$defs/FindingId"
         },
         "outcome": {
           "$ref": "#/$defs/FindingConclusion",
@@ -309,7 +309,7 @@ export const ledgerTools = [
     "description": "Reads the findings and sections saved for this review, including those not yet published. With no input it returns a short list: the current version, the open review pass and what it still needs, one line per active finding under findings and one per saved section under sections, each with its revision. To read them in full, give ids (at most 10) or sections, not both, and pass a returned cursor back with the same input to read the rest.",
     "inputSchema": {
       "$defs": {
-        "FindingIdDto": {
+        "FindingId": {
           "description": "A report finding ID: `F-` and the finding's number, written with at least two digits and no other leading zero, such as `F-01` or `F-100`.",
           "maxLength": 11,
           "pattern": "^F-(0[1-9]|[1-9][0-9]{1,8})$",
@@ -331,7 +331,7 @@ export const ledgerTools = [
           ],
           "type": "string"
         },
-        "PageCursorDto": {
+        "PageCursor": {
           "description": "An opaque keyset continuation for list resources.",
           "maxLength": 8192,
           "maxUtf8Bytes": 8192,
@@ -344,13 +344,13 @@ export const ledgerTools = [
       "description": "Reads the saved findings and sections. With no field it returns the short list. Give `ids` or `sections`, not both.",
       "properties": {
         "cursor": {
-          "$ref": "#/$defs/PageCursorDto",
+          "$ref": "#/$defs/PageCursor",
           "description": "The cursor a previous result returned. Send it with the same `ids` or `sections`."
         },
         "ids": {
           "description": "Findings to read in full. Leave out `sections` when you give these.",
           "items": {
-            "$ref": "#/$defs/FindingIdDto"
+            "$ref": "#/$defs/FindingId"
           },
           "maxItems": 10,
           "type": "array",
@@ -376,7 +376,16 @@ export const ledgerTools = [
     "description": "Closes the review and publishes a new version of the report from the saved findings and sections; while a review is open, only this call shows the user what was saved. For the lead agent only. A first or full review needs verdict, which is approve, request_changes or blocked, and revision: {\"sha\":\"<full SHA of the reviewed commit>\"}, or {\"sha\":null,\"reason\":\"...\"} when it is unknown. A first or full review also needs the summary, rationale, flow, changes and verification sections, so save them with save_section first. A full review of a report that already has a version also needs each finding active on that version changed with save_finding or given an outcome with set_finding_outcome first. Every review needs a proposedComment, concise and brief, on each finding still open, whether new or kept from an earlier version, so add a missing one with save_finding first. A selected-thread check needs one assessment per selected discussion and takes no fullReview; ReviewQ sets its revision, and verdict is optional. With no review open, verdict and revision default to the current version's, and fullReview:true makes the call a full review. Returns the version's receipt and which findings are new, updated, retired or carried. A refused call says what to do next.",
     "inputSchema": {
       "$defs": {
-        "Assessment": {
+        "ClosingVerdict": {
+          "description": "The verdict of the review.",
+          "enum": [
+            "approve",
+            "request_changes",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        "DiscussionAssessment": {
           "additionalProperties": false,
           "description": "The lead's conclusion on one selected discussion of a follow-up batch.",
           "properties": {
@@ -384,11 +393,11 @@ export const ledgerTools = [
               "$ref": "#/$defs/FindingConclusion"
             },
             "discussionId": {
-              "$ref": "#/$defs/DiscussionIdDto"
+              "$ref": "#/$defs/DiscussionId"
             },
             "findingIds": {
               "items": {
-                "$ref": "#/$defs/FindingIdDto"
+                "$ref": "#/$defs/FindingId"
               },
               "maxItems": 100,
               "type": "array"
@@ -411,16 +420,7 @@ export const ledgerTools = [
           ],
           "type": "object"
         },
-        "ClosingVerdict": {
-          "description": "The verdict of the review.",
-          "enum": [
-            "approve",
-            "request_changes",
-            "blocked"
-          ],
-          "type": "string"
-        },
-        "DiscussionIdDto": {
+        "DiscussionId": {
           "description": "A GitLab discussion ID of a selected-thread batch.",
           "maxLength": 256,
           "maxUtf8Bytes": 256,
@@ -438,7 +438,7 @@ export const ledgerTools = [
           ],
           "type": "string"
         },
-        "FindingIdDto": {
+        "FindingId": {
           "description": "A report finding ID: `F-` and the finding's number, written with at least two digits and no other leading zero, such as `F-01` or `F-100`.",
           "maxLength": 11,
           "pattern": "^F-(0[1-9]|[1-9][0-9]{1,8})$",
@@ -483,7 +483,7 @@ export const ledgerTools = [
         "assessments": {
           "description": "One per selected discussion of a selected-thread check, and only there.",
           "items": {
-            "$ref": "#/$defs/Assessment"
+            "$ref": "#/$defs/DiscussionAssessment"
           },
           "maxItems": 10,
           "type": "array"

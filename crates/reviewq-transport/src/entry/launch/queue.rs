@@ -7,7 +7,7 @@ use std::time::Duration;
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
 use reviewq_app::launch::{self as app, LaunchRecord};
-use reviewq_domain::identity::{ReviewId, SubmissionId};
+use reviewq_protocol::ids::{ReviewId, SubmissionId};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 

@@ -4,18 +4,20 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reviewq_domain::identity::{
-    GitSha, NotificationId, ReceiptId, ReviewId, Revision, RunId, SessionKey, SubmissionId,
+use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{
+    GitSha, NotificationId, ReceiptId, ReviewId, RunId, SessionKey, SubmissionId,
 };
+use reviewq_protocol::labelled;
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
-use crate::labels::labels;
-use crate::notifications::Kind;
-use crate::queue::{MergeRequestState, ReviewSource};
+use crate::queue::ReviewSource;
 use crate::sources::ReviewSourceReader;
 
-labels!(Disposition {
+labelled!(Disposition {
     Reviewed => "reviewed",
     WaitingAuthor => "waiting_author",
     NeedsReview => "needs_review",
@@ -49,7 +51,7 @@ pub struct FollowupFrontier {
 pub struct ObservedAttention {
     pub ordinal: i64,
     pub id: NotificationId,
-    pub kind: Kind,
+    pub kind: NotificationKind,
     pub label: String,
 }
 

@@ -7,7 +7,7 @@ import {
   PatchFormattingLimit,
   readPatch,
 } from "../../../api/changes";
-import type { PatchDiscussion, PatchFile } from "../../../api/generated/contracts";
+import type { PatchDiscussion, PatchFile } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
 import { Empty, Loading, Notice } from "../../../components/PanelState";
 import { useResource } from "../../../hooks/useResource";

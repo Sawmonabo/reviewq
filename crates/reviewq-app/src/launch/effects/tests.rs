@@ -3,6 +3,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::{DeliveryId, ReviewId, SubmissionId};
+use reviewq_utils::fs::AbsolutePath;
+
 use super::line::SLOTS;
 use super::{
     LaunchClaim, LaunchDoor, LaunchLine, LaunchProgress, LaunchReceipt, LaunchRecord,
@@ -11,17 +17,12 @@ use super::{
 };
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
+use crate::git_hosting::{GitLabOrigin, MrIdentity};
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{HostProof, ObservedInput};
-use crate::launch::{Blocked, Cause};
-use crate::launch::{Invocation, LaunchInput};
-use crate::queue::{MergeRequestState, ReviewSource};
-use reviewq_domain::identity::{
-    DeliveryId, EventCursor, GitLabOrigin, MergeRequestIid, MrIdentity, ProjectId, ReviewId,
-    Revision, SubmissionId,
-};
-use reviewq_domain::session::{HostProvider, LeadTarget};
-use reviewq_domain::settings::CheckoutBinding;
-use reviewq_utils::fs::AbsolutePath;
+use crate::launch::{Blocked, Cause, Invocation, LaunchInput};
+use crate::queue::ReviewSource;
+use crate::settings::scope::CheckoutBinding;
 
 /// A store that admits every launch, records how each ended, and keeps its saved line.
 #[derive(Default)]

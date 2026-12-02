@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use reviewq_protocol::ledger::{GateRequest, ReadbackRequest};
-use reviewq_protocol::{HistoryTurnIdDto, ResourceIdDto};
+use reviewq_protocol::ids::{ResourceId, TurnId};
+use reviewq_protocol::tools::calls::{CompactionRequest, StopCheckRequest};
 use serde::Deserialize;
 
 use super::hook::{Answer, GateHost, INPUT_LIMIT, forward};
@@ -26,20 +26,20 @@ struct Input {
 /// the failure so the Codex session is never broken by this hook.
 pub(crate) async fn codex_hook(profile: &Path) -> Result<(), Failure> {
     let input: Input = serde_json::from_slice(&read_input(INPUT_LIMIT)?)?;
-    let thread_id = ResourceIdDto::new(input.session_id).ok_or("Invalid Codex thread.")?;
+    let thread_id = ResourceId::new(&input.session_id).map_err(|_| "Invalid Codex thread.")?;
     let (path, body, answer) = match (input.hook_event_name.as_str(), input.source.as_deref()) {
         ("Stop", _) => (
             "/api/v1/native/ledger/gate",
-            serde_json::to_vec(&GateRequest {
+            serde_json::to_vec(&StopCheckRequest {
                 thread_id,
-                turn_id: input.turn_id.and_then(HistoryTurnIdDto::new),
+                turn_id: input.turn_id.and_then(|id| TurnId::new(&id).ok()),
                 stop_hook_active: input.stop_hook_active,
             })?,
             Answer::Gate(GateHost::Codex),
         ),
         ("SessionStart", Some("compact")) => (
             "/api/v1/native/ledger/readback",
-            serde_json::to_vec(&ReadbackRequest { thread_id })?,
+            serde_json::to_vec(&CompactionRequest { thread_id })?,
             Answer::Readback,
         ),
         _ => return Ok(()),

@@ -1,6 +1,6 @@
 dist
 node_modules
-src/api/generated
+src/api/generated.ts
 pnpm-lock.yaml
 test-results
 playwright-report

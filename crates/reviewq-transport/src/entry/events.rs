@@ -8,12 +8,9 @@ use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, stream};
 use reviewq_app::access::AppError;
-use reviewq_app::events::{Invalidation, Replay, ResetReason, ResourceKey};
-use reviewq_domain::identity::EventCursor;
-use reviewq_protocol::ResourceIdDto;
-use reviewq_protocol::events::{
-    InvalidateEvent, ResetEvent, ResetReasonDto, ResourceKeyDto, ResourceKindDto,
-};
+use reviewq_app::events::Replay;
+use reviewq_protocol::events::{Invalidation, ResetEvent, ResetReason};
+use reviewq_protocol::ids::numbers::EventCursor;
 use serde::Deserialize;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
@@ -80,11 +77,10 @@ impl Feed {
             }
             if let Some((cursor, change)) = self.pending.pop_front() {
                 self.after = cursor;
-                let projected = change.keys().iter().map(key).collect::<Vec<_>>();
                 let event = Event::default()
                     .id(cursor.to_string())
                     .event("invalidate")
-                    .json_data(InvalidateEvent::new(projected)?)
+                    .json_data(change)
                     .ok()?;
                 return Some((Ok(event), self));
             }
@@ -101,15 +97,8 @@ impl Feed {
                 }
                 replay => {
                     let reason = match replay {
-                        Ok(Replay::Reset {
-                            reason: ResetReason::CursorAhead,
-                            ..
-                        }) => ResetReasonDto::CursorAhead,
-                        Ok(Replay::Reset {
-                            reason: ResetReason::CursorExpired,
-                            ..
-                        }) => ResetReasonDto::CursorExpired,
-                        _ => ResetReasonDto::StreamLag,
+                        Ok(Replay::Reset { reason, .. }) => reason,
+                        _ => ResetReason::StreamLag,
                     };
                     self.finished = true;
                     let reset = Event::default()
@@ -121,29 +110,4 @@ impl Feed {
             }
         }
     }
-}
-
-fn key(item: &ResourceKey) -> ResourceKeyDto {
-    fn id<T: ToString>(value: &Option<T>) -> Option<ResourceIdDto> {
-        value
-            .as_ref()
-            .and_then(|value| ResourceIdDto::new(value.to_string()))
-    }
-    let (kind, id) = match item {
-        ResourceKey::Queue => (ResourceKindDto::Queue, None),
-        ResourceKey::QueueSync => (ResourceKindDto::QueueSync, None),
-        ResourceKey::Review(value) => (ResourceKindDto::Review, id(value)),
-        ResourceKey::Run(value) => (ResourceKindDto::Run, id(value)),
-        ResourceKey::Session(value) => (ResourceKindDto::Session, id(value)),
-        ResourceKey::History(value) => (ResourceKindDto::History, id(value)),
-        ResourceKey::Changes(value) => (ResourceKindDto::Changes, id(value)),
-        ResourceKey::Discussions(value) => (ResourceKindDto::Discussions, id(value)),
-        ResourceKey::Report(value) => (ResourceKindDto::Report, id(value)),
-        ResourceKey::Action(value) => (ResourceKindDto::Action, id(value)),
-        ResourceKey::Followup(value) => (ResourceKindDto::Followup, id(value)),
-        ResourceKey::Ticket(value) => (ResourceKindDto::Ticket, id(value)),
-        ResourceKey::Notification(value) => (ResourceKindDto::Notification, id(value)),
-        ResourceKey::Settings => (ResourceKindDto::Settings, None),
-    };
-    ResourceKeyDto { kind, id }
 }

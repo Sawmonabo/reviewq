@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { PatchDiscussion } from "../../../api/generated/contracts";
+import type { PatchDiscussion } from "../../../api/generated";
 import { ChangesThread } from "./ChangesThread";
 import { discussionPreview } from "./discussion-preview";
 

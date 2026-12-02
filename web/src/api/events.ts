@@ -1,5 +1,4 @@
-import type { ResourceKeyDto } from "./generated/contracts";
-import { isInvalidateEvent, isResetEvent } from "./generated/validators.mjs";
+import type { InvalidateEvent, ResourceKey } from "./generated";
 
 export type EventConnectionStatus = {
   readonly state: "ready" | "reconnecting";
@@ -9,7 +8,7 @@ export type EventConnectionStatus = {
 type RefreshReason = "invalidate" | "reset" | "visible";
 
 type Listener = {
-  readonly keys: readonly ResourceKeyDto[];
+  readonly keys: readonly ResourceKey[];
   readonly notify: (reason: RefreshReason) => void;
   snapshot?: string;
   delivered?: string;
@@ -24,7 +23,7 @@ let lastConnectedAt: number | undefined;
 let status: EventConnectionStatus["state"] = "ready";
 let reportStatus: ((status: EventConnectionStatus) => void) | undefined;
 
-export function watchResources(keys: readonly ResourceKeyDto[], notify: Listener["notify"]) {
+export function watchResources(keys: readonly ResourceKey[], notify: Listener["notify"]) {
   const listener: Listener = { keys, notify };
   listeners.add(listener);
   return {
@@ -143,8 +142,9 @@ function replay() {
     }
   });
   next.addEventListener("invalidate", (event: MessageEvent<string>) => {
-    const body = parse(event.data);
-    if (stream !== next || !isInvalidateEvent(body) || !/^\d+$/.test(event.lastEventId)) return;
+    const body = parse(event.data) as InvalidateEvent | null;
+    if (stream !== next || !Array.isArray(body?.resources) || !/^\d+$/.test(event.lastEventId))
+      return;
     const version = BigInt(event.lastEventId);
     if (!cursor || version > BigInt(cursor)) cursor = event.lastEventId;
     for (const entry of listeners) {
@@ -167,7 +167,7 @@ function replay() {
     }
   });
   next.addEventListener("reset", (event: MessageEvent<string>) => {
-    if (stream !== next || !isResetEvent(parse(event.data))) return;
+    if (stream !== next || parse(event.data) === null) return;
     disconnect();
     cursor = undefined;
     replayFrom = undefined;

@@ -3,8 +3,8 @@ use std::io::{Read, Write};
 use reviewq_app::access::AppError;
 use reviewq_app::history::{ToolState, VisibleKind, VisiblePartKind};
 use reviewq_app::hosts::Question;
-use reviewq_domain::identity::{DeliveryId, NativeInputId, NativeSessionId, NativeTurnId};
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::reader::NameBudget;
@@ -17,8 +17,8 @@ pub(super) const ID_BYTES: u64 = 512;
 const MAX_CONTENT_BLOCKS: u16 = 16_384;
 
 pub(super) struct Record {
-    pub id: NativeInputId,
-    pub turn: Option<NativeTurnId>,
+    pub id: InputId,
+    pub turn: Option<TurnId>,
     pub delivery_id: Option<DeliveryId>,
     pub at_ms: Option<i64>,
     pub kind: VisibleKind,
@@ -27,8 +27,8 @@ pub(super) struct Record {
     pub bytes: u64,
     pub native_value: Option<NativeValue>,
     pub parts: Vec<Part>,
-    pub claude_tool_parent: Option<NativeInputId>,
-    pub claude_tool_calls: Vec<(NativeInputId, String)>,
+    pub claude_tool_parent: Option<InputId>,
+    pub claude_tool_calls: Vec<(InputId, String)>,
     pub argument_field: Option<String>,
     pub result_field: Option<String>,
     pub text_blocks: Vec<u16>,
@@ -58,7 +58,7 @@ pub(super) enum BodyField {
     InputBlock(u16),
     ResultBlock(u16),
     CodexField(String),
-    WaitDetail(NativeTurnId, Vec<u8>),
+    WaitDetail(TurnId, Vec<u8>),
 }
 
 struct BodySink<'a> {
@@ -119,9 +119,9 @@ struct Message {
     moderated: bool,
     questions: Option<Vec<Question>>,
     final_response: bool,
-    claude_tool_parent: Option<NativeInputId>,
+    claude_tool_parent: Option<InputId>,
     claude: bool,
-    tool_calls: Vec<(NativeInputId, String)>,
+    tool_calls: Vec<(InputId, String)>,
     argument_field: Option<String>,
     result_field: Option<String>,
     text_blocks: Vec<u16>,
@@ -144,8 +144,8 @@ struct Event {
 pub(super) fn project(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
     offset: u64,
     limit: usize,
 ) -> Option<Record> {
@@ -165,8 +165,8 @@ pub(super) fn project(
 pub(super) fn project_window(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
     window: Window,
 ) -> Option<Record> {
     project_to(
@@ -190,8 +190,8 @@ pub(super) fn project_window(
 pub(super) fn stream_body(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
     field: BodyField,
     output: &mut dyn Write,
 ) -> Option<Record> {
@@ -227,8 +227,8 @@ pub(super) fn stream_body(
 pub(super) fn project_parts(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
     first: u16,
 ) -> Option<Record> {
     project_to(
@@ -257,8 +257,8 @@ pub(super) fn project_parts(
 pub(super) fn project_search(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
 ) -> Result<Option<Record>, AppError> {
     project_to(
         provider,
@@ -285,8 +285,8 @@ pub(super) fn project_search(
 pub(super) fn project_document(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
     part: Option<u16>,
 ) -> Result<Option<Record>, AppError> {
     project_to(
@@ -312,8 +312,8 @@ pub(super) fn project_document(
 fn project_to(
     provider: HostProvider,
     input: impl Read,
-    native: &NativeSessionId,
-    root_session: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
     window: Window,
     output: &mut BodySink<'_>,
 ) -> Result<Option<Record>, AppError> {
@@ -382,7 +382,7 @@ type Projection = Option<(Message, VisibleKind, Option<i64>, Option<String>)>;
 
 fn codex<R: Read>(
     reader: &mut JsonStreamReader<R>,
-    native: &NativeSessionId,
+    native: &AgentSessionId,
     window: Window,
     output: &mut BodySink<'_>,
 ) -> Result<Projection, AppError> {
@@ -452,7 +452,7 @@ fn codex<R: Read>(
             | "CollabAgentToolCall"
             | "collabAgentToolCall",
         ) => {
-            let Some(call): Option<NativeInputId> =
+            let Some(call): Option<InputId> =
                 event.item.id.as_deref().and_then(|id| id.parse().ok())
             else {
                 return Ok(None);
@@ -704,7 +704,7 @@ fn block<R: Read>(
             }
         }
         Some("tool_use") => {
-            let Some(call): Option<NativeInputId> = call.and_then(|id| id.parse().ok()) else {
+            let Some(call): Option<InputId> = call.and_then(|id| id.parse().ok()) else {
                 return Ok(());
             };
             let Some(name) = name.filter(|value| display_id(value)) else {
@@ -727,7 +727,7 @@ fn block<R: Read>(
             Part { index, kind, body }
         }
         Some("tool_result") => {
-            let Some(call): Option<NativeInputId> = call.and_then(|id| id.parse().ok()) else {
+            let Some(call): Option<InputId> = call.and_then(|id| id.parse().ok()) else {
                 return Ok(());
             };
             Part {

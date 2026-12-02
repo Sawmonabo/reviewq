@@ -1,18 +1,19 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::hosts::{HostProof, ObservedInput, RegisterLead};
 use reviewq_app::launch::{
     ClaudeLaunchLocator, Invocation, LaunchClaim, LaunchDetails, LaunchInput, LaunchReceipt,
-    LaunchRecord, LaunchRequest, LaunchState, LaunchStore, NativeLaunchResult,
-    ObservedLaunchSettings, QueuedCancel, QueuedLaunch,
+    LaunchRecord, LaunchRequest, LaunchStore, NativeLaunchResult, ObservedLaunchSettings,
+    QueuedCancel, QueuedLaunch,
 };
-use reviewq_app::queue::MergeRequestState;
-use reviewq_domain::identity::{
-    DeliveryId, NativeSessionId, ReviewId, Revision, RunId, SubmissionId,
-};
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::api::launch::LaunchState;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, ReviewId, RunId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -631,7 +632,7 @@ fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), St
 fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, StoreError> {
     let optional = |column| row.get::<_, Option<String>>(column);
     let provider = crate::queue::provider(text(row, 9)?)?;
-    let native: Option<NativeSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
+    let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
     let job = optional(10)?;
     let claude = if provider == HostProvider::Claude {
         let encoded: Option<String> = row.get("claude_locator")?;
@@ -785,7 +786,7 @@ pub(crate) fn run_launch_details(
         invocation: match selection.invocation {
             StoredInvocation::Custom { prompt } => Invocation::Custom { prompt },
             StoredInvocation::Skill { path, name, args } => Invocation::Skill {
-                skill: reviewq_domain::settings::NativeSkill {
+                skill: reviewq_app::settings::scope::NativeSkill {
                     name,
                     path: AbsolutePath::from_canonical(path).map_err(|_| AppError::Internal)?,
                 },

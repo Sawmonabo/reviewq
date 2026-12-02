@@ -2,19 +2,19 @@ use std::path::PathBuf;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::history::{HistorySession, NativeHistoryPage, NativePosition};
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
 use reviewq_app::hosts::{
     DeliveryObservation, DispatchGuard, FollowupResume, HookApproval, HostActivity, HostPhase,
     HostProof, LiveHooks, MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
 };
-use reviewq_domain::identity::{DeliveryId, NativeSessionId};
-use reviewq_domain::session::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
+use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::Codex;
-use reviewq_utils::fs::AbsolutePath;
-use tokio::time::Instant;
 
 #[derive(Deserialize)]
 pub(super) struct ThreadRead {
@@ -53,7 +53,7 @@ pub(super) enum ThreadStatus {
 }
 
 impl NativeHost for Codex {
-    fn prove(&self, native_id: NativeSessionId) -> AppFuture<'_, HostProof> {
+    fn prove(&self, native_id: AgentSessionId) -> AppFuture<'_, HostProof> {
         Box::pin(async move {
             validate_native_id(&native_id)?;
             let thread = self.read_thread(&native_id).await?;
@@ -144,32 +144,25 @@ impl NativeHost for Codex {
     fn history_around(
         &self,
         target: HistorySession,
-        id: reviewq_domain::identity::NativeInputId,
+        id: InputId,
         anchor: Option<(NativePosition, String)>,
         limit: u16,
     ) -> AppFuture<'_, NativeHistoryPage> {
         Box::pin(self.read_around_item(target, id, anchor, limit))
     }
 
-    fn interruptible_turn(
-        &self,
-        target: LeadTarget,
-    ) -> AppFuture<'_, Option<reviewq_domain::identity::NativeTurnId>> {
+    fn interruptible_turn(&self, target: LeadTarget) -> AppFuture<'_, Option<TurnId>> {
         Box::pin(async move { self.active_managed_turn(&target).await })
     }
 
-    fn observe_interrupt(
-        &self,
-        target: LeadTarget,
-        turn: reviewq_domain::identity::NativeTurnId,
-    ) -> AppFuture<'_, bool> {
+    fn observe_interrupt(&self, target: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
         Box::pin(self.observe_exact_interrupt(target, turn))
     }
 
     fn interrupt_managed(
         &self,
         target: LeadTarget,
-        turn: reviewq_domain::identity::NativeTurnId,
+        turn: TurnId,
     ) -> AppFuture<'_, reviewq_app::hosts::recovery::InterruptState> {
         Box::pin(self.stop_exact_turn(target, turn))
     }
@@ -200,7 +193,7 @@ impl NativeHost for Codex {
         Box::pin(self.approve_own_hooks())
     }
 
-    fn hooks_live(&self, thread: NativeSessionId) -> AppFuture<'_, LiveHooks> {
+    fn hooks_live(&self, thread: AgentSessionId) -> AppFuture<'_, LiveHooks> {
         Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
     }
 }
@@ -209,7 +202,7 @@ impl Codex {
     pub(super) async fn proof(
         &self,
         thread: Thread,
-        native_id: NativeSessionId,
+        native_id: AgentSessionId,
     ) -> Result<HostProof, AppError> {
         self.prove_thread(thread, native_id, None).await
     }
@@ -217,7 +210,7 @@ impl Codex {
     pub(super) async fn prove_thread(
         &self,
         thread: Thread,
-        native_id: NativeSessionId,
+        native_id: AgentSessionId,
         parent: Option<reviewq_app::history::HistoryParent>,
     ) -> Result<HostProof, AppError> {
         validate_native_id(&native_id)?;
@@ -295,10 +288,7 @@ impl Codex {
         Ok(thread)
     }
 
-    pub(super) async fn read_thread(
-        &self,
-        native_id: &NativeSessionId,
-    ) -> Result<Thread, AppError> {
+    pub(super) async fn read_thread(&self, native_id: &AgentSessionId) -> Result<Thread, AppError> {
         let found: ThreadRead = self
             .connection
             .read(
@@ -365,7 +355,7 @@ pub(super) async fn canonical_cwd(path: PathBuf) -> Result<AbsolutePath, AppErro
     AbsolutePath::from_canonical(cwd).map_err(|_| AppError::Unavailable)
 }
 
-fn validate_native_id(id: &NativeSessionId) -> Result<(), AppError> {
+fn validate_native_id(id: &AgentSessionId) -> Result<(), AppError> {
     let value = Uuid::parse_str(id.as_str()).map_err(|_| AppError::InvalidRequest)?;
     if value.is_nil() || value.hyphenated().to_string() != id.as_str() {
         return Err(AppError::InvalidRequest);

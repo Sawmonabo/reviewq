@@ -1,12 +1,14 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
-use reviewq_app::hosts::HostPhase;
+use reviewq_app::events::Snapshot;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use reviewq_app::hosts::{
-    ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeStore,
+    ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeStore, HostPhase,
 };
-use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
+use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::SessionKey;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{OptionalExtension, params};
 
@@ -273,7 +275,7 @@ impl ClaudeStore for SqliteStore {
 
     fn prove_claude_companion(
         &self,
-        session: reviewq_domain::identity::SessionKey,
+        session: SessionKey,
         proof: Option<[u8; 32]>,
         admit_gone: bool,
     ) -> AppFuture<'_, ()> {
@@ -404,24 +406,17 @@ fn heartbeat(
             activity_columns(Some(activity))
         };
         let kind = if activity.has_questions && observation.turn.is_some() {
-            observation.question_id.as_ref().map(|question| {
-                (
-                    reviewq_app::notifications::Kind::AgentQuestion,
-                    question.to_string(),
-                )
-            })
+            observation
+                .question_id
+                .as_ref()
+                .map(|question| (NotificationKind::AgentQuestion, question.to_string()))
         } else if activity.phase == HostPhase::Failed {
             if let Some(turn) = &observation.turn {
                 let failed: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM claude_turns WHERE session_key=?1 AND turn_id=?2 AND companion_generation=?3 AND normal=0)",
                     params![key,turn.as_str(),observation.generation], |row|row.get(0),
                 )?;
-                failed.then(|| {
-                    (
-                        reviewq_app::notifications::Kind::AgentFailure,
-                        turn.to_string(),
-                    )
-                })
+                failed.then(|| (NotificationKind::AgentFailure, turn.to_string()))
             } else {
                 None
             }

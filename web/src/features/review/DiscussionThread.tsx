@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../../components/Icon";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
-import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated/contracts";
+import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
 import "./discussion-thread.css";
 

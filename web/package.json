@@ -12,10 +12,12 @@
     "typecheck": "tsc --noEmit && tsc -p tests --noEmit",
     "lint": "eslint . --max-warnings=0",
     "format:check": "prettier --check .",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run imports && pnpm run unused && pnpm run format:check",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run imports && pnpm run unused && pnpm run format:check && pnpm run test:report-layout",
     "test:browser": "playwright test",
+    "test:report-layout": "node --test tests/report-layout.test.mjs",
     "imports": "depcruise --config dependency-cruiser.mjs src",
-    "unused": "knip --production --include files,exports,types"
+    "unused": "knip --production --include files,exports,types",
+    "types": "json2ts --unreachableDefinitions"
   },
   "dependencies": {
     "@daypicker/react": "10.0.2",

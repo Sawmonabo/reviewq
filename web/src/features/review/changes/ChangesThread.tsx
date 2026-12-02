@@ -4,7 +4,7 @@ import type {
   DiscussionDestination,
   PatchDiscussion,
   PatchDiscussionNote,
-} from "../../../api/generated/contracts";
+} from "../../../api/generated";
 import { DiscussionThread } from "../DiscussionThread";
 
 type Expansion = {

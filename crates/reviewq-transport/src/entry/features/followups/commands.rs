@@ -9,11 +9,12 @@ use reviewq_app::followups::{
     MonitorCommand, MonitorReceipt, MonitorRequest, MonitorState, Selection, UpdatePreferences,
     execute_monitor_command,
 };
-use reviewq_domain::identity::Revision;
-use reviewq_protocol::followups as dto;
-use reviewq_protocol::{ReviewIdDto, RevisionDto, SubmissionIdDto, Success};
+use reviewq_protocol::api::followups as dto;
+use reviewq_protocol::ids::SubmissionId;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::reply::Success;
 
-use super::{project_preferences, resource, revision};
+use super::{project_preferences, resource};
 use crate::entry::error::{ApiBytes, ApiPath as Path};
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
@@ -24,7 +25,7 @@ pub(in crate::entry::features) async fn save_preferences(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<dto::Preferences>>, ApiError> {
+) -> Result<Json<Success<dto::FollowupPreferences>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: dto::PreferencesRequest =
         serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
@@ -34,7 +35,7 @@ pub(in crate::entry::features) async fn save_preferences(
             actor,
             UpdatePreferences {
                 submission: parse(input.submission_id.as_str())?,
-                expected_revision: input_revision(input.expected_revision)?,
+                expected_revision: input.expected_revision,
                 automatic: input.automatic,
                 concurrency: input.auto_review_concurrency,
             },
@@ -128,8 +129,8 @@ async fn respond(
     entry: &Entry,
     headers: &HeaderMap,
     review: &str,
-    submission: SubmissionIdDto,
-    expected: Option<RevisionDto>,
+    submission: SubmissionId,
+    expected: Option<Revision>,
     command: MonitorCommand,
 ) -> Result<Receipt, ApiError> {
     let actor = entry.auth.browser_actor(headers, true)?;
@@ -139,7 +140,7 @@ async fn respond(
         MonitorRequest {
             review: parse(review)?,
             submission: parse(submission.as_str())?,
-            expected_generation: expected.map(input_revision).transpose()?,
+            expected_generation: expected,
             command,
             original: None,
         },
@@ -180,9 +181,9 @@ pub(in crate::entry) fn project_receipt(
     saved: MonitorReceipt,
 ) -> Result<dto::MonitorReceipt, AppError> {
     Ok(dto::MonitorReceipt {
-        review_id: ReviewIdDto::new(saved.review.as_str()).ok_or(AppError::Internal)?,
-        submission_id: SubmissionIdDto::new(saved.submission.as_str()).ok_or(AppError::Internal)?,
-        generation: revision(saved.generation)?,
+        review_id: saved.review.clone(),
+        submission_id: saved.submission.clone(),
+        generation: saved.generation,
         state: match saved.state {
             MonitorState::Enabled => dto::MonitorState::Enabled,
             MonitorState::Paused => dto::MonitorState::Paused,
@@ -190,8 +191,4 @@ pub(in crate::entry) fn project_receipt(
         },
         batch_id: saved.batch_id.map(resource).transpose()?,
     })
-}
-
-fn input_revision(value: RevisionDto) -> Result<Revision, AppError> {
-    Revision::try_from(value.get()).map_err(|_| AppError::InvalidRequest)
 }

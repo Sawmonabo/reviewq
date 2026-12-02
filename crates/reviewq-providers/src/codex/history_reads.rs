@@ -8,7 +8,7 @@ use reviewq_app::history::{
     ContentReference, HistorySession, NativeContent, NativeHistoryPage, NativePlan, NativePosition,
     RpcContentRef, VisibleEntry, VisiblePartKind,
 };
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, ReportHash};
+use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -25,7 +25,7 @@ pub(super) struct PreparedDocument {
 pub(super) struct ItemWindow<'a> {
     pub(super) forward: bool,
     pub(super) cursor: Option<&'a str>,
-    pub(super) anchor: Option<&'a NativeInputId>,
+    pub(super) anchor: Option<&'a InputId>,
     pub(super) limit: u16,
     pub(super) defer: bool,
 }
@@ -34,10 +34,10 @@ impl Codex {
     pub(super) async fn item_page(
         &self,
         thread: &str,
-        turn: &NativeTurnId,
+        turn: &TurnId,
         forward: bool,
         cursor: Option<&str>,
-        anchor: Option<&NativeInputId>,
+        anchor: Option<&InputId>,
         limit: u16,
     ) -> Result<ItemPage, AppError> {
         self.read_item_window(
@@ -57,7 +57,7 @@ impl Codex {
     pub(super) async fn read_item_window(
         &self,
         thread: &str,
-        turn: &NativeTurnId,
+        turn: &TurnId,
         window: ItemWindow<'_>,
     ) -> Result<ItemPage, AppError> {
         let ItemWindow {
@@ -253,8 +253,8 @@ impl Codex {
     pub(super) async fn exact_item(
         &self,
         thread: &str,
-        turn: &NativeTurnId,
-        entry: &NativeInputId,
+        turn: &TurnId,
+        entry: &InputId,
     ) -> Result<ItemEntry, AppError> {
         let response: ItemResponse = self
             .connection
@@ -276,7 +276,7 @@ impl Codex {
     pub(super) async fn read_around_item(
         &self,
         session: HistorySession,
-        id: NativeInputId,
+        id: InputId,
         anchor: Option<(NativePosition, String)>,
         limit: u16,
     ) -> Result<NativeHistoryPage, AppError> {

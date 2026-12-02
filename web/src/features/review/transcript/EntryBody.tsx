@@ -1,7 +1,10 @@
 import { useState } from "react";
-import type { DocumentDisplay } from "../../../api/generated/contracts/common";
-import type { MessageHistoryItem } from "../../../api/generated/contracts/delivery";
-import type { HistoryEntry, HistoryPart } from "../../../api/generated/contracts";
+import type {
+  DocumentDisplay,
+  MessageHistoryItem,
+  TranscriptItem,
+  TranscriptPart,
+} from "../../../api/generated";
 import type { SessionAddress } from "../../../api/history";
 import { ExpandedOutput } from "./ExpandedOutput";
 import { ToolHeading } from "./ToolActivity";
@@ -17,7 +20,7 @@ import type { Questions } from "./questions/useQuestions";
 
 type Props = {
   readonly target: SessionAddress;
-  readonly entry: HistoryEntry | undefined;
+  readonly entry: TranscriptItem | undefined;
   readonly delivery: MessageHistoryItem | undefined;
   readonly preferReceipt: boolean;
   readonly provisional: ProvisionalReply | undefined;
@@ -29,7 +32,7 @@ type Props = {
   readonly expanded: ReadonlySet<string>;
   readonly prose: ReadonlyMap<string, InlineProse | null>;
   readonly toggle: (key: string, open: boolean) => void;
-  readonly extra?: { readonly items: readonly HistoryPart[]; readonly next: string | null };
+  readonly extra?: { readonly items: readonly TranscriptPart[]; readonly next: string | null };
   readonly onMoreParts: (cursor: string) => void;
   readonly found?: FoundOutput;
   readonly questions: Questions;
@@ -118,7 +121,7 @@ export function EntryBody({
     );
   }
 
-  function value(current: HistoryEntry, part: HistoryPart, key: string) {
+  function value(current: TranscriptItem, part: TranscriptPart, key: string) {
     if (part.kind === "user_question")
       return (
         <QuestionEntry

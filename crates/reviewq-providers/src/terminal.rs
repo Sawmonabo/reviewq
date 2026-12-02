@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{NativeTerminal, TerminalHandoff, TerminalInstruction};
-use reviewq_domain::session::HostProvider;
 use reviewq_platform::terminal::open_in_windows_terminal;
 
 use crate::claude::jobs::{Job, JobKind, claude_job, native_command};

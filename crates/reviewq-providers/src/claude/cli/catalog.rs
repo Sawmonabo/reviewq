@@ -144,8 +144,8 @@ use std::path::{Path, PathBuf};
 
 use reviewq_app::access::AppFuture;
 use reviewq_app::launch::{NativeModel, NativeModelReader};
+use reviewq_app::settings::scope::NativeSkill;
 use reviewq_app::settings::{NativeSkillOption, NativeSkillReader};
-use reviewq_domain::settings::NativeSkill;
 
 impl NativeModelReader for ClaudeCli {
     fn models(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeModel>> {

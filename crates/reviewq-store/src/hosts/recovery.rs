@@ -1,13 +1,15 @@
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::hosts::recovery::{
     Candidate, Episode, InterruptClaim, InterruptState, NativeFailure, Preferences,
     PreparedRecovery, RecoveryStore,
 };
-use reviewq_domain::identity::{NativeTurnId, Revision, RunId, SessionKey};
-use reviewq_domain::ledger::Tool;
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{RunId, SessionKey, TurnId};
+use reviewq_protocol::tools::Tool;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -168,7 +170,7 @@ impl RecoveryStore for SqliteStore {
         actor: Actor,
         run: RunId,
         session: SessionKey,
-        turn: NativeTurnId,
+        turn: TurnId,
     ) -> AppFuture<'_, InterruptClaim> {
         Box::pin(async move {
             operator(&actor)?;
@@ -423,7 +425,7 @@ pub(crate) fn observe_failure(
 pub(crate) fn complete_turn(
     tx: &mut WriteTx<'_>,
     lead: &LeadTarget,
-    turn: &NativeTurnId,
+    turn: &TurnId,
 ) -> Result<(), StoreError> {
     let changed=tx.sql.execute(
         "UPDATE recovery_episodes SET state='complete',reason=NULL,due_at_ms=NULL,revision=revision+1
@@ -437,11 +439,7 @@ pub(crate) fn complete_turn(
     Ok(())
 }
 
-fn cancel_interrupted(
-    db: &Connection,
-    lead: &LeadTarget,
-    turn: &NativeTurnId,
-) -> Result<(), StoreError> {
+fn cancel_interrupted(db: &Connection, lead: &LeadTarget, turn: &TurnId) -> Result<(), StoreError> {
     db.execute(
         "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_interrupt',due_at_ms=NULL,revision=revision+1
          WHERE run_id=?1 AND lead_session_key=?2 AND (failed_turn_id=?3 OR resumed_turn_id=?3)

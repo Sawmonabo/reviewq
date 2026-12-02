@@ -9,8 +9,8 @@ use reviewq_app::changes::{
     PatchBytes, PatchContent, PatchFile, PatchFileSelection, PatchPagePreview, PatchSourceTarget,
     PatchSourceWindow, SourcePage,
 };
-use reviewq_domain::identity::MrIdentity;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{Mutex, OnceCell, OwnedSemaphorePermit, Semaphore};
 

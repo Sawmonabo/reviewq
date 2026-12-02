@@ -4,24 +4,21 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
-use reviewq_domain::identity::{RunId, SessionKey};
-use reviewq_protocol::history::{
-    ChildResultFailure, HistoryAvailability, HistoryResult, HistoryResultResponse,
+use reviewq_protocol::api::transcripts::{
+    ChildResultFailure, TranscriptAvailability, TranscriptResult, TranscriptResultResponse,
 };
-use reviewq_protocol::{
-    HistoryGenerationDto, HistoryTurnIdDto, RunIdDto, SessionKeyDto, UtcTimestampDto,
-};
-
-use crate::entry::pages::{parse, success};
+use reviewq_protocol::ids::{RunId, SessionKey, TranscriptGeneration};
+use reviewq_protocol::timestamp::Timestamp;
 
 use super::drawing_hints::InlineDisplay;
 use super::{ApiError, Entry, Path, Projection, encode_entry};
+use crate::entry::pages::{parse, success};
 
 pub(super) async fn read(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
-) -> Result<Json<HistoryResultResponse>, ApiError> {
+) -> Result<Json<TranscriptResultResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
@@ -40,8 +37,8 @@ pub(super) async fn read(
                 .read_report(actor.clone(), run.clone(), None, false)
                 .await?;
             Some(ChildResultFailure {
-                turn_id: HistoryTurnIdDto::new(failure.turn.as_str()).ok_or(AppError::Internal)?,
-                completed_at: UtcTimestampDto::from_unix_milliseconds(failure.completed_at_ms)
+                turn_id: failure.turn.clone(),
+                completed_at: Timestamp::from_unix_milliseconds(failure.completed_at_ms)
                     .ok_or(AppError::Internal)?,
                 followed_by_lead_report: report
                     .value
@@ -74,20 +71,23 @@ pub(super) async fn read(
     };
     let (generation, availability, response) = match result {
         Some(result) => (
-            Some(HistoryGenerationDto::new(result.generation.as_str()).ok_or(AppError::Internal)?),
-            HistoryAvailability::Available,
+            Some(
+                TranscriptGeneration::new(result.generation.as_str())
+                    .map_err(|_| AppError::Internal)?,
+            ),
+            TranscriptAvailability::Available,
             result
                 .entry
                 .as_ref()
                 .map(|response| encode_entry(&projection, response, &result.generation, 1))
                 .transpose()?,
         ),
-        None => (None, HistoryAvailability::Unavailable, None),
+        None => (None, TranscriptAvailability::Unavailable, None),
     };
     Ok(Json(success(
-        HistoryResult {
-            run_id: RunIdDto::new(run.as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)?,
+        TranscriptResult {
+            run_id: run.clone(),
+            session_key: session.clone(),
             generation,
             availability,
             entry: response,

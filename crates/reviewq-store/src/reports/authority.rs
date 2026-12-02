@@ -1,9 +1,10 @@
 //! Who may write a run's report: the configured project, and the run's lead.
 
 use reviewq_app::access::AppError;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::reports::ReportAuthority;
-use reviewq_domain::identity::{MrIdentity, ReportHash, SessionKey};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::ids::{ReportHash, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 

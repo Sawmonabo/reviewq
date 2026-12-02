@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
-use reviewq_domain::identity::EventCursor;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::{WaitError, wait};
 use rusqlite::{Connection, Transaction, TransactionBehavior};

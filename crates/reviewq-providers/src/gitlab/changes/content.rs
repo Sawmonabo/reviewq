@@ -5,8 +5,8 @@ use reviewq_app::changes::{
     PatchBytes, PatchContent, PatchFile, PatchRange, PatchRead, PatchRevision, PatchSourcePage,
     PatchSourceRequest, PatchSourceTarget, PatchSourceWindow,
 };
-use reviewq_domain::identity::MrIdentity;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Mutex;
 
 use super::lease::{Body, Key, Storage};

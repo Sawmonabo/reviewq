@@ -5,15 +5,17 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::{MessageBody, ReportQuote, ReportRef};
-use reviewq_app::reports::{DispositionEdit, Publication, ViewedReport};
-use reviewq_protocol::reports as dto;
-use reviewq_protocol::{DeliveryReceiptResponse, RevisionDto, Success};
+use reviewq_app::reports::{DispositionEdit, ViewedReport};
+use reviewq_protocol::api::reports as dto;
+use reviewq_protocol::api::reports::Publication;
+use reviewq_protocol::api::sessions::DeliveryReceiptResponse;
+use reviewq_protocol::ids::{ReportHash, ResourceId};
+use reviewq_protocol::reply::Success;
 
+use super::{descriptor, resource};
 use crate::entry::error::{ApiBytes, ApiPath as Path};
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
-
-use super::{descriptor, resource};
 
 pub(in crate::entry::features) async fn set_disposition(
     State(entry): State<Arc<Entry>>,
@@ -36,13 +38,13 @@ pub(in crate::entry::features) async fn set_disposition(
                     .get()
                     .try_into()
                     .map_err(|_| AppError::InvalidRequest)?,
-                finding_id: input.finding_id.as_str().to_owned(),
+                finding_id: input.finding_id.to_string(),
                 submission: parse(input.submission_id.as_str())?,
                 blocking: input.disposition.blocking,
                 publication: input.disposition.publication.map(|choice| match choice {
-                    dto::PublicationChoice::Withheld => Publication::Withheld,
-                    dto::PublicationChoice::Authorized => Publication::Authorized,
-                    dto::PublicationChoice::Published => Publication::Published,
+                    dto::Publication::Withheld => Publication::Withheld,
+                    dto::Publication::Authorized => Publication::Authorized,
+                    dto::Publication::Published => Publication::Published,
                 }),
                 reason: input.disposition.reason,
             },
@@ -51,8 +53,7 @@ pub(in crate::entry::features) async fn set_disposition(
     Ok(Json(success(
         dto::DispositionReceipt {
             receipt_id: resource(stored.value.receipt_id.as_str())?,
-            user_disposition_version: RevisionDto::new(stored.value.disposition_version.get())
-                .ok_or(AppError::Internal)?,
+            user_disposition_version: stored.value.disposition_version,
             finding: descriptor(stored.value.finding)?,
         },
         stored.cursor,
@@ -133,8 +134,8 @@ pub(in crate::entry::features) async fn feedback(
 }
 
 pub(in crate::entry) fn feedback_reference(
-    receipt_id: reviewq_protocol::ResourceIdDto,
-    report_hash: dto::ReportHashDto,
+    receipt_id: ResourceId,
+    report_hash: ReportHash,
     text: &str,
     range: Option<dto::QuoteRef>,
 ) -> Result<ReportRef, AppError> {

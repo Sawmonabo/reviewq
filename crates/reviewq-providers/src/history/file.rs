@@ -10,8 +10,8 @@ use reviewq_app::history::{
     ContentReference, FileContentRef, FilePosition, NativeFinalResponse, NativeHistoryPage,
     NativePosition, VisibleEntry, VisiblePart, VisiblePartKind,
 };
-use reviewq_domain::identity::NativeInputId;
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
+use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 
 use super::claude_questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
@@ -253,7 +253,7 @@ pub(super) fn parts(
 fn visible_parts(
     parts: Vec<records::Part>,
     generation: &str,
-    id: &NativeInputId,
+    id: &InputId,
     position: &FilePosition,
 ) -> Result<Vec<VisiblePart>, AppError> {
     parts
@@ -446,7 +446,7 @@ pub(super) fn part_field(
 }
 
 pub(super) struct ToolProof<'a> {
-    parents: HashMap<NativeInputId, Vec<(NativeInputId, String)>>,
+    parents: HashMap<InputId, Vec<(InputId, String)>>,
     budget: u64,
     wait_budget: u64,
     claude_question_budget: u64,
@@ -537,10 +537,10 @@ impl<'a> ToolProof<'a> {
 fn tool_parent(
     source: &Source,
     mut end: u64,
-    parent: &NativeInputId,
+    parent: &InputId,
     budget: &mut u64,
     lines: &mut Lines<'_>,
-) -> Option<Vec<(NativeInputId, String)>> {
+) -> Option<Vec<(InputId, String)>> {
     for _ in 0..128 {
         if end == 0 || *budget == 0 {
             break;
@@ -802,7 +802,7 @@ mod result_tests {
     use std::io::Write;
     use std::sync::atomic::AtomicBool;
 
-    use reviewq_domain::session::HostProvider;
+    use reviewq_app::hosts::identity::HostProvider;
 
     use super::{Source, final_response};
 

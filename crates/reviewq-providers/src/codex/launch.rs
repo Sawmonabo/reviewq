@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::hosts::ObservedInput;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::launch::{
     Invocation, LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult, NativeLauncher,
     ObservedLaunchSettings,
 };
-use reviewq_domain::identity::DeliveryId;
-use reviewq_domain::session::{HostProvider, LeadTarget};
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::DeliveryId;
+use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};

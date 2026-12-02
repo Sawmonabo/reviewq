@@ -2,14 +2,17 @@ use std::sync::Arc;
 
 use reqwest::header;
 use reviewq_app::access::{AppError, AppFuture, Service};
-use reviewq_app::queue::{MergeRequestState, ReviewAuthor, ReviewSource};
+use reviewq_app::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_app::queue::{ReviewAuthor, ReviewSource};
 use reviewq_app::settings::SourceLease;
 use reviewq_app::sources::{
     AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
     UnverifiedTrack, UpdateSeek, WorkflowSnapshot,
 };
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::{GitLabOrigin, GitSha, MrIdentity, ProjectId, TicketKey};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::{GitSha, TicketKey};
 use serde::Deserialize;
 use url::{Host, Url};
 
@@ -58,7 +61,7 @@ impl ReviewSourceReader for GitLab {
     fn verify_launch_checkout(
         &self,
         project: ConfiguredProject,
-        checkout: reviewq_domain::settings::CheckoutBinding,
+        checkout: reviewq_app::settings::scope::CheckoutBinding,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             // Git not answering in time is told apart from GitLab not answering.

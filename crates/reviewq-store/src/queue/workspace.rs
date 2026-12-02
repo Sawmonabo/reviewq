@@ -3,7 +3,8 @@ use reviewq_app::events::Snapshot;
 use reviewq_app::queue::{
     RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue,
 };
-use reviewq_domain::review_stage::RunStage;
+use reviewq_protocol::api::queue::RunStage;
+use reviewq_protocol::ids::RunId;
 use rusqlite::{Connection, params};
 
 use super::{
@@ -153,7 +154,7 @@ fn cards(
     })
 }
 
-pub(super) fn run_ids(value: &str) -> Result<Vec<reviewq_domain::identity::RunId>, StoreError> {
+pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, StoreError> {
     serde_json::from_str::<Vec<String>>(value)
         .map_err(|_| AppError::Internal)?
         .iter()

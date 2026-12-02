@@ -9,9 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { HistoryPart } from "../../../api/generated/contracts";
-import type { HostProviderDto } from "../../../api/generated/contracts/common";
-import type { MessageHistoryItem } from "../../../api/generated/contracts/delivery";
+import type { HostProviderDto, MessageHistoryItem, TranscriptPart } from "../../../api/generated";
 import { historyParts } from "../../../api/history";
 import type { SessionAddress } from "../../../api/history";
 import { Empty, Loading, Notice } from "../../../components/PanelState";
@@ -66,7 +64,7 @@ type ExtraParts = {
   readonly rowId: string;
   readonly generation: string;
   readonly pages: number;
-  readonly items: readonly HistoryPart[];
+  readonly items: readonly TranscriptPart[];
   readonly next: string | null;
 };
 type OutputSelection = { readonly rowId: string; readonly reference: string };

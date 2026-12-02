@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RunDetail } from "../../../api/generated/contracts";
-import type { ResultSummary } from "../../../api/generated/contracts/followups";
-import type { ReportSummary } from "../../../api/generated/contracts/reports";
+import type { ReportSummary, ResultSummary, RunDetail } from "../../../api/generated";
 import { markReportViewed, reportView } from "../../../api/reports";
 import { Empty, Loading, Notice } from "../../../components/PanelState";
 import { useResource } from "../../../hooks/useResource";

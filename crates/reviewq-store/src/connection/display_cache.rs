@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
 use reviewq_app::reports::{DisplayFallback, DisplayIndex};
-use reviewq_domain::identity::{ReceiptId, RunId};
+use reviewq_protocol::ids::{ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;

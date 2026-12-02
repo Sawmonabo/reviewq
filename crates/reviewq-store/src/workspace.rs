@@ -4,12 +4,16 @@ use std::collections::HashSet;
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
+use reviewq_app::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_app::hosts::identity::{HostProvider, NativeIdentity};
 use reviewq_app::workspace::{
     ConfiguredProject, WorkspaceConfig, WorkspaceContext, WorkspaceStore,
 };
-use reviewq_domain::identity::{GitLabOrigin, MrIdentity, ProjectId, ReviewId, Revision};
-use reviewq_domain::session::{HostProvider, NativeIdentity};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};

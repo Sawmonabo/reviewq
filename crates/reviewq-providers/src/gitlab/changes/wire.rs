@@ -2,16 +2,18 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
+use reviewq_app::access::AppError;
+use reviewq_app::changes::{PatchFile, PatchMetrics, PatchRead};
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_protocol::api::changes::PatchAvailability;
+use sha2::{Digest, Sha256};
+use struson::reader::{JsonReader, JsonStreamReader};
+
 use super::lease::{Body, MEMORY_LIMIT, ScratchFile, ScratchKey, Storage};
 use super::paths::matches_digest;
 use super::source::{IndexBuilder, SourceIndex};
 use super::{file_lookup_key, hex, safe_path};
 use crate::http::ResponseReader;
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{PatchAvailability, PatchFile, PatchMetrics, PatchRead};
-use reviewq_domain::identity::MrIdentity;
-use sha2::{Digest, Sha256};
-use struson::reader::{JsonReader, JsonStreamReader};
 
 mod search;
 mod stats;

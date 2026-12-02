@@ -14,12 +14,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use reviewq_domain::session::HostProvider;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
 use super::{Cause, Place, Slot};
 use crate::access::AppError;
+use crate::hosts::identity::HostProvider;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);

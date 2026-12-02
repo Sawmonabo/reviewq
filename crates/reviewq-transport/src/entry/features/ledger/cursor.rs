@@ -4,9 +4,9 @@
 
 use reviewq_app::access::{AppError, FieldError};
 use reviewq_app::ledger::{LedgerCursor, LedgerSelection};
-use reviewq_domain::identity::Revision;
-use reviewq_protocol::PageCursorDto;
-use reviewq_protocol::ledger::LedgerTool;
+use reviewq_protocol::ids::PageCursor;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::tools::Tool;
 use serde::{Deserialize, Serialize};
 
 use crate::entry::ServiceEndpoint;
@@ -36,7 +36,7 @@ enum Selection {
 pub(super) fn encode(
     endpoint: &ServiceEndpoint,
     cursor: LedgerCursor,
-) -> Result<PageCursorDto, AppError> {
+) -> Result<PageCursor, AppError> {
     let position = Position {
         run: cursor.run.as_str().to_owned(),
         selection: match cursor.selection {
@@ -51,21 +51,21 @@ pub(super) fn encode(
         sequence: cursor.sequence.get(),
         position: cursor.position,
     };
-    PageCursorDto::new(endpoint.encode_cursor(SCOPE, &position)?).ok_or(AppError::Internal)
+    PageCursor::new(&endpoint.encode_cursor(SCOPE, &position)?).map_err(|_| AppError::Internal)
 }
 
 /// The cursor an agent passed back. A cursor ReviewQ did not issue is a field error at
 /// `/cursor`, so the agent reads again from the first page.
 pub(super) fn decode(
     endpoint: &ServiceEndpoint,
-    value: &PageCursorDto,
+    value: &PageCursor,
 ) -> Result<LedgerCursor, AppError> {
     let refused = || {
         AppError::InvalidFields(vec![FieldError::new(
             "/cursor",
             format!(
                 "This is not a cursor {} returned. Read again without cursor to start from the first page.",
-                LedgerTool::ReadDraft.name()
+                Tool::ReadDraft.name()
             ),
         )])
     };

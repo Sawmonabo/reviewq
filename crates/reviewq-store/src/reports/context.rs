@@ -3,7 +3,8 @@ use reviewq_app::reports::{
     Collection, ContextKey, ContextPosition, ContextRequest, Descriptor, FindingBasis,
     FindingChange, FindingDisposition, FindingPreview, FindingState, ReportContext, SourceRange,
 };
-use reviewq_domain::identity::{Revision, RunId};
+use reviewq_protocol::ids::RunId;
+use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, Row, params};
 
 use super::{current_receipt, optional, read_count, version};

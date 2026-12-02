@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 
-use reviewq_domain::identity::{MrIdentity, ReviewId, Revision, RunId, SubmissionId};
-
-use crate::access::{Actor, AppError, AppFuture};
-use crate::events::Snapshot;
-use crate::sources::{ReviewSourceReader, WorkflowSnapshot};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
 
 use super::{MAX_SELECTED_NOTES, MonitorState, Preferences};
+use crate::access::{Actor, AppError, AppFuture};
+use crate::events::Snapshot;
+use crate::git_hosting::MrIdentity;
+use crate::sources::{ReviewSourceReader, WorkflowSnapshot};
 
 #[derive(Clone)]
 pub struct Selection {

@@ -4,12 +4,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{TerminalHandoff, TerminalInstruction};
-use reviewq_domain::session::HostProvider;
-use reviewq_protocol::{
-    HostProviderDto, ResourceIdDto, RunIdDto, SessionKeyDto, TerminalHandoff as HandoffDto,
-    TerminalResponse, TerminalResult,
+use reviewq_protocol::api::sessions::{
+    HostProviderDto, TerminalHandoff as HandoffDto, TerminalResponse, TerminalResult,
 };
+use reviewq_protocol::ids::{ResourceId, RunId, SessionKey};
 
 use super::error::ApiPath as Path;
 use super::pages::{parse, success};
@@ -48,7 +48,8 @@ async fn resolve(
         HostProvider::Codex => HostProviderDto::Codex,
         HostProvider::Claude => HostProviderDto::Claude,
     };
-    let native_id = ResourceIdDto::new(identity.native_id().as_str()).ok_or(AppError::Internal)?;
+    let native_id =
+        ResourceId::new(identity.native_id().as_str()).map_err(|_| AppError::Internal)?;
     let handoff = match entry.terminal.terminal(found.value, open).await? {
         TerminalHandoff::Command { command, opened } => HandoffDto::Command { command, opened },
         TerminalHandoff::Instruction(instruction) => match instruction {
@@ -60,8 +61,8 @@ async fn resolve(
     };
     Ok(Json(success(
         TerminalResult {
-            run_id: RunIdDto::new(run).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session).ok_or(AppError::Internal)?,
+            run_id: RunId::new(&run).map_err(|_| AppError::Internal)?,
+            session_key: SessionKey::new(&session).map_err(|_| AppError::Internal)?,
             provider,
             native_id,
             handoff,

@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reviewq_domain::identity::{MergeRequestIid, Revision, TicketKey};
-
-use crate::access::{AppError, AppFuture};
-use crate::queue::MergeRequestState;
-use crate::workspace::ConfiguredProject;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
 
 use super::{MatchedReview, ReviewSourceReader};
+use crate::access::{AppError, AppFuture};
+use crate::workspace::ConfiguredProject;
 
 /// As many pages as one read of what changed takes. Each page of a saved scan is saved as it
 /// is read, so a project with more changes than this is brought up to date by the scans after.

@@ -1,12 +1,15 @@
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::followups::{
     FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     MonitoredReview, Preferences, UpdatePreferences,
 };
-use reviewq_app::queue::MergeRequestState;
+use reviewq_app::git_hosting::MrIdentity;
 use reviewq_app::sources::WorkflowSnapshot;
-use reviewq_domain::identity::{MrIdentity, ReviewId, Revision, SubmissionId};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReviewId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, params};

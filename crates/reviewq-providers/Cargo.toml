@@ -17,7 +17,6 @@ regex = { version = "1.13.2", default-features = false, features = ["std", "perf
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 rustix = { version = "1", features = ["fs", "process"] }
 reviewq-app = { path = "../reviewq-app" }
-reviewq-domain = { path = "../reviewq-domain" }
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true

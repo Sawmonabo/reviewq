@@ -6,14 +6,14 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use reviewq_app::access::AppError;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::hosts::{
     ClaudeContext, HookApproval, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
 };
 use reviewq_app::ledger::readback::RULE;
-use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::LeadTarget;
-use reviewq_protocol::queue::ReviewSelection;
-use reviewq_protocol::{EventCursorDto, Failure, ReviewIdDto, RunIdDto, SessionKeyDto, Success};
+use reviewq_protocol::api::queue::ReviewSelection;
+use reviewq_protocol::ids::AgentSessionId;
+use reviewq_protocol::reply::{Failure, Success};
 use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +55,7 @@ pub(super) async fn link(
     protocol(command.protocol_version)?;
     let source = entry.source_reader().await?;
     let host = entry.host.as_deref().ok_or(AppError::Unavailable)?;
-    let thread: NativeSessionId = command
+    let thread: AgentSessionId = command
         .thread_id
         .parse()
         .map_err(|_| AppError::InvalidRequest)?;
@@ -174,7 +174,7 @@ pub(super) async fn claude_registration(
             registration,
             pending_launch,
         },
-        cursor: EventCursorDto::new(cursor.get()).ok_or(AppError::Internal)?,
+        cursor,
     })
     .into_response())
 }
@@ -252,7 +252,7 @@ fn link_response(
             rule: RULE.as_str(),
             hooks_notice,
         },
-        cursor: EventCursorDto::new(registered.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: registered.cursor,
     };
     Ok(Json(response).into_response())
 }
@@ -270,7 +270,7 @@ fn link_response(
 async fn codex_hooks_notice(
     entry: &Entry,
     host: &dyn NativeHost,
-    thread: NativeSessionId,
+    thread: AgentSessionId,
 ) -> Option<HooksNotice> {
     let trusted = matches!(
         host.approve_hooks().await,
@@ -303,13 +303,13 @@ fn restart_owed(shown: Result<LiveHooks, AppError>) -> bool {
 /// its next hook. Past `LIMIT` conversations the record starts over, which can bring back a
 /// notice only for a conversation created before the hooks were last trusted.
 #[derive(Default)]
-pub(super) struct CodexHookReports(Mutex<HashSet<NativeSessionId>>);
+pub(super) struct CodexHookReports(Mutex<HashSet<AgentSessionId>>);
 
 impl CodexHookReports {
     const LIMIT: usize = 4096;
 
     /// Notes that a ReviewQ hook ran in `thread`.
-    pub(super) fn record(&self, thread: &NativeSessionId) {
+    pub(super) fn record(&self, thread: &AgentSessionId) {
         if let Ok(mut threads) = self.0.lock()
             && !threads.contains(thread)
         {
@@ -320,16 +320,15 @@ impl CodexHookReports {
         }
     }
 
-    fn contains(&self, thread: &NativeSessionId) -> bool {
+    fn contains(&self, thread: &AgentSessionId) -> bool {
         self.0.lock().is_ok_and(|threads| threads.contains(thread))
     }
 }
 
 fn selection(target: &LeadTarget) -> Result<ReviewSelection, AppError> {
     Ok(ReviewSelection::WithLead {
-        review_id: ReviewIdDto::new(target.review_id().as_str()).ok_or(AppError::Internal)?,
-        run_id: RunIdDto::new(target.run_id().as_str()).ok_or(AppError::Internal)?,
-        lead_session_key: SessionKeyDto::new(target.session_key().as_str())
-            .ok_or(AppError::Internal)?,
+        review_id: target.review_id().clone(),
+        run_id: target.run_id().clone(),
+        lead_session_key: target.session_key().clone(),
     })
 }

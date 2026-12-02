@@ -1,8 +1,9 @@
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::sources::{ReviewResolution, resolve_review};
-use reviewq_domain::identity::{ReviewId, SessionKey};
+use reviewq_protocol::ids::{ReviewId, SessionKey};
 
-use super::{Entry, pages::parse};
+use super::Entry;
+use super::pages::parse;
 
 pub(super) enum ResolvedReview {
     Review(ReviewId, Option<SessionKey>),

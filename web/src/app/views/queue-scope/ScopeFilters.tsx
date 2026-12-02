@@ -1,4 +1,4 @@
-import type { QueueFacets, SettingsView } from "../../../api/generated/contracts";
+import type { QueueFacets, SettingsView } from "../../../api/generated";
 import type { QueueFilters } from "../../../features/queue/filters";
 import type { resolveQueueScope } from "../../../features/queue/scope";
 import { FilterPopover } from "../FilterPopover";

@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use reviewq_domain::identity::{GitSha, NotificationId, ProjectId, SubmissionId};
+use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
 use crate::{install, native_client, runtime, service, start_door};
 

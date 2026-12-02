@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { readApprovals } from "../../../api/changes";
-import type { ApprovalView } from "../../../api/generated/contracts";
+import type { ApprovalView } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
 import { Loading, Notice } from "../../../components/PanelState";
 import { useResource } from "../../../hooks/useResource";

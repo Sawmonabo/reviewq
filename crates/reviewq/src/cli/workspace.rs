@@ -1,13 +1,11 @@
 use std::path::Path;
 
 use clap::ValueEnum;
-use reviewq_domain::identity::{GitSha, NotificationId, SubmissionId};
-use reviewq_protocol::decisions as dto;
-use reviewq_protocol::{GitShaDto, SubmissionIdDto};
-
-use crate::{native_client, runtime};
+use reviewq_protocol::api::decisions as dto;
+use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
 use super::Failure;
+use crate::{native_client, runtime};
 
 #[derive(Clone, Copy, ValueEnum)]
 #[value(rename_all = "snake_case")]
@@ -40,9 +38,10 @@ pub(super) async fn review(
     };
     let body = serde_json::to_vec(&dto::TerminalDecision {
         target,
-        source_sha: GitShaDto::new(sha.as_str()).ok_or("Invalid Git SHA.")?,
+        source_sha: GitSha::new(sha.as_str()).map_err(|_| "Invalid Git SHA.")?,
         disposition: disposition.into(),
-        submission_id: SubmissionIdDto::new(submission.as_str()).ok_or("Invalid submission ID.")?,
+        submission_id: SubmissionId::new(submission.as_str())
+            .map_err(|_| "Invalid submission ID.")?,
     })?;
     request(profile, "/api/v1/control/review", &body, 8192)
         .await

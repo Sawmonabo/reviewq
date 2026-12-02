@@ -4,10 +4,12 @@
 use reviewq_app::access::AppError;
 use reviewq_app::ledger::{
     Author, FindingFields, FindingLine, FindingOutcome, FindingRecord, NoteKey, NoteRecord,
-    NoteSection, RecordField,
+    RecordField,
 };
 use reviewq_app::reports::{FindingBasis, FindingDetails, FindingLocation};
-use reviewq_domain::ledger::{FindingId, RecordRevision};
+use reviewq_protocol::api::reports::NoteSection;
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::ids::numbers::RecordRevision;
 use rusqlite::Row;
 use serde_json::{Value, json};
 

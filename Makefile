@@ -5,13 +5,11 @@ BUILD_JOBS ?= 2
 TEST_THREADS ?= 2
 PACKAGE ?= reviewq
 RELEASE_OUT ?= target/release-assets
-override CONTRACT_SCHEMA := contracts/v1.schema.json
-override CONTRACT_OUTPUT := web/src/api/generated
-override LEDGER_CONTRACT_SCHEMA := contracts/ledger-tools.schema.json
-override LEDGER_CONTRACT_EXAMPLE := fixtures/contracts/ledger-tools.json
-override CLAUDE_TOOL_CONTRACT := hosts/claude/plugin/hooks/tool-schema.js
-# The Claude plugin's management tool modules, which tool-schema.js imports.
-override CLAUDE_TOOL_MODULES := hosts/claude/plugin/hooks/tool-schema
+# The browser's types: the schema is written under target/ and never kept; the types file is kept.
+override SCHEMA := target/schema/api.schema.json
+override TYPES := web/src/api/generated.ts
+# The Claude plugin's tool modules, which export-schema writes.
+override CLAUDE_TOOLS := hosts/claude/plugin/hooks/tool-schema
 ifeq ($(CARGO_DRIVER),mbx)
 # Cached build-script artifacts can be read-only when plain Cargo recompiles them.
 RUST_COMMAND = CARGO_TARGET_DIR="$(or $(CARGO_TARGET_DIR),target)/mbx" mbx
@@ -19,79 +17,49 @@ else
 RUST_COMMAND = $(CARGO_DRIVER)
 endif
 
-.PHONY: check deny rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
-.PHONY: contracts contracts-check contracts-verify contracts-verify-browser
+.PHONY: check deny schema types types-check contracts contracts-check rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
 
-check: deny rust-check web-check contracts-check contracts-verify
-
-contracts contracts-check:
-	@set -eu; \
-		if [ "$@" = contracts ]; then \
-			if [ -L contracts ] || [ -L "$(CONTRACT_SCHEMA)" ] || [ -L "$(CONTRACT_OUTPUT)" ] || [ -L "$(LEDGER_CONTRACT_SCHEMA)" ] || [ -L "$(LEDGER_CONTRACT_EXAMPLE)" ] || [ -L "$(CLAUDE_TOOL_CONTRACT)" ] || [ -L "$(CLAUDE_TOOL_MODULES)" ]; then \
-				printf '%s\n' 'Refusing to write symlinked contract outputs' >&2; exit 1; \
-			fi; \
-			mkdir -p contracts; \
-			scratch=$$(mktemp -d contracts/.generate.XXXXXX); \
-		else \
-			unexpected_schemas=$$(find "$(dir $(CONTRACT_SCHEMA))" -maxdepth 1 -name '*.schema.json' ! -path "$(CONTRACT_SCHEMA)" ! -path "$(LEDGER_CONTRACT_SCHEMA)" -print); \
-			if [ -n "$$unexpected_schemas" ]; then \
-				printf 'Unexpected contract schemas\n%s\n' "$$unexpected_schemas" >&2; exit 1; \
-			fi; \
-			scratch=$$(mktemp -d); \
-		fi; \
-		trap 'find "$$scratch" -depth -delete' EXIT; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema > "$$scratch/v1.schema.json"; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --ledger-tools-schema > "$$scratch/ledger-tools.schema.json"; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --ledger-tools-example > "$$scratch/ledger-tools.json"; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --claude-tool-schema > "$$scratch/tool-schema.js"; \
-		mkdir "$$scratch/tool-schema"; \
-		for part in reads changes; do \
-			$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- "--claude-manage-$$part" > "$$scratch/tool-schema/manage-$$part.js"; \
-		done; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --features schema --bin export-schema -- --claude-tool-fallback > "$$scratch/tool-fallback.json"; \
-		node tools/check-claude-tools.mjs "$$scratch"; \
-		node web/tools/generate-contracts.mjs --schema "$$scratch/v1.schema.json" --out "$$scratch/generated"; \
-		if [ "$@" = contracts-check ]; then \
-			diff -u "$(CONTRACT_SCHEMA)" "$$scratch/v1.schema.json"; \
-			diff -u "$(LEDGER_CONTRACT_SCHEMA)" "$$scratch/ledger-tools.schema.json"; \
-			diff -u "$(LEDGER_CONTRACT_EXAMPLE)" "$$scratch/ledger-tools.json"; \
-			diff -u "$(CLAUDE_TOOL_CONTRACT)" "$$scratch/tool-schema.js"; \
-			diff -ru "$(CLAUDE_TOOL_MODULES)" "$$scratch/tool-schema"; \
-			diff -ru "$(CONTRACT_OUTPUT)" "$$scratch/generated"; \
-		else \
-			mkdir -p "$(dir $(CONTRACT_OUTPUT))"; \
-			if [ -d "$(CONTRACT_OUTPUT)" ]; then \
-				mv -T -- "$(CONTRACT_OUTPUT)" "$$scratch/previous-generated"; \
-			fi; \
-			if mv -T -- "$$scratch/generated" "$(CONTRACT_OUTPUT)"; then \
-				if mv -T -- "$$scratch/v1.schema.json" "$(CONTRACT_SCHEMA)"; then \
-					mv -T -- "$$scratch/ledger-tools.schema.json" "$(LEDGER_CONTRACT_SCHEMA)"; \
-					mv -T -- "$$scratch/ledger-tools.json" "$(LEDGER_CONTRACT_EXAMPLE)"; \
-					mv -T -- "$$scratch/tool-schema.js" "$(CLAUDE_TOOL_CONTRACT)"; \
-					mkdir -p "$(CLAUDE_TOOL_MODULES)"; \
-					for part in reads changes; do \
-						mv -T -- "$$scratch/tool-schema/manage-$$part.js" "$(CLAUDE_TOOL_MODULES)/manage-$$part.js"; \
-					done; \
-					exit 0; \
-				fi; \
-				mv -T -- "$(CONTRACT_OUTPUT)" "$$scratch/generated"; \
-			fi; \
-			if [ -d "$$scratch/previous-generated" ]; then \
-				mv -T -- "$$scratch/previous-generated" "$(CONTRACT_OUTPUT)"; \
-			fi; \
-			exit 1; \
-		fi
-
-contracts-verify contracts-verify-browser:
-	@set -eu; \
-		scratch=$$(mktemp -d); trap 'find "$$scratch" -depth -delete' EXIT; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --example delivery-receipt > "$$scratch/receipt.ndjson"; \
-		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --example first-review-contracts -- "$$scratch/fixtures"; \
-		node web/tools/contracts/verify.mjs "$$scratch" $(if $(filter contracts-verify-browser,$@),--browser)
+check: deny types-check contracts-check rust-check web-check
 
 # Which crates may use SQLite, the MCP library, the HTTP server and client, and the file watcher.
 deny:
 	cargo deny --log-level error check bans
+
+# The API schema, written from the Rust API types under target/ and never kept.
+schema:
+	@mkdir -p target/schema
+	$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) -- $(SCHEMA)
+
+# Rewrite the browser's types from the schema.
+types: schema
+	cd web && pnpm run types ../$(SCHEMA) ../$(TYPES)
+
+# The same, written beside the schema and compared; the checkout is not touched.
+types-check: schema
+	cd web && pnpm run types ../$(SCHEMA) ../target/schema/generated.ts
+	diff -u $(TYPES) target/schema/generated.ts
+
+# Write the Claude plugin's tool modules into a scratch folder and check them; contracts then
+# replaces the checked-in modules, and contracts-check compares them.
+contracts contracts-check:
+	@set -eu; \
+		scratch=$$(mktemp -d); trap 'find "$$scratch" -depth -delete' EXIT; \
+		export_schema() { $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin export-schema -j $(BUILD_JOBS) -- "$$1"; }; \
+		mkdir "$$scratch/tool-schema"; \
+		export_schema --claude-tool-schema > "$$scratch/tool-schema.js"; \
+		for part in reads changes; do \
+			export_schema "--claude-manage-$$part" > "$$scratch/tool-schema/manage-$$part.js"; \
+		done; \
+		export_schema --claude-tool-fallback > "$$scratch/tool-fallback.json"; \
+		node tools/check-claude-tools.mjs "$$scratch"; \
+		if [ "$@" = contracts-check ]; then \
+			diff -u $(CLAUDE_TOOLS).js "$$scratch/tool-schema.js"; \
+			diff -ru $(CLAUDE_TOOLS) "$$scratch/tool-schema"; \
+		else \
+			cp "$$scratch/tool-schema.js" $(CLAUDE_TOOLS).js; \
+			cp "$$scratch"/tool-schema/manage-*.js $(CLAUDE_TOOLS)/; \
+		fi
+
 rust-check: fmt-check lint test doc-test
 
 fmt-check:

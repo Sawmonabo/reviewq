@@ -1,4 +1,4 @@
-import type { Tab } from "../api/generated/contracts/notifications";
+import type { Tab } from "../api/generated";
 import { savedValue, saveValue } from "../lib/view-preferences";
 
 type View = "queue" | "runs" | "notifications";

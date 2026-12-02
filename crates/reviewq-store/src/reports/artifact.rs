@@ -2,7 +2,7 @@
 
 use reviewq_app::access::AppError;
 use reviewq_app::reports::{ArtifactStats, CHUNK_BYTES};
-use reviewq_domain::identity::ReportHash;
+use reviewq_protocol::ids::ReportHash;
 use rusqlite::{Connection, params};
 
 use crate::StoreError;

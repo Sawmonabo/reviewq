@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
+use reviewq_app::git_hosting::MrIdentity;
 use reviewq_app::sources::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceObservation};
-use reviewq_domain::identity::MrIdentity;
+use reviewq_protocol::events::ResourceKey;
 use rusqlite::Connection;
 
 use crate::StoreError;

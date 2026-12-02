@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use reviewq_app::access::AppError;
 use reviewq_app::followups::Selection;
 use reviewq_app::sources::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
-use reviewq_domain::identity::{ReportHash, ReviewId, Revision, RunId};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReportHash, ReviewId, RunId};
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -591,7 +592,7 @@ pub(super) fn adopt_remote(
     reviewers: &BTreeSet<u64>,
     time: i64,
 ) -> Result<bool, StoreError> {
-    use reviewq_app::notifications::Kind;
+    use reviewq_protocol::api::notifications::NotificationKind;
     let mut changed = false;
     let mut batch_id = None;
     let mut occurrences: HashMap<(&String, &str, Option<u64>), String> = HashMap::new();
@@ -627,9 +628,19 @@ pub(super) fn adopt_remote(
                 .is_some_and(|actor| reviewers.contains(&actor))
         {
             observed.push(if resolved {
-                ("resolved", Kind::Resolved, None, discussion.resolved_by)
+                (
+                    "resolved",
+                    NotificationKind::Resolved,
+                    None,
+                    discussion.resolved_by,
+                )
             } else {
-                ("reopened", Kind::Reopened, None, discussion.resolved_by)
+                (
+                    "reopened",
+                    NotificationKind::Reopened,
+                    None,
+                    discussion.resolved_by,
+                )
             });
         }
         let mut stored = db.prepare_cached(
@@ -653,10 +664,18 @@ pub(super) fn adopt_remote(
                 .optional()?;
             match prior.as_deref() {
                 Some(before) if before == note.body_hash.as_str() => {}
-                Some(_) => {
-                    observed.push(("edit", Kind::EditedReply, Some(note.id), Some(note.author)))
-                }
-                None => observed.push(("reply", Kind::Reply, Some(note.id), Some(note.author))),
+                Some(_) => observed.push((
+                    "edit",
+                    NotificationKind::EditedReply,
+                    Some(note.id),
+                    Some(note.author),
+                )),
+                None => observed.push((
+                    "reply",
+                    NotificationKind::Reply,
+                    Some(note.id),
+                    Some(note.author),
+                )),
             }
         }
         save_notes(

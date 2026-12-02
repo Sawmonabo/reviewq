@@ -1,4 +1,6 @@
-use super::{PatchRevision, PatchSide};
+use reviewq_protocol::api::changes::PatchSide;
+
+use super::PatchRevision;
 
 pub const PATCH_SOURCE_ROWS: usize = 128;
 pub const PATCH_SOURCE_BYTES: usize = 128 * 1024;

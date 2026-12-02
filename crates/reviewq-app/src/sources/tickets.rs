@@ -1,4 +1,4 @@
-use reviewq_domain::identity::TicketKey;
+use reviewq_protocol::ids::TicketKey;
 
 use crate::queue::ReviewSource;
 

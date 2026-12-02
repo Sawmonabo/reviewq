@@ -20,13 +20,13 @@ When the user sends feedback, the client freezes the displayed run, session and 
 | Boundary | Lives here | Consumers |
 | --- | --- | --- |
 | Domain | Validated identifiers and pure rules for review classification, action, report and follow-up transitions. Standard library only. | Application and adapters |
-| Protocol | Owned versioned DTOs, discriminants, error envelopes and schema generation. No workspace dependencies. | Transport, CLI client and generated browser bindings |
+| Protocol | Owned versioned DTOs, discriminants, error envelopes and schema generation. Uses only `reviewq-utils` among workspace crates. | Transport, CLI client and generated browser bindings |
 | Application | Use cases, operation-specific input/output and ports. Callers supply resolved authority and scope. | HTTP, CLI, MCP, background tasks |
 | Store | SQLite connections, the current schema, queries and complete transactions, including events and recoverable receipts. | Application ports implemented by the adapter |
 | Providers | GitLab/Jira reads, native Codex/Claude control, bounded history access and factual observations. | Application ports implemented by the adapters |
 | Transport | Axum routes, auth middleware, SSE, MCP request mapping and domain/protocol conversion. | The executable mounts the adapters |
 | Binary | Build the Tokio runtime, open the profile, instantiate concrete adapters, bind local listeners, install host integrations and handle CLI lifecycle. | One installed command |
-| Browser | React/TypeScript use generated DTOs and validators. One shell owns the confirmed run. Review owns the selected document, discussion mounts, native history and composer. | One origin and one production Vite build |
+| Browser | React/TypeScript use generated DTO types. One shell owns the confirmed run. Review owns the selected document, discussion mounts, native history and composer. | One origin and one production Vite build |
 
 Workspace imports are mechanically enforced. The binary composes the store and providers through application interfaces. An HTTP handler cannot call SQLite, and a provider cannot create a separate database connection. [File ownership](project-layout.md) · [Dependency bans](../deny.toml) · [Dependency decisions](dependency-decisions.md)
 

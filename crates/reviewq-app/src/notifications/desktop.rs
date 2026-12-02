@@ -1,9 +1,8 @@
-use reviewq_domain::identity::{NotificationId, ReviewId, RunId, SessionKey};
 use reviewq_platform::desktop::DesktopOutcome;
+use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey};
 
 use crate::access::{AppError, AppFuture};
-
-use super::Kind;
 
 #[derive(Clone)]
 pub struct DesktopClaim {
@@ -13,7 +12,7 @@ pub struct DesktopClaim {
     pub review: ReviewId,
     pub run: Option<RunId>,
     pub session: Option<SessionKey>,
-    pub kind: Kind,
+    pub kind: NotificationKind,
     pub label: String,
     pub event_count: u16,
 }

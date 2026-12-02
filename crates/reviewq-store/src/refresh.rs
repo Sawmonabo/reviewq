@@ -1,10 +1,12 @@
 use reviewq_app::access::{Actor, AppError, AppFuture, Service, SourceProblem};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
+use reviewq_app::git_hosting::MrIdentity;
 use reviewq_app::sources::{
     MAX_PUBLICATION_REVIEWS, RefreshAdmission, RefreshAttempt, RefreshReceipt, RefreshState,
     SourceFailure, SourceObservation, SourceRefreshStore, SourceSync,
 };
-use reviewq_domain::identity::{EventCursor, MrIdentity, Revision};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 

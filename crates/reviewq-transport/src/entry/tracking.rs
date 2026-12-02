@@ -6,12 +6,12 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use reviewq_app::access::AppError;
 use reviewq_app::queue::TrackReview;
-use reviewq_domain::identity::{Revision, TicketKey};
-use reviewq_protocol::queue as dto;
-use reviewq_protocol::{
-    GitShaDto, MergeRequestIidDto, Page, PageCursorDto, ProjectIdDto, ReviewIdDto, TicketKeyDto,
-    UpstreamIdDto, UtcTimestampDto,
-};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::api::tickets::{TicketComment, TicketComments, TicketDetail};
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::{PageCursor, TicketKey};
+use reviewq_protocol::reply::Page;
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiBytes, ApiPath as Path, ApiQuery as Query};
@@ -71,12 +71,11 @@ pub(super) async fn track(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     ApiBytes(body): ApiBytes,
-) -> Result<Json<dto::TrackReviewResponse>, ApiError> {
+) -> Result<Json<dto::tracking::TrackReviewResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let request: dto::TrackReviewRequest =
+    let request: dto::tracking::TrackReviewRequest =
         serde_json::from_slice(&body).map_err(|_| AppError::InvalidRequest)?;
-    let expected = Revision::try_from(request.expected_revision.get())
-        .map_err(|_| AppError::InvalidRequest)?;
+    let expected = request.expected_revision;
     let active = entry.active_source().await?;
     let scope = entry.store.workspace_context(actor.clone()).await?;
     if expected != active.revision || expected != scope.value.revision {
@@ -112,12 +111,11 @@ pub(super) async fn track(
         .await?;
     let id = committed.value.review.identity;
     Ok(Json(success(
-        dto::TrackedReview {
-            review_id: ReviewIdDto::new(committed.value.id.as_str()).ok_or(AppError::Internal)?,
-            project_id: ProjectIdDto::new(id.project_id().get()).ok_or(AppError::Internal)?,
-            iid: MergeRequestIidDto::new(id.iid().get()).ok_or(AppError::Internal)?,
-            source_sha: GitShaDto::new(committed.value.review.head_sha.as_str())
-                .ok_or(AppError::Internal)?,
+        dto::tracking::TrackedReview {
+            review_id: committed.value.id.clone(),
+            project_id: id.project_id(),
+            iid: id.iid(),
+            source_sha: committed.value.review.head_sha.clone(),
         },
         committed.cursor,
     )?))
@@ -231,7 +229,7 @@ pub(super) async fn ticket(
                     order: query.order,
                 },
             )?;
-            PageCursorDto::new(cursor).ok_or(AppError::Internal)
+            PageCursor::new(&cursor).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let current = entry.store.ticket_authority(actor, key.clone()).await?;
@@ -242,8 +240,8 @@ pub(super) async fn ticket(
         .items
         .into_iter()
         .map(|comment| {
-            Ok(dto::TicketComment {
-                id: UpstreamIdDto::new(comment.id).ok_or(AppError::Unavailable)?,
+            Ok(TicketComment {
+                id: UpstreamIdDto::try_from(comment.id).map_err(|_| AppError::Unavailable)?,
                 url: format!(
                     "{}?focusedCommentId={}#comment-{}",
                     page.url, comment.id, comment.id
@@ -265,13 +263,13 @@ pub(super) async fn ticket(
             issue: page.issue,
         },
     )?;
-    let comment_scope = PageCursorDto::new(comment_scope).ok_or(AppError::Internal)?;
-    let key = TicketKeyDto::new(key.as_str()).ok_or(AppError::Internal)?;
+    let comment_scope = PageCursor::new(&comment_scope).map_err(|_| AppError::Internal)?;
+    let key = key.clone();
     let comments = Page::new(comments, next).ok_or(AppError::Internal)?;
     let fetched_at = timestamp(page.fetched_at_ms)?;
     let comment_count = super::pages::count(u64::from(page.total))?;
     if let Some(detail) = detail {
-        let body = dto::TicketDetail {
+        let body = TicketDetail {
             key,
             title: detail.identity.title,
             url: page.url,
@@ -295,7 +293,7 @@ pub(super) async fn ticket(
         };
         Ok(Json(success(body, allowed.cursor)?).into_response())
     } else {
-        let body = dto::TicketComments {
+        let body = TicketComments {
             key,
             comment_scope,
             comment_count,
@@ -306,6 +304,6 @@ pub(super) async fn ticket(
     }
 }
 
-fn timestamp(value: i64) -> Result<UtcTimestampDto, AppError> {
-    UtcTimestampDto::from_unix_milliseconds(value).ok_or(AppError::Unavailable)
+fn timestamp(value: i64) -> Result<Timestamp, AppError> {
+    Timestamp::from_unix_milliseconds(value).ok_or(AppError::Unavailable)
 }

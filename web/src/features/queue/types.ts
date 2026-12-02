@@ -1,4 +1,4 @@
-import type { CompactTicket } from "../../api/generated/contracts";
+import type { CompactTicket } from "../../api/generated";
 
 export type LaunchTarget = {
   readonly reviewId: string;

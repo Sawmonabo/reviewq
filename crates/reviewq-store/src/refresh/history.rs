@@ -4,7 +4,9 @@ use reviewq_app::sources::{
     ProjectHistoryStore,
 };
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::{MergeRequestIid, Revision, TicketKey};
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::queue::{parse, text};

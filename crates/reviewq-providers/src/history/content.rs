@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{FileContentRef, NativeContent};
-use reviewq_domain::identity::SessionKey;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::SessionKey;
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 
-use super::{file, locator::Source, records};
+use super::locator::Source;
+use super::{file, records};
 
 const MAX_STREAMS: usize = 4;
 const BLOCK: usize = 16 * 1024;

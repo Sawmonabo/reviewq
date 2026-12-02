@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use reviewq_app::access::{AppError, AppFuture};
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
-use reviewq_domain::identity::NativeTurnId;
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::ids::TurnId;
 
 use crate::Codex;
 
@@ -104,14 +104,14 @@ impl NativeWorkflowProof for Workflows {
         self.readiness(lead, true)
     }
 
-    fn ended_and_idle(&self, lead: LeadTarget, turn: NativeTurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
         Box::pin(async move { self.reader(&lead)?.ended_and_idle(lead, turn).await })
     }
 
     fn verify_active_call(
         &self,
         lead: LeadTarget,
-        turn: Option<NativeTurnId>,
+        turn: Option<TurnId>,
         call_id: String,
     ) -> AppFuture<'_, NativeCall> {
         Box::pin(async move {

@@ -1,15 +1,14 @@
 use reviewq_app::access::{Actor, AppError};
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::hosts::recovery::{InterruptClaim, InterruptState, ManagedInterruptTarget};
-use reviewq_domain::identity::{NativeTurnId, RunId, SessionKey};
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::ids::{RunId, SessionKey, TurnId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::{cancel_interrupted, emit};
 use crate::StoreError;
 use crate::connection::{WriteTx, read_head};
 use crate::queue::{lead_for_run, parse};
-
-use super::{cancel_interrupted, emit};
 
 pub(super) fn target(
     db: &Connection,
@@ -31,7 +30,7 @@ pub(super) fn claim(
     actor: Actor,
     run: RunId,
     session: SessionKey,
-    turn: NativeTurnId,
+    turn: TurnId,
 ) -> Result<InterruptClaim, StoreError> {
     let db = &tx.sql;
     let target = scoped(db, &actor, &run, &session)?;
@@ -158,7 +157,7 @@ fn managed_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, S
 fn active_claude_turn(
     db: &Connection,
     target: &LeadTarget,
-    turn: &NativeTurnId,
+    turn: &TurnId,
 ) -> Result<(), StoreError> {
     if fresh_claude_turn(db, target)?.as_ref() == Some(turn) {
         Ok(())
@@ -167,10 +166,7 @@ fn active_claude_turn(
     }
 }
 
-fn fresh_claude_turn(
-    db: &Connection,
-    target: &LeadTarget,
-) -> Result<Option<NativeTurnId>, StoreError> {
+fn fresh_claude_turn(db: &Connection, target: &LeadTarget) -> Result<Option<TurnId>, StoreError> {
     let turn: Option<String> = db
         .query_row(
             "SELECT c.turn_id FROM claude_companions c JOIN sessions s USING(session_key)

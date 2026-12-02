@@ -6,27 +6,27 @@
 use std::cmp::Reverse;
 use std::fmt::{self, Display, Formatter, Write as _};
 
-use reviewq_domain::identity::{GitSha, ReceiptId, ReportHash, Revision, RunId};
-use reviewq_domain::ledger::{
-    ClosingError, ClosingFacts, FailureKind, Settlement, Tool, VersionKind, VersionState,
-    closing_kind, settle as settlement,
-};
+use reviewq_protocol::api::reports::{Coverage, FailureKind, Verdict, VersionKind, VersionState};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId};
+use reviewq_protocol::tools::Tool;
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
 use super::passes::findings_saved;
 use super::record::capitalized;
 use super::refusal::{for_agent, root};
-use super::required;
 use super::{
     CallBinding, Caller, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind,
     FailureRecord, LedgerSnapshot, LedgerStore, NewVersion, NoteSection, PublishCommit,
     PublishOutcome, SettleCandidate, SnapshotGuard, SubmitReceipt, SubmitReview, VersionFacts,
+    required,
 };
 use crate::access::{AppError, FieldError};
 use crate::followups::ResultKind;
-use crate::reports::{
-    Assessment, Coverage, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence, Verdict,
+use crate::ledger::rules::{
+    ClosingError, ClosingFacts, Settlement, closing_kind, settle as settlement,
 };
+use crate::reports::{Assessment, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence};
 
 /// Recomposes after a stale snapshot before a publish gives up.
 const MAX_RECOMPOSES: usize = 3;

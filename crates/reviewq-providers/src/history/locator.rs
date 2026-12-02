@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use reviewq_app::access::AppError;
 use reviewq_app::history::{HistoryParent, HistorySession, SourceAnchor};
 use reviewq_app::hosts::HostProof;
-use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 use rustix::fs::{self as secure, Mode, OFlags, ResolveFlags};
 use sha2::{Digest, Sha256};
@@ -21,9 +21,9 @@ const IDENTITY_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) struct Source {
     pub file: File,
     pub provider: HostProvider,
-    pub native_id: NativeSessionId,
+    pub native_id: AgentSessionId,
     pub fingerprint: [u8; 32],
-    pub root_session: Option<NativeSessionId>,
+    pub root_session: Option<AgentSessionId>,
     pub(super) path: PathBuf,
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn claude_lead_source(
 /// the native row, since the configured review checkout is a separate choice.
 pub(crate) fn inspect_claude_lead(
     profile: AbsolutePath,
-    native: NativeSessionId,
+    native: AgentSessionId,
     cancelled: &AtomicBool,
 ) -> Result<HostProof, AppError> {
     let identity = NativeIdentity::new(HostProvider::Claude, profile, native);
@@ -487,7 +487,7 @@ fn identity_matches(
     }
 }
 
-fn claude_root(parent: &HistoryParent) -> &NativeSessionId {
+fn claude_root(parent: &HistoryParent) -> &AgentSessionId {
     parent.root_native_id.as_ref().unwrap_or(&parent.native_id)
 }
 

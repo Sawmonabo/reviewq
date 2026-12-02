@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reviewq_app::access::{Actor, AppError};
+use reviewq_app::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::hosts::{
     DeliveryObservation, DeliveryOutcome, DeliveryWork, LeadStore, MessageBody, MessagePurpose,
     ObservedInput, RecoverableDeliveryState, RegisterLead, SubmitMessage,
 };
-use reviewq_app::queue::{MergeRequestState, QueueStore, ReviewSource};
+use reviewq_app::queue::{QueueStore, ReviewSource};
 use reviewq_app::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceStore};
-use reviewq_domain::identity::{GitLabOrigin, MrIdentity, Revision};
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::InvalidId;
+use reviewq_protocol::ids::numbers::Revision;
 use reviewq_store::SqliteStore;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
@@ -60,7 +63,7 @@ async fn setup(
                 updated_at_ms: 1_793_491_200_000,
             })
         })
-        .collect::<Result<_, reviewq_domain::identity::InvalidIdentity>>()?;
+        .collect::<Result<_, InvalidId>>()?;
     let projects: Vec<_> = source
         .iter()
         .map(|row| ConfiguredProject {

@@ -4,15 +4,16 @@ use std::time::Instant;
 use reviewq_app::access::AppError;
 use reviewq_app::changes::{
     Discussion, DiscussionAnchor, DiscussionLine, DiscussionNote, DiscussionPage,
-    DiscussionPageRequest, DiscussionPosition, DiscussionRange, DiscussionResolution,
-    PatchRevision, discussion_page_at,
+    DiscussionPageRequest, DiscussionPosition, DiscussionRange, PatchRevision, discussion_page_at,
 };
+use reviewq_app::git_hosting::MrIdentity;
 use reviewq_app::sources::{
     DiscoveryEvidence, DiscussionNoteTime, ReviewSourceReader, WorkflowDiscussion, WorkflowNote,
     WorkflowSnapshot,
 };
-use reviewq_domain::identity::{MrIdentity, ReportHash};
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::api::changes::DiscussionResolution;
+use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::tools::deadlines::LONG;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

@@ -1,12 +1,13 @@
 use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::events::ResourceKey;
 use reviewq_app::followups::{
     CheckMember, ExecutingCheck, FollowupWorkerStore, MAX_FROZEN_OBSERVATIONS, MonitoredReview,
     PendingCheck, PreparedCheck,
 };
 use reviewq_app::reports::ReportReference;
 use reviewq_app::workflow::{SelectedNote, WorkflowAdmission, WorkflowBinding};
-use reviewq_domain::identity::{ReviewId, RunId, SubmissionId};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -195,7 +196,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, StoreError> {
 fn baseline(
     db: &Connection,
     run: &RunId,
-) -> Result<(Option<ReportReference>, reviewq_domain::identity::Revision), StoreError> {
+) -> Result<(Option<ReportReference>, Revision), StoreError> {
     let mut statement = db.prepare_cached(
         "SELECT h.receipt_id,a.sha256,h.disposition_version FROM report_heads h
          JOIN report_versions v USING(run_id,receipt_id) JOIN artifacts a USING(artifact_id)

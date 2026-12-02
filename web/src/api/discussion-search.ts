@@ -1,8 +1,5 @@
+import type { DiscussionDestinationResponse, DiscussionSearchResponse } from "./generated";
 import { ApiResponseError, queryString, read } from "./client";
-import {
-  isDiscussionDestinationResponse,
-  isDiscussionSearchResponse,
-} from "./generated/validators.mjs";
 
 function path(reviewId: string) {
   return `/reviews/${encodeURIComponent(reviewId)}/changes/notes`;
@@ -15,9 +12,8 @@ export async function readDiscussionSearch(
   cursor: string | undefined,
   signal: AbortSignal,
 ) {
-  const result = await read(
+  const result = await read<DiscussionSearchResponse>(
     `${path(reviewId)}${queryString({ revision, query, cursor })}`,
-    isDiscussionSearchResponse,
     signal,
   );
   checkScope(result.data, reviewId, revision);
@@ -32,9 +28,8 @@ export async function readDiscussionDestination(
   signal: AbortSignal,
   recheck?: boolean,
 ) {
-  const result = await read(
+  const result = await read<DiscussionDestinationResponse>(
     `${path(reviewId)}/destination${queryString({ revision, hit, recheck })}`,
-    isDiscussionDestinationResponse,
     signal,
   );
   checkScope(result.data, reviewId, revision);

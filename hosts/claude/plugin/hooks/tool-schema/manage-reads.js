@@ -66,7 +66,7 @@ export const manageReads = [
     "description": "Opens one review, named in target by its ticket, merge request or registration: its reviewing agents' runs, paged with offset and limit, its follow-ups and dashboard links. For the lead agent's run, or the run of the session sessionKey names, it also returns the agent's pending questions, its posting action, sessions and recovery, the delivery of the last message or of the one messageSubmissionId names, and one read of the run's published report chosen by report: summary, the default, gives a version's summary; versions lists the run's published versions newest first, each with its receiptId, publication time, verdict, reviewed commit and parent version, paged by cursor and limit; section gives a version's text from offset. summary and section read the current version unless receiptId names an older one. launchSubmissionId reads what became of a start_review call.",
     "inputSchema": {
       "$defs": {
-        "PageCursorDto": {
+        "PageCursor": {
           "description": "An opaque keyset continuation for list resources.",
           "maxUtf8Bytes": 8192,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -84,7 +84,7 @@ export const manageReads = [
                 "receiptId": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/ResourceIdDto"
+                      "$ref": "#/$defs/ResourceId"
                     },
                     {
                       "type": "null"
@@ -115,7 +115,7 @@ export const manageReads = [
                 "offset": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/SafeCountDto"
+                      "$ref": "#/$defs/SafeCount"
                     },
                     {
                       "type": "null"
@@ -125,7 +125,7 @@ export const manageReads = [
                 "receiptId": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/ResourceIdDto"
+                      "$ref": "#/$defs/ResourceId"
                     },
                     {
                       "type": "null"
@@ -168,25 +168,25 @@ export const manageReads = [
             }
           ]
         },
-        "ResourceIdDto": {
+        "ResourceId": {
           "description": "The public ID carried by a resource invalidation, interpreted by its kind.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SafeCountDto": {
+        "SafeCount": {
           "description": "A nonnegative, exactly representable JSON count or byte offset.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
-        "SessionKeyDto": {
-          "description": "The verified native session key within a run.",
+        "SessionKey": {
+          "description": "The verified session key within a run.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SubmissionIdDto": {
+        "SubmissionId": {
           "description": "The client-provided stable retry key.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -199,7 +199,7 @@ export const manageReads = [
         "launchSubmissionId": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SubmissionIdDto"
+              "$ref": "#/$defs/SubmissionId"
             },
             {
               "type": "null"
@@ -218,7 +218,7 @@ export const manageReads = [
         "messageSubmissionId": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SubmissionIdDto"
+              "$ref": "#/$defs/SubmissionId"
             },
             {
               "type": "null"
@@ -236,7 +236,7 @@ export const manageReads = [
         "questionId": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ResourceIdDto"
+              "$ref": "#/$defs/ResourceId"
             },
             {
               "type": "null"
@@ -256,7 +256,7 @@ export const manageReads = [
         "sessionCursor": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PageCursorDto"
+              "$ref": "#/$defs/PageCursor"
             },
             {
               "type": "null"
@@ -266,7 +266,7 @@ export const manageReads = [
         "sessionKey": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionKeyDto"
+              "$ref": "#/$defs/SessionKey"
             },
             {
               "type": "null"
@@ -315,14 +315,14 @@ export const manageReads = [
           ],
           "type": "string"
         },
-        "ResourceIdDto": {
+        "ResourceId": {
           "description": "The public ID carried by a resource invalidation, interpreted by its kind.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SessionKeyDto": {
-          "description": "The verified native session key within a run.",
+        "SessionKey": {
+          "description": "The verified session key within a run.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
@@ -359,7 +359,7 @@ export const manageReads = [
         "receiptId": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ResourceIdDto"
+              "$ref": "#/$defs/ResourceId"
             },
             {
               "type": "null"
@@ -369,7 +369,7 @@ export const manageReads = [
         "sessionKey": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionKeyDto"
+              "$ref": "#/$defs/SessionKey"
             },
             {
               "type": "null"
@@ -410,14 +410,14 @@ export const manageReads = [
           ],
           "type": "string"
         },
-        "HistoryEntryIdDto": {
-          "description": "A visible source entry's provider-native identity.",
+        "SessionKey": {
+          "description": "The verified session key within a run.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SessionKeyDto": {
-          "description": "The verified native session key within a run.",
+        "TranscriptItemId": {
+          "description": "A visible source entry's identity.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
@@ -430,7 +430,7 @@ export const manageReads = [
                 "aroundId": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/HistoryEntryIdDto"
+                      "$ref": "#/$defs/TranscriptItemId"
                     },
                     {
                       "type": "null"
@@ -546,7 +546,7 @@ export const manageReads = [
         "sessionKey": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionKeyDto"
+              "$ref": "#/$defs/SessionKey"
             },
             {
               "type": "null"

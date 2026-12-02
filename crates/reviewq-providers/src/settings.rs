@@ -4,14 +4,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use reviewq_app::access::{AppError, AppFuture, Service, SourceProblem};
+use reviewq_app::settings::scope::{Connection, VerifiedAccount};
 use reviewq_app::settings::{
     CatalogKind, CatalogPage, CatalogQuery, ConnectionAuthority, ConnectionSources, ProjectView,
     SecretToken,
 };
-use reviewq_domain::settings::{Connection, VerifiedAccount};
 use url::{Host, Url};
 
 mod scope;
+
+use reviewq_protocol::ids::provider::ProjectId;
 
 use crate::jira::Jira;
 use crate::{GitLab, SourceNetwork};
@@ -46,9 +48,9 @@ impl ConnectionSources for SourceAccounts {
     fn verify_draft_checkout<'a>(
         &'a self,
         gitlab: &'a reviewq_app::settings::SavedConnection,
-        project: reviewq_domain::identity::ProjectId,
+        project: ProjectId,
         checkout: reviewq_utils::fs::AbsolutePath,
-    ) -> AppFuture<'a, reviewq_domain::settings::CheckoutBinding> {
+    ) -> AppFuture<'a, reviewq_app::settings::scope::CheckoutBinding> {
         Box::pin(async move {
             let Connection::GitLab { origin } = &gitlab.account.connection else {
                 return Err(AppError::InvalidRequest);
@@ -62,8 +64,8 @@ impl ConnectionSources for SourceAccounts {
         &'a self,
         gitlab: &'a reviewq_app::settings::SavedConnection,
         jira: &'a reviewq_app::settings::SavedConnection,
-        draft: reviewq_domain::settings::WorkspaceDraft,
-    ) -> AppFuture<'a, reviewq_domain::settings::WorkspaceScope> {
+        draft: reviewq_app::settings::scope::WorkspaceDraft,
+    ) -> AppFuture<'a, reviewq_app::settings::scope::WorkspaceScope> {
         Box::pin(self.validate_workspace(gitlab, jira, draft))
     }
     fn review_source(

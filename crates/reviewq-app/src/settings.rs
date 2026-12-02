@@ -3,18 +3,20 @@
 use std::fmt;
 use std::sync::Arc;
 
-use reviewq_domain::identity::Revision;
-use reviewq_domain::settings::{
-    Connection, Provider, VerifiedAccount, WorkspaceDraft, WorkspaceScope,
-};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::ProjectId;
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
 use crate::queue::ReviewAuthor;
+use crate::settings::scope::{
+    Connection, Provider, VerifiedAccount, WorkspaceDraft, WorkspaceScope,
+};
 use crate::sources::{ReviewSourceReader, TicketSourceReader};
 
 mod reduction;
 mod runtime;
+pub mod scope;
 mod skills;
 
 pub use reduction::{ReducedWorkspace, local_reduction};
@@ -123,9 +125,9 @@ pub trait ConnectionSources: Send + Sync {
     fn verify_draft_checkout<'a>(
         &'a self,
         gitlab: &'a SavedConnection,
-        project: reviewq_domain::identity::ProjectId,
+        project: ProjectId,
         checkout: reviewq_utils::fs::AbsolutePath,
-    ) -> AppFuture<'a, reviewq_domain::settings::CheckoutBinding>;
+    ) -> AppFuture<'a, crate::settings::scope::CheckoutBinding>;
 
     fn catalog(
         &self,

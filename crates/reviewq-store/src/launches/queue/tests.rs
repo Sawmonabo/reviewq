@@ -1,9 +1,8 @@
 use std::os::unix::fs::PermissionsExt;
 
 use reviewq_app::access::{Actor, AppError};
-use reviewq_app::launch::{
-    LaunchDoor, LaunchRecord, LaunchRequest, LaunchState, LaunchStore, QueuedCancel,
-};
+use reviewq_app::launch::{LaunchDoor, LaunchRecord, LaunchRequest, LaunchStore, QueuedCancel};
+use reviewq_protocol::api::launch::LaunchState;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::params;
 

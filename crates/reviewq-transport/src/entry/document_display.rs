@@ -1,6 +1,7 @@
 use reviewq_app::access::AppError;
 use reviewq_app::reports::{DisplayBlockKind, DisplayFallback, DisplayLayout, DisplayWindowBlock};
-use reviewq_protocol::reports as dto;
+use reviewq_protocol::api::reports as dto;
+use reviewq_protocol::ids::numbers::SafeCount;
 
 use super::pages::count;
 
@@ -19,8 +20,8 @@ pub(super) fn remove_tables(blocks: &mut [dto::DisplayBlock]) {
 
 pub(super) fn project_table(
     page: reviewq_app::reading::table::paged::TablePage,
-) -> Result<dto::TablePage, AppError> {
-    Ok(dto::TablePage {
+) -> Result<dto::table::TablePage, AppError> {
+    Ok(dto::table::TablePage {
         header: page.header,
         header_in_source: page.header_in_source,
         widths: page.widths,
@@ -75,14 +76,8 @@ pub(super) fn project_layout(layout: DisplayLayout) -> Result<dto::DisplayLayout
 
 fn project_kind(
     kind: DisplayBlockKind,
-) -> Result<
-    (
-        dto::DisplayBlockKind,
-        Option<reviewq_protocol::SafeCountDto>,
-    ),
-    AppError,
-> {
-    use dto::DisplayBlockKind as Kind;
+) -> Result<(dto::DisplayBlockKind, Option<SafeCount>), AppError> {
+    use reviewq_protocol::api::reports::DisplayBlockKind as Kind;
     let (kind, heading_level) = match kind {
         DisplayBlockKind::Paragraph => (Kind::Paragraph, None),
         DisplayBlockKind::Heading(level) => (Kind::Heading, Some(level)),
@@ -101,7 +96,7 @@ fn project_kind(
 }
 
 pub(super) fn project_fallback(reason: DisplayFallback) -> dto::DisplayFallback {
-    use dto::DisplayFallback as Reason;
+    use reviewq_protocol::api::reports::DisplayFallback as Reason;
     match reason {
         DisplayFallback::DocumentBudget => Reason::DocumentBudget,
         DisplayFallback::ParserBudget => Reason::ParserBudget,

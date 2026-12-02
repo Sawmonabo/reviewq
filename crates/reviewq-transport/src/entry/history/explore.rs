@@ -9,15 +9,16 @@ use reviewq_app::history::{
     HistoryBookmark, HistorySession, NativeNavigation, NavigationQuery, PromptOverviewCheckpoint,
     PromptPosition,
 };
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, RunId, SessionKey};
-use reviewq_protocol::history::{
-    HistoryAvailability, HistoryNavigation, HistoryPlan, HistoryPlanResponse, HistoryText,
-    NavigationPage, PlanEntry, PlanTask, PlanTaskStatus, PromptGroup, PromptPreview,
+use reviewq_protocol::api::transcripts::navigation::{
+    NavigationPage, PlanItem, PlanTask, PromptGroup, PromptPreview, TranscriptNavigation,
+    TranscriptPlan, TranscriptPlanResponse,
 };
-use reviewq_protocol::{
-    HistoryCursorDto, HistoryEntryIdDto, HistoryGenerationDto, RunIdDto, SafeCountDto,
-    SessionKeyDto, UtcTimestampDto,
+use reviewq_protocol::api::transcripts::{PlanTaskStatus, TranscriptAvailability, TranscriptText};
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::{
+    InputId, RunId, SessionKey, TranscriptCursor, TranscriptGeneration, TranscriptItemId, TurnId,
 };
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{Cursor, Entry, Point, ServiceEndpoint, visible_part};
@@ -220,9 +221,9 @@ pub(super) fn open_anchor(
     endpoint: &ServiceEndpoint,
     run: &RunId,
     session: &SessionKey,
-    entry: &NativeInputId,
+    entry: &InputId,
     token: &str,
-) -> Result<(String, HistoryBookmark, Option<NativeTurnId>), AppError> {
+) -> Result<(String, HistoryBookmark, Option<TurnId>), AppError> {
     let locator: EntryLocator = endpoint.decode_cursor(AROUND, token)?;
     if locator.run != run.as_str()
         || locator.session != session.as_str()
@@ -242,10 +243,10 @@ pub(in crate::entry) fn entry_locator(
     run: &RunId,
     session: &SessionKey,
     generation: &str,
-    id: &NativeInputId,
+    id: &InputId,
     point: &HistoryBookmark,
-    exact_turn: Option<&NativeTurnId>,
-) -> Result<HistoryCursorDto, AppError> {
+    exact_turn: Option<&TurnId>,
+) -> Result<TranscriptCursor, AppError> {
     let locator = EntryLocator {
         run: run.to_string(),
         session: session.to_string(),
@@ -254,7 +255,8 @@ pub(in crate::entry) fn entry_locator(
         exact_turn: exact_turn.map(ToString::to_string),
         point: Bookmark::from_bookmark(point, run, session, generation),
     };
-    HistoryCursorDto::new(endpoint.encode_cursor(AROUND, &locator)?).ok_or(AppError::Internal)
+    TranscriptCursor::new(&endpoint.encode_cursor(AROUND, &locator)?)
+        .map_err(|_| AppError::Internal)
 }
 
 pub(in crate::entry) async fn navigation(
@@ -354,16 +356,18 @@ pub(in crate::entry) async fn navigation(
             wanted,
             point: Bookmark::from_bookmark(&position.bookmark, &run, &session, generation),
         };
-        HistoryCursorDto::new(endpoint.encode_cursor(PREVIEWS, &value)?).ok_or(AppError::Internal)
+        TranscriptCursor::new(&endpoint.encode_cursor(PREVIEWS, &value)?)
+            .map_err(|_| AppError::Internal)
     };
     let encode =
         |generation: &str, complete: bool, page: NavigationPage| -> Result<Vec<u8>, AppError> {
             let response = success(
-                HistoryNavigation {
-                    run_id: RunIdDto::new(run.as_str()).ok_or(AppError::Internal)?,
-                    session_key: SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)?,
-                    generation: HistoryGenerationDto::new(generation).ok_or(AppError::Internal)?,
-                    availability: HistoryAvailability::Available,
+                TranscriptNavigation {
+                    run_id: run.clone(),
+                    session_key: session.clone(),
+                    generation: TranscriptGeneration::new(generation)
+                        .map_err(|_| AppError::Internal)?,
+                    availability: TranscriptAvailability::Available,
                     reset,
                     complete,
                     page,
@@ -396,8 +400,8 @@ pub(in crate::entry) async fn navigation(
                             &generation,
                         ),
                     };
-                    HistoryCursorDto::new(endpoint.encode_cursor(OVERVIEW, &cursor)?)
-                        .ok_or(AppError::Internal)
+                    TranscriptCursor::new(&endpoint.encode_cursor(OVERVIEW, &cursor)?)
+                        .map_err(|_| AppError::Internal)
                 })
                 .transpose()?;
             let groups = windows
@@ -447,14 +451,15 @@ pub(in crate::entry) async fn navigation(
                         };
                         Ok(PromptPreview {
                             ordinal: valid_count(item.ordinal)?,
-                            entry_id: HistoryEntryIdDto::new(item.entry.as_str())
+                            entry_id: TranscriptItemId::new(item.entry.as_str())
+                                .map_err(|_| AppError::Internal)?,
+                            timestamp: item.at_ms.and_then(Timestamp::from_unix_milliseconds),
+                            text: TranscriptText::new(item.text.as_str())
                                 .ok_or(AppError::Internal)?,
-                            timestamp: item.at_ms.and_then(UtcTimestampDto::from_unix_milliseconds),
-                            text: HistoryText::new(item.text.as_str()).ok_or(AppError::Internal)?,
-                            locator: HistoryCursorDto::new(
-                                endpoint.encode_cursor(AROUND, &locator)?,
+                            locator: TranscriptCursor::new(
+                                &endpoint.encode_cursor(AROUND, &locator)?,
                             )
-                            .ok_or(AppError::Internal)?,
+                            .map_err(|_| AppError::Internal)?,
                         })
                     })
                     .collect::<Result<_, AppError>>()?;
@@ -491,7 +496,7 @@ pub(in crate::entry) async fn plan(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
-) -> Result<Json<HistoryPlanResponse>, ApiError> {
+) -> Result<Json<TranscriptPlanResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
@@ -522,18 +527,19 @@ pub(in crate::entry) async fn plan(
     let plan = loaded
         .entry
         .map(|(id, part)| {
-            Ok::<_, AppError>(PlanEntry {
-                entry_id: HistoryEntryIdDto::new(id.as_str()).ok_or(AppError::Internal)?,
+            Ok::<_, AppError>(PlanItem {
+                entry_id: TranscriptItemId::new(id.as_str()).map_err(|_| AppError::Internal)?,
                 part: visible_part(&entry.auth.endpoint, &run, &session, &part)?,
             })
         })
         .transpose()?;
     Ok(Json(success(
-        HistoryPlan {
-            run_id: RunIdDto::new(run.as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)?,
-            generation: HistoryGenerationDto::new(loaded.generation).ok_or(AppError::Internal)?,
-            availability: HistoryAvailability::Available,
+        TranscriptPlan {
+            run_id: run.clone(),
+            session_key: session.clone(),
+            generation: TranscriptGeneration::new(&loaded.generation)
+                .map_err(|_| AppError::Internal)?,
+            availability: TranscriptAvailability::Available,
             plan,
             tasks: loaded.tasks.map(|tasks| {
                 tasks
@@ -558,6 +564,6 @@ pub(in crate::entry) async fn plan(
     )?))
 }
 
-fn valid_count(value: u64) -> Result<SafeCountDto, AppError> {
-    SafeCountDto::new(value).ok_or(AppError::Internal)
+fn valid_count(value: u64) -> Result<SafeCount, AppError> {
+    SafeCount::new(value).ok_or(AppError::Internal)
 }

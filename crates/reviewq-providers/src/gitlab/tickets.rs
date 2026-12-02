@@ -4,15 +4,17 @@ use aho_corasick::AhoCorasick;
 use futures_util::future::try_join;
 use futures_util::stream::{self, StreamExt};
 use reviewq_app::access::AppError;
-use reviewq_app::queue::MergeRequestState;
 use reviewq_app::sources::{
     HistoryCandidate, MAX_PUBLICATION_REVIEWS, MatchedReview, OpenListing, ProjectHistoryPage,
     ProjectHistoryRow, UpdateSeek,
 };
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::{ProjectId, TicketKey};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::ProjectId;
 
-use super::{GitLab, lookup::key_boundaries, merge_request_state};
+use super::lookup::key_boundaries;
+use super::{GitLab, merge_request_state};
 
 const PAGE_LIMIT: u32 = 2_000;
 

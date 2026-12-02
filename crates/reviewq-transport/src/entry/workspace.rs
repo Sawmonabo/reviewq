@@ -5,9 +5,10 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::queue::{MAX_QUEUE_PAGE, RunCardsFilter, RunCardsPosition};
-use reviewq_domain::review_stage::RunStage;
-use reviewq_protocol::queue as dto;
-use reviewq_protocol::{Page, PageCursorDto, RunIdDto};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::api::queue::RunStage;
+use reviewq_protocol::ids::PageCursor;
+use reviewq_protocol::reply::Page;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -47,7 +48,7 @@ pub(super) async fn runs(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Query(query): Query<RunQuery>,
-) -> Result<Json<dto::RunCardsResponse>, ApiError> {
+) -> Result<Json<dto::runs::RunCardsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let stage = query.stage.map(|stage| match stage {
         dto::RunStage::NeedsInput => RunStage::NeedsInput,
@@ -112,7 +113,7 @@ pub(super) async fn runs(
                     review: position.review.to_string(),
                 },
             )?;
-            PageCursorDto::new(token).ok_or(AppError::Internal)
+            PageCursor::new(&token).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = page
@@ -120,21 +121,17 @@ pub(super) async fn runs(
         .items
         .into_iter()
         .map(|item| {
-            Ok(dto::RunCard {
+            Ok(dto::runs::RunCard {
                 review: project_review(&item.review)?,
-                run_ids: item
-                    .runs
-                    .into_iter()
-                    .map(|id| RunIdDto::new(id.as_str()).ok_or(AppError::Internal))
-                    .collect::<Result<_, _>>()?,
+                run_ids: item.runs.into_iter().collect(),
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     let counts = page.value.counts;
     Ok(Json(success(
-        dto::RunCards {
+        dto::runs::RunCards {
             page: Page::new(items, next).ok_or(AppError::Internal)?,
-            stage_counts: dto::StageCounts {
+            stage_counts: dto::runs::StageCounts {
                 needs_input: count(counts.needs_input)?,
                 working: count(counts.working)?,
                 waiting: count(counts.waiting)?,

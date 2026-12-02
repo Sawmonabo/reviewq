@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use reviewq_domain::session::HostProvider;
-use reviewq_domain::settings::{NativeSkill, WorkspaceScope};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{AppError, AppFuture};
+use crate::hosts::identity::HostProvider;
+use crate::settings::scope::{NativeSkill, WorkspaceScope};
 
 pub struct NativeSkillOption {
     pub skill: NativeSkill,

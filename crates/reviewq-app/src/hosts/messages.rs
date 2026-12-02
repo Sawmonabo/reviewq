@@ -1,11 +1,10 @@
-use reviewq_domain::identity::{
-    MessageId, NativeInputId, NativeTurnId, ReceiptId, ReportHash, RunId, SessionKey, SubmissionId,
+use reviewq_protocol::ids::{
+    InputId, MessageId, ReceiptId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
 };
 
+use super::DeliveryState;
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
-
-use super::DeliveryState;
 
 pub const MAX_MESSAGE_HISTORY_PAGE: u16 = 20;
 
@@ -42,8 +41,8 @@ pub struct RecordedMessage {
     pub followup_batch_id: Option<String>,
     pub text: String,
     pub attachment: Option<MessageAttachment>,
-    pub native_turn_id: Option<NativeTurnId>,
-    pub native_entry_id: Option<NativeInputId>,
+    pub native_turn_id: Option<TurnId>,
+    pub native_entry_id: Option<InputId>,
     pub service_admitted: bool,
     pub updated_at_ms: i64,
 }

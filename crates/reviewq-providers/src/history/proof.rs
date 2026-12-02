@@ -6,17 +6,16 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{HistoryParent, HistorySession};
+use reviewq_app::hosts::identity::{HostProvider, NativeBinding};
 use reviewq_app::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
-use reviewq_domain::identity::NativeTurnId;
-use reviewq_domain::session::{HostProvider, NativeBinding};
+use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
-
-use crate::question_wire::NATIVE_QUESTION_TOOL;
 
 use super::reader::NameBudget;
 use super::records::{ID_BYTES, invalid, object, string};
 use super::{Cancel, file, locator};
+use crate::question_wire::NATIVE_QUESTION_TOOL;
 
 const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -34,7 +33,7 @@ pub(crate) async fn codex_question_opening(
     session: HistorySession,
     path: PathBuf,
     call_id: String,
-    turn: NativeTurnId,
+    turn: TurnId,
 ) -> Result<QuestionAnchor, AppError> {
     let (generation, opening) = codex_call(
         session.binding,
@@ -57,7 +56,7 @@ async fn codex_call(
     path: PathBuf,
     call_id: String,
     position: Option<u64>,
-    expected_question_turn: Option<NativeTurnId>,
+    expected_question_turn: Option<TurnId>,
 ) -> Result<(String, u64), AppError> {
     if binding.identity().provider() != HostProvider::Codex {
         return Err(AppError::Forbidden);

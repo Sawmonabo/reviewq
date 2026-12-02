@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
-import type { DiscussionDestination } from "../../../api/generated/contracts";
+import type { DiscussionDestination } from "../../../api/generated";
 import { highlightNote, noteMatch } from "./note-highlight";
 
 export type DiscussionReadingPosition = {

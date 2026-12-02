@@ -5,8 +5,7 @@ import {
   saveFollowupPreference,
   saveRecoveryPreference,
 } from "../../api/settings";
-import type { FollowupPreferencesResponsePreferences } from "../../api/generated/contracts/followups";
-import type { Preferences } from "../../api/generated/contracts/recovery";
+import type { FollowupPreferences, RecoveryPreferences } from "../../api/generated";
 import { useResource } from "../../hooks/useResource";
 
 type AutomationDraft = {
@@ -22,8 +21,8 @@ export function useAgentPreferences() {
   const followups = useResource("followup-preference", readFollowupPreference, [
     { kind: "followup" },
   ]);
-  const [savedRecovery, setSavedRecovery] = useState<Preferences>();
-  const [savedFollowups, setSavedFollowups] = useState<FollowupPreferencesResponsePreferences>();
+  const [savedRecovery, setSavedRecovery] = useState<RecoveryPreferences>();
+  const [savedFollowups, setSavedFollowups] = useState<FollowupPreferences>();
   const [draft, setDraft] = useState<AutomationDraft>({});
   const resume = latest(recovery.data, savedRecovery);
   const followup = latest(followups.data, savedFollowups);

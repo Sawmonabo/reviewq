@@ -3,17 +3,18 @@
 //! display index after it.
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
 use reviewq_app::followups::ResultKind;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::ledger::{
     ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, SnapshotGuard,
     SubmitReceipt,
 };
-use reviewq_app::notifications::{Kind, Observation, Source};
+use reviewq_app::notifications::Observation;
 use reviewq_app::reports::RevisionEvidence;
-use reviewq_domain::identity::{ReceiptId, ReportHash, RunId};
-use reviewq_domain::ledger::Tool;
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{ReceiptId, ReportHash, RunId};
+use reviewq_protocol::tools::Tool;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -28,9 +29,8 @@ use crate::followups::work::FrozenManifest;
 use crate::hosts::recovery::complete_turn;
 use crate::notifications::{insert_notification, publish, withdraw};
 use crate::queue::{identity_for_review, parse};
-use crate::reports::artifact;
 use crate::reports::authority::for_project;
-use crate::reports::failures;
+use crate::reports::{artifact, failures};
 use crate::workspace::advance_queue;
 use crate::{SqliteStore, StoreError};
 
@@ -399,9 +399,13 @@ fn finish(
     let notification = match ready {
         Some(ready) => {
             let (kind, label, occurrence) = match ready {
-                Ready::Report => (Kind::ReportReady, "Report ready", receipt.to_owned()),
+                Ready::Report => (
+                    NotificationKind::ReportReady,
+                    "Report ready",
+                    receipt.to_owned(),
+                ),
                 Ready::Followup(batch) => (
-                    Kind::FollowupReady,
+                    NotificationKind::FollowupReady,
                     "Review follow-up ready",
                     format!("followup:{batch}"),
                 ),
@@ -409,7 +413,7 @@ fn finish(
             insert_notification(
                 &tx.sql,
                 Observation {
-                    source: Source::Report,
+                    source: NotificationSource::Report,
                     occurrence_id: occurrence.clone(),
                     kind,
                     review: lead.review_id().clone(),

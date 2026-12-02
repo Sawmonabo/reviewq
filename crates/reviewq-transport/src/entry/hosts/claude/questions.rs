@@ -5,8 +5,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::{ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionStatus};
-use reviewq_domain::identity::ReportHash;
-use reviewq_protocol::Success;
+use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::reply::Success;
 use serde::Deserialize;
 
 use super::{ClaudeCommand, require_companion, verified_context};

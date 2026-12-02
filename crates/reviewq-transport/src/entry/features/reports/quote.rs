@@ -8,7 +8,8 @@ use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::MessageBody;
 use reviewq_app::reports::{QuoteResolution, ReportReference};
-use reviewq_protocol::{Success, reports as dto};
+use reviewq_protocol::api::reports::{OffsetUnit, QuoteResolveRequest, ResolvedQuote};
+use reviewq_protocol::reply::Success;
 
 use super::resource;
 use crate::entry::error::{ApiBytes, ApiPath as Path};
@@ -20,9 +21,9 @@ pub(in crate::entry) async fn resolve(
     headers: HeaderMap,
     Path((run, receipt)): Path<(String, String)>,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<dto::ResolvedQuote>>, ApiError> {
+) -> Result<Json<Success<ResolvedQuote>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let input: dto::QuoteResolveRequest =
+    let input: QuoteResolveRequest =
         serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
     let reference = ReportReference {
         receipt_id: parse(&receipt)?,
@@ -38,16 +39,18 @@ pub(in crate::entry) async fn resolve(
         )
         .await?;
     let result = match stored.value {
-        QuoteResolution::Missing => dto::QuoteResolution::Missing,
-        QuoteResolution::Ambiguous => dto::QuoteResolution::Ambiguous,
-        QuoteResolution::Unique { offset, length } => dto::QuoteResolution::Unique {
-            offset: count(offset)?,
-            length: count(length)?,
-            unit: dto::QuoteUnit::UnicodeCodepoints,
-        },
+        QuoteResolution::Missing => reviewq_protocol::api::reports::QuoteResolution::Missing,
+        QuoteResolution::Ambiguous => reviewq_protocol::api::reports::QuoteResolution::Ambiguous,
+        QuoteResolution::Unique { offset, length } => {
+            reviewq_protocol::api::reports::QuoteResolution::Unique {
+                offset: count(offset)?,
+                length: count(length)?,
+                unit: OffsetUnit::UnicodeCodepoints,
+            }
+        }
     };
     Ok(Json(success(
-        dto::ResolvedQuote {
+        ResolvedQuote {
             receipt_id: resource(reference.receipt_id.as_str())?,
             sha256: input.sha256,
             result,

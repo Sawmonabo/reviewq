@@ -5,7 +5,8 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
-use reviewq_domain::ledger::{PassKind, PassState, Tool};
+use reviewq_protocol::api::reports::{PassKind, PassState};
+use reviewq_protocol::tools::Tool;
 
 use super::passes::owed;
 use super::{FindingLine, HookSession, LedgerStore, OpenPass, ReadBack};

@@ -10,8 +10,8 @@ use reviewq_app::reports::{
     DISPLAY_INDEX_FORMAT, DisplayBlockKind, DisplayWindowPosition, DisplayWindowState,
     ReportReference,
 };
-use reviewq_domain::identity::RunId;
-use reviewq_protocol::reports as dto;
+use reviewq_protocol::api::reports as dto;
+use reviewq_protocol::ids::RunId;
 use serde::{Deserialize, Serialize};
 
 use super::{cursor, summary};

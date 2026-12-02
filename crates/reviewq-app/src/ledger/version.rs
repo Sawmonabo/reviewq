@@ -5,18 +5,18 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use reviewq_domain::identity::{
-    GitSha, MergeRequestIid, NativeTurnId, ReceiptId, ReportHash, Revision, RunId, TicketKey,
-};
-use reviewq_domain::ledger::{FindingId, RecordRevision, VersionKind};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::reports::{Coverage, Verdict, VersionKind};
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
+use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId, TicketKey, TurnId};
 
 use super::{Caller, FindingRecord, NoteRecord, OpenPass, PassId, ReportLinks};
 use crate::access::FieldError;
 use crate::followups::ResultKind;
+use crate::hosts::identity::LeadTarget;
 use crate::reports::{
-    ArtifactStats, Assessment, Coverage, FindingDisposition, ReportAuthority, ReportEdits,
-    ReportSummary, RevisionEvidence, Verdict,
+    ArtifactStats, Assessment, FindingDisposition, ReportAuthority, ReportEdits, ReportSummary,
+    RevisionEvidence,
 };
 
 /// `submit_review`'s input.
@@ -69,7 +69,7 @@ pub enum ClosingRead {
 pub struct RefusedClosing {
     pub run: RunId,
     /// The call's native turn, when the host named it.
-    pub turn: Option<NativeTurnId>,
+    pub turn: Option<TurnId>,
     /// The run's pass that is not closed, which the failure names.
     pub pass: Option<PassId>,
     /// The run's ledger sequence, which the failure is recorded at.

@@ -13,10 +13,10 @@ getrandom = "0.4.3"
 hmac = "0.13"
 hyper = { version = "=1.12.0", default-features = false }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 reviewq-app = { path = "../reviewq-app" }
-reviewq-domain = { path = "../reviewq-domain" }
 reviewq-platform.workspace = true
-reviewq-protocol = { path = "../reviewq-protocol", features = ["schema"] }
+reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 serde = { version = "1.0.229", features = ["derive"] }

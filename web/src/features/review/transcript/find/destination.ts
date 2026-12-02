@@ -1,14 +1,12 @@
 import type { Root } from "hast";
 import type {
-  HistoryContent,
-  HistoryDocument,
-  HistoryPageResponse,
-  HistoryPart,
-} from "../../../../api/generated/contracts";
-import type {
-  HistorySearchDestination,
-  HistorySearchHit,
-} from "../../../../api/generated/contracts/history";
+  TranscriptContent,
+  TranscriptDocument,
+  TranscriptPageResponse,
+  TranscriptPart,
+  TranscriptSearchDestination,
+  TranscriptSearchHit,
+} from "../../../../api/generated";
 import {
   canonicalHistoryMarkdown,
   historyContent,
@@ -33,29 +31,29 @@ const changed = "This occurrence is no longer available in the conversation.";
 const highlightName = "reviewq-transcript-match";
 
 export type FindDocument = {
-  readonly window: HistoryDocument;
+  readonly window: TranscriptDocument;
   readonly source: string;
   readonly tree: Root | undefined;
   readonly whole: boolean;
 };
 
 export type FoundOutput = {
-  readonly destination: HistorySearchDestination;
+  readonly destination: TranscriptSearchDestination;
 } & (
-  | { readonly content: HistoryContent; readonly tree?: Root; readonly document?: never }
+  | { readonly content: TranscriptContent; readonly tree?: Root; readonly document?: never }
   | { readonly document: FindDocument; readonly content?: never; readonly tree?: never }
 );
 
 export type PreparedDestination = {
-  readonly page: HistoryPageResponse;
+  readonly page: TranscriptPageResponse;
   readonly rowId: string;
   readonly output: FoundOutput;
-  readonly extra?: { readonly items: readonly HistoryPart[]; readonly next: string | null };
+  readonly extra?: { readonly items: readonly TranscriptPart[]; readonly next: string | null };
 };
 
 export async function prepareDestination(
   target: SessionAddress,
-  hit: HistorySearchHit,
+  hit: TranscriptSearchHit,
   signal: AbortSignal,
 ): Promise<PreparedDestination> {
   const destination = await historySearchDestination(target, hit.hit, signal);
@@ -149,7 +147,7 @@ export async function prepareDestination(
 function revealOccurrence(
   view: HTMLElement,
   rowId: string,
-  match: HistorySearchDestination,
+  match: TranscriptSearchDestination,
   inset?: number,
 ) {
   const row = view.querySelector(`[data-entry="${CSS.escape(rowId)}"]`);
@@ -183,7 +181,7 @@ function revealOccurrence(
 export function holdOccurrence(
   view: HTMLElement,
   rowId: string,
-  match: HistorySearchDestination,
+  match: TranscriptSearchDestination,
   signal: AbortSignal,
   onReveal: () => void,
   onUnavailable: () => void,

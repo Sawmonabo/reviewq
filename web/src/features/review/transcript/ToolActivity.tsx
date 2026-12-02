@@ -1,4 +1,4 @@
-import type { HistoryToolState } from "../../../api/generated/contracts/history";
+import type { TranscriptToolState } from "../../../api/generated";
 import { HistoryTimestamp } from "./HistoryTimestamp";
 import { toolKind } from "./tool-activity";
 import type {
@@ -106,7 +106,7 @@ export function ToolHeading({
   timestamp,
 }: {
   readonly call: ToolCall;
-  readonly state: HistoryToolState;
+  readonly state: TranscriptToolState;
   readonly timestamp?: string | null | undefined;
 }) {
   const kind = toolKind(call.label);

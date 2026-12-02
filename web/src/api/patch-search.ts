@@ -1,5 +1,5 @@
+import type { PatchSearchResponse } from "./generated";
 import { queryString, read } from "./client";
-import { isPatchSearchResponse } from "./generated/validators.mjs";
 
 const MAX_REPLY_BYTES = 256 * 1024;
 const MAX_MATCHES = 24;
@@ -12,9 +12,8 @@ export async function readPatchSearch(
   options?: { readonly cursor?: string; readonly visibleFileId?: string },
 ) {
   const params = queryString({ revision, query, ...options });
-  const response = await read(
+  const response = await read<PatchSearchResponse>(
     `/reviews/${encodeURIComponent(reviewId)}/changes/search${params}`,
-    isPatchSearchResponse,
     signal,
     MAX_REPLY_BYTES,
   );

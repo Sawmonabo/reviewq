@@ -24,7 +24,7 @@ import {
 import type { QueueFilters } from "../../features/queue/filters";
 import { resolveQueueScope } from "../../features/queue/scope";
 import type { Launch, LaunchTarget, OpenReview } from "../../features/queue/types";
-import type { QueueFacets, QueueRow } from "../../api/generated/contracts";
+import type { QueueFacets, QueueRow } from "../../api/generated";
 import { SelectionActions } from "../SelectionActions";
 import { QueueExclusions } from "./QueueExclusions";
 import { ScopeFilters } from "./queue-scope/ScopeFilters";

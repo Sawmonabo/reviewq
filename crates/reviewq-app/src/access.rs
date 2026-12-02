@@ -5,8 +5,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use reviewq_domain::session::NativeIdentity;
+use reviewq_protocol::labelled::UnknownValue;
 use reviewq_utils::WaitError;
+
+use crate::hosts::identity::NativeIdentity;
 
 /// A future returned by an async adapter port.
 pub type AppFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>> + Send + 'a>>;
@@ -349,5 +351,12 @@ impl From<WaitError> for AppError {
             WaitError::Closed => Self::Unavailable,
             WaitError::Internal => Self::Internal,
         }
+    }
+}
+
+impl From<UnknownValue> for AppError {
+    /// A stored or requested text outside its value list.
+    fn from(_: UnknownValue) -> Self {
+        Self::InvalidRequest
     }
 }

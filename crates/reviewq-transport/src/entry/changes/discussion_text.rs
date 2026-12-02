@@ -1,6 +1,6 @@
 use reviewq_app::changes::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
-use reviewq_protocol::changes::{DiscussionResolution, PatchDiscussion, PatchDiscussionText};
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::api::changes::{DiscussionResolution, PatchDiscussion, PatchDiscussionText};
+use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Semaphore;
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;

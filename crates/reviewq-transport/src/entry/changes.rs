@@ -6,17 +6,18 @@ use axum::http::HeaderMap;
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::changes::{
     Discussion, DiscussionAnchor, DiscussionInvalidation, DiscussionLine, DiscussionPage,
-    DiscussionPageRequest, DiscussionPosition, DiscussionResolution, DiscussionTarget, NoteAddress,
-    PatchAvailability, PatchFile, PatchFileSelection, PatchPagePreview,
+    DiscussionPageRequest, DiscussionPosition, DiscussionTarget, NoteAddress, PatchFile,
+    PatchFileSelection, PatchPagePreview,
 };
 use reviewq_app::queue::ReviewSource;
 use reviewq_app::settings::ActiveSource;
-use reviewq_domain::identity::{EventCursor, ReviewId};
-use reviewq_protocol::changes as dto;
-use reviewq_protocol::{
-    EventCursorDto, FileIdDto, GitShaDto, Page, PageCursorDto, PatchETagDto, PatchRevisionDto,
-    ReviewIdDto, RevisionDto, SafeCountDto, Success, UtcTimestampDto,
-};
+use reviewq_protocol::api::changes as dto;
+use reviewq_protocol::api::changes::DiscussionResolution;
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::{FileId, PageCursor, PatchETag, PatchRevision, ReviewId};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiPath as Path, ApiQuery as Query};
@@ -161,13 +162,11 @@ pub(super) async fn revision(
     let current = provider.revision(source.value.identity.clone()).await?;
     check_source(&entry, &actor, &review_id, &source).await?;
     Ok(Json(Success {
-        cursor: EventCursorDto::new(source.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
         data: dto::CurrentPatchRevision {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision: patch_revision(&current.id)?,
-            settings_revision: Some(
-                RevisionDto::new(source.context.revision.get()).ok_or(AppError::Internal)?,
-            ),
+            settings_revision: Some(source.context.revision),
         },
     }))
 }
@@ -256,17 +255,14 @@ pub(super) async fn files(
         .map(|file| file_metadata(&review, &revision, file))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(Success {
-        cursor: EventCursorDto::new(source.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
         data: dto::PatchFileIndex {
             revision,
-            settings_revision: Some(
-                RevisionDto::new(source.context.revision.get()).ok_or(AppError::Internal)?,
-            ),
-            base_sha: GitShaDto::new(response.revision.base.as_str()).ok_or(AppError::Internal)?,
-            start_sha: GitShaDto::new(response.revision.start.as_str())
-                .ok_or(AppError::Internal)?,
-            head_sha: GitShaDto::new(response.revision.head.as_str()).ok_or(AppError::Internal)?,
-            page_number: SafeCountDto::new(u64::from(response.page)).ok_or(AppError::Internal)?,
+            settings_revision: Some(source.context.revision),
+            base_sha: response.revision.base.clone(),
+            start_sha: response.revision.start.clone(),
+            head_sha: response.revision.head.clone(),
+            page_number: SafeCount::new(u64::from(response.page)).ok_or(AppError::Internal)?,
             previous_cursor,
             page: Page::new(items, next).ok_or(AppError::Internal)?,
         },
@@ -387,11 +383,11 @@ pub(super) async fn discussions(
     };
     check_discussions(&entry, &actor, &review_id, &source, epoch).await?;
     Ok(Json(Success {
-        cursor: EventCursorDto::new(source.cursor.get()).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
         data: dto::PatchDiscussions {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision: patch_revision(&response.revision.id)?,
-            page_number: SafeCountDto::new(position.number()).ok_or(AppError::Internal)?,
+            page_number: SafeCount::new(position.number()).ok_or(AppError::Internal)?,
             previous_cursor,
             page: Page::new(items, next).ok_or(AppError::Internal)?,
             text_projections,
@@ -504,10 +500,11 @@ fn encode(
     endpoint: &ServiceEndpoint,
     scope: &[u8],
     position: Option<impl Serialize>,
-) -> Result<Option<PageCursorDto>, AppError> {
+) -> Result<Option<PageCursor>, AppError> {
     position
         .map(|position| {
-            PageCursorDto::new(endpoint.encode_cursor(scope, &position)?).ok_or(AppError::Internal)
+            PageCursor::new(&endpoint.encode_cursor(scope, &position)?)
+                .map_err(|_| AppError::Internal)
         })
         .transpose()
 }
@@ -550,7 +547,7 @@ impl ChangeQuery {
 
 struct SelectedSource {
     value: ReviewSource,
-    cursor: reviewq_domain::identity::EventCursor,
+    cursor: reviewq_protocol::ids::numbers::EventCursor,
     context: ActiveSource,
 }
 
@@ -605,35 +602,30 @@ fn valid_revision(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn patch_revision(value: &str) -> Result<PatchRevisionDto, AppError> {
-    PatchRevisionDto::new(value).ok_or(AppError::Internal)
+fn patch_revision(value: &str) -> Result<PatchRevision, AppError> {
+    PatchRevision::new(value).map_err(|_| AppError::Internal)
 }
 
 fn file_metadata(
     review: &str,
-    revision: &PatchRevisionDto,
+    revision: &PatchRevision,
     file: PatchFile,
 ) -> Result<dto::PatchFile, AppError> {
-    let availability = match file.availability {
-        PatchAvailability::Complete => dto::PatchAvailability::Complete,
-        PatchAvailability::Incomplete => dto::PatchAvailability::Incomplete,
-        PatchAvailability::Binary => dto::PatchAvailability::Binary,
-        PatchAvailability::ProviderLimited => dto::PatchAvailability::ProviderLimited,
-    };
+    let availability = file.availability;
     let (byte_length, line_count, max_line_bytes, line_changes, patch_etag) = match file.metrics {
         Some(data) => (
-            SafeCountDto::new(data.byte_length as u64),
-            SafeCountDto::new(data.line_count as u64),
-            SafeCountDto::new(data.max_line_bytes as u64),
+            SafeCount::new(data.byte_length as u64),
+            SafeCount::new(data.line_count as u64),
+            SafeCount::new(data.max_line_bytes as u64),
             data.line_changes,
-            PatchETagDto::new(data.etag),
+            PatchETag::new(&data.etag).ok(),
         ),
         None => (None, None, None, None, None),
     };
     Ok(dto::PatchFile {
-        review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+        review_id: ReviewId::new(review).map_err(|_| AppError::Internal)?,
         revision: revision.clone(),
-        file_id: FileIdDto::new(file.id).ok_or(AppError::Internal)?,
+        file_id: FileId::new(&file.id).map_err(|_| AppError::Internal)?,
         old_path: file.old_path,
         new_path: file.new_path,
         renamed: file.renamed,
@@ -643,8 +635,8 @@ fn file_metadata(
         byte_length,
         line_count,
         max_line_bytes,
-        additions: line_changes.and_then(|changes| SafeCountDto::new(changes.additions as u64)),
-        deletions: line_changes.and_then(|changes| SafeCountDto::new(changes.deletions as u64)),
+        additions: line_changes.and_then(|changes| SafeCount::new(changes.additions as u64)),
+        deletions: line_changes.and_then(|changes| SafeCount::new(changes.deletions as u64)),
         patch_etag,
         preview: file.preview,
     })
@@ -684,17 +676,19 @@ fn discussion(
             note_id: row.id.to_string(),
             web_url: format!("{mr_web_url}#note_{}", row.id),
             author: row.author.clone(),
-            author_id: row.author_id.and_then(reviewq_protocol::UpstreamIdDto::new),
+            author_id: row
+                .author_id
+                .and_then(|id| UpstreamIdDto::try_from(id).ok()),
             ours: ours(row.author_id),
             body: row.body.clone(),
             created_at: row
                 .created_at_ms
-                .and_then(UtcTimestampDto::from_unix_milliseconds),
+                .and_then(Timestamp::from_unix_milliseconds),
             resolvable: row.resolvable,
             resolved: row.resolved,
             resolved_by: row
                 .resolved_by
-                .and_then(reviewq_protocol::UpstreamIdDto::new),
+                .and_then(|id| UpstreamIdDto::try_from(id).ok()),
         })
         .collect();
     Ok(dto::PatchDiscussion {
@@ -715,18 +709,18 @@ fn project_anchor(anchor: &DiscussionAnchor) -> Result<dto::PatchDiscussionAncho
         DiscussionPosition::Other => dto::DiscussionPosition::Other,
     };
     Ok(dto::PatchDiscussionAnchor {
-        base_sha: GitShaDto::new(anchor.base_sha.as_str()).ok_or(AppError::Internal)?,
-        start_sha: GitShaDto::new(anchor.start_sha.as_str()).ok_or(AppError::Internal)?,
-        head_sha: GitShaDto::new(anchor.head_sha.as_str()).ok_or(AppError::Internal)?,
+        base_sha: anchor.base_sha.clone(),
+        start_sha: anchor.start_sha.clone(),
+        head_sha: anchor.head_sha.clone(),
         position_type,
         old_path: anchor.old_path.clone(),
         new_path: anchor.new_path.clone(),
         old_line: anchor
             .old_line
-            .and_then(|line| SafeCountDto::new(u64::from(line))),
+            .and_then(|line| SafeCount::new(u64::from(line))),
         new_line: anchor
             .new_line
-            .and_then(|line| SafeCountDto::new(u64::from(line))),
+            .and_then(|line| SafeCount::new(u64::from(line))),
         range: anchor
             .range
             .as_ref()
@@ -741,9 +735,9 @@ fn project_line(line: &DiscussionLine) -> dto::PatchDiscussionLine {
     dto::PatchDiscussionLine {
         old_line: line
             .old_line
-            .and_then(|line| SafeCountDto::new(u64::from(line))),
+            .and_then(|line| SafeCount::new(u64::from(line))),
         new_line: line
             .new_line
-            .and_then(|line| SafeCountDto::new(u64::from(line))),
+            .and_then(|line| SafeCount::new(u64::from(line))),
     }
 }

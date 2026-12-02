@@ -3,10 +3,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::QuestionStatus;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::hosts::recovery::{InterruptState, RecoveryAuthorization, RecoveryKind};
 use reviewq_app::workflow::{ReadyWorkflow, WorkflowReadiness};
-use reviewq_domain::identity::{NativeTurnId, ReportHash};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::ids::{ReportHash, TurnId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -53,7 +53,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         episode: String,
-        failed_turn: NativeTurnId,
+        failed_turn: TurnId,
         kind: RecoveryKind,
         (account, provider): (Option<ReportHash>, Option<String>),
         fresh: bool,
@@ -144,7 +144,7 @@ impl Codex {
     pub(super) async fn observe_exact_interrupt(
         &self,
         lead: LeadTarget,
-        id: NativeTurnId,
+        id: TurnId,
     ) -> Result<bool, AppError> {
         let thread = self.retained_thread(&lead).await?;
         Ok(self
@@ -156,7 +156,7 @@ impl Codex {
     pub(super) async fn active_managed_turn(
         &self,
         lead: &LeadTarget,
-    ) -> Result<Option<NativeTurnId>, AppError> {
+    ) -> Result<Option<TurnId>, AppError> {
         let thread = self.verified_thread(lead).await?;
         match thread.status {
             ThreadStatus::Active { .. } => {}
@@ -175,7 +175,7 @@ impl Codex {
     pub(super) async fn stop_exact_turn(
         &self,
         lead: LeadTarget,
-        id: NativeTurnId,
+        id: TurnId,
     ) -> Result<InterruptState, AppError> {
         match self.active_managed_turn(&lead).await {
             Ok(Some(current)) if current == id => {}

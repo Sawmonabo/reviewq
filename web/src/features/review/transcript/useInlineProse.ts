@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Root } from "hast";
-import type { HistoryEntry, HistoryPart } from "../../../api/generated/contracts";
-import type { DocumentDisplay } from "../../../api/generated/contracts/common";
+import type { DocumentDisplay, TranscriptItem, TranscriptPart } from "../../../api/generated";
 import { historyContent } from "../../../api/history";
 import type { SessionAddress } from "../../../api/history";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
@@ -28,13 +27,13 @@ type Cache = {
   readonly entries: ReadonlyMap<string, InlineProse | null>;
 };
 
-function proseBytes(entry: HistoryEntry, part: HistoryPart) {
+function proseBytes(entry: TranscriptItem, part: TranscriptPart) {
   return "textBytes" in part && typeof part.textBytes === "number"
     ? part.textBytes
     : (entry.textBytes ?? 0);
 }
 
-export function inlineProseReference(entry: HistoryEntry, part: HistoryPart) {
+export function inlineProseReference(entry: TranscriptItem, part: TranscriptPart) {
   const bytes = proseBytes(entry, part);
   if (
     (part.kind !== "assistant_text" && part.kind !== "user_prompt" && part.kind !== "assignment") ||
@@ -51,7 +50,7 @@ export function inlineProseReference(entry: HistoryEntry, part: HistoryPart) {
 export function useInlineProse(
   target: SessionAddress,
   generation: string | undefined,
-  nearby: readonly HistoryEntry[],
+  nearby: readonly TranscriptItem[],
   hold: boolean,
   openReference: string | undefined,
 ) {

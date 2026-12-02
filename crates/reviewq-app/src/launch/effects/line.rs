@@ -13,16 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reviewq_domain::identity::{ReviewId, SubmissionId};
-use reviewq_domain::session::HostProvider;
-use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
-use tokio::sync::{SemaphorePermit, watch};
+use reviewq_protocol::api::launch::LAUNCH_WAIT;
+use reviewq_protocol::ids::{ReviewId, SubmissionId};
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 
 use super::{
     LaunchInput, LaunchRecord, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher,
     QueuedCancel,
 };
 use crate::access::{Actor, ActorScope, AppError, SourceProblem};
+use crate::hosts::identity::HostProvider;
 
 mod gate;
 mod task;
@@ -41,8 +41,9 @@ pub(super) const SLOTS: usize = 8;
 /// How many launches that ended unsaved are remembered.
 const FAILURES_KEPT: usize = 256;
 
-/// How long a launch may wait in line, from when it entered it, before it ends unstarted.
-const LONGEST_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long a launch may wait in line, from when it entered it, before it ends unstarted:
+/// `LAUNCH_WAIT` in milliseconds.
+const LONGEST_WAIT_MS: i64 = LAUNCH_WAIT.as_millis() as i64;
 
 /// Whether a launch that failed with `error` before anything reached the host can start if it
 /// tries again unchanged: ReviewQ, the host or GitLab was busy or unreachable for now. These

@@ -8,43 +8,16 @@ pub use native::{
     TrackedNative, poll_native_attention,
 };
 
-use reviewq_domain::identity::{
-    MergeRequestIid, NotificationId, ReviewId, Revision, RunId, SessionKey, TicketKey,
-};
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey, TicketKey};
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
-use crate::labels::labels;
 
 pub const MAX_INBOX_PAGE: u16 = 100;
 pub const MAX_INBOX_SELECTION: usize = 2000;
-
-labels!(Source {
-    GitLab => "gitlab",
-    Codex => "codex",
-    Claude => "claude",
-    Report => "report",
-    Action => "action",
-    Followup => "followup",
-    Service => "service",
-});
-labels!(Kind {
-    Reply => "reply",
-    EditedReply => "edited_reply",
-    Resolved => "resolved",
-    Reopened => "reopened",
-    NewHead => "new_head",
-    ApprovalWithdrawn => "approval_withdrawn",
-    AgentQuestion => "agent_question",
-    AgentPermission => "agent_permission",
-    AgentFailure => "agent_failure",
-    Quota => "quota",
-    ReportReady => "report_ready",
-    ReportFailed => "report_failed",
-    ActionNeedsInput => "action_needs_input",
-    FollowupReady => "followup_ready",
-    FollowupNeedsInput => "followup_needs_input",
-});
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InboxView {
@@ -60,9 +33,9 @@ pub enum NotificationAction {
 }
 
 pub struct Observation {
-    pub source: Source,
+    pub source: NotificationSource,
     pub occurrence_id: String,
-    pub kind: Kind,
+    pub kind: NotificationKind,
     pub review: ReviewId,
     pub run: Option<RunId>,
     pub session: Option<SessionKey>,
@@ -80,14 +53,14 @@ pub struct InboxPosition {
     pub watermark: i64,
     pub revision: Revision,
     pub occurred_at_ms: i64,
-    pub source: Source,
+    pub source: NotificationSource,
     pub id: NotificationId,
 }
 
 pub struct Notification {
     pub id: NotificationId,
-    pub source: Source,
-    pub kind: Kind,
+    pub source: NotificationSource,
+    pub kind: NotificationKind,
     pub review: ReviewId,
     pub run: Option<RunId>,
     pub session: Option<SessionKey>,

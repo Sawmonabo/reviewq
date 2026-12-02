@@ -1,4 +1,4 @@
-import type { DiscussionDestination } from "../../../api/generated/contracts";
+import type { DiscussionDestination } from "../../../api/generated";
 import {
   nativeRange,
   revealAcross,

@@ -1,15 +1,19 @@
 //! The worked snapshot composed and compared with the hand-written expected text.
 
-use reviewq_domain::identity::MergeRequestIid;
-use reviewq_domain::ledger::{FindingId, RecordRevision, VersionKind};
+use reviewq_protocol::api::reports::{
+    Coverage, FindingConclusion, FindingKind, Publication, Verdict, VersionKind,
+};
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
 
 use super::*;
 use crate::ledger::{
     Author, FindingFields, FindingRecord, NoteKey, ParentFinding, ReportLinks, Span,
 };
 use crate::reports::{
-    Coverage, DisplayIndex, FindingBasis, FindingConclusion, FindingDetails, FindingDisposition,
-    FindingKind, FindingLocation, Publication, Verdict, build_report_display_index,
+    DisplayIndex, FindingBasis, FindingDetails, FindingDisposition, FindingLocation,
+    build_report_display_index,
 };
 
 /// The expected text, written by hand from the spec's composed layout.

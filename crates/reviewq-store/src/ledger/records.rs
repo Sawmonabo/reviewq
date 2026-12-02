@@ -4,14 +4,16 @@
 //! makes a stored idle state stale, and the call's result.
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
+use reviewq_app::ledger::rules::{may_call, record_opens_pass};
 use reviewq_app::ledger::{
     Author, CallBinding, Caller, FindingAssessment, FindingFields, FindingPatch, FindingRecord,
-    MAX_ACTIVE_FINDINGS, MAX_EXTRA_NOTES, NoteKey, NoteSection, NoteWrite, RecordField,
-    RecordReceipt, RecordWrite, Recorded, WriteRefusal,
+    MAX_ACTIVE_FINDINGS, MAX_EXTRA_NOTES, NoteKey, NoteWrite, RecordField, RecordReceipt,
+    RecordWrite, Recorded, WriteRefusal,
 };
-use reviewq_domain::identity::Revision;
-use reviewq_domain::ledger::{CallerRole, FindingId, RecordRevision, may_call, record_opens_pass};
+use reviewq_protocol::api::reports::{CallerRole, NoteSection};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 

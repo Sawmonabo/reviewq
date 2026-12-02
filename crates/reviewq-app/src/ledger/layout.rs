@@ -5,9 +5,7 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use reviewq_domain::ledger::VersionKind;
-
-use crate::reports::{FindingConclusion, Severity, Verdict};
+use reviewq_protocol::api::reports::{FindingConclusion, Severity, Verdict, VersionKind};
 
 /// One of the seven sections every version shows, in layout order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

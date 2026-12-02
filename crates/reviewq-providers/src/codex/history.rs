@@ -6,7 +6,7 @@ use reviewq_app::history::{
     HistorySession, NativeHistoryPage, NativePosition, TurnWindow, VisibleEntry, VisibleKind,
     VisiblePart, VisiblePartKind,
 };
-use reviewq_domain::identity::NativeTurnId;
+use reviewq_protocol::ids::{InputId, TurnId};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -198,7 +198,7 @@ impl Codex {
                 partial: false,
             });
         };
-        let id: NativeTurnId = turn.id.parse().map_err(|_| AppError::Unavailable)?;
+        let id: TurnId = turn.id.parse().map_err(|_| AppError::Unavailable)?;
         let (mut older, mut newer) = turn_neighbors(&position, &id, turns, from_tail);
         let in_turn = position.within.take();
         if in_turn.as_ref().is_some_and(|window| window.turn != id) {
@@ -329,7 +329,7 @@ impl Codex {
 
 fn turn_neighbors(
     position: &NativePosition,
-    id: &NativeTurnId,
+    id: &TurnId,
     turns: Turns,
     from_tail: bool,
 ) -> (Option<NativePosition>, Option<NativePosition>) {
@@ -358,7 +358,7 @@ fn turn_neighbors(
 
 fn within(
     position: &NativePosition,
-    turn: &NativeTurnId,
+    turn: &TurnId,
     item_cursor: String,
     forward: bool,
 ) -> NativePosition {
@@ -375,7 +375,7 @@ fn within(
 pub(super) fn visible(
     item: Item,
     thread: &str,
-    turn: &NativeTurnId,
+    turn: &TurnId,
     started: Option<i64>,
     completed: Option<i64>,
 ) -> Option<Result<VisibleEntry, AppError>> {
@@ -486,7 +486,7 @@ fn rpc_tool(
     argument: String,
     result: Option<String>,
 ) -> Option<Vec<VisiblePart>> {
-    let call: reviewq_domain::identity::NativeInputId = id.parse().ok()?;
+    let call: InputId = id.parse().ok()?;
     let state = crate::history::tools::state(Some(&status));
     let mut parts = vec![VisiblePart {
         native_index: 0,

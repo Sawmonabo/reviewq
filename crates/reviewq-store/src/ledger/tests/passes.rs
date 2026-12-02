@@ -2,8 +2,9 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use reviewq_app::ledger::rules::{Settlement, settle};
 use reviewq_app::ledger::{LedgerStore, RecordWrite};
-use reviewq_domain::ledger::{PassState, Settlement, settle};
+use reviewq_protocol::api::reports::PassState;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::{SHA, activity, call, fields, lead, open, run, short};

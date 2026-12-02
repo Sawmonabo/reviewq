@@ -1,7 +1,7 @@
 use reviewq_app::access::{Actor, AppError, AppFuture};
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::hosts::{ClaudeTurnResult, ClaudeWorkflowContext, ClaudeWorkflowStore};
-use reviewq_domain::identity::NativeTurnId;
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::ids::TurnId;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::delivery::fresh;
@@ -15,7 +15,7 @@ impl ClaudeWorkflowStore for SqliteStore {
     fn claude_workflow_context(
         &self,
         lead: LeadTarget,
-        turn: Option<NativeTurnId>,
+        turn: Option<TurnId>,
     ) -> AppFuture<'_, ClaudeWorkflowContext> {
         Box::pin(async move {
             self.read(move |db| context(db, lead, turn))
@@ -36,7 +36,7 @@ impl ClaudeWorkflowStore for SqliteStore {
 fn context(
     db: &Connection,
     lead: LeadTarget,
-    turn: Option<NativeTurnId>,
+    turn: Option<TurnId>,
 ) -> Result<ClaudeWorkflowContext, StoreError> {
     ensure_lead(db, &lead)?;
     let session = history_session(

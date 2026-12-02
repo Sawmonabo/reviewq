@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { RunStartRequest } from "../../api/generated/contracts";
+import type { RunStartRequest } from "../../api/generated";
 
 /**
  * The launch form's instructions, filled in from `draft`, a start to change, when there is one.

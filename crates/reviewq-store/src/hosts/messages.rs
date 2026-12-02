@@ -4,7 +4,7 @@ use reviewq_app::hosts::{
     DeliveryState, MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageHistory,
     MessageHistoryStore, MessagePosition, RecordedMessage, RecordedPurpose,
 };
-use reviewq_domain::identity::{MessageId, RunId, SessionKey};
+use reviewq_protocol::ids::{MessageId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::events::snapshot;

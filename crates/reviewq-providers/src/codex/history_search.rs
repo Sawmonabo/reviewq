@@ -11,12 +11,13 @@ use reviewq_app::history::{
     HistorySession, NativePosition, RpcContentRef, VisibleEntry, VisibleKind, VisiblePartKind,
 };
 use reviewq_app::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
-use reviewq_domain::identity::{NativeInputId, ReportHash};
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::{InputId, ReportHash};
+use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use super::{Codex, history_reads::digest};
+use super::Codex;
+use super::history_reads::digest;
 
 const INPUT_ITEMS: u16 = 4;
 const BODY_BLOCK: usize = 16 * 1024;
@@ -125,7 +126,7 @@ struct Body<'a> {
     part: Option<u16>,
     text: &'a str,
     markdown: bool,
-    tool: Option<&'a NativeInputId>,
+    tool: Option<&'a InputId>,
 }
 
 impl Body<'_> {
@@ -356,7 +357,7 @@ struct RpcMatches<'a> {
     document: Option<DocumentMatch>,
     ranged: bool,
     output_bytes: u64,
-    tool: Option<&'a NativeInputId>,
+    tool: Option<&'a InputId>,
     hits: VecDeque<SearchHit<RpcContentRef, RpcSearchPoint>>,
 }
 

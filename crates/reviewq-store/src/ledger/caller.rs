@@ -2,9 +2,9 @@
 //! transaction of the read or write it guards.
 
 use reviewq_app::access::AppError;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::ledger::{CallBinding, Caller, CallingAgent, HookSession, HostSession};
-use reviewq_domain::identity::{NativeSessionId, RunId, SessionKey};
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::ids::{AgentSessionId, RunId, SessionKey};
 use rusqlite::{Connection, params};
 
 use crate::StoreError;
@@ -44,8 +44,8 @@ pub(super) fn attribute(
 
 fn codex(
     db: &Connection,
-    thread: &NativeSessionId,
-    parent: Option<&NativeSessionId>,
+    thread: &AgentSessionId,
+    parent: Option<&AgentSessionId>,
 ) -> Result<(LeadTarget, CallingAgent), StoreError> {
     if let Some(lead) = thread_lead(db, thread.as_str())? {
         return Ok((lead, CallingAgent::Lead));
@@ -89,7 +89,7 @@ fn thread_lead(db: &Connection, thread: &str) -> Result<Option<LeadTarget>, Stor
 /// of the run, or a thread whose earlier ledger call the run accepted.
 fn bound_child_lead(
     db: &Connection,
-    parent: &NativeSessionId,
+    parent: &AgentSessionId,
 ) -> Result<Option<LeadTarget>, StoreError> {
     let runs = runs_of(
         db,
@@ -105,7 +105,7 @@ fn bound_child_lead(
 /// The lead of the run whose discovered children include `thread`.
 fn discovered_lead(
     db: &Connection,
-    thread: &NativeSessionId,
+    thread: &AgentSessionId,
 ) -> Result<Option<LeadTarget>, StoreError> {
     let runs = runs_of(
         db,
@@ -116,11 +116,7 @@ fn discovered_lead(
     run_codex_lead(db, runs)
 }
 
-fn runs_of(
-    db: &Connection,
-    sql: &str,
-    thread: &NativeSessionId,
-) -> Result<Vec<String>, StoreError> {
+fn runs_of(db: &Connection, sql: &str, thread: &AgentSessionId) -> Result<Vec<String>, StoreError> {
     let mut statement = db.prepare_cached(sql)?;
     let rows = statement.query_map([thread.as_str()], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)

@@ -1,10 +1,11 @@
 //! Delivery failures: one unresolved row per run, pass and kind, with its notification, until
 //! a publish resolves it.
 
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::ledger::FailureRecord;
-use reviewq_app::notifications::{Kind, Observation, Source};
-use reviewq_domain::identity::{NotificationId, ReviewId};
-use reviewq_domain::session::LeadTarget;
+use reviewq_app::notifications::Observation;
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::ids::{NotificationId, ReviewId};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -66,9 +67,9 @@ pub(crate) fn note(
         insert_notification(
             db,
             Observation {
-                source: Source::Report,
+                source: NotificationSource::Report,
                 occurrence_id: occurrence.clone(),
-                kind: Kind::ReportFailed,
+                kind: NotificationKind::ReportFailed,
                 review: lead.review_id().clone(),
                 run: Some(lead.run_id().clone()),
                 session: Some(lead.session_key().clone()),

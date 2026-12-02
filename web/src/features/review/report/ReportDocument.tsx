@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { RunDetail } from "../../../api/generated/contracts";
-import type { QuoteRef, ReportSummary } from "../../../api/generated/contracts/reports";
+import type { QuoteRef, ReportSummary, RunDetail } from "../../../api/generated";
 import {
   reportContext,
   reportDownload,

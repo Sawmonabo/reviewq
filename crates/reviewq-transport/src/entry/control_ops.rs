@@ -6,9 +6,9 @@ use axum::response::{IntoResponse, Response};
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::decisions::{DecisionRequest, TerminalDecision};
 use reviewq_app::notifications::NotificationAction;
-use reviewq_domain::identity::{GitSha, SubmissionId};
-use reviewq_protocol::decisions as decision_dto;
-use reviewq_protocol::{ResourceIdDto, Success};
+use reviewq_protocol::api::decisions as decision_dto;
+use reviewq_protocol::ids::{GitSha, ResourceId, SubmissionId};
+use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
 
 use super::control::ControlRequest;
@@ -21,7 +21,7 @@ use super::{ApiError, Entry};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ack {
-    ids: Vec<ResourceIdDto>,
+    ids: Vec<ResourceId>,
 }
 
 pub(super) async fn review(

@@ -1,28 +1,20 @@
 use std::sync::Arc;
 
-use reviewq_domain::identity::{
-    DeliveryId, NativeSessionId, ReviewId, RunId, SessionKey, SubmissionId,
+use reviewq_protocol::api::launch::LaunchState;
+use reviewq_protocol::ids::{
+    AgentSessionId, DeliveryId, ReviewId, RunId, SessionKey, SubmissionId,
 };
-use reviewq_domain::session::{HostProvider, LeadTarget};
 use reviewq_utils::fs::AbsolutePath;
 
+use super::LaunchInput;
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{HostProof, ObservedInput};
 use crate::record::until_recorded;
 
-use super::LaunchInput;
-
 mod line;
 pub use line::{Blocked, Cause, Entered, InLine, LaunchLine, Stage, passing};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LaunchState {
-    Pending,
-    Confirmed,
-    Rejected,
-    Uncertain,
-}
 
 #[derive(Clone)]
 pub struct LaunchReceipt {
@@ -32,7 +24,7 @@ pub struct LaunchReceipt {
     pub state: LaunchState,
     pub run: Option<RunId>,
     pub session: Option<SessionKey>,
-    pub native: Option<NativeSessionId>,
+    pub native: Option<AgentSessionId>,
     pub job: Option<String>,
     pub claude: Option<ClaudeLaunchLocator>,
     pub observed_input: Option<ObservedInput>,
@@ -47,7 +39,7 @@ pub struct ClaudeLaunchLocator {
     pub profile: AbsolutePath,
     pub checkout: AbsolutePath,
     pub name: Option<String>,
-    pub native: Option<NativeSessionId>,
+    pub native: Option<AgentSessionId>,
     pub job: Option<String>,
 }
 

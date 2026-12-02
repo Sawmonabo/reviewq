@@ -7,7 +7,7 @@ use reviewq_app::queue::{
     ArchiveDate, ArchiveFilter, ArchiveItem, ArchiveMetadata, ArchivePage, ArchivePosition,
     ArchiveScope, ArchiveStore, ArchiveTarget, RunCard,
 };
-use reviewq_domain::identity::ProjectId;
+use reviewq_protocol::ids::provider::ProjectId;
 use rusqlite::{Connection, named_params};
 
 use super::workspace::{MR_SEARCH, RUN_IDS, read_scope, run_ids};

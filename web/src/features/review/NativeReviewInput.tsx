@@ -1,4 +1,4 @@
-import type { RunDetail } from "../../api/generated/contracts";
+import type { RunDetail } from "../../api/generated";
 import { historyContent, historyPage } from "../../api/history";
 import type { SessionAddress } from "../../api/history";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";

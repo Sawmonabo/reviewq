@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import type { Choice, Question } from "../../../../api/generated/contracts/common";
+import type { Choice, Question } from "../../../../api/generated";
 import { Notice } from "../../../../components/PanelState";
 import { readQuestionDraft, writeQuestionDraft } from "../../../../lib/question-draft";
 import { useDraft } from "../../../../hooks/useDraft";

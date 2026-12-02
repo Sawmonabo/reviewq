@@ -7,8 +7,9 @@ use axum::response::{IntoResponse, Response};
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
 use reviewq_app::sources::{RefreshReceipt, RefreshState, refresh_queue};
-use reviewq_protocol::queue as dto;
-use reviewq_protocol::{EventCursorDto, RevisionDto, Success, UtcTimestampDto};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::reply::Success;
+use reviewq_protocol::timestamp::Timestamp;
 
 use super::error::ApiPath as Path;
 use super::pages::{count, parse, queue_sync, source_failure, success};
@@ -113,13 +114,12 @@ fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, App
     };
     success(
         dto::RefreshReceipt {
-            refresh_id: EventCursorDto::new(value.attempt.id.get()).ok_or(AppError::Internal)?,
-            settings_revision: RevisionDto::new(value.attempt.settings_revision.get())
-                .ok_or(AppError::Internal)?,
+            refresh_id: value.attempt.id,
+            settings_revision: value.attempt.settings_revision,
             state,
             finished_at: value
                 .finished_at_ms
-                .map(|time| UtcTimestampDto::from_unix_milliseconds(time).ok_or(AppError::Internal))
+                .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(AppError::Internal))
                 .transpose()?,
             total_rows: value.total_rows.map(count).transpose()?,
             error: value.error.map(source_failure),

@@ -1,8 +1,6 @@
 use reviewq_app::access::AppError;
-use reviewq_domain::identity::ProjectId;
-use reviewq_domain::settings as domain;
-use reviewq_protocol::settings as dto;
-use reviewq_protocol::{ProjectIdDto, ResourceIdDto};
+use reviewq_protocol::api::settings as dto;
+use reviewq_protocol::ids::ResourceId;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::{parse, resource};
@@ -10,9 +8,9 @@ use super::{parse, resource};
 pub(super) fn draft(
     boards: Vec<dto::BoardScope>,
     repositories: Vec<dto::RepositoryBinding>,
-    additional_reviewers: Vec<ResourceIdDto>,
-) -> Result<domain::WorkspaceDraft, AppError> {
-    Ok(domain::WorkspaceDraft {
+    additional_reviewers: Vec<ResourceId>,
+) -> Result<reviewq_app::settings::scope::WorkspaceDraft, AppError> {
+    Ok(reviewq_app::settings::scope::WorkspaceDraft {
         boards: boards
             .into_iter()
             .map(board_draft)
@@ -25,16 +23,14 @@ pub(super) fn draft(
     })
 }
 
-fn board_draft(value: dto::BoardScope) -> Result<domain::BoardSelectionDraft, AppError> {
-    Ok(domain::BoardSelectionDraft {
+fn board_draft(
+    value: dto::BoardScope,
+) -> Result<reviewq_app::settings::scope::BoardSelectionDraft, AppError> {
+    Ok(reviewq_app::settings::scope::BoardSelectionDraft {
         scope_id: value.scope_id.as_str().to_owned(),
         board_id: parse(value.board_id.as_str())?,
         enabled: value.enabled,
-        projects: value
-            .project_ids
-            .into_iter()
-            .map(project)
-            .collect::<Result<_, _>>()?,
+        projects: value.project_ids.into_iter().collect(),
         statuses: numbers(value.review_status_ids)?,
         jira_projects: value.jira_project_keys,
         filter: value
@@ -45,15 +41,17 @@ fn board_draft(value: dto::BoardScope) -> Result<domain::BoardSelectionDraft, Ap
     })
 }
 
-fn repo_draft(value: dto::RepositoryBinding) -> Result<domain::RepositoryDraft, AppError> {
-    Ok(domain::RepositoryDraft {
-        project: project(value.project_id)?,
+fn repo_draft(
+    value: dto::RepositoryBinding,
+) -> Result<reviewq_app::settings::scope::RepositoryDraft, AppError> {
+    Ok(reviewq_app::settings::scope::RepositoryDraft {
+        project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
         board_selection: match value.board_selection {
-            dto::BoardSelection::Selected => domain::BoardSelection::Selected,
-            dto::BoardSelection::Any => domain::BoardSelection::Any,
+            dto::BoardSelection::Selected => dto::BoardSelection::Selected,
+            dto::BoardSelection::Any => dto::BoardSelection::Any,
         },
-        default_skills: domain::DefaultSkills {
+        default_skills: reviewq_app::settings::scope::DefaultSkills {
             codex: value.default_skills.codex.map(skill_draft).transpose()?,
             claude: value.default_skills.claude.map(skill_draft).transpose()?,
         },
@@ -67,43 +65,37 @@ pub(super) fn path(value: String) -> Result<AbsolutePath, AppError> {
     AbsolutePath::from_canonical(value.into()).map_err(|_| AppError::InvalidRequest)
 }
 
-fn skill_draft(value: dto::Skill) -> Result<domain::NativeSkill, AppError> {
+fn skill_draft(value: dto::Skill) -> Result<reviewq_app::settings::scope::NativeSkill, AppError> {
     if value.name.is_empty() || value.name.len() > 256 || value.name.chars().any(char::is_control) {
         return Err(AppError::InvalidRequest);
     }
-    Ok(domain::NativeSkill {
+    Ok(reviewq_app::settings::scope::NativeSkill {
         name: value.name,
         path: path(value.path)?,
     })
 }
 
-fn project(value: ProjectIdDto) -> Result<ProjectId, AppError> {
-    ProjectId::try_from(value.get()).map_err(|_| AppError::InvalidRequest)
-}
-
-fn numbers(values: Vec<ResourceIdDto>) -> Result<Vec<u64>, AppError> {
+fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, AppError> {
     values
         .into_iter()
         .map(|value| parse(value.as_str()))
         .collect()
 }
 
-pub(super) fn board(value: domain::BoardScope) -> Result<dto::BoardScope, AppError> {
+pub(super) fn board(
+    value: reviewq_app::settings::scope::BoardScope,
+) -> Result<dto::BoardScope, AppError> {
     let selection = value.selection;
     Ok(dto::BoardScope {
         scope_id: resource(selection.scope_id)?,
         board_id: resource(selection.board_id.to_string())?,
         name: value.label,
         kind: match value.board_type {
-            domain::BoardType::Scrum => dto::BoardType::Scrum,
-            domain::BoardType::Kanban => dto::BoardType::Kanban,
+            dto::BoardType::Scrum => dto::BoardType::Scrum,
+            dto::BoardType::Kanban => dto::BoardType::Kanban,
         },
         enabled: selection.enabled,
-        project_ids: selection
-            .projects
-            .into_iter()
-            .map(project_dto)
-            .collect::<Result<_, _>>()?,
+        project_ids: selection.projects.into_iter().collect(),
         review_status_ids: number_dtos(selection.statuses)?,
         jira_project_keys: selection.jira_projects,
         team_filter_id: selection
@@ -114,17 +106,19 @@ pub(super) fn board(value: domain::BoardScope) -> Result<dto::BoardScope, AppErr
     })
 }
 
-pub(super) fn repo(value: domain::RepositoryBinding) -> Result<dto::RepositoryBinding, AppError> {
+pub(super) fn repo(
+    value: reviewq_app::settings::scope::RepositoryBinding,
+) -> Result<dto::RepositoryBinding, AppError> {
     Ok(dto::RepositoryBinding {
-        project_id: project_dto(value.project)?,
+        project_id: value.project,
         path: value.path,
         checkout: value
             .checkout
             .map(|binding| path_text(&binding.root))
             .transpose()?,
         board_selection: match value.board_selection {
-            domain::BoardSelection::Selected => dto::BoardSelection::Selected,
-            domain::BoardSelection::Any => dto::BoardSelection::Any,
+            dto::BoardSelection::Selected => dto::BoardSelection::Selected,
+            dto::BoardSelection::Any => dto::BoardSelection::Any,
         },
         default_skills: dto::DefaultSkills {
             codex: value.default_skills.codex.map(skill).transpose()?,
@@ -133,7 +127,9 @@ pub(super) fn repo(value: domain::RepositoryBinding) -> Result<dto::RepositoryBi
     })
 }
 
-pub(super) fn skill(value: domain::NativeSkill) -> Result<dto::Skill, AppError> {
+pub(super) fn skill(
+    value: reviewq_app::settings::scope::NativeSkill,
+) -> Result<dto::Skill, AppError> {
     Ok(dto::Skill {
         name: value.name,
         path: path_text(&value.path)?,
@@ -148,11 +144,7 @@ fn path_text(value: &AbsolutePath) -> Result<String, AppError> {
         .ok_or(AppError::Internal)
 }
 
-fn project_dto(value: ProjectId) -> Result<ProjectIdDto, AppError> {
-    ProjectIdDto::new(value.get()).ok_or(AppError::Internal)
-}
-
-pub(super) fn number_dtos(values: Vec<u64>) -> Result<Vec<ResourceIdDto>, AppError> {
+pub(super) fn number_dtos(values: Vec<u64>) -> Result<Vec<ResourceId>, AppError> {
     values
         .into_iter()
         .map(|id| resource(id.to_string()))

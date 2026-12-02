@@ -1,11 +1,11 @@
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::history::FilePosition;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::hosts::{
     ClaudeAnchor, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeOffer, ClaudeSend, DeliveryClaim,
     DeliveryObservation, DeliveryWork, RecoverableDeliveryState,
 };
 use reviewq_app::workflow::ReadyWorkflow;
-use reviewq_domain::session::LeadTarget;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 

@@ -1,4 +1,4 @@
-use reviewq_domain::identity::{NativeInputId, ReportHash};
+use reviewq_protocol::ids::{InputId, ReportHash};
 
 use super::SearchHit;
 use crate::history::{NativePosition, NativeRpcStamp, RpcContentRef};
@@ -21,7 +21,7 @@ pub struct RpcSearchPoint {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RpcSearchEntry {
-    pub id: NativeInputId,
+    pub id: InputId,
     pub hash: ReportHash,
     pub page_size: u16,
 }

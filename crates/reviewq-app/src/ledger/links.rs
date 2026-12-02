@@ -1,7 +1,8 @@
 //! The web addresses a composed report links to. Each is built with the `url` crate from the
 //! GitLab and Jira origins ReviewQ stores, so every path segment is percent-encoded.
 
-use reviewq_domain::identity::{GitSha, MergeRequestIid, TicketKey};
+use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{GitSha, TicketKey};
 use url::Url;
 
 use crate::access::AppError;

@@ -1,9 +1,8 @@
-import type { HistoryEntry, HistoryPart } from "../../../api/generated/contracts";
-import type { HistoryToolState } from "../../../api/generated/contracts/history";
+import type { TranscriptItem, TranscriptPart, TranscriptToolState } from "../../../api/generated";
 import { historyKey } from "./history-window";
 
-type CallPart = Extract<HistoryPart, { kind: "tool_call" }>;
-type ToolPart = Extract<HistoryPart, { kind: "tool_call" | "tool_result" }>;
+type CallPart = Extract<TranscriptPart, { kind: "tool_call" }>;
+type ToolPart = Extract<TranscriptPart, { kind: "tool_call" | "tool_result" }>;
 
 export type ToolKind =
   | "command"
@@ -57,23 +56,23 @@ export type ReadPack = {
 type NativeRow = {
   readonly kind: "native";
   readonly id: string;
-  readonly entry: HistoryEntry;
+  readonly entry: TranscriptItem;
   readonly grouped: boolean;
 };
 
 export type ActivityRow = NativeRow | ToolRun | ReadPack;
 
 type PartGroup =
-  | { readonly kind: "prose"; readonly part: HistoryPart }
+  | { readonly kind: "prose"; readonly part: TranscriptPart }
   | {
       readonly kind: "tool";
       readonly callId: string;
       readonly call: ToolCall;
-      readonly state: HistoryToolState;
+      readonly state: TranscriptToolState;
       readonly parts: readonly ToolPart[];
     };
 
-export function toolCatalog(entries: readonly HistoryEntry[]) {
+export function toolCatalog(entries: readonly TranscriptItem[]) {
   const known = new Map<string, ToolCall>();
   for (const entry of entries) {
     for (const part of entry.parts) {
@@ -84,7 +83,7 @@ export function toolCatalog(entries: readonly HistoryEntry[]) {
 }
 
 export function activityRows(
-  entries: readonly HistoryEntry[],
+  entries: readonly TranscriptItem[],
   known: ToolCatalog,
   expandedRuns: ReadonlyMap<string, boolean>,
   expandedReads: ReadonlySet<string>,
@@ -137,11 +136,15 @@ export function activityRows(
   return rows;
 }
 
-export function toolOnly(entry: HistoryEntry) {
+export function toolOnly(entry: TranscriptItem) {
   return entry.parts.length > 0 && entry.parts.every(isTool);
 }
 
-export function groupParts(entry: HistoryEntry, parts: readonly HistoryPart[], known: ToolCatalog) {
+export function groupParts(
+  entry: TranscriptItem,
+  parts: readonly TranscriptPart[],
+  known: ToolCatalog,
+) {
   const groups: PartGroup[] = [];
   const local = new Map(
     parts.flatMap((part) =>
@@ -191,7 +194,7 @@ export function openKey(entryId: string, callId: string) {
 }
 
 function expandedRows(
-  run: readonly HistoryEntry[],
+  run: readonly TranscriptItem[],
   known: ToolCatalog,
   expandedReads: ReadonlySet<string>,
   clipped: boolean,
@@ -243,15 +246,15 @@ function expandedRows(
   return rows;
 }
 
-function native(entry: HistoryEntry, grouped = false): NativeRow {
+function native(entry: TranscriptItem, grouped = false): NativeRow {
   return { kind: "native", id: historyKey(entry), entry, grouped };
 }
 
-function isTool(part: HistoryPart): part is ToolPart {
+function isTool(part: TranscriptPart): part is ToolPart {
   return part.kind === "tool_call" || part.kind === "tool_result";
 }
 
-function canGroup(entry: HistoryEntry, known: ToolCatalog) {
+function canGroup(entry: TranscriptItem, known: ToolCatalog) {
   return (
     !entry.partsCursor &&
     toolOnly(entry) &&
@@ -261,18 +264,18 @@ function canGroup(entry: HistoryEntry, known: ToolCatalog) {
   );
 }
 
-function onlyReads(entry: HistoryEntry, known: ToolCatalog) {
+function onlyReads(entry: TranscriptItem, known: ToolCatalog) {
   return entry.parts.every(
     (part) => isTool(part) && known.get(callKey(entry, part.callId))?.label === "FileRead",
   );
 }
 
 function summarize(
-  entries: readonly HistoryEntry[],
+  entries: readonly TranscriptItem[],
   known: ToolCatalog,
   partial: boolean,
 ): ToolSummary {
-  const calls = new Map<string, { label: string; state: HistoryToolState }>();
+  const calls = new Map<string, { label: string; state: TranscriptToolState }>();
   for (const entry of entries) {
     for (const part of entry.parts) {
       if (!isTool(part)) continue;
@@ -300,7 +303,7 @@ function summarize(
   };
 }
 
-function callKey(entry: HistoryEntry, callId: string) {
+function callKey(entry: TranscriptItem, callId: string) {
   return JSON.stringify([entry.turnId, callId]);
 }
 

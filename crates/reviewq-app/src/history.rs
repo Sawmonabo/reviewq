@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use reviewq_domain::identity::{
-    DeliveryId, NativeInputId, NativeSessionId, NativeTurnId, RunId, SessionKey,
+use reviewq_protocol::ids::{
+    AgentSessionId, DeliveryId, InputId, ReportHash, RunId, SessionKey, TurnId,
 };
-use reviewq_domain::session::{NativeBinding, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
+use crate::hosts::identity::{NativeBinding, SessionTarget};
 use crate::hosts::{ObservedAsyncQuestion, Question, QuestionForm};
 
 pub mod document;
@@ -26,8 +26,8 @@ pub struct HistorySession {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistoryParent {
     pub session_key: SessionKey,
-    pub native_id: NativeSessionId,
-    pub root_native_id: Option<NativeSessionId>,
+    pub native_id: AgentSessionId,
+    pub root_native_id: Option<AgentSessionId>,
     pub source: Option<AbsolutePath>,
 }
 
@@ -48,8 +48,8 @@ pub trait HistoryStore: Send + Sync {
         &self,
         actor: Actor,
         source: HistorySession,
-        entries: Vec<NativeInputId>,
-    ) -> AppFuture<'_, BTreeMap<NativeInputId, NativeTurnId>>;
+        entries: Vec<InputId>,
+    ) -> AppFuture<'_, BTreeMap<InputId, TurnId>>;
 
     fn history_session(
         &self,
@@ -70,7 +70,7 @@ pub trait NativeHistoryReader: Send + Sync {
     fn around(
         &self,
         session: HistorySession,
-        id: NativeInputId,
+        id: InputId,
         anchor: Option<SourceAnchor>,
         limit: u16,
     ) -> AppFuture<'_, Option<NativeHistoryPage>>;
@@ -167,8 +167,8 @@ pub trait NativeHistoryReader: Send + Sync {
 #[derive(Clone)]
 pub enum NativeLiveSignal {
     AssistantDelta {
-        turn: NativeTurnId,
-        entry: NativeInputId,
+        turn: TurnId,
+        entry: InputId,
         offset: u64,
         text: String,
     },
@@ -184,7 +184,7 @@ pub trait NativeHistoryWatch: Send {
 pub struct NativePosition {
     pub cursor: Option<String>,
     pub ascending: bool,
-    pub skip_turn: Option<NativeTurnId>,
+    pub skip_turn: Option<TurnId>,
     pub within: Option<TurnWindow>,
     /// Complete record boundary from the verified native file descriptor.
     pub file: Option<FilePosition>,
@@ -254,7 +254,7 @@ pub struct PromptGroup {
 
 pub struct PromptPreview {
     pub ordinal: u64,
-    pub entry: NativeInputId,
+    pub entry: InputId,
     pub at_ms: Option<i64>,
     pub text: String,
     pub anchor: HistoryBookmark,
@@ -304,7 +304,7 @@ impl PromptOverviewCheckpoint {
 
 pub struct NativePlan {
     pub generation: String,
-    pub entry: Option<(NativeInputId, VisiblePart)>,
+    pub entry: Option<(InputId, VisiblePart)>,
     pub tasks: Option<Vec<NativeTask>>,
 }
 
@@ -315,7 +315,7 @@ pub struct NativeFinalResponse {
 }
 
 pub struct NativeTerminalFailure {
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
     pub completed_at_ms: i64,
 }
 
@@ -340,7 +340,7 @@ pub struct NativeRpcStamp {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct FileContentRef {
     pub generation: String,
-    pub entry: NativeInputId,
+    pub entry: InputId,
     pub part: Option<u16>,
     pub position: FilePosition,
 }
@@ -354,10 +354,10 @@ pub enum ContentReference {
 #[derive(Clone, Debug)]
 pub struct RpcContentRef {
     pub generation: String,
-    pub turn: NativeTurnId,
-    pub entry: NativeInputId,
+    pub turn: TurnId,
+    pub entry: InputId,
     pub part: Option<u16>,
-    pub hash: reviewq_domain::identity::ReportHash,
+    pub hash: ReportHash,
 }
 
 impl ContentReference {
@@ -378,10 +378,10 @@ pub struct NativeContent {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnWindow {
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
     pub forward: bool,
     pub item_cursor: Option<String>,
-    pub item_anchor: Option<NativeInputId>,
+    pub item_anchor: Option<InputId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -407,13 +407,13 @@ pub enum VisiblePartKind {
         outcome: Option<QuestionOutcome>,
     },
     ToolCall {
-        call: NativeInputId,
+        call: InputId,
         name: String,
         label: &'static str,
         state: ToolState,
     },
     ToolResult {
-        call: NativeInputId,
+        call: InputId,
         state: ToolState,
     },
     Plan,
@@ -442,8 +442,8 @@ pub struct VisiblePart {
 
 #[derive(Clone, Debug)]
 pub struct VisibleEntry {
-    pub id: NativeInputId,
-    pub turn: Option<NativeTurnId>,
+    pub id: InputId,
+    pub turn: Option<TurnId>,
     pub delivery_id: Option<DeliveryId>,
     pub at_ms: Option<i64>,
     pub kind: VisibleKind,
@@ -460,7 +460,7 @@ pub struct NativeHistoryPage {
     pub entries: Vec<VisibleEntry>,
     pub older: Option<NativePosition>,
     pub newer: Option<NativePosition>,
-    pub within: Option<(NativePosition, NativeTurnId)>,
+    pub within: Option<(NativePosition, TurnId)>,
 }
 
 impl NativeHistoryPage {

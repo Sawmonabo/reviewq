@@ -2,20 +2,17 @@
 
 use std::collections::BTreeMap;
 
+use reviewq_protocol::ids::numbers::DeliveryFence;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, ReportHash, SessionKey, TurnId};
+use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
-use reviewq_domain::identity::{
-    DeliveryFence, DeliveryId, NativeInputId, NativeSessionId, NativeTurnId, ReportHash, SessionKey,
-};
-use reviewq_domain::session::{LeadTarget, NativeBinding, SessionTarget};
-use reviewq_utils::fs::AbsolutePath;
-
+use super::{ClaudeContext, DeliveryClaim, HostActivity, ObservedInput};
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
 use crate::history::{FilePosition, HistorySession};
+use crate::hosts::identity::{LeadTarget, NativeBinding, SessionTarget};
 use crate::workflow::ReadyWorkflow;
-
-use super::{ClaudeContext, DeliveryClaim, HostActivity, ObservedInput};
 
 mod process;
 pub use process::ClaudeHost;
@@ -24,11 +21,11 @@ pub struct ClaudeHeartbeat {
     pub generation: String,
     pub sequence: u64,
     pub activity: Option<HostActivity>,
-    pub turn: Option<NativeTurnId>,
+    pub turn: Option<TurnId>,
     pub step: Option<u64>,
-    pub question_id: Option<NativeInputId>,
-    pub latest_prompt: Option<NativeInputId>,
-    pub latest_prompt_turn: Option<NativeTurnId>,
+    pub question_id: Option<InputId>,
+    pub latest_prompt: Option<InputId>,
+    pub latest_prompt_turn: Option<TurnId>,
     pub latest_prompt_manual: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -72,9 +69,9 @@ pub struct ClaudeHeartbeatResult {
 #[derive(Clone, Eq, PartialEq)]
 pub struct ClaudeQuestionAddress {
     pub generation: String,
-    pub turn: NativeTurnId,
-    pub assistant: NativeInputId,
-    pub call: NativeInputId,
+    pub turn: TurnId,
+    pub assistant: InputId,
+    pub call: InputId,
 }
 
 pub type ClaudeQuestionAnswers = BTreeMap<String, String>;
@@ -119,17 +116,17 @@ pub struct ClaudeSend {
 
 #[derive(Clone)]
 pub struct ClaudeTurnResult {
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
     pub generation: String,
     pub normal: bool,
 }
 
 pub struct ClaudeWorkflowContext {
     pub session: HistorySession,
-    pub active_turn: Option<NativeTurnId>,
-    pub active_prompt: Option<NativeInputId>,
+    pub active_turn: Option<TurnId>,
+    pub active_prompt: Option<InputId>,
     pub idle: bool,
-    pub request: Option<NativeInputId>,
+    pub request: Option<InputId>,
     pub ready: Option<ReadyWorkflow>,
     pub terminal: Option<ClaudeTurnResult>,
 }
@@ -138,7 +135,7 @@ pub trait ClaudeWorkflowStore: Send + Sync {
     fn claude_workflow_context(
         &self,
         lead: LeadTarget,
-        turn: Option<NativeTurnId>,
+        turn: Option<TurnId>,
     ) -> AppFuture<'_, ClaudeWorkflowContext>;
 
     fn record_claude_turn(&self, lead: LeadTarget, result: ClaudeTurnResult) -> AppFuture<'_, ()>;
@@ -147,8 +144,8 @@ pub trait ClaudeWorkflowStore: Send + Sync {
 pub struct ClaudeChild {
     pub generation: String,
     pub sequence: u64,
-    pub id: NativeSessionId,
-    pub parent: Option<NativeSessionId>,
+    pub id: AgentSessionId,
+    pub parent: Option<AgentSessionId>,
     pub cwd: AbsolutePath,
     pub activity: super::HostActivity,
     pub metadata: super::NativeSessionMetadata,
@@ -158,7 +155,7 @@ pub struct ProvenClaudeChild {
     pub generation: String,
     pub sequence: u64,
     pub binding: NativeBinding,
-    pub parent: Option<NativeSessionId>,
+    pub parent: Option<AgentSessionId>,
     pub source: AbsolutePath,
     pub activity: super::HostActivity,
     pub metadata: super::NativeSessionMetadata,

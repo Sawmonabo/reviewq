@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
 use reviewq_app::sources::{CommentOrder, TicketComment, TicketCommentPage, TicketOpening};
-use reviewq_domain::identity::TicketKey;
+use reviewq_protocol::ids::TicketKey;
 use tokio::sync::OnceCell;
 
 const MAX_ENTRIES: usize = 10;

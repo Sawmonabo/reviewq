@@ -7,8 +7,8 @@ use std::str::FromStr;
 
 use reviewq_app::access::AppError;
 use reviewq_app::ledger::{CallBinding, HostSession};
-use reviewq_protocol::ResourceIdDto;
-use reviewq_protocol::ledger::{LEDGER_TOOLS, LedgerTool, MAX_LEDGER_RESULT_BYTES};
+use reviewq_protocol::ids::ResourceId;
+use reviewq_protocol::tools::{self, MAX_LEDGER_RESULT_BYTES, TOOLS, ToolGroup};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestMetaObject, Tool};
 use serde_json::Value;
 
@@ -28,12 +28,16 @@ const PARENT_THREAD_ID: &str = "parent_thread_id";
 
 /// The six tools as the MCP server lists them: name, description and generated input schema.
 pub(super) fn tools() -> impl Iterator<Item = Tool> {
-    LEDGER_TOOLS.into_iter().map(|tool| {
-        super::listed(
-            Tool::new(tool.name(), tool.description(), tool.input_schema().clone()),
-            tool.changes(),
-        )
-    })
+    TOOLS
+        .into_iter()
+        .filter(|tool| tool.group() == ToolGroup::Reviewing)
+        .filter_map(|tool| {
+            let schema = tool.input_schema()?.clone();
+            Some(super::listed(
+                Tool::new(tool.name(), tool.description(), schema),
+                tool.changes(),
+            ))
+        })
 }
 
 /// Runs one ledger tool call from Codex through the handler the Claude routes use and returns
@@ -46,7 +50,7 @@ pub(super) fn tools() -> impl Iterator<Item = Tool> {
 /// bridge applies too. Otherwise fails as the handler does.
 pub(super) async fn call(
     entry: &Entry,
-    tool: LedgerTool,
+    tool: tools::Tool,
     meta: &RequestMetaObject,
     input: JsonObject,
 ) -> Result<CallToolResult, ApiError> {
@@ -67,7 +71,7 @@ fn binding(meta: &RequestMetaObject) -> Result<CallBinding, AppError> {
     let call_id = meta
         .get(CALL_ID)
         .and_then(Value::as_str)
-        .and_then(ResourceIdDto::new)
+        .and_then(|id| ResourceId::new(id).ok())
         .ok_or(AppError::Forbidden)?;
     let turn_metadata = meta.get(TURN_METADATA).and_then(Value::as_object);
     Ok(CallBinding {

@@ -7,13 +7,13 @@
 use std::sync::Arc;
 use std::task::Poll;
 
-use reviewq_domain::session::HostProvider;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::Instant;
 
 use super::gate::{Gate, Probe, own_pause};
 use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait, passing};
 use crate::access::{Actor, AppError};
+use crate::hosts::identity::HostProvider;
 use crate::launch::effects::{
     LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,
 };

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use reviewq_protocol::ledger::{GateReply, ReadbackReply};
+use reviewq_protocol::tools::calls::{CompactionReply, StopCheckReply};
 
 use super::{Envelope, Failure, bounded, bridge, client_with_timeout};
 use crate::runtime;
@@ -23,9 +23,9 @@ const REPLY_LIMIT: usize = 64 * 1024;
 /// The answer a forwarded hook expects from ReviewQ.
 #[derive(Clone, Copy)]
 pub(super) enum Answer {
-    /// A `Stop` hook: a `GateReply` that may keep the turn open, in the host's form.
+    /// A `Stop` hook: a `StopCheckReply` that may keep the turn open, in the host's form.
     Gate(GateHost),
-    /// A `SessionStart` hook after compaction: a `ReadbackReply` for the model's context.
+    /// A `SessionStart` hook after compaction: a `CompactionReply` for the model's context.
     Readback,
 }
 
@@ -80,26 +80,28 @@ impl Answer {
     /// text. Fails when `reply` is not the expected envelope.
     fn output(self, reply: &[u8]) -> Result<Option<String>, Failure> {
         Ok(match self {
-            Self::Gate(host) => match serde_json::from_slice::<Envelope<GateReply>>(reply)?.data {
-                GateReply {
-                    block: true,
-                    reason: Some(reason),
-                } if !reason.is_empty() => Some(
-                    match host {
-                        GateHost::Claude => serde_json::json!({"hookSpecificOutput": {
-                            "hookEventName": "Stop", "additionalContext": reason,
-                        }}),
-                        GateHost::Codex => {
-                            serde_json::json!({"decision": "block", "reason": reason})
+            Self::Gate(host) => {
+                match serde_json::from_slice::<Envelope<StopCheckReply>>(reply)?.data {
+                    StopCheckReply {
+                        block: true,
+                        reason: Some(reason),
+                    } if !reason.is_empty() => Some(
+                        match host {
+                            GateHost::Claude => serde_json::json!({"hookSpecificOutput": {
+                                "hookEventName": "Stop", "additionalContext": reason,
+                            }}),
+                            GateHost::Codex => {
+                                serde_json::json!({"decision": "block", "reason": reason})
+                            }
                         }
-                    }
-                    .to_string(),
-                ),
-                GateReply { .. } => None,
-            },
+                        .to_string(),
+                    ),
+                    StopCheckReply { .. } => None,
+                }
+            }
             Self::Readback => {
-                let ReadbackReply { text } =
-                    serde_json::from_slice::<Envelope<ReadbackReply>>(reply)?.data;
+                let CompactionReply { text } =
+                    serde_json::from_slice::<Envelope<CompactionReply>>(reply)?.data;
                 (!text.is_empty()).then_some(text)
             }
         })

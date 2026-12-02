@@ -15,15 +15,12 @@ use reviewq_app::followups::{
     self as app, AssessmentPosition, AssessmentSelection, MAX_ASSESSMENTS, MAX_RESULTS,
     ResultPosition,
 };
-use reviewq_domain::identity::{GitSha, Revision, RunId};
-use reviewq_protocol::followups as dto;
-use reviewq_protocol::{
-    GitShaDto, Page, PageCursorDto, ResourceIdDto, RevisionDto, RunIdDto, SubmissionIdDto, Success,
-    UtcTimestampDto,
-};
+use reviewq_protocol::api::followups as dto;
+use reviewq_protocol::ids::{PageCursor, ResourceId};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::reports::project_conclusion;
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
 use crate::entry::{ApiError, Entry};
@@ -40,8 +37,8 @@ pub(super) struct PageQuery {
 pub(super) struct AssessmentQuery {
     limit: Option<u16>,
     cursor: Option<String>,
-    through_batch_id: Option<ResourceIdDto>,
-    batch_id: Option<ResourceIdDto>,
+    through_batch_id: Option<ResourceId>,
+    batch_id: Option<ResourceId>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,7 +50,7 @@ struct AssessmentCursor(String, i64, String);
 pub(super) async fn preferences(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
-) -> Result<Json<Success<dto::Preferences>>, ApiError> {
+) -> Result<Json<Success<dto::FollowupPreferences>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let value = entry.store.read_followup_preferences(actor).await?;
     Ok(Json(success(
@@ -212,7 +209,7 @@ pub(super) async fn assessments(
         } else {
             None
         };
-        let value: dto::AssessmentsResponse<&dto::Assessment> = success(
+        let value: dto::AssessmentsResponse<&dto::FollowupAssessment> = success(
             dto::AssessmentPage {
                 items: prefix.iter().map(|(item, _)| item).collect(),
                 next_cursor,
@@ -234,11 +231,11 @@ pub(super) async fn assessments(
     }
 }
 
-fn project_preferences(value: app::Preferences) -> Result<dto::Preferences, AppError> {
-    Ok(dto::Preferences {
+fn project_preferences(value: app::Preferences) -> Result<dto::FollowupPreferences, AppError> {
+    Ok(dto::FollowupPreferences {
         automatic: value.automatic,
         auto_review_concurrency: value.concurrency,
-        revision: revision(value.revision)?,
+        revision: value.revision,
     })
 }
 
@@ -263,8 +260,8 @@ fn monitor(value: app::Monitor) -> Result<dto::Monitor, AppError> {
         })
         .collect::<Result<_, _>>()?;
     Ok(dto::Monitor {
-        run_id: value.run.map(run).transpose()?,
-        generation: revision(value.generation)?,
+        run_id: value.run,
+        generation: value.generation,
         state: match value.state {
             app::MonitorState::Enabled => dto::MonitorState::Enabled,
             app::MonitorState::Paused => dto::MonitorState::Paused,
@@ -281,8 +278,8 @@ fn monitor(value: app::Monitor) -> Result<dto::Monitor, AppError> {
 fn batch(value: app::Batch) -> Result<dto::Batch, AppError> {
     Ok(dto::Batch {
         batch_id: resource(value.id)?,
-        run_id: value.run.map(run).transpose()?,
-        generation: revision(value.generation)?,
+        run_id: value.run,
+        generation: value.generation,
         state: match value.state {
             app::BatchState::Pending => dto::BatchState::Pending,
             app::BatchState::Reserved => dto::BatchState::Reserved,
@@ -293,12 +290,9 @@ fn batch(value: app::Batch) -> Result<dto::Batch, AppError> {
         },
         member_count: count(value.member_count)?,
         authority_verified: value.verified,
-        checked_sha: value.source_sha.map(sha).transpose()?,
-        target_sha: value.target_sha.map(sha).transpose()?,
-        submission_id: value
-            .submission
-            .map(|id| SubmissionIdDto::new(id.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        checked_sha: value.source_sha,
+        target_sha: value.target_sha,
+        submission_id: value.submission,
         hold_reason: value.hold_reason,
         due_at: value.due_at_ms.map(time).transpose()?,
         first_observed_at: time(value.first_at_ms)?,
@@ -310,13 +304,13 @@ fn batch(value: app::Batch) -> Result<dto::Batch, AppError> {
 fn result(value: app::ResultSummary) -> Result<dto::ResultSummary, AppError> {
     Ok(dto::ResultSummary {
         batch_id: resource(value.batch_id)?,
-        run_id: run(value.run)?,
+        run_id: value.run,
         receipt_id: value
             .report
             .map(|receipt| resource(receipt.as_str()))
             .transpose()?,
         kind: project_result_kind(value.kind),
-        checked_sha: value.checked_sha.map(sha).transpose()?,
+        checked_sha: value.checked_sha,
         completed_at: time(value.completed_at_ms)?,
         concern_count: count(value.concern_count)?,
         finding_ids: value
@@ -329,15 +323,15 @@ fn result(value: app::ResultSummary) -> Result<dto::ResultSummary, AppError> {
     })
 }
 
-fn assessment(value: app::Assessment) -> Result<dto::Assessment, AppError> {
-    Ok(dto::Assessment {
+fn assessment(value: app::Assessment) -> Result<dto::FollowupAssessment, AppError> {
+    Ok(dto::FollowupAssessment {
         batch_id: resource(value.batch_id)?,
         receipt_id: value
             .receipt_id
             .map(|id| resource(id.as_str()))
             .transpose()?,
         discussion_id: resource(value.discussion_id)?,
-        conclusion: project_conclusion(value.conclusion),
+        conclusion: value.conclusion,
         reason: value.reason,
         next_action: match value.next_action {
             app::NextAction::Review => dto::NextAction::Review,
@@ -358,21 +352,12 @@ pub(super) fn project_result_kind(value: app::ResultKind) -> dto::ResultKind {
     }
 }
 
-fn resource(value: impl Into<Box<str>>) -> Result<ResourceIdDto, AppError> {
-    ResourceIdDto::new(value).ok_or(AppError::Internal)
+fn resource(value: impl AsRef<str>) -> Result<ResourceId, AppError> {
+    ResourceId::new(value.as_ref()).map_err(|_| AppError::Internal)
 }
-fn revision(value: Revision) -> Result<RevisionDto, AppError> {
-    RevisionDto::new(value.get()).ok_or(AppError::Internal)
+fn cursor(value: String) -> Result<PageCursor, AppError> {
+    PageCursor::new(&value).map_err(|_| AppError::Internal)
 }
-fn run(value: RunId) -> Result<RunIdDto, AppError> {
-    RunIdDto::new(value.as_str()).ok_or(AppError::Internal)
-}
-fn cursor(value: String) -> Result<PageCursorDto, AppError> {
-    PageCursorDto::new(value).ok_or(AppError::Internal)
-}
-fn sha(value: GitSha) -> Result<GitShaDto, AppError> {
-    GitShaDto::new(value.as_str()).ok_or(AppError::Internal)
-}
-fn time(value: i64) -> Result<UtcTimestampDto, AppError> {
-    UtcTimestampDto::from_unix_milliseconds(value).ok_or(AppError::Internal)
+fn time(value: i64) -> Result<Timestamp, AppError> {
+    Timestamp::from_unix_milliseconds(value).ok_or(AppError::Internal)
 }

@@ -2,10 +2,12 @@
 //! a review, and a lead-only call from a subagent. Each becomes the call's one root field
 //! error, which the agent reads and acts on in its turn.
 
-use reviewq_domain::ledger::{CallerRole, Tool, may_call};
+use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::tools::Tool;
 
 use super::{HostSession, LedgerRead, LedgerSelection, LedgerStore};
 use crate::access::{AppError, FieldError};
+use crate::ledger::rules::may_call;
 
 /// `error` from a call of `tool` made as `session`, with `Forbidden` turned into a root field
 /// error saying what to do next; every other error is returned unchanged. The store refuses

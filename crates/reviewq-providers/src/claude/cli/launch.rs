@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::hosts::HostProof;
+use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
 use reviewq_app::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
     NativeLauncher, NativeModelReader,
 };
-use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity};
 use tokio::io::AsyncReadExt;
 
 use super::super::jobs::claude_launch_job;

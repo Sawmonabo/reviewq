@@ -1,10 +1,9 @@
 //! Durable scoped invalidations and same-snapshot projection helpers.
 
 use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::events::{
-    EventLog, Invalidation, MAX_REPLAY_LIMIT, Replay, ResetReason, ResourceKey, Snapshot,
-};
-use reviewq_domain::identity::EventCursor;
+use reviewq_app::events::{EventLog, MAX_REPLAY_LIMIT, Replay, Snapshot};
+use reviewq_protocol::events::{Invalidation, ResetReason, ResourceKey};
+use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -114,7 +113,7 @@ impl WriteTx<'_> {
         discussion: Option<DiscussionObservation>,
         discussion_denied_at: Option<u64>,
     ) -> Result<EventCursor, StoreError> {
-        let invalidation = Invalidation::new(keys.to_vec())?;
+        let invalidation = Invalidation::new(keys.to_vec()).ok_or(AppError::InvalidRequest)?;
         let entry = StoredInvalidation {
             format: FORMAT,
             keys: invalidation.keys().iter().map(StoredKey::from).collect(),
@@ -200,7 +199,7 @@ fn replay(connection: &Connection, after: EventCursor, limit: u16) -> Result<Rep
             .into_iter()
             .map(ResourceKey::try_from)
             .collect::<Result<_, _>>()?;
-        let invalidation = Invalidation::new(keys).map_err(|_| AppError::Internal)?;
+        let invalidation = Invalidation::new(keys).ok_or(AppError::Internal)?;
         events.push((cursor, invalidation));
     }
     Ok(Replay::Batch {

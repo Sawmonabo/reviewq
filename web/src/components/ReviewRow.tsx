@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
-import type { HostProviderDto } from "../api/generated/contracts";
-import type { MergeRequestRow, UnmatchedTicket } from "../api/generated/contracts/queue";
+import type { HostProviderDto, MergeRequestRow, UnmatchedTicket } from "../api/generated";
 import { formatActivityTime, reviewReasonLabel } from "../lib/presentation";
 import { Icon } from "./Icon";
 
@@ -40,7 +39,7 @@ export function ReviewRow({
   const nativeStatusShown =
     row.mrState === "open" && row.focusedActivity === nativeActivityForReason[status];
   const showReason =
-    (tracked || (status !== "needs_review" && status !== "all_open")) &&
+    (tracked || status !== "needs_review") &&
     !nativeStatusShown &&
     row.currentDisposition !== status &&
     !(currentReport && status === "report_ready") &&

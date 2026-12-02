@@ -1,5 +1,5 @@
 use regex::bytes::Regex;
-use reviewq_app::changes::PatchSide;
+use reviewq_protocol::api::changes::PatchSide;
 
 use super::super::wire::hunk_ranges;
 
@@ -268,8 +268,9 @@ fn is_continuation(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PatchSide, Rows, WINDOW_BYTES};
     use regex::bytes::RegexBuilder;
+
+    use super::{PatchSide, Rows, WINDOW_BYTES};
 
     #[test]
     fn locates_hunk_bytes_and_unicode_across_chunk_and_result_boundaries() {

@@ -10,15 +10,20 @@ use reviewq_app::changes::{
     NoteOccurrence, discussion_page_at, note_occurrence,
 };
 use reviewq_app::reading::{FoldedText, Literal, displayed_markdown};
+use reviewq_protocol::api::changes::notes::{
+    DiscussionSearch, DiscussionSearchMatch, DiscussionSearchResponse,
+};
+use reviewq_protocol::api::changes::{NoteKind, PatchSearchCoverage};
+use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use super::super::{DISCUSSION_LIMIT, loses_access};
 use super::{
-    Address, ApiError, Entry, HIT, Hit, Path, Query, ReviewIdDto, Scope, Success, Witness,
-    check_discussions, count, dto, event_cursor, note_kind, parse_review, patch_revision,
-    read_source, token, valid_revision,
+    Address, ApiError, Entry, HIT, Hit, Path, Query, Scope, Witness, check_discussions, count,
+    note_kind, parse_review, patch_revision, read_source, token, valid_revision,
 };
 
 const CURSOR: &[u8] = b"reviewq-changes-note-search-v1";
@@ -67,7 +72,7 @@ struct Candidate<'a> {
 
 struct Found {
     witness: Witness,
-    kind: dto::NoteKind,
+    kind: NoteKind,
     author: String,
     path: Option<String>,
     line: Option<u32>,
@@ -96,7 +101,7 @@ pub(in crate::entry) async fn search_notes(
     headers: HeaderMap,
     Path(review): Path<String>,
     Query(query): Query<SearchQuery>,
-) -> Result<Json<dto::DiscussionSearchResponse>, ApiError> {
+) -> Result<Json<DiscussionSearchResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     if !valid_revision(&query.revision) {
@@ -282,7 +287,7 @@ pub(in crate::entry) async fn search_notes(
                     witness: found.witness,
                 },
             )?;
-            Ok(dto::DiscussionSearchMatch {
+            Ok(DiscussionSearchMatch {
                 hit,
                 kind: found.kind,
                 author: found.author,
@@ -296,9 +301,9 @@ pub(in crate::entry) async fn search_notes(
         .collect::<Result<Vec<_>, AppError>>()?;
     let limited = limited || page.limited;
     let coverage = match (next.is_some(), limited) {
-        (true, _) => dto::PatchSearchCoverage::Reading,
-        (false, true) => dto::PatchSearchCoverage::Limited,
-        (false, false) => dto::PatchSearchCoverage::Complete,
+        (true, _) => PatchSearchCoverage::Reading,
+        (false, true) => PatchSearchCoverage::Limited,
+        (false, false) => PatchSearchCoverage::Complete,
     };
     let revision = patch_revision(&scope.revision)?;
     let continuation = next
@@ -316,13 +321,14 @@ pub(in crate::entry) async fn search_notes(
         })
         .transpose()?;
     Ok(Json(Success {
-        cursor: event_cursor(source.cursor)?,
-        data: dto::DiscussionSearch {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
+        data: DiscussionSearch {
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision,
             coverage,
             drafts_unavailable,
-            page: reviewq_protocol::Page::new(items, continuation).ok_or(AppError::Internal)?,
+            page: reviewq_protocol::reply::Page::new(items, continuation)
+                .ok_or(AppError::Internal)?,
         },
     }))
 }
@@ -411,7 +417,7 @@ impl Candidate<'_> {
             },
             None => Address::Draft { note: self.note_id },
         };
-        let kind = self.thread_id.map_or(dto::NoteKind::Draft, |_| {
+        let kind = self.thread_id.map_or(NoteKind::Draft, |_| {
             note_kind(self.outdated, self.anchor.is_some())
         });
         let (path, line) = self.anchor.map_or((None, None), |anchor| {

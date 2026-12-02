@@ -1,7 +1,9 @@
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::queue::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
-use reviewq_domain::identity::{EventCursor, TicketKey};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::numbers::EventCursor;
 use rusqlite::{Connection, params};
 
 use super::{check_observation, save_observations, source_for_review};

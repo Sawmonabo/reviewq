@@ -2,11 +2,11 @@
 
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
+use reviewq_app::hosts::identity::{LeadTarget, SessionTarget};
 use reviewq_app::hosts::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
-use reviewq_domain::identity::{DeliveryId, SubmissionId};
-use reviewq_domain::session::{LeadTarget, SessionTarget};
+use reviewq_protocol::ids::{DeliveryId, ReceiptId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -99,7 +99,7 @@ pub(in crate::hosts) fn insert_intent(
     input: &SubmitMessage,
     operation: &str,
     digest: &[u8; 32],
-    current_report: Option<&reviewq_domain::identity::ReceiptId>,
+    current_report: Option<&ReceiptId>,
     batch_id: Option<&str>,
 ) -> Result<(DeliveryId, i64), StoreError> {
     let delivery_id: DeliveryId = parse(&Uuid::new_v4().to_string())?;

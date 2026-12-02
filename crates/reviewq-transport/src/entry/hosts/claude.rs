@@ -6,12 +6,12 @@ use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
 use reviewq_app::hosts::{
     ClaudeContext, ClaudeHeartbeat, ClaudeHost, ClaudeOffer, HostActivity, HostPhase,
 };
-use reviewq_domain::identity::SessionKey;
-use reviewq_domain::session::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
-use reviewq_protocol::Success;
+use reviewq_protocol::ids::SessionKey;
+use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
 
 use super::ClaudeCommand;

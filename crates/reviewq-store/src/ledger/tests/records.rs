@@ -5,10 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 use reviewq_app::access::AppError;
 use reviewq_app::ledger::{
     CallBinding, FindingPatch, HostSession, LedgerEntries, LedgerRead, LedgerSelection,
-    LedgerStore, NoteSection, RecordField, RecordReceipt, RecordWrite, WriteRefusal,
+    LedgerStore, RecordField, RecordReceipt, RecordWrite, WriteRefusal,
 };
-use reviewq_app::reports::Severity;
-use reviewq_domain::ledger::{FindingId, PassKind, RecordRevision};
+use reviewq_protocol::api::reports::{NoteSection, PassKind, Severity};
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::{call, fields, file_notes, lead, open, run, short};

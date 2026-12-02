@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use reviewq_domain::identity::{Revision, TicketKey};
-use reviewq_domain::settings::{BoardType, WorkspaceScope};
-
-use crate::access::{Actor, AppError, AppFuture};
-use crate::events::Snapshot;
-use crate::sources::{ScopedSprint, TicketSourceReader};
+use reviewq_protocol::api::settings::BoardType;
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::numbers::Revision;
 
 use super::SprintPair;
+use crate::access::{Actor, AppError, AppFuture};
+use crate::events::Snapshot;
+use crate::settings::scope::WorkspaceScope;
+use crate::sources::{ScopedSprint, TicketSourceReader};
 
 pub struct LoadedSprint {
     pub sprint: ScopedSprint,

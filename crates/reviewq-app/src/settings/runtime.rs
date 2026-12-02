@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
-use reviewq_domain::identity::Revision;
-use reviewq_domain::settings::WorkspaceScope;
+use reviewq_protocol::ids::numbers::Revision;
 use tokio::sync::Mutex;
 
-use crate::access::{Actor, AppError};
-use crate::sources::{ReviewSourceReader, TicketSourceReader};
-
 use super::{ConnectionSources, SettingsStore};
+use crate::access::{Actor, AppError};
+use crate::settings::scope::WorkspaceScope;
+use crate::sources::{ReviewSourceReader, TicketSourceReader};
 
 #[derive(Clone)]
 pub struct ActiveSource {

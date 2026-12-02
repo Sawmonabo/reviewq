@@ -1,12 +1,12 @@
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::ResourceKey;
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{
     MessageBody, ObservedAsyncQuestion, QuestionAdmission, QuestionAnchor, QuestionKey,
     QuestionReceipt, QuestionStatus, QuestionStore,
 };
-use reviewq_domain::identity::{ReceiptId, SubmissionId};
-use reviewq_domain::session::HostProvider;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{ReceiptId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 

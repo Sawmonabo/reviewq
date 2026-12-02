@@ -1,11 +1,13 @@
 use reviewq_app::access::{Actor, AppError, AppFuture};
 use reviewq_app::events::Snapshot;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_app::hosts::identity::SessionTarget;
 use reviewq_app::queue::{
     ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, ReviewSource, SelectedLead,
 };
 use reviewq_app::sources::MergeRequestAddress;
-use reviewq_domain::identity::{MrIdentity, ReviewId, Revision, RunId, SessionKey};
-use reviewq_domain::session::SessionTarget;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -203,9 +205,9 @@ fn known_review(
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use reviewq_app::git_hosting::GitLabOrigin;
     use reviewq_app::queue::ReviewLookup;
     use reviewq_app::sources::MergeRequestAddress;
-    use reviewq_domain::identity::GitLabOrigin;
     use reviewq_utils::fs::AbsolutePath;
 
     use crate::SqliteStore;

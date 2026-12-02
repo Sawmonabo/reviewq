@@ -12,9 +12,8 @@ use reviewq_app::access::{Actor, AppError};
 /// The key of a drawing made ahead, owned with the diagram source it digests.
 pub(super) use reviewq_app::reports::drawing_digest as digest;
 use reviewq_app::reports::{DRAWING_RECIPE, DrawingRenderer, ReportReference, mermaid_sources};
-use reviewq_domain::identity::{ReportHash, RunId};
-use reviewq_protocol::PageCursorDto;
-use reviewq_protocol::reports::{DocumentDisplay, DrawingHint, ReportHashDto};
+use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
+use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -76,7 +75,7 @@ pub(super) struct NativeWindowOwner {
 #[derive(Deserialize, Serialize)]
 struct Locator {
     owner: Owner,
-    source_hash: ReportHashDto,
+    source_hash: ReportHash,
     recipe: String,
     font: String,
 }
@@ -180,8 +179,8 @@ fn observe_markdown(
                 continue;
             }
             if let (Some(source_sha256), Some(font)) = (
-                ReportHashDto::new(hash.as_str()),
-                ReportHashDto::new(ready_font.as_str()),
+                ReportHash::new(hash.as_str()).ok(),
+                ReportHash::new(ready_font.as_str()).ok(),
             ) {
                 let locator = Locator {
                     owner: owner.clone(),
@@ -194,7 +193,7 @@ fn observe_markdown(
                     .endpoint
                     .encode_cursor(TOKEN, &locator)
                     .ok()
-                    .and_then(PageCursorDto::new)
+                    .and_then(|cursor| PageCursor::new(&cursor).ok())
                 {
                     hints.push(DrawingHint {
                         reference,

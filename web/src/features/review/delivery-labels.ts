@@ -1,4 +1,4 @@
-import type { RecordedState } from "../../api/generated/contracts/delivery";
+import type { DeliveryState } from "../../api/generated";
 
 export const deliveryLabels = {
   queued: "Queued",
@@ -8,6 +8,6 @@ export const deliveryLabels = {
   rejected: "Rejected",
 } as const;
 
-export function pendingDelivery(state: RecordedState) {
+export function pendingDelivery(state: DeliveryState) {
   return state === "queued" || state === "dispatching";
 }

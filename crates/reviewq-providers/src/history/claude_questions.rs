@@ -1,7 +1,7 @@
 use reviewq_app::history::{QuestionOutcome, VisiblePartKind};
 use reviewq_app::hosts::Question;
-use reviewq_domain::identity::NativeInputId;
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
+use reviewq_protocol::ids::InputId;
 
 use super::file::Lines;
 use super::{locator, records};
@@ -53,8 +53,8 @@ fn outcome(
     mut start: u64,
     complete: u64,
     budget: &mut u64,
-    assistant: &NativeInputId,
-    call: &NativeInputId,
+    assistant: &InputId,
+    call: &InputId,
     questions: &[Question],
 ) -> Option<Option<QuestionOutcome>> {
     for _ in 0..QUESTION_LOOKAHEAD_LINES {
@@ -81,12 +81,11 @@ mod tests {
     use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
 
-    use crate::history::file;
-
     use reviewq_app::history::NativePosition;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::history::file;
 
     #[test]
     fn history_uses_the_exact_visible_opening_and_result() {

@@ -1,4 +1,4 @@
-import type { SettingsView } from "../../api/generated/contracts";
+import type { SettingsView } from "../../api/generated";
 import type { QueueFilters } from "./filters";
 
 export function resolveQueueScope(filters: QueueFilters, settings: SettingsView) {

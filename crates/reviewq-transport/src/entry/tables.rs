@@ -9,9 +9,10 @@ use reviewq_app::reading::table::{self, Column, Inline, MIN_TABLE_BYTES};
 use reviewq_app::reports::{
     DisplayBlockKind, DisplayIndex, HtmlRendering, build_report_display_index,
 };
-use reviewq_domain::identity::ReportHash;
-use reviewq_protocol::deadlines::LONG;
-use reviewq_protocol::reports::{DocumentDisplay, PreparedTable, TableColumn, TableInline};
+use reviewq_protocol::api::reports::table::{PreparedTable, TableInline};
+use reviewq_protocol::api::reports::{DocumentDisplay, TableColumn};
+use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
 

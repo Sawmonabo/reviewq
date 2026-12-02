@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../api/client";
-import type { RunStartRequest } from "../../api/generated/contracts";
-import type { Receipt } from "../../api/generated/contracts/launch";
+import type { Receipt, RunStartRequest } from "../../api/generated";
 import { launchReceipt } from "../../api/launch";
 import { Modal } from "../../components/Modal";
 import { Empty, Notice } from "../../components/PanelState";

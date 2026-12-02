@@ -1,11 +1,12 @@
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::reports::{
-    Descriptor, DispositionEdit, DispositionReceipt, Publication, ReportMutationStore, ViewReceipt,
-    ViewedReport,
+    Descriptor, DispositionEdit, DispositionReceipt, ReportMutationStore, ViewReceipt, ViewedReport,
 };
-use reviewq_domain::identity::{ReceiptId, Revision, RunId};
-use reviewq_domain::ledger::FindingId;
+use reviewq_protocol::api::reports::Publication;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{FindingId, ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};

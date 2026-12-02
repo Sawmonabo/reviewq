@@ -2,17 +2,20 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header, request::Parts};
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_app::access::{Actor, AppError};
-use reviewq_protocol::deadlines::{ADMISSION_LIMIT, NOT_STARTED, tool_deadline};
-use reviewq_protocol::ledger::LedgerTool;
-use reviewq_protocol::mcp::{
-    MANAGEMENT_TOOLS, MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManagementTool,
-    UNKNOWN_TOOL_CODEX,
+use reviewq_protocol::tools::deadlines::{
+    ADMISSION_LIMIT, NOT_STARTED, ToolDeadline, unknown_tool_deadline,
 };
+use reviewq_protocol::tools::managing::{
+    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, UNKNOWN_TOOL_CODEX,
+};
+use reviewq_protocol::tools::{self, TOOLS, ToolGroup};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, RequestMetaObject, ServerCapabilities, ServerConfig,
@@ -97,13 +100,15 @@ pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
         .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES);
     let application = Server {
         entry: entry.clone(),
-        tools: MANAGEMENT_TOOLS
+        tools: TOOLS
             .into_iter()
-            .map(|tool| {
-                listed(
-                    Tool::new(tool.name(), tool.description(), tool.input_schema()),
+            .filter(|tool| tool.group() == ToolGroup::Managing)
+            .filter_map(|tool| {
+                let schema = tool.input_schema()?.clone();
+                Some(listed(
+                    Tool::new(tool.name(), tool.description(), schema),
                     tool.changes(),
-                )
+                ))
             })
             .chain(ledger::tools())
             .collect(),
@@ -264,7 +269,7 @@ async fn in_turn<T>(
     arrived: Instant,
     call: impl Future<Output = Result<T, ApiError>>,
 ) -> Result<T, ApiError> {
-    let deadline = tool_deadline(name);
+    let deadline = deadline_of(name);
     let until = cut(name, arrived);
     let _turn = match timeout_at(until, entry.tool_gates.enter()).await {
         Ok(turn) if Instant::now() < until => turn?,
@@ -277,7 +282,12 @@ async fn in_turn<T>(
 
 /// When the tool call `name` that arrived at `arrived` is cut off unanswered.
 fn cut(name: &str, arrived: Instant) -> Instant {
-    arrived + tool_deadline(name).limit
+    arrived + deadline_of(name).limit
+}
+
+/// The time limit of the tool `name`, or the short one for a name no tool has.
+fn deadline_of(name: &str) -> ToolDeadline {
+    tools::Tool::from_name(name).map_or_else(unknown_tool_deadline, tools::Tool::deadline)
 }
 
 fn bounded_result(value: &Value) -> Result<CallToolResult, AppError> {
@@ -302,10 +312,11 @@ impl Server {
         until: Instant,
     ) -> Result<CallToolResult, ApiError> {
         let input = request.arguments.unwrap_or_default();
-        if let Some(tool) = LedgerTool::from_name(&request.name) {
+        let tool = tools::Tool::from_name(&request.name);
+        if let Some(tool) = tool.filter(|tool| tool.group() == ToolGroup::Reviewing) {
             return ledger::call(&self.entry, tool, meta, input).await;
         }
-        let Some(tool) = ManagementTool::from_name(&request.name) else {
+        let Some(tool) = tool.filter(|tool| tool.group() == ToolGroup::Managing) else {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
                 UNKNOWN_TOOL_CODEX,
             )]));

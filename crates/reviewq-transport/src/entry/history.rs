@@ -3,26 +3,27 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
+use drawing_hints::InlineDisplay;
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::history::{
     FilePosition, HistorySession, NativeHistoryPage, NativePosition, QuestionOutcome, ToolState,
     TurnWindow, VisibleEntry, VisibleKind, VisiblePart, VisiblePartKind,
 };
-use reviewq_domain::identity::{EventCursor, NativeInputId, ReportHash, RunId, SessionKey};
-use reviewq_protocol::history::{
-    Direction, HistoryAvailability, HistoryEntry, HistoryPage, HistoryPageEncodeError,
-    HistoryPageResponse, HistoryPart, HistoryQuestionStatus, HistoryText, HistoryToolState,
-    HistoryWindow,
+use reviewq_protocol::api::transcripts::{
+    Direction, TranscriptAvailability, TranscriptItem, TranscriptPage, TranscriptPageEncodeError,
+    TranscriptPageResponse, TranscriptPart, TranscriptQuestionStatus, TranscriptText,
+    TranscriptToolState, TranscriptWindow,
 };
-use reviewq_protocol::{
-    EventCursorDto, HistoryCursorDto, HistoryEntryIdDto, HistoryGenerationDto, HistoryTurnIdDto,
-    ResourceIdDto, RunIdDto, SafeCountDto, SessionKeyDto, UtcTimestampDto,
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
+use reviewq_protocol::ids::{
+    InputId, ReportHash, ResourceId, RunId, SessionKey, TranscriptCursor, TranscriptGeneration,
+    TranscriptItemId,
 };
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiPath as Path, ApiQuery as Query};
 use super::{ApiError, Entry, ServiceEndpoint};
-use drawing_hints::InlineDisplay;
 
 const CURSOR: &[u8] = b"reviewq-native-history-v1";
 const DEFAULT_PAGE_LIMIT: u16 = 30;
@@ -173,7 +174,7 @@ pub(super) async fn read(
     if !(1..=100).contains(&limit) {
         return Err(AppError::InvalidRequest);
     }
-    let around: Option<NativeInputId> = query
+    let around: Option<InputId> = query
         .around_id
         .as_deref()
         .map(super::pages::parse)
@@ -362,7 +363,7 @@ async fn bind_observed_turns(
 async fn around_page(
     entry: &Entry,
     session: HistorySession,
-    id: &NativeInputId,
+    id: &InputId,
     anchor: Option<(String, reviewq_app::history::HistoryBookmark)>,
     limit: u16,
 ) -> Result<NativeHistoryPage, AppError> {
@@ -434,7 +435,7 @@ async fn native_page(
 enum Trim<'a> {
     FromStart,
     FromEnd,
-    Around(&'a NativeInputId),
+    Around(&'a InputId),
 }
 
 struct Projection<'a> {
@@ -457,8 +458,8 @@ fn encode(
         position
             .map(|position| {
                 let witness = Cursor::new(run, session, &history.generation, budget, position);
-                HistoryCursorDto::new(endpoint.encode_cursor(CURSOR, &witness)?)
-                    .ok_or(AppError::Internal)
+                TranscriptCursor::new(&endpoint.encode_cursor(CURSOR, &witness)?)
+                    .map_err(|_| AppError::Internal)
             })
             .transpose()
     };
@@ -470,15 +471,15 @@ fn encode(
         _ => None,
     };
     loop {
-        let data = HistoryPage {
-            run_id: RunIdDto::new(run.as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)?,
-            generation: HistoryGenerationDto::new(history.generation.as_str())
-                .ok_or(AppError::Internal)?,
-            availability: HistoryAvailability::Available,
+        let data = TranscriptPage {
+            run_id: run.clone(),
+            session_key: session.clone(),
+            generation: TranscriptGeneration::new(history.generation.as_str())
+                .map_err(|_| AppError::Internal)?,
+            availability: TranscriptAvailability::Available,
             reset,
             retry_after_ms: None,
-            window: HistoryWindow::new(
+            window: TranscriptWindow::new(
                 history
                     .entries
                     .iter()
@@ -491,14 +492,10 @@ fn encode(
             )
             .ok_or(AppError::Internal)?,
         };
-        let result = HistoryPageResponse::new(
-            data,
-            EventCursorDto::new(event.get()).ok_or(AppError::Internal)?,
-        )
-        .encode_bounded(budget.1);
+        let result = TranscriptPageResponse::new(data, event).encode_bounded(budget.1);
         match result {
             Ok(bytes) => return Ok(bytes),
-            Err(HistoryPageEncodeError::TooLarge) if last - first > 1 => {
+            Err(TranscriptPageEncodeError::TooLarge) if last - first > 1 => {
                 let remove = (last - first).div_ceil(4);
                 if let Some(anchor) = pinned
                     && last - anchor - 1 > anchor - first
@@ -512,7 +509,7 @@ fn encode(
                     first += remove.min(last - first - 1);
                 }
             }
-            Err(HistoryPageEncodeError::TooLarge) => {
+            Err(TranscriptPageEncodeError::TooLarge) => {
                 let count = history
                     .entries
                     .get(first)
@@ -529,7 +526,7 @@ fn encode(
                 }
                 part_limit = count.div_ceil(2);
             }
-            Err(HistoryPageEncodeError::Serialization(_)) => return Err(AppError::Internal),
+            Err(TranscriptPageEncodeError::Serialization(_)) => return Err(AppError::Internal),
         }
     }
 }
@@ -539,23 +536,23 @@ fn encode_entry(
     entry: &VisibleEntry,
     generation: &str,
     part_limit: usize,
-) -> Result<HistoryEntry, AppError> {
+) -> Result<TranscriptItem, AppError> {
     let (endpoint, run, session) = (projection.endpoint, projection.run, projection.session);
     let end = entry
         .text
         .char_indices()
         .nth(512)
         .map_or(entry.text.len(), |(offset, _)| offset);
-    let text = HistoryText::new(&entry.text[..end]).ok_or(AppError::Internal)?;
+    let text = TranscriptText::new(&entry.text[..end]).ok_or(AppError::Internal)?;
     let mut part = match entry.kind {
-        VisibleKind::User => HistoryPart::UserPrompt {
+        VisibleKind::User => TranscriptPart::UserPrompt {
             native_index: None,
             text,
             content_ref: None,
             display: None,
             text_bytes: None,
         },
-        VisibleKind::Assistant => HistoryPart::AssistantText {
+        VisibleKind::Assistant => TranscriptPart::AssistantText {
             native_index: None,
             text,
             content_ref: None,
@@ -579,22 +576,16 @@ fn encode_entry(
         }
         None => None,
     };
-    Ok(HistoryEntry {
+    Ok(TranscriptItem {
         parts_cursor,
-        entry_id: HistoryEntryIdDto::new(entry.id.as_str()).ok_or(AppError::Internal)?,
+        entry_id: TranscriptItemId::new(entry.id.as_str()).map_err(|_| AppError::Internal)?,
         message_id: entry
             .delivery_id
             .as_ref()
             .map(|id| super::messages::display_message_id(run, session, id.as_str()))
             .transpose()?,
-        turn_id: entry
-            .turn
-            .as_ref()
-            .map(|turn| HistoryTurnIdDto::new(turn.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
-        timestamp: entry
-            .at_ms
-            .and_then(UtcTimestampDto::from_unix_milliseconds),
+        turn_id: entry.turn.clone(),
+        timestamp: entry.at_ms.and_then(Timestamp::from_unix_milliseconds),
         parts: if entry.parts.is_empty() {
             if end == entry.text.len()
                 && let Some(display) = &projection.display
@@ -622,7 +613,7 @@ fn encode_entry(
             .filter(|_| entry.text_bytes.is_some_and(|count| count > end as u64))
             .map(|source| content::reference(endpoint, run, session, source))
             .transpose()?,
-        text_bytes: entry.text_bytes.and_then(SafeCountDto::new),
+        text_bytes: entry.text_bytes.and_then(SafeCount::new),
     })
 }
 
@@ -631,35 +622,35 @@ fn visible_part(
     run: &RunId,
     session: &SessionKey,
     part: &VisiblePart,
-) -> Result<HistoryPart, AppError> {
-    let text = HistoryText::new(part.text.as_str()).ok_or(AppError::Internal)?;
+) -> Result<TranscriptPart, AppError> {
+    let text = TranscriptText::new(part.text.as_str()).ok_or(AppError::Internal)?;
     let content_ref = part
         .content
         .as_ref()
         .map(|source| content::reference(endpoint, run, session, source))
         .transpose()?;
     let tool_state = |value| match value {
-        ToolState::Running => HistoryToolState::Running,
-        ToolState::Completed => HistoryToolState::Completed,
-        ToolState::Failed => HistoryToolState::Failed,
-        ToolState::Unknown => HistoryToolState::Unknown,
+        ToolState::Running => TranscriptToolState::Running,
+        ToolState::Completed => TranscriptToolState::Completed,
+        ToolState::Failed => TranscriptToolState::Failed,
+        ToolState::Unknown => TranscriptToolState::Unknown,
     };
     Ok(match &part.kind {
         VisiblePartKind::UserQuestion {
             request,
             questions,
             outcome,
-        } => HistoryPart::UserQuestion {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
-            request_id: ResourceIdDto::new(request.as_str()).ok_or(AppError::Internal)?,
+        } => TranscriptPart::UserQuestion {
+            native_index: SafeCount::new(u64::from(part.native_index)),
+            request_id: ResourceId::new(request.as_str()).map_err(|_| AppError::Internal)?,
             questions: questions
                 .iter()
                 .filter(|question| !question.secret)
                 .map(super::questions::project_question)
                 .collect(),
             status: outcome.as_ref().map(|outcome| match outcome {
-                QuestionOutcome::Answered(_) => HistoryQuestionStatus::Answered,
-                QuestionOutcome::Closed => HistoryQuestionStatus::Closed,
+                QuestionOutcome::Answered(_) => TranscriptQuestionStatus::Answered,
+                QuestionOutcome::Closed => TranscriptQuestionStatus::Closed,
             }),
             selected: outcome.as_ref().and_then(|outcome| match outcome {
                 QuestionOutcome::Answered(selected) if !selected.is_empty() => {
@@ -668,66 +659,66 @@ fn visible_part(
                 _ => None,
             }),
         },
-        VisiblePartKind::Text(VisibleKind::User) => HistoryPart::UserPrompt {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
+        VisiblePartKind::Text(VisibleKind::User) => TranscriptPart::UserPrompt {
+            native_index: SafeCount::new(u64::from(part.native_index)),
             text,
             content_ref,
             display: None,
             text_bytes: part
                 .content
                 .as_ref()
-                .and_then(|_| SafeCountDto::new(part.text_bytes)),
+                .and_then(|_| SafeCount::new(part.text_bytes)),
         },
-        VisiblePartKind::Text(VisibleKind::Assistant) => HistoryPart::AssistantText {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
+        VisiblePartKind::Text(VisibleKind::Assistant) => TranscriptPart::AssistantText {
+            native_index: SafeCount::new(u64::from(part.native_index)),
             text,
             content_ref,
             display: None,
             text_bytes: part
                 .content
                 .as_ref()
-                .and_then(|_| SafeCountDto::new(part.text_bytes)),
+                .and_then(|_| SafeCount::new(part.text_bytes)),
         },
         VisiblePartKind::ToolCall {
             call,
             name,
             label,
             state,
-        } => HistoryPart::ToolCall {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
-            call_id: HistoryEntryIdDto::new(call.as_str()).ok_or(AppError::Internal)?,
+        } => TranscriptPart::ToolCall {
+            native_index: SafeCount::new(u64::from(part.native_index)),
+            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| AppError::Internal)?,
             name: name.clone(),
             label,
             state: tool_state(*state),
             text,
             content_ref,
         },
-        VisiblePartKind::ToolResult { call, state } => HistoryPart::ToolResult {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
-            call_id: HistoryEntryIdDto::new(call.as_str()).ok_or(AppError::Internal)?,
+        VisiblePartKind::ToolResult { call, state } => TranscriptPart::ToolResult {
+            native_index: SafeCount::new(u64::from(part.native_index)),
+            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| AppError::Internal)?,
             state: tool_state(*state),
             text,
             content_ref,
         },
-        VisiblePartKind::Plan => HistoryPart::Plan {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
+        VisiblePartKind::Plan => TranscriptPart::Plan {
+            native_index: SafeCount::new(u64::from(part.native_index)),
             text,
             content_ref,
             display: None,
             text_bytes: part
                 .content
                 .as_ref()
-                .and_then(|_| SafeCountDto::new(part.text_bytes)),
+                .and_then(|_| SafeCount::new(part.text_bytes)),
         },
-        VisiblePartKind::Assignment => HistoryPart::Assignment {
-            native_index: SafeCountDto::new(u64::from(part.native_index)),
+        VisiblePartKind::Assignment => TranscriptPart::Assignment {
+            native_index: SafeCount::new(u64::from(part.native_index)),
             text,
             content_ref,
             display: None,
             text_bytes: part
                 .content
                 .as_ref()
-                .and_then(|_| SafeCountDto::new(part.text_bytes)),
+                .and_then(|_| SafeCount::new(part.text_bytes)),
         },
     })
 }

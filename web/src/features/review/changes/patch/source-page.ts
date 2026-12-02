@@ -6,7 +6,7 @@ import {
 } from "../../../../api/changes";
 import type { PatchRange, PatchSourceTarget, PatchWindow } from "../../../../api/changes";
 import { ApiResponseError } from "../../../../api/client";
-import type { PatchFile } from "../../../../api/generated/contracts";
+import type { PatchFile } from "../../../../api/generated";
 import type { PatchLine } from "../patch-position";
 import { patchSourceRows } from "../patch-rows";
 import type { PatchRow } from "../patch-rows";

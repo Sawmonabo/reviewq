@@ -5,16 +5,17 @@
 //! the transport caps the error list. Text of only whitespace counts as empty wherever empty
 //! text removes something.
 
-use reviewq_domain::ledger::{FindingId, RecordRevision, Tool};
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::tools::Tool;
 
 use super::layout::{FixedSection, repeated_fixed_section};
 use super::markdown::{FieldProblem, MarkdownField, check_field};
 use super::refusal::for_agent;
-use super::required;
 use super::{
     CallBinding, FindingAssessment, FindingFields, FindingPatch, LedgerPage, LedgerRead,
     LedgerStore, MAX_ACTIVE_FINDINGS, MAX_EXTRA_NOTES, NoteKey, NoteWrite, RecordField,
-    RecordWrite, Recorded, WriteRefusal,
+    RecordWrite, Recorded, WriteRefusal, required,
 };
 use crate::access::{AppError, FieldError};
 

@@ -1,64 +1,61 @@
 import { read, write } from "./client";
 import type {
   CatalogRequest,
+  CatalogResponse,
   CheckoutSkillsRequest,
+  CheckoutSkillsResponse,
   DisconnectSettings,
   FollowupPreferencesRequest,
+  FollowupPreferencesResponse,
+  RecoveryPreferencesResponse,
   SaveRecoveryPreferencesRequest,
   SaveSettings,
+  SettingsResponse,
   TestConnection,
-} from "./generated/contracts";
-import {
-  isCatalogResponse,
-  isCheckoutSkillsResponse,
-  isFollowupPreferencesResponse,
-  isRecoveryPreferencesResponse,
-  isSettingsResponse,
-  isVerifiedConnectionResponse,
-} from "./generated/validators.mjs";
+  VerifiedConnectionResponse,
+} from "./generated";
 
 export function readSettings(signal: AbortSignal) {
-  return read("/settings", isSettingsResponse, signal);
+  return read<SettingsResponse>("/settings", signal);
 }
 
 export function testConnection(body: TestConnection, signal: AbortSignal) {
-  return write("/settings/test", "POST", body, isVerifiedConnectionResponse, signal);
+  return write<VerifiedConnectionResponse>("/settings/test", "POST", body, signal);
 }
 
 export function browseCatalog(body: CatalogRequest, signal: AbortSignal) {
-  return write("/settings/catalog", "POST", body, isCatalogResponse, signal);
+  return write<CatalogResponse>("/settings/catalog", "POST", body, signal);
 }
 
 export function saveSettings(body: SaveSettings) {
-  return write("/settings", "PUT", body, isSettingsResponse);
+  return write<SettingsResponse>("/settings", "PUT", body);
 }
 
 export function disconnectSettings(body: DisconnectSettings) {
-  return write("/settings/disconnect", "POST", body, isSettingsResponse);
+  return write<SettingsResponse>("/settings/disconnect", "POST", body);
 }
 
 export function readRecoveryPreference(signal: AbortSignal) {
-  return read("/settings/agents/recovery", isRecoveryPreferencesResponse, signal);
+  return read<RecoveryPreferencesResponse>("/settings/agents/recovery", signal);
 }
 
 export function saveRecoveryPreference(body: SaveRecoveryPreferencesRequest) {
-  return write("/settings/agents/recovery", "PUT", body, isRecoveryPreferencesResponse);
+  return write<RecoveryPreferencesResponse>("/settings/agents/recovery", "PUT", body);
 }
 
 export function readFollowupPreference(signal: AbortSignal) {
-  return read("/followups/preferences", isFollowupPreferencesResponse, signal);
+  return read<FollowupPreferencesResponse>("/followups/preferences", signal);
 }
 
 export function saveFollowupPreference(body: FollowupPreferencesRequest) {
-  return write("/followups/preferences", "PUT", body, isFollowupPreferencesResponse);
+  return write<FollowupPreferencesResponse>("/followups/preferences", "PUT", body);
 }
 
 export async function checkoutSkills(body: CheckoutSkillsRequest, signal: AbortSignal) {
-  const result = await write(
+  const result = await write<CheckoutSkillsResponse>(
     "/settings/checkout/skills",
     "POST",
     body,
-    isCheckoutSkillsResponse,
     signal,
   );
   if (

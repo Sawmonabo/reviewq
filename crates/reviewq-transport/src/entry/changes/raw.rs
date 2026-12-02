@@ -6,7 +6,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_app::access::AppError;
-use reviewq_app::changes::{PatchAvailability, PatchContent, PatchRange, PatchRead};
+use reviewq_app::changes::{PatchContent, PatchRange, PatchRead};
+use reviewq_protocol::api::changes::PatchAvailability;
 use serde::Deserialize;
 
 use super::{

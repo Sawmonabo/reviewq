@@ -4,15 +4,18 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use reviewq_app::access::AppError;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::ledger::{
     CallBinding, ClosingRead, ClosingSnapshot, CoverFacts, LastClosing, LedgerSnapshot,
     MAX_TICKET_LINKS, NoteRecord, ParentFinding, ParentVersion, RefusedClosing, ReportLinks,
     SnapshotFinding, SnapshotGuard,
 };
 use reviewq_app::reports::FindingDisposition;
-use reviewq_domain::identity::{MergeRequestIid, Revision, RunId};
-use reviewq_domain::ledger::{CallerRole, FindingId, Tool};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{FindingId, RunId};
+use reviewq_protocol::tools::Tool;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 

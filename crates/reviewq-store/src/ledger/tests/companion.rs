@@ -7,13 +7,12 @@ use std::time::Duration;
 
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::history::FilePosition;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::hosts::{
     ClaudeAnchor, ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeStore, ClaudeTurnResult,
     ClaudeWorkflowStore, HostActivity, HostPhase, LeadStore, MessageBody, MessagePurpose,
     SubmitMessage,
 };
-
-use reviewq_domain::session::LeadTarget;
 
 use super::{activity, lead_idle};
 use crate::SqliteStore;

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import type { HistoryPageResponse } from "../../../../api/generated/contracts";
-import type { Form } from "../../../../api/generated/contracts/questions";
+import type { Form, TranscriptPageResponse } from "../../../../api/generated";
 import { historyPage } from "../../../../api/history";
 import type { SessionAddress } from "../../../../api/history";
 import { describeError } from "../../../../lib/presentation";
@@ -11,7 +10,7 @@ import { questionKey } from "./question-key";
 const ORIGINAL_UNAVAILABLE = "The original question is unavailable in the conversation.";
 
 export type QuestionDestination = {
-  readonly page: HistoryPageResponse;
+  readonly page: TranscriptPageResponse;
   readonly entryId: string;
   readonly locator: string;
   readonly rowId: string;
@@ -142,7 +141,7 @@ export function useQuestionJump(
   return { offscreen, detached, jumping, observe, jump, cancel };
 }
 
-function matches(entry: HistoryPageResponse["data"]["items"][number], form: Form) {
+function matches(entry: TranscriptPageResponse["data"]["items"][number], form: Form) {
   return (
     entry.entryId === form.itemId &&
     entry.turnId === form.turnId &&

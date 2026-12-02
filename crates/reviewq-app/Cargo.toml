@@ -17,7 +17,6 @@ tokio = { version = "1", features = ["rt", "sync", "time"] }
 unicode-normalization = "0.1.26"
 unicode-segmentation = "1.13.3"
 url = "2"
-reviewq-domain = { path = "../reviewq-domain" }
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true

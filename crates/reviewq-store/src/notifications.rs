@@ -6,12 +6,14 @@ pub(crate) mod gitlab;
 pub(crate) mod native;
 
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::notifications::{
     InboxChange, InboxItem, InboxPage, InboxPosition, InboxStore, InboxView, MAX_INBOX_PAGE,
     MAX_INBOX_SELECTION, Notification, NotificationAction, ReviewContext, UnreadCounts,
 };
-use reviewq_domain::identity::{NotificationId, Revision};
+use reviewq_protocol::events::{MAX_INVALIDATION_KEYS, ResourceKey};
+use reviewq_protocol::ids::NotificationId;
+use reviewq_protocol::ids::numbers::Revision;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 
@@ -421,7 +423,7 @@ pub(crate) fn publish(
     tx.desktop_changed = true;
     crate::workspace::advance_queue(&tx.sql)?;
     let mut keys = vec![ResourceKey::Queue];
-    if ids.len() < reviewq_app::events::MAX_INVALIDATION_KEYS {
+    if ids.len() < MAX_INVALIDATION_KEYS {
         keys.extend(
             ids.iter()
                 .cloned()

@@ -1,60 +1,57 @@
 import { queryString, read, write } from "./client";
 import type {
+  ArchivePageResponse,
   LoadSprintsRequest,
+  LoadSprintsResponse,
+  NotificationPageResponse,
   NotificationStateRequest,
+  NotificationStateResponse,
+  QueuePageResponse,
+  QueueSyncResponse,
+  RefreshResponse,
+  RunCardsResponse,
   TrackReviewRequest,
-} from "./generated/contracts";
-import {
-  isArchivePageResponse,
-  isLoadSprintsResponse,
-  isNotificationPageResponse,
-  isNotificationStateResponse,
-  isQueuePageResponse,
-  isQueueSyncResponse,
-  isRefreshResponse,
-  isRunCardsResponse,
-  isTrackReviewResponse,
-  isViewNotificationResponse,
-} from "./generated/validators.mjs";
+  TrackReviewResponse,
+  ViewNotificationResponse,
+} from "./generated";
 
 type Params = Parameters<typeof queryString>[0];
 
 export function readQueue(params: Params, signal: AbortSignal) {
-  return read(`/queue${queryString(params)}`, isQueuePageResponse, signal);
+  return read<QueuePageResponse>(`/queue${queryString(params)}`, signal);
 }
 
 export function readQueueSync(signal: AbortSignal) {
-  return read("/queue/sync", isQueueSyncResponse, signal);
+  return read<QueueSyncResponse>("/queue/sync", signal);
 }
 
 export function refreshQueue() {
-  return write("/queue/refresh", "POST", undefined, isRefreshResponse);
+  return write<RefreshResponse>("/queue/refresh", "POST", undefined);
 }
 
 export function loadSprints(body: LoadSprintsRequest) {
-  return write("/queue/sprints", "POST", body, isLoadSprintsResponse);
+  return write<LoadSprintsResponse>("/queue/sprints", "POST", body);
 }
 
 export function trackReview(body: TrackReviewRequest) {
-  return write("/tracking", "POST", body, isTrackReviewResponse);
+  return write<TrackReviewResponse>("/tracking", "POST", body);
 }
 
 export function readRuns(params: Params, signal: AbortSignal) {
-  return read(`/runs${queryString(params)}`, isRunCardsResponse, signal);
+  return read<RunCardsResponse>(`/runs${queryString(params)}`, signal);
 }
 
 export function readArchive(params: Params, signal: AbortSignal) {
-  return read(`/archive${queryString(params)}`, isArchivePageResponse, signal);
+  return read<ArchivePageResponse>(`/archive${queryString(params)}`, signal);
 }
 
 export function readNotifications(params: Params, signal: AbortSignal) {
-  return read(`/notifications${queryString(params)}`, isNotificationPageResponse, signal);
+  return read<NotificationPageResponse>(`/notifications${queryString(params)}`, signal);
 }
 
 export async function readNotification(id: string, signal: AbortSignal) {
-  const result = await read(
+  const result = await read<ViewNotificationResponse>(
     `/notifications/${encodeURIComponent(id)}`,
-    isViewNotificationResponse,
     signal,
   );
   if (
@@ -66,5 +63,5 @@ export async function readNotification(id: string, signal: AbortSignal) {
 }
 
 export function assignNotifications(body: NotificationStateRequest) {
-  return write("/notifications/state", "POST", body, isNotificationStateResponse);
+  return write<NotificationStateResponse>("/notifications/state", "POST", body);
 }

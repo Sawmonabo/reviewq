@@ -6,14 +6,14 @@ use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::events::Snapshot;
 use reviewq_app::notifications::{
-    self as app, InboxPosition, InboxView, Kind, MAX_INBOX_PAGE, NotificationAction,
+    self as app, InboxPosition, InboxView, MAX_INBOX_PAGE, NotificationAction,
 };
-use reviewq_domain::identity::Revision;
-use reviewq_protocol::notifications::{self as dto, Tab};
-use reviewq_protocol::{
-    MergeRequestIidDto, Page, PageCursorDto, ResourceIdDto, ReviewIdDto, RunIdDto, SessionKeyDto,
-    Success, TicketKeyDto, UtcTimestampDto,
-};
+use reviewq_protocol::api::notifications as dto;
+use reviewq_protocol::api::notifications::{NotificationKind, Tab};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{PageCursor, ResourceId};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::entry::error::{ApiBytes, ApiPath as Path, ApiQuery as Query};
@@ -108,7 +108,7 @@ pub(super) async fn list(
                     id: position.id.to_string(),
                 },
             )?;
-            PageCursorDto::new(token).ok_or(AppError::Internal)
+            PageCursor::new(&token).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = stored
@@ -135,16 +135,12 @@ pub(super) async fn list(
 
 fn review_context(value: app::ReviewContext) -> Result<dto::ReviewContext, AppError> {
     Ok(dto::ReviewContext {
-        review_id: ReviewIdDto::new(value.review_id.as_str()).ok_or(AppError::Internal)?,
+        review_id: value.review_id.clone(),
         title: value.title,
         ticket_title: value.ticket_title,
         project_path: value.project_path,
-        iid: MergeRequestIidDto::new(value.iid.get()).ok_or(AppError::Internal)?,
-        ticket_keys: value
-            .ticket_keys
-            .iter()
-            .map(|key| TicketKeyDto::new(key.as_str()).ok_or(AppError::Internal))
-            .collect::<Result<_, _>>()?,
+        iid: value.iid,
+        ticket_keys: value.ticket_keys.to_vec(),
         our_comments: count(value.our_comments)?,
         unread_replies: count(value.unread_replies)?,
         personal_approval: value.personal_approval,
@@ -160,9 +156,9 @@ pub(super) async fn update(
     let input: dto::StateRequest =
         serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
     let action = match input.action {
-        dto::Action::Read => NotificationAction::Read,
-        dto::Action::Unread => NotificationAction::Unread,
-        dto::Action::Dismiss => NotificationAction::Dismiss,
+        dto::NotificationAction::Read => NotificationAction::Read,
+        dto::NotificationAction::Unread => NotificationAction::Unread,
+        dto::NotificationAction::Dismiss => NotificationAction::Dismiss,
     };
     let ids = input
         .ids
@@ -180,7 +176,7 @@ pub(in crate::entry) fn project_change(
         .value
         .affected
         .iter()
-        .map(|id| ResourceIdDto::new(id.as_str()).ok_or(AppError::Internal))
+        .map(|id| ResourceId::new(id.as_str()).map_err(|_| AppError::Internal))
         .collect::<Result<Vec<_>, _>>()?;
     success(
         dto::StateResult {
@@ -206,34 +202,33 @@ fn counts(value: app::UnreadCounts) -> Result<dto::UnreadCounts, AppError> {
 }
 
 fn notification(value: app::Notification) -> Result<dto::Notification, AppError> {
-    let time = |time| UtcTimestampDto::from_unix_milliseconds(time).ok_or(AppError::Internal);
+    let time = |time| Timestamp::from_unix_milliseconds(time).ok_or(AppError::Internal);
     let tab = match value.kind {
-        Kind::Reply | Kind::EditedReply | Kind::Resolved | Kind::Reopened | Kind::NewHead => {
-            Tab::Changes
-        }
-        Kind::AgentQuestion | Kind::AgentPermission | Kind::AgentFailure | Kind::Quota => {
-            Tab::Agent
-        }
-        Kind::ReportReady | Kind::ReportFailed | Kind::FollowupReady => Tab::Findings,
+        NotificationKind::Reply
+        | NotificationKind::EditedReply
+        | NotificationKind::Resolved
+        | NotificationKind::Reopened
+        | NotificationKind::NewHead => Tab::Changes,
+        NotificationKind::AgentQuestion
+        | NotificationKind::AgentPermission
+        | NotificationKind::AgentFailure
+        | NotificationKind::Quota => Tab::Agent,
+        NotificationKind::ReportReady
+        | NotificationKind::ReportFailed
+        | NotificationKind::FollowupReady => Tab::Findings,
         _ => Tab::Overview,
     };
     Ok(dto::Notification {
-        id: ResourceIdDto::new(value.id.as_str()).ok_or(AppError::Internal)?,
-        source: value.source.to_string(),
-        kind: value.kind.to_string(),
-        review_id: ReviewIdDto::new(value.review.as_str()).ok_or(AppError::Internal)?,
-        run_id: value
-            .run
-            .map(|id| RunIdDto::new(id.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
-        session_key: value
-            .session
-            .map(|id| SessionKeyDto::new(id.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        id: ResourceId::new(value.id.as_str()).map_err(|_| AppError::Internal)?,
+        source: value.source,
+        kind: value.kind,
+        review_id: value.review.clone(),
+        run_id: value.run,
+        session_key: value.session,
         label: value.label,
         event_ref: value
             .event_ref
-            .map(|id| ResourceIdDto::new(id).ok_or(AppError::Internal))
+            .map(|id| ResourceId::new(&id).map_err(|_| AppError::Internal))
             .transpose()?,
         occurred_at: time(value.occurred_at_ms)?,
         read_at: value.read_at_ms.map(time).transpose()?,

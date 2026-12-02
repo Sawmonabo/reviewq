@@ -9,7 +9,8 @@ use futures_util::{SinkExt, StreamExt};
 use reviewq_app::access::{AppError, Part};
 use reviewq_app::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
 use reviewq_app::launch::LaunchProgress;
-use reviewq_domain::identity::NativeSessionId;
+use reviewq_protocol::ids::AgentSessionId;
+use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -18,7 +19,8 @@ use tokio::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
-use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 mod loads;
@@ -29,7 +31,7 @@ mod tool_startups;
 
 pub(super) use reach::Reach;
 use reach::Sightings;
-use reviewq_protocol::deadlines::LONG;
+
 pub(super) use served::{Reply, Served};
 pub(super) use tool_startups::Tools;
 
@@ -203,7 +205,7 @@ impl Effect {
     }
 }
 
-fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<NativeSessionId>, AppError> {
+fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<AgentSessionId>, AppError> {
     Ok(questions
         .lock()
         .map_err(|_| AppError::Internal)?

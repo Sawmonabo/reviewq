@@ -6,10 +6,10 @@ use axum::http::HeaderMap;
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
 use reviewq_app::settings as app;
-use reviewq_domain::identity::Revision;
-use reviewq_domain::settings::{Connection, Identity, JiraTokenType, Provider};
-use reviewq_protocol::settings as dto;
-use reviewq_protocol::{PageCursorDto, ResourceIdDto, RevisionDto};
+use reviewq_app::settings::scope::{Connection, Identity, JiraTokenType, Provider};
+use reviewq_protocol::api::settings as dto;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{PageCursor, ResourceId};
 use sha2::{Digest, Sha256};
 
 use super::error::ApiBytes;
@@ -33,7 +33,7 @@ pub(super) async fn test(
 ) -> Result<Json<dto::VerifiedConnectionResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::TestConnection = decode(&bytes)?;
-    let expected = revision(request.expected_revision)?;
+    let expected = request.expected_revision;
     let saved = entry.store.read_credentials(actor.clone()).await?;
     let draft = draft(request.provider, request.connection, request.token)?;
     let proof = app::verify_connection(
@@ -58,12 +58,12 @@ pub(super) async fn checkout_skills(
     headers: HeaderMap,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<dto::CheckoutSkillsResponse>, ApiError> {
-    use reviewq_domain::session::HostProvider;
-    use reviewq_protocol::HostProviderDto;
+    use reviewq_app::hosts::identity::HostProvider;
+    use reviewq_protocol::api::sessions::HostProviderDto;
 
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::CheckoutSkillsRequest = decode(&bytes)?;
-    let expected = revision(request.expected_revision)?;
+    let expected = request.expected_revision;
     let provider = match request.provider {
         HostProviderDto::Codex => HostProvider::Codex,
         HostProviderDto::Claude => HostProvider::Claude,
@@ -125,7 +125,7 @@ pub(super) async fn catalog(
 ) -> Result<Json<dto::CatalogResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::CatalogRequest = decode(&bytes)?;
-    let expected = revision(request.expected_revision)?;
+    let expected = request.expected_revision;
     let saved = entry.store.read_credentials(actor.clone()).await?;
     let kind = catalog_kind(request.kind, request.board_id, request.view)?;
     let reviewers = kind == app::CatalogKind::Reviewers;
@@ -218,7 +218,7 @@ pub(super) async fn catalog(
         .next
         .map(|next| {
             let cursor = endpoint.encode_cursor(&scope, &next)?;
-            PageCursorDto::new(cursor).ok_or(AppError::Internal)
+            PageCursor::new(&cursor).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = found
@@ -239,7 +239,7 @@ pub(super) async fn save(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::SaveSettings = decode(&bytes)?;
-    let expected = revision(request.expected_revision)?;
+    let expected = request.expected_revision;
     let saved = entry.store.read_credentials(actor.clone()).await?;
     let workspace = scope::draft(
         request.draft.boards,
@@ -305,7 +305,7 @@ pub(super) async fn disconnect(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::Disconnect = decode(&bytes)?;
-    let expected = revision(request.expected_revision)?;
+    let expected = request.expected_revision;
     Ok(Json(view(
         entry
             .store
@@ -328,10 +328,6 @@ async fn revision_snapshot(
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
     serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)
-}
-
-fn revision(value: RevisionDto) -> Result<Revision, AppError> {
-    Revision::try_from(value.get()).map_err(|_| AppError::InvalidRequest)
 }
 
 fn provider(value: dto::Provider) -> Provider {
@@ -373,7 +369,7 @@ fn draft(
 
 fn catalog_kind(
     kind: dto::CatalogKind,
-    board: Option<ResourceIdDto>,
+    board: Option<ResourceId>,
     view: Option<dto::ProjectView>,
 ) -> Result<app::CatalogKind, AppError> {
     use app::{CatalogKind as Kind, ProjectView as View};
@@ -403,13 +399,13 @@ fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, A
         scope,
     } = snapshot.value;
     let mode = if gitlab.is_none() && jira.is_none() {
-        dto::Mode::Setup
+        dto::ConnectionsState::Setup
     } else if gitlab.as_ref().is_some_and(|view| view.configured)
         && jira.as_ref().is_some_and(|view| view.configured)
     {
-        dto::Mode::Connected
+        dto::ConnectionsState::Connected
     } else {
-        dto::Mode::Disconnected
+        dto::ConnectionsState::Disconnected
     };
     let gitlab = match gitlab {
         Some(summary) => {
@@ -450,7 +446,7 @@ fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, A
     };
     success(
         dto::SettingsView {
-            settings_revision: RevisionDto::new(revision.get()).ok_or(AppError::Internal)?,
+            settings_revision: revision,
             mode,
             connections: dto::Connections { gitlab, jira },
             boards: scope
@@ -476,8 +472,8 @@ fn identity(value: Identity) -> Result<dto::Identity, AppError> {
     })
 }
 
-fn resource(value: String) -> Result<ResourceIdDto, AppError> {
-    ResourceIdDto::new(value).ok_or(AppError::Internal)
+fn resource(value: String) -> Result<ResourceId, AppError> {
+    ResourceId::new(&value).map_err(|_| AppError::Internal)
 }
 
 fn catalog_item(value: app::CatalogItem) -> Result<dto::CatalogItem, AppError> {

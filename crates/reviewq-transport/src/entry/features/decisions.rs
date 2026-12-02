@@ -8,11 +8,10 @@ use reviewq_app::decisions::{
     Decision, DecisionRequest, DecisionResult, Disposition, execute_decision,
 };
 use reviewq_app::events::Snapshot;
-use reviewq_domain::identity::Revision;
-use reviewq_protocol::decisions as dto;
-use reviewq_protocol::{
-    CheckpointIdDto, GitShaDto, ReviewIdDto, RevisionDto, Success, UtcTimestampDto,
-};
+use reviewq_protocol::api::decisions as dto;
+use reviewq_protocol::ids::CheckpointId;
+use reviewq_protocol::reply::Success;
+use reviewq_protocol::timestamp::Timestamp;
 
 use crate::entry::error::{ApiBytes, ApiPath as Path};
 use crate::entry::pages::{parse, success};
@@ -34,8 +33,8 @@ pub(super) async fn save(
         DecisionRequest {
             review: parse(&review)?,
             submission: parse(request.submission_id.as_str())?,
-            expected_revision: revision(request.expected_revision)?,
-            expected_settings: revision(request.expected_settings_revision)?,
+            expected_revision: request.expected_revision,
+            expected_settings: request.expected_settings_revision,
             source_sha: parse(request.source_sha.as_str())?,
             checkpoint_id: request.checkpoint_id.map(|id| id.as_str().to_owned()),
             disposition: Some(disposition),
@@ -60,8 +59,8 @@ pub(super) async fn checkpoint(
         DecisionRequest {
             review: parse(&review)?,
             submission: parse(request.submission_id.as_str())?,
-            expected_revision: revision(request.expected_revision)?,
-            expected_settings: revision(request.expected_settings_revision)?,
+            expected_revision: request.expected_revision,
+            expected_settings: request.expected_settings_revision,
             source_sha: parse(request.source_sha.as_str())?,
             checkpoint_id: Some(request.checkpoint_id.as_str().to_owned()),
             disposition: None,
@@ -100,13 +99,12 @@ pub(in crate::entry) fn project_result(
 ) -> Result<Success<dto::DecisionResult>, AppError> {
     let result = stored.value;
     let data = dto::DecisionResult {
-        review_id: ReviewIdDto::new(result.review.as_str()).ok_or(AppError::Internal)?,
-        decision_revision: RevisionDto::new(result.decision.revision.get())
-            .ok_or(AppError::Internal)?,
+        review_id: result.review.clone(),
+        decision_revision: result.decision.revision,
         decision: project(&result.decision)?,
         checkpoint_id: result
             .checkpoint_id
-            .map(|value| CheckpointIdDto::new(value).ok_or(AppError::Internal))
+            .map(|value| CheckpointId::new(&value).map_err(|_| AppError::Internal))
             .transpose()?,
     };
     success(data, stored.cursor)
@@ -123,14 +121,10 @@ pub(in crate::entry) fn domain_disposition(value: dto::Disposition) -> Dispositi
 pub(in crate::entry) fn project(value: &Decision) -> Result<dto::DecisionView, AppError> {
     Ok(dto::DecisionView {
         disposition: value.disposition.map(project_disposition),
-        reviewed_sha: value
-            .reviewed_sha
-            .as_ref()
-            .map(|sha| GitShaDto::new(sha.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        reviewed_sha: value.reviewed_sha.clone(),
         reviewed_at: value
             .reviewed_at_ms
-            .map(|time| UtcTimestampDto::from_unix_milliseconds(time).ok_or(AppError::Internal))
+            .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(AppError::Internal))
             .transpose()?,
     })
 }
@@ -143,18 +137,14 @@ pub(in crate::entry) fn project_disposition(value: Disposition) -> dto::Disposit
     }
 }
 
-fn revision(value: RevisionDto) -> Result<Revision, AppError> {
-    Revision::try_from(value.get()).map_err(|_| AppError::InvalidRequest)
-}
-
 pub(in crate::entry) fn project_attention(
     frontier: &reviewq_app::decisions::Frontier,
 ) -> Result<dto::Attention, AppError> {
     use reviewq_app::decisions::ObservedAttention;
-    use reviewq_protocol::{ResourceIdDto, RunIdDto, SessionKeyDto};
+    use reviewq_protocol::ids::{ResourceId, RunId};
 
-    let resource = |value: &str| ResourceIdDto::new(value).ok_or(AppError::Internal);
-    let run = |value: &str| RunIdDto::new(value).ok_or(AppError::Internal);
+    let resource = |value: &str| ResourceId::new(value).map_err(|_| AppError::Internal);
+    let run = |value: &str| RunId::new(value).map_err(|_| AppError::Internal);
     let occurrence = |event: &ObservedAttention| -> Result<dto::ObservedAttention, AppError> {
         Ok(dto::ObservedAttention {
             event_id: resource(event.id.as_str())?,
@@ -184,8 +174,7 @@ pub(in crate::entry) fn project_attention(
         .map(|session| {
             Ok::<_, AppError>(dto::SessionAttention {
                 run_id: run(session.run.as_str())?,
-                session_key: SessionKeyDto::new(session.session.as_str())
-                    .ok_or(AppError::Internal)?,
+                session_key: session.session.clone(),
                 event: occurrence(&session.event)?,
             })
         })
@@ -202,7 +191,7 @@ pub(in crate::entry) fn project_attention(
                     .as_ref()
                     .map(|id| resource(id.as_str()))
                     .transpose()?,
-                completed_at: UtcTimestampDto::from_unix_milliseconds(followup.completed_at_ms)
+                completed_at: Timestamp::from_unix_milliseconds(followup.completed_at_ms)
                     .ok_or(AppError::Internal)?,
             })
         })

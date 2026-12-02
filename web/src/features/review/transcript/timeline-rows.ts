@@ -1,7 +1,5 @@
 import { defaultRangeExtractor } from "@tanstack/react-virtual";
-import type { HistoryEntry } from "../../../api/generated/contracts";
-import type { HostProviderDto } from "../../../api/generated/contracts/common";
-import type { MessageHistoryItem } from "../../../api/generated/contracts/delivery";
+import type { HostProviderDto, MessageHistoryItem, TranscriptItem } from "../../../api/generated";
 import { deliveryRowKey, type ReadingAnchor } from "./history-window";
 import { activityRows } from "./tool-activity";
 import type { ReadPack, ToolCatalog, ToolRun } from "./tool-activity";
@@ -12,7 +10,7 @@ type MessageRow = {
   readonly kind: "native" | "live" | "delivery";
   readonly id: string;
   readonly deliveryKey?: string;
-  readonly entry?: HistoryEntry;
+  readonly entry?: TranscriptItem;
   readonly delivery?: MessageHistoryItem;
   readonly provisional?: ProvisionalReply;
   readonly grouped?: boolean;
@@ -20,7 +18,7 @@ type MessageRow = {
 export type VisibleRow = MessageRow | ToolRun | ReadPack;
 
 export function timelineRows(
-  entries: readonly HistoryEntry[],
+  entries: readonly TranscriptItem[],
   tools: ToolCatalog,
   expandedRuns: ReadonlyMap<string, boolean>,
   expandedReads: ReadonlySet<string>,
@@ -38,7 +36,7 @@ export function timelineRows(
   const byMessage = new Map(messages.map((item) => [item.messageId, item] as const));
   const linked = new Set<string>();
   const deliveryKeys = new Set<string>();
-  const links = new Map<HistoryEntry, Pick<MessageRow, "delivery" | "deliveryKey">>();
+  const links = new Map<TranscriptItem, Pick<MessageRow, "delivery" | "deliveryKey">>();
   for (const entry of entries) {
     const confirmed = byEntry.get(entry.entryId);
     const correlated = entry.messageId ? byMessage.get(entry.messageId) : undefined;

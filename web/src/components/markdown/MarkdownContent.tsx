@@ -4,7 +4,7 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import type { Components } from "hast-util-to-jsx-runtime";
 import type { Element, Root } from "hast";
-import type { DocumentDisplay } from "../../api/generated/contracts/common";
+import type { DocumentDisplay } from "../../api/generated";
 import { DiagramCacheContext, DiagramDisplayContext } from "./diagram-cache";
 import { prepareLiveMarkdown, type LiveMarkdown } from "./live/blocks";
 import { diagramSource } from "./mermaid";

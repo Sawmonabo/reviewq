@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use clap::{Subcommand, ValueEnum};
-use reviewq_domain::identity::GitSha;
-use reviewq_protocol::GitShaDto;
-use reviewq_protocol::actions as dto;
+use reviewq_protocol::api::actions as dto;
+use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::tools::action::Declaration;
 use serde_json::Value;
 
 use super::Failure;
@@ -65,10 +65,10 @@ pub(super) async fn execute(
                 call_id: context.call()?,
                 turn_id: None,
                 request_entry_id: None,
-                declaration: dto::Declaration {
+                declaration: Declaration {
                     intent: intent.into(),
-                    reviewed_sha: GitShaDto::new(reviewed_sha.as_str())
-                        .ok_or("Invalid reviewed SHA.")?,
+                    reviewed_sha: GitSha::new(reviewed_sha.as_str())
+                        .map_err(|_| "Invalid reviewed SHA.")?,
                     comments,
                 },
             };

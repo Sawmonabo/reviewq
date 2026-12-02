@@ -1,8 +1,7 @@
 //! Outcomes an authored revision records for findings of the parent version.
 
-use reviewq_domain::identity::GitSha;
-
-use super::FindingConclusion;
+use reviewq_protocol::api::reports::FindingConclusion;
+use reviewq_protocol::ids::GitSha;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FindingEdit {
@@ -22,14 +21,5 @@ pub struct ReportEdits {
 impl ReportEdits {
     pub fn is_empty(&self) -> bool {
         self.findings.is_empty()
-    }
-}
-
-impl FindingConclusion {
-    pub fn retires_finding(self) -> bool {
-        matches!(
-            self,
-            Self::Fixed | Self::ClarifiedWithdrawn | Self::Superseded
-        )
     }
 }

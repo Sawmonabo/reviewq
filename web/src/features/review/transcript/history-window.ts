@@ -1,4 +1,4 @@
-import type { HistoryEntry, HistoryPage } from "../../../api/generated/contracts";
+import type { TranscriptItem, TranscriptPage } from "../../../api/generated";
 import { savedValue, saveValue } from "../../../lib/view-preferences";
 import { questionKey } from "./questions/question-key";
 
@@ -26,16 +26,16 @@ export function deliveryRowKey(deliveryId: string) {
   return `delivery:${deliveryId}`;
 }
 
-export function historyKey(entry: HistoryEntry) {
+export function historyKey(entry: TranscriptItem) {
   const question = entry.parts.find((part) => part.kind === "user_question");
   return question && entry.turnId
     ? `question:${questionKey({ requestId: question.requestId, turnId: entry.turnId, itemId: entry.entryId })}`
     : entry.entryId;
 }
 
-export function entriesIn(pages: readonly HistoryPage[]) {
+export function entriesIn(pages: readonly TranscriptPage[]) {
   const seen = new Set<string>();
-  const entries: HistoryEntry[] = [];
+  const entries: TranscriptItem[] = [];
   for (const page of pages) {
     for (const entry of page.items) {
       const key = historyKey(entry);

@@ -15,7 +15,7 @@ import type {
   DiscussionDestination,
   PatchDiscussion,
   PatchDiscussions,
-} from "../../../api/generated/contracts";
+} from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
 import { PageNavigation } from "../../../components/Pagination";
 import { Loading, Notice } from "../../../components/PanelState";

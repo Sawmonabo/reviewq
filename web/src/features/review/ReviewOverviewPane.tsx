@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { MergeRequestRow, ReviewOverview, RunDetail } from "../../api/generated/contracts";
+import type { MergeRequestRow, ReviewOverview, RunDetail } from "../../api/generated";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import { Empty, Loading } from "../../components/PanelState";
 import { readable } from "../../lib/presentation";

@@ -1,9 +1,9 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
 use reviewq_app::hosts::ProvenClaudeChild;
-use reviewq_domain::session::LeadTarget;
+use reviewq_app::hosts::identity::LeadTarget;
+use reviewq_protocol::events::ResourceKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::workflow::ensure_lead;

@@ -1,6 +1,6 @@
 import { decodeUtf8, readBoundedBytes } from "../../api/bounded-bytes";
 import { request } from "../../api/client";
-import type { DrawingHint } from "../../api/generated/contracts/common";
+import type { DrawingHint } from "../../api/generated";
 import type { DiagramCache } from "./diagram-cache";
 import { parseDiagram, renderDiagram } from "./mermaid";
 import {

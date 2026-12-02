@@ -1,4 +1,4 @@
-import type { SprintPair } from "../../api/generated/contracts";
+import type { SprintPair } from "../../api/generated";
 
 export const ownerships = {
   others: "Others’ MRs",

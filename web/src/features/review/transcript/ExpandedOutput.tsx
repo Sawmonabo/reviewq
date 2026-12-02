@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { historyContent } from "../../../api/history";
 import type { SessionAddress } from "../../../api/history";
-import type { HistoryContent } from "../../../api/generated/contracts";
+import type { TranscriptContent } from "../../../api/generated";
 import { Loading, Notice } from "../../../components/PanelState";
 import { useResource } from "../../../hooks/useResource";
 import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
@@ -158,7 +158,7 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
   );
 }
 
-function outputRange(data: HistoryContent) {
+function outputRange(data: TranscriptContent) {
   return {
     text: data.text,
     display: data.display,

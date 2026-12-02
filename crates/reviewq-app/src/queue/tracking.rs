@@ -1,10 +1,10 @@
-use reviewq_domain::identity::{EventCursor, ReviewId, Revision, TicketKey};
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::{ReviewId, TicketKey};
 
+use super::ReviewSource;
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
 use crate::sources::TicketIdentity;
-
-use super::ReviewSource;
 
 pub struct TrackReview {
     pub settings: Revision,

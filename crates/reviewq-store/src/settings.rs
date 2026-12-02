@@ -3,16 +3,17 @@
 use std::collections::HashSet;
 
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::queue::ReviewAuthor;
+use reviewq_app::settings::scope::{
+    Connection, Identity, JiraTokenType, Provider, VerifiedAccount, WorkspaceScope,
+};
 use reviewq_app::settings::{
     ConnectionSummary, Connections, ReducedWorkspace, SavedConnection, SavedCredentials,
     SecretToken, SettingsStore,
 };
-use reviewq_domain::identity::Revision;
-use reviewq_domain::settings::{
-    Connection, Identity, JiraTokenType, Provider, VerifiedAccount, WorkspaceScope,
-};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection as Database, OptionalExtension, params};
 
 use crate::connection::WriteTx;

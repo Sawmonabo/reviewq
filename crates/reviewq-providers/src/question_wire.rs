@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use reviewq_app::hosts::{Question, QuestionOption};
-use reviewq_domain::identity::ReportHash;
+use reviewq_protocol::ids::ReportHash;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 

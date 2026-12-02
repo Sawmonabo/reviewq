@@ -5,8 +5,8 @@ use reviewq_app::events::Snapshot;
 use reviewq_app::history::{
     HistoryParent, HistorySession, HistoryStore, PromptOverviewCheckpoint, SourceAnchor,
 };
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, RunId, SessionKey};
-use reviewq_domain::session::{NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_app::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use rusqlite::{Connection, params};
 
 use crate::events::snapshot;
@@ -46,8 +46,8 @@ impl HistoryStore for SqliteStore {
         &self,
         actor: Actor,
         source: HistorySession,
-        entries: Vec<NativeInputId>,
-    ) -> AppFuture<'_, BTreeMap<NativeInputId, NativeTurnId>> {
+        entries: Vec<InputId>,
+    ) -> AppFuture<'_, BTreeMap<InputId, TurnId>> {
         Box::pin(async move {
             if entries.len() > 100 {
                 return Err(AppError::InvalidRequest);
@@ -129,7 +129,8 @@ pub(crate) fn history_session(
         Some(key) => Some(HistoryParent {
             session_key: parse(&key)?,
             native_id: parse(text(row, 7)?)?,
-            root_native_id: if identity.provider() == reviewq_domain::session::HostProvider::Claude
+            root_native_id: if identity.provider()
+                == reviewq_app::hosts::identity::HostProvider::Claude
             {
                 row.get::<_, Option<String>>(9)?
                     .as_deref()

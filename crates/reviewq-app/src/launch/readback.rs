@@ -3,15 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use reviewq_domain::identity::DeliveryId;
-use reviewq_domain::session::LeadTarget;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::DeliveryId;
+use reviewq_protocol::tools::deadlines::LONG;
 use tokio::time::Instant;
 
+use super::{LaunchReadback, NativeLauncher};
 use crate::access::AppError;
 use crate::hosts::ObservedInput;
-
-use super::{LaunchReadback, NativeLauncher};
+use crate::hosts::identity::LeadTarget;
 
 /// When each uncertain attempt's conversation was first read as never started, on the
 /// process's monotonic clock. A first turn written just before the attempt became uncertain
@@ -67,15 +66,15 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use reviewq_domain::identity::DeliveryId;
-    use reviewq_domain::session::{
-        HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
-    };
+    use reviewq_protocol::ids::DeliveryId;
     use reviewq_utils::fs::AbsolutePath;
 
     use super::NeverStartedReads;
     use crate::access::AppFuture;
     use crate::hosts::ObservedInput;
+    use crate::hosts::identity::{
+        HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
+    };
     use crate::launch::{LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult};
 
     /// A conversation that shows no turn, or, once `started`, the review's turn.

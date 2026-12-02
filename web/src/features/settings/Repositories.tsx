@@ -3,7 +3,7 @@ import type {
   GitlabDraft,
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
-} from "../../api/generated/contracts/settings";
+} from "../../api/generated";
 import { Icon } from "../../components/Icon";
 import { CatalogDialog } from "./catalog/CatalogDialog";
 import { CheckoutSkill } from "./CheckoutSkill";

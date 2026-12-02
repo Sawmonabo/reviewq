@@ -1,12 +1,12 @@
 use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::ResourceKey;
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use reviewq_app::hosts::{
     AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
     QuestionKey, QuestionStatus, SubmitMessage,
 };
-use reviewq_domain::identity::{DeliveryId, SubmissionId};
-use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{DeliveryId, SubmissionId};
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};

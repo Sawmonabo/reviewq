@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { observeSnapshot, watchResources } from "../api/events";
-import type { ResourceKeyDto } from "../api/generated/contracts";
+import type { ResourceKey } from "../api/generated";
 
 type Envelope<T> = { readonly data: T; readonly cursor: string };
 type Result<T> = {
@@ -14,7 +14,7 @@ type Result<T> = {
 export function useResource<T>(
   key: string,
   read: (signal: AbortSignal) => Promise<Envelope<T>>,
-  resources: readonly ResourceKeyDto[] = [],
+  resources: readonly ResourceKey[] = [],
   discardOnError?: (error: unknown) => boolean,
 ) {
   const [result, setResult] = useState<Result<T>>();
@@ -30,7 +30,7 @@ export function useResource<T>(
   const lease = useRef<ReturnType<typeof watchResources> | undefined>(undefined);
 
   useEffect(() => {
-    const entries = JSON.parse(keys) as ResourceKeyDto[];
+    const entries = JSON.parse(keys) as ResourceKey[];
     if (!entries.length) return;
     let timer: number | undefined;
     const registered = watchResources(entries, () => {

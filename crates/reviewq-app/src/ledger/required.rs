@@ -6,11 +6,13 @@
 //! review gives names when one is missing. A full review touches every finding active on the
 //! current version.
 
-use reviewq_domain::ledger::{FindingId, Tool, untouched_findings};
+use reviewq_protocol::api::reports::Publication;
+use reviewq_protocol::ids::FindingId;
+use reviewq_protocol::tools::Tool;
 
 use super::{LedgerSnapshot, NoteSection, SnapshotFinding};
 use crate::access::FieldError;
-use crate::reports::Publication;
+use crate::ledger::rules::untouched_findings;
 
 /// The notes a first version or a full review needs before it publishes, in report order.
 /// Once saved, none of them can be removed, so every later version of the run holds them too.

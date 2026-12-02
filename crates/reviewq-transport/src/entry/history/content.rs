@@ -5,13 +5,12 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::history::{ContentReference, FileContentRef, NativePosition, RpcContentRef};
-use reviewq_domain::identity::{RunId, SessionKey};
-use reviewq_protocol::history::{
-    HistoryAvailability, HistoryContent, HistoryContentResponse, HistoryText,
+use reviewq_protocol::api::transcripts::{
+    TranscriptAvailability, TranscriptContent, TranscriptContentResponse, TranscriptText,
 };
-use reviewq_protocol::{
-    HistoryCursorDto, HistoryEntryIdDto, HistoryGenerationDto, RunIdDto, SafeCountDto,
-    SessionKeyDto,
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::{
+    RunId, SessionKey, TranscriptCursor, TranscriptGeneration, TranscriptItemId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,7 +91,7 @@ pub(in crate::entry) async fn content(
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     Query(input): Query<ContentQuery>,
-) -> Result<Json<HistoryContentResponse>, ApiError> {
+) -> Result<Json<TranscriptContentResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let source = input.reference.clone();
     let mut result = read_content(
@@ -128,7 +127,7 @@ pub(in crate::entry) async fn read_content(
     session: SessionKey,
     input: ContentQuery,
     limit: u32,
-) -> Result<HistoryContentResponse, AppError> {
+) -> Result<TranscriptContentResponse, AppError> {
     let endpoint = &entry.auth.endpoint;
     let reference = Locator::decode(endpoint, &input.reference, &run, &session)?;
     let offset = if let Some(cursor) = input.cursor {
@@ -189,14 +188,14 @@ pub(in crate::entry) async fn read_content(
         })
         .transpose()?;
     success(
-        HistoryContent {
-            run_id: RunIdDto::new(run.as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)?,
-            entry_id: HistoryEntryIdDto::new(reference.item).ok_or(AppError::Internal)?,
-            generation: HistoryGenerationDto::new(generation).ok_or(AppError::Internal)?,
-            availability: HistoryAvailability::Available,
-            offset: SafeCountDto::new(offset).ok_or(AppError::Internal)?,
-            text: HistoryText::new(text).ok_or(AppError::Internal)?,
+        TranscriptContent {
+            run_id: run.clone(),
+            session_key: session.clone(),
+            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| AppError::Internal)?,
+            generation: TranscriptGeneration::new(&generation).map_err(|_| AppError::Internal)?,
+            availability: TranscriptAvailability::Available,
+            offset: SafeCount::new(offset).ok_or(AppError::Internal)?,
+            text: TranscriptText::new(text).ok_or(AppError::Internal)?,
             complete: next_cursor.is_none() && !reset,
             next_cursor,
             reset,
@@ -211,7 +210,7 @@ pub(super) fn reference(
     run: &RunId,
     session: &SessionKey,
     source: &ContentReference,
-) -> Result<HistoryCursorDto, AppError> {
+) -> Result<TranscriptCursor, AppError> {
     ranged_reference(endpoint, run, session, source, 0)
 }
 
@@ -221,7 +220,7 @@ pub(super) fn ranged_reference(
     session: &SessionKey,
     source: &ContentReference,
     offset: u64,
-) -> Result<HistoryCursorDto, AppError> {
+) -> Result<TranscriptCursor, AppError> {
     let (generation, item, part, position) = match source {
         ContentReference::File(source) => (
             &source.generation,
@@ -255,6 +254,6 @@ pub(super) fn ranged_reference(
     )
 }
 
-fn encode(endpoint: &ServiceEndpoint, locator: &Locator) -> Result<HistoryCursorDto, AppError> {
-    HistoryCursorDto::new(endpoint.encode_cursor(TOKEN, locator)?).ok_or(AppError::Internal)
+fn encode(endpoint: &ServiceEndpoint, locator: &Locator) -> Result<TranscriptCursor, AppError> {
+    TranscriptCursor::new(&endpoint.encode_cursor(TOKEN, locator)?).map_err(|_| AppError::Internal)
 }

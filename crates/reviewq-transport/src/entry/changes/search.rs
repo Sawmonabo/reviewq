@@ -4,14 +4,19 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
-use reviewq_app::changes::{PatchSearchCursor, PatchSearchMatch, PatchSearchRequest, PatchSide};
+use reviewq_app::changes::{PatchSearchCursor, PatchSearchMatch, PatchSearchRequest};
+use reviewq_protocol::api::changes::{
+    PatchSearch, PatchSearchCoverage, PatchSearchResponse, PatchSide,
+};
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::{FileId, PageCursor, PatchETag, ReviewId};
+use reviewq_protocol::reply::{Page, Success};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    ApiError, Entry, EventCursorDto, FileIdDto, Page, PageCursorDto, PatchETagDto, Path, Query,
-    ReviewIdDto, SafeCountDto, Success, check_source, dto, parse_review, patch_revision,
-    read_source, valid_revision,
+    ApiError, Entry, Path, Query, check_source, parse_review, patch_revision, read_source,
+    valid_revision,
 };
 
 const SEARCH_CURSOR: &[u8] = b"reviewq-changes-search-v1";
@@ -47,7 +52,7 @@ pub(in crate::entry) async fn search(
     headers: HeaderMap,
     Path(review): Path<String>,
     Query(query): Query<SearchQuery>,
-) -> Result<Json<dto::PatchSearchResponse>, ApiError> {
+) -> Result<Json<PatchSearchResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     if !valid_revision(&query.revision)
@@ -57,7 +62,7 @@ pub(in crate::entry) async fn search(
         || query
             .visible_file_id
             .as_deref()
-            .is_some_and(|file| FileIdDto::new(file).is_none())
+            .is_some_and(|file| FileId::new(file).is_err())
     {
         return Err(AppError::InvalidRequest.into());
     }
@@ -106,9 +111,9 @@ pub(in crate::entry) async fn search(
         .await?;
     check_source(&entry, &actor, &review_id, &source).await?;
     let coverage = match (response.next.is_some(), response.partial) {
-        (true, _) => dto::PatchSearchCoverage::Reading,
-        (false, true) => dto::PatchSearchCoverage::Limited,
-        (false, false) => dto::PatchSearchCoverage::Complete,
+        (true, _) => PatchSearchCoverage::Reading,
+        (false, true) => PatchSearchCoverage::Limited,
+        (false, false) => PatchSearchCoverage::Complete,
     };
     let next = response
         .next
@@ -128,8 +133,8 @@ pub(in crate::entry) async fn search(
                 partial: next.partial,
                 narrow: next.narrow,
             };
-            PageCursorDto::new(endpoint.encode_cursor(SEARCH_CURSOR, &position)?)
-                .ok_or(AppError::Internal)
+            PageCursor::new(&endpoint.encode_cursor(SEARCH_CURSOR, &position)?)
+                .map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = response
@@ -138,9 +143,9 @@ pub(in crate::entry) async fn search(
         .map(hit)
         .collect::<Result<_, _>>()?;
     Ok(Json(Success {
-        cursor: EventCursorDto::new(source.cursor.get()).ok_or(AppError::Internal)?,
-        data: dto::PatchSearch {
-            review_id: ReviewIdDto::new(review).ok_or(AppError::Internal)?,
+        cursor: source.cursor,
+        data: PatchSearch {
+            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
             revision: patch_revision(&response.revision.id)?,
             page: Page::new(items, next).ok_or(AppError::Internal)?,
             coverage,
@@ -148,16 +153,18 @@ pub(in crate::entry) async fn search(
     }))
 }
 
-fn hit(hit: PatchSearchMatch) -> Result<dto::PatchSearchMatch, AppError> {
-    let count = |value: usize| SafeCountDto::new(value as u64).ok_or(AppError::Internal);
-    Ok(dto::PatchSearchMatch {
-        file_id: FileIdDto::new(hit.file_id).ok_or(AppError::Internal)?,
-        patch_etag: PatchETagDto::new(hit.patch_etag).ok_or(AppError::Internal)?,
+fn hit(
+    hit: PatchSearchMatch,
+) -> Result<reviewq_protocol::api::changes::PatchSearchMatch, AppError> {
+    let count = |value: usize| SafeCount::new(value as u64).ok_or(AppError::Internal);
+    Ok(reviewq_protocol::api::changes::PatchSearchMatch {
+        file_id: FileId::new(&hit.file_id).map_err(|_| AppError::Internal)?,
+        patch_etag: PatchETag::new(&hit.patch_etag).map_err(|_| AppError::Internal)?,
         old_path: hit.old_path,
         new_path: hit.new_path,
         side: match hit.side {
-            PatchSide::Old => dto::PatchSide::Old,
-            PatchSide::New => dto::PatchSide::New,
+            PatchSide::Old => reviewq_protocol::api::changes::PatchSide::Old,
+            PatchSide::New => reviewq_protocol::api::changes::PatchSide::New,
         },
         line: count(hit.line as usize)?,
         hunk: count(hit.hunk)?,

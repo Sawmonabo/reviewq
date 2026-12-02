@@ -10,15 +10,17 @@ use reviewq_app::queue::{
     ArchiveDate, ArchiveFilter, ArchiveMetadata, ArchivePosition, ArchiveScope, MAX_QUEUE_PAGE,
     read_archive_metadata,
 };
-use reviewq_protocol::queue as dto;
-use reviewq_protocol::{Page, PageCursorDto, RunIdDto, UpstreamIdDto, UtcTimestampDto};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::ids::PageCursor;
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::reply::Page;
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use super::{queue, signature, sprints};
 use crate::entry::pages::{Context, count, parse, project_review, success};
 use crate::entry::{ApiError, Entry};
-
-use super::{queue, signature, sprints};
 
 const CURSOR: &[u8] = b"reviewq-archived-reviews-v1";
 
@@ -47,7 +49,7 @@ pub(in crate::entry) async fn list(
     State(entry): State<Arc<Entry>>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-) -> Result<Json<dto::ArchivePageResponse>, ApiError> {
+) -> Result<Json<dto::archive::ArchivePageResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let (query, limit, cursor) = parse_query(uri.query().unwrap_or_default())?;
     let fingerprint = signature(&(
@@ -100,7 +102,7 @@ pub(in crate::entry) async fn list(
                     review: position.review.to_string(),
                 },
             )?;
-            PageCursorDto::new(token).ok_or(AppError::Internal)
+            PageCursor::new(&token).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = page
@@ -115,19 +117,12 @@ pub(in crate::entry) async fn list(
             } else {
                 dto::ArchiveMembership::Unknown
             };
-            Ok(dto::ArchiveItem {
-                card: dto::RunCard {
+            Ok(dto::archive::ArchiveItem {
+                card: dto::runs::RunCard {
                     review: project_review(&item.card.review)?,
-                    run_ids: item
-                        .card
-                        .runs
-                        .into_iter()
-                        .map(|id| RunIdDto::new(id.as_str()).ok_or(AppError::Internal))
-                        .collect::<Result<_, _>>()?,
+                    run_ids: item.card.runs.into_iter().collect(),
                 },
-                latest_matching_review_at: item
-                    .latest
-                    .and_then(UtcTimestampDto::from_unix_milliseconds),
+                latest_matching_review_at: item.latest.and_then(Timestamp::from_unix_milliseconds),
                 date_source: item.date.map(|source| match source {
                     ArchiveDate::Decision => dto::ArchiveDate::Decision,
                     ArchiveDate::Report => dto::ArchiveDate::Report,
@@ -147,15 +142,15 @@ pub(in crate::entry) async fn list(
         .boards
         .iter()
         .map(|board| {
-            Ok(dto::ArchiveBoard {
-                id: UpstreamIdDto::new(board.id).ok_or(AppError::Internal)?,
+            Ok(dto::archive::ArchiveBoard {
+                id: UpstreamIdDto::try_from(board.id).map_err(|_| AppError::Internal)?,
                 label: board.label.clone(),
                 available: board.available && !limited,
             })
         })
         .collect::<Result<_, AppError>>()?;
     Ok(Json(success(
-        dto::ArchivePage {
+        dto::archive::ArchivePage {
             page: Page::new(items, next).ok_or(AppError::Internal)?,
             total_archived: count(page.value.total)?,
             total_matching: count(page.value.matching)?,
@@ -238,11 +233,10 @@ fn parse_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), AppErr
         match name.as_ref() {
             "q" if value.chars().count() <= 200 => query.search = value.to_lowercase(),
             "fromInclusive" => {
-                query.from = Some(dto::parse_archive_bound(&value).ok_or(AppError::InvalidRequest)?)
+                query.from = Some(parse_archive_bound(&value).ok_or(AppError::InvalidRequest)?)
             }
             "untilExclusive" => {
-                query.until =
-                    Some(dto::parse_archive_bound(&value).ok_or(AppError::InvalidRequest)?)
+                query.until = Some(parse_archive_bound(&value).ok_or(AppError::InvalidRequest)?)
             }
             "sprintPair" if query.pairs.len() < 32 => query.pairs.push(queue::pair(&value)?),
             "limit" => limit = value.parse().map_err(|_| AppError::InvalidRequest)?,
@@ -258,4 +252,15 @@ fn parse_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), AppErr
     query.pairs.sort_unstable();
     query.pairs.dedup();
     Ok((query, limit, cursor))
+}
+
+/// Compares a caller's timestamp with evidence stored at millisecond precision.
+fn parse_archive_bound(value: &str) -> Option<i64> {
+    let timestamp = value.parse::<jiff::Timestamp>().ok()?;
+    let millis = timestamp.as_millisecond();
+    if jiff::Timestamp::from_millisecond(millis).ok()? == timestamp {
+        Some(millis)
+    } else {
+        None
+    }
 }

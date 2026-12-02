@@ -2,7 +2,7 @@ use reviewq_app::access::{Actor, AppError};
 use reviewq_app::queue::{
     FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns, QueueItem, RunSummary,
 };
-use reviewq_domain::identity::ReviewId;
+use reviewq_protocol::ids::ReviewId;
 use rusqlite::{Connection, Row, params};
 
 use super::workspace::MR_SEARCH;

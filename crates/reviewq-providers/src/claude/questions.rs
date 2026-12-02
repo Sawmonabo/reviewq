@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::{HostProvider, NativeIdentity};
 use reviewq_app::hosts::{
     ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionAccess, QuestionAnswer, QuestionForm,
     QuestionMode, QuestionStatus, QuestionsPort, claude_answer_digest,
 };
-use reviewq_domain::identity::{ReportHash, SubmissionId};
-use reviewq_domain::session::{HostProvider, NativeIdentity};
+use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 

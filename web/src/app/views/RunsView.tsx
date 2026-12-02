@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import type { RunCard, RunStage } from "../../api/generated/contracts";
+import type { RunCard, RunStage } from "../../api/generated";
 import { readArchive, readQueue, readQueueSync, readRuns } from "../../api/workspace";
 import { Icon } from "../../components/Icon";
 import { Pagination } from "../../components/Pagination";

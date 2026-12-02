@@ -1,9 +1,11 @@
 //! Current project membership.
 
-use reviewq_domain::identity::{GitLabOrigin, ProjectId, Revision};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::ProjectId;
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
+use crate::git_hosting::GitLabOrigin;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConfiguredProject {

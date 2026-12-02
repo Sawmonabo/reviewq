@@ -18,10 +18,17 @@ use reviewq_app::access::AppError;
 use reviewq_app::ledger::{
     CallBinding, GateRequest, HookSession, HostSession, passes, publish, readback, record,
 };
-use reviewq_protocol::Success;
-use reviewq_protocol::ledger::{
-    self as dto, LEDGER_TOOLS, LedgerInput, LedgerTool, validate_ledger_input,
+use reviewq_protocol::reply::Success;
+use reviewq_protocol::tools::calls::{
+    CallerBinding, CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest,
+    ToolCallRequest,
 };
+use reviewq_protocol::tools::reviewing::ReviewingInput;
+use reviewq_protocol::tools::reviewing::results::{
+    FindingReceipt, HeldReceipt, LedgerPage, NoteReceipt, SubmitReceipt,
+};
+use reviewq_protocol::tools::validate::validate_ledger_input;
+use reviewq_protocol::tools::{TOOLS, Tool};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -41,22 +48,25 @@ const MAX_HOOK_BODY_BYTES: usize = 4 * 1024;
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(in crate::entry) enum LedgerResult {
-    Finding(dto::FindingReceipt),
-    Note(dto::NoteReceipt),
-    Page(dto::LedgerPage),
-    Submitted(dto::SubmitReceipt),
-    Held(dto::HeldReceipt),
+    Finding(FindingReceipt),
+    Note(NoteReceipt),
+    Page(LedgerPage),
+    Submitted(SubmitReceipt),
+    Held(HeldReceipt),
 }
 
-/// The six tool routes, at `LedgerTool::route()` under `/native/ledger/`, and the two Codex
+/// The six tool routes, at `Tool::route()` under `/native/ledger/`, and the two Codex
 /// hook routes. Each requires the bridge credential.
 pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
     let router = Router::new()
         .route("/native/ledger/gate", post(gate))
         .route("/native/ledger/readback", post(read_back_route));
-    LEDGER_TOOLS.into_iter().fold(router, |router, tool| {
+    let tools = TOOLS
+        .into_iter()
+        .filter_map(|tool| Some((tool, tool.route()?)));
+    tools.fold(router, |router, (tool, route)| {
         router.route(
-            &format!("/native/ledger/{}", tool.route()),
+            &format!("/native/ledger/{route}"),
             post(
                 move |State(entry): State<Arc<Entry>>,
                       bridge: Bridge,
@@ -80,36 +90,36 @@ pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
 pub(in crate::entry) async fn call(
     entry: &Entry,
     binding: CallBinding,
-    tool: LedgerTool,
+    tool: Tool,
     input: &Value,
 ) -> Result<LedgerResult, ApiError> {
     let input = validate_ledger_input(tool, input).map_err(ApiError::InvalidFields)?;
     let store = entry.store.as_ref();
     let endpoint = &entry.auth.endpoint;
     Ok(match input {
-        LedgerInput::SaveFinding(input) => {
+        ReviewingInput::SaveFinding(input) => {
             let recorded = record::save_finding(store, binding, inputs::finding(input)?).await?;
             results::receipt(recorded.receipt)?
         }
-        LedgerInput::SetFindingOutcome(input) => {
+        ReviewingInput::SetFindingOutcome(input) => {
             let recorded =
                 record::set_finding_outcome(store, binding, inputs::assessment(input)?).await?;
             results::receipt(recorded.receipt)?
         }
-        LedgerInput::SaveSection(input) => {
+        ReviewingInput::SaveSection(input) => {
             let recorded = record::save_section(store, binding, inputs::note(input)?).await?;
             results::receipt(recorded.receipt)?
         }
-        LedgerInput::ReadDraft(input) => {
+        ReviewingInput::ReadDraft(input) => {
             let read = inputs::read(endpoint, input)?;
             let page = record::read_draft(store, binding, read).await?;
             LedgerResult::Page(results::page(endpoint, page)?)
         }
-        LedgerInput::SubmitReview(input) => {
+        ReviewingInput::SubmitReview(input) => {
             let receipt = publish::submit_review(store, binding, inputs::submit(input)?).await?;
             LedgerResult::Submitted(results::submit(receipt)?)
         }
-        LedgerInput::WaitForUser(input) => {
+        ReviewingInput::WaitForUser(input) => {
             let held = passes::wait_for_user(store, binding, input.question).await?;
             LedgerResult::Held(results::held(held))
         }
@@ -121,9 +131,9 @@ pub(in crate::entry) async fn call(
 pub(in crate::entry) async fn answer_gate(
     entry: &Entry,
     request: GateRequest,
-) -> Result<dto::GateReply, AppError> {
+) -> Result<StopCheckReply, AppError> {
     let reason = passes::gate(entry.store.as_ref(), request).await?;
-    Ok(reason.map_or_else(dto::GateReply::allow, dto::GateReply::block))
+    Ok(reason.map_or_else(StopCheckReply::allow, StopCheckReply::block))
 }
 
 /// Answers a host's hook after compaction with the read-back text, which is empty when
@@ -131,12 +141,12 @@ pub(in crate::entry) async fn answer_gate(
 pub(in crate::entry) async fn read_back(
     entry: &Entry,
     session: Option<HookSession>,
-) -> Result<dto::ReadbackReply, AppError> {
+) -> Result<CompactionReply, AppError> {
     let text = match session {
         Some(session) => readback::read_back(entry.store.as_ref(), session).await?,
         None => None,
     };
-    Ok(dto::ReadbackReply {
+    Ok(CompactionReply {
         text: text.unwrap_or_default(),
     })
 }
@@ -149,9 +159,9 @@ async fn tool_route(
     bridge: Bridge,
     headers: HeaderMap,
     bytes: Bytes,
-    tool: LedgerTool,
+    tool: Tool,
 ) -> Result<Json<Success<LedgerResult>>, ApiError> {
-    let request: dto::LedgerRequest = bridge.command(&bytes, MAX_TOOL_BODY_BYTES)?;
+    let request: ToolCallRequest = bridge.command(&bytes, MAX_TOOL_BODY_BYTES)?;
     let binding = claude_binding(request.binding)?;
     if let HostSession::Claude { session, .. } = &binding.session {
         require_companion(&entry, &headers, session).await?;
@@ -162,7 +172,7 @@ async fn tool_route(
 
 /// The Claude caller the plugin proves: the linked session, the subagent's ID when one calls,
 /// the tool-use ID and the active turn.
-fn claude_binding(binding: dto::LedgerBinding) -> Result<CallBinding, AppError> {
+fn claude_binding(binding: CallerBinding) -> Result<CallBinding, AppError> {
     Ok(CallBinding {
         session: HostSession::Claude {
             session: parse(binding.session_key.as_str())?,
@@ -181,8 +191,8 @@ async fn gate(
     State(entry): State<Arc<Entry>>,
     bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<dto::GateReply>>, ApiError> {
-    let request: dto::GateRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
+) -> Result<Json<Success<StopCheckReply>>, ApiError> {
+    let request: StopCheckRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
     let thread = parse(request.thread_id.as_str())?;
     entry.codex_hook_reports.record(&thread);
     let request = GateRequest {
@@ -202,8 +212,8 @@ async fn read_back_route(
     State(entry): State<Arc<Entry>>,
     bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<dto::ReadbackReply>>, ApiError> {
-    let request: dto::ReadbackRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
+) -> Result<Json<Success<CompactionReply>>, ApiError> {
+    let request: CompactionRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
     let thread = parse(request.thread_id.as_str())?;
     entry.codex_hook_reports.record(&thread);
     let session = HookSession::Codex(thread);

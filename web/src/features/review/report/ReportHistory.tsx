@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { RunDetail } from "../../../api/generated/contracts";
-import type { ResultSummary } from "../../../api/generated/contracts/followups";
-import type { ReportDelivery, ReportSummary } from "../../../api/generated/contracts/reports";
+import type {
+  ReportDelivery,
+  ReportSummary,
+  ResultSummary,
+  RunDetail,
+} from "../../../api/generated";
 import { reportHistory, reportView } from "../../../api/reports";
 import { Modal } from "../../../components/Modal";
 import { Loading, Notice } from "../../../components/PanelState";

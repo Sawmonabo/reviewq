@@ -4,8 +4,7 @@
 
 use std::fmt::{self, Display, Formatter, Write};
 
-use reviewq_domain::identity::ReportHash;
-use reviewq_domain::ledger::FindingId;
+use reviewq_protocol::ids::{FindingId, ReportHash};
 use sha2::{Digest, Sha256};
 use url::Url;
 

@@ -6,8 +6,9 @@ use std::time::Duration;
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::recovery::{NativeFailure, RecoveryKind};
 use reviewq_app::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
-use reviewq_app::notifications::{Kind, NativeAttention, NativeOccurrence, TrackedNative};
+use reviewq_app::notifications::{NativeAttention, NativeOccurrence, TrackedNative};
 use reviewq_platform::process;
+use reviewq_protocol::api::notifications::NotificationKind;
 use serde::Deserialize;
 use tokio::net::UnixStream;
 use tokio::time::timeout;
@@ -42,13 +43,21 @@ impl Codex {
             for form in self.connection.questions(&thread.id, None)? {
                 if form.state == QuestionStatus::Pending {
                     activity.has_questions = true;
-                    events.push(occurrence(Kind::AgentQuestion, form.item.to_string(), None));
+                    events.push(occurrence(
+                        NotificationKind::AgentQuestion,
+                        form.item.to_string(),
+                        None,
+                    ));
                 }
             }
             if active_flags.iter().any(|flag| flag == "waitingOnApproval") {
                 let page = self.turns(&thread.id, None, false, 1, false).await?;
                 if let Some(turn) = page.data.first().filter(|turn| turn.status == "inProgress") {
-                    events.push(occurrence(Kind::AgentPermission, turn.id.clone(), None));
+                    events.push(occurrence(
+                        NotificationKind::AgentPermission,
+                        turn.id.clone(),
+                        None,
+                    ));
                 }
             }
         } else {
@@ -92,9 +101,9 @@ impl Codex {
                     let quota = failure == Some(RecoveryKind::UsageLimit);
                     let mut event = occurrence(
                         if quota {
-                            Kind::Quota
+                            NotificationKind::Quota
                         } else {
-                            Kind::AgentFailure
+                            NotificationKind::AgentFailure
                         },
                         turn.id.clone(),
                         at,
@@ -352,7 +361,7 @@ fn writer_gone(profile: &Path, thread: &str) -> bool {
     }
 }
 
-fn occurrence(kind: Kind, native_ref: String, at_ms: Option<i64>) -> NativeOccurrence {
+fn occurrence(kind: NotificationKind, native_ref: String, at_ms: Option<i64>) -> NativeOccurrence {
     NativeOccurrence {
         kind,
         native_ref,

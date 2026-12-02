@@ -2,16 +2,17 @@ use std::collections::HashSet;
 
 use reviewq_app::access::AppError;
 use reviewq_app::settings::SavedConnection;
-use reviewq_app::sources::ReviewSourceReader;
-use reviewq_domain::settings::{
-    BoardScope, BoardType, Connection, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES,
-    RepositoryBinding, WorkspaceDraft, WorkspaceScope,
+use reviewq_app::settings::scope::{
+    BoardScope, Connection, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
+    WorkspaceDraft, WorkspaceScope,
 };
-
-use crate::checkout;
-use crate::jira::{Jira, valid_estimate_field, valid_project};
+use reviewq_app::sources::ReviewSourceReader;
+use reviewq_protocol::api::settings::BoardType;
+use reviewq_protocol::ids::provider::ProjectId;
 
 use super::SourceAccounts;
+use crate::checkout;
+use crate::jira::{Jira, valid_estimate_field, valid_project};
 
 impl SourceAccounts {
     pub(super) async fn validate_workspace(
@@ -157,9 +158,9 @@ impl SourceAccounts {
 
 pub(super) async fn checked_checkout(
     source: &crate::GitLab,
-    project: reviewq_domain::identity::ProjectId,
+    project: ProjectId,
     path: &reviewq_utils::fs::AbsolutePath,
-) -> Result<reviewq_domain::settings::CheckoutBinding, AppError> {
+) -> Result<reviewq_app::settings::scope::CheckoutBinding, AppError> {
     let (checked, remote) = checkout::verify_checkout(path).await?;
     source
         .verify_checkout(source.configured_project(project), remote)

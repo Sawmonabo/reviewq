@@ -4,15 +4,17 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use reviewq_domain::identity::{
-    GitLabOrigin, MergeRequestIid, MrIdentity, ProjectId, Revision, TicketKey,
-};
-use reviewq_domain::settings::CheckoutBinding;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::{GitSha, TicketKey};
 
 use super::resolve;
 use crate::access::{AppError, AppFuture};
 use crate::changes::*;
-use crate::queue::{MergeRequestState, ReviewSource};
+use crate::git_hosting::{GitLabOrigin, MrIdentity};
+use crate::queue::ReviewSource;
+use crate::settings::scope::CheckoutBinding;
 use crate::sources::{
     AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, HistoryPage, HistoryStart,
     MatchedReview, MergeRequestAddress, OpenListing, ProjectHistoryPage, ProjectHistoryRow,
@@ -314,7 +316,7 @@ impl ChangeSource for GitLab {
     fn approvals(
         &self,
         _: MrIdentity,
-        _: Option<reviewq_domain::identity::GitSha>,
+        _: Option<GitSha>,
         _: Vec<u64>,
     ) -> AppFuture<'_, ApprovalView> {
         unreachable!()

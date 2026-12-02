@@ -1,4 +1,4 @@
-import type { HostProviderDto } from "../../../api/generated/contracts/common";
+import type { HostProviderDto } from "../../../api/generated";
 import { readable } from "../../../lib/presentation";
 import { deliveryLabels, pendingDelivery } from "../delivery-labels";
 import { HistoryTimestamp } from "./HistoryTimestamp";

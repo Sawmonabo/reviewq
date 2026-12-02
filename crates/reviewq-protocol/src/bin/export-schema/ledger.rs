@@ -1,24 +1,11 @@
-//! The reviewing tool contract: the six input schemas, their filled example and the modules
-//! the Claude plugin loads, which also carry the management tools as the MCP server lists
-//! them. Every mode first proves the example against the schemas it generates.
+//! The modules the Claude plugin loads: the six reviewing tools, the action tool and the
+//! management tools as the MCP server lists them, and schemars' draft 7 form of each, which
+//! the contracts check holds the plugin's fallback to.
 
 use std::error::Error;
 use std::io::{self, Write};
 
-use reviewq_protocol::actions::{TRACK_POSTING, TRACK_POSTING_DESCRIPTION};
-use reviewq_protocol::deadlines::tool_deadline;
-use reviewq_protocol::followups::NextAction;
-use reviewq_protocol::ledger::{
-    ClosingVerdict, LEDGER_TOOLS, LedgerTool, NoteSection, ReadDraft, SaveFinding, SaveSection,
-    SetFindingOutcome, SubmitReview, WaitForUser, validate_against,
-};
-use reviewq_protocol::mcp::MANAGEMENT_TOOLS;
-use reviewq_protocol::reports::{
-    Assessment, FindingBasis, FindingBasisKind, FindingConclusion, FindingKind, FindingLocation,
-    ReportRevision, Severity,
-};
-use reviewq_protocol::{DiscussionIdDto, FindingIdDto, GitShaDto};
-use schemars::JsonSchema;
+use reviewq_protocol::tools::{TOOLS, Tool, ToolGroup};
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
@@ -30,35 +17,12 @@ const MANAGE_MODULES: [(&str, &str); 2] = [
     ("manageChanges", "tool-schema/manage-changes.js"),
 ];
 
+/// Writes the plugin file `mode` names to standard output.
 pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
-    // The one form of the six schemas: the service's validator, the MCP server and the Claude
-    // plugin all read this draft 2020-12 schema, so the model reads the schema the service checks.
-    let schemas = input_schemas(SchemaSettings::draft2020_12());
-    let examples = examples()?;
-    if !examples.iter().map(|(tool, _)| *tool).eq(LEDGER_TOOLS) {
-        return Err("give one example per reviewing tool, in table order".into());
-    }
-    for ((tool, schema), (_, example)) in schemas.iter().zip(&examples) {
-        if let Err(errors) = validate_against(schema, *tool, example) {
-            return Err(format!("the {} example is refused: {errors:?}", tool.name()).into());
-        }
-    }
     let mut output = io::stdout().lock();
     match mode {
-        "--ledger-tools-schema" => serde_json::to_writer_pretty(&mut output, &by_name(schemas))?,
-        "--ledger-tools-example" => serde_json::to_writer_pretty(&mut output, &by_name(examples))?,
         "--claude-tool-schema" => {
-            let tools: Vec<_> = schemas
-                .iter()
-                .map(|(tool, schema)| {
-                    json!({
-                        "name": tool.name(),
-                        "description": tool.description(),
-                        "waitMs": plugin_wait_ms(tool.name()),
-                        "inputSchema": schema,
-                    })
-                })
-                .collect();
+            let tools: Vec<_> = group(ToolGroup::Reviewing).map(registered).collect();
             writeln!(output, "{GENERATED}")?;
             // The management tools fill their own modules, which keeps each file small.
             for (name, path) in MANAGE_MODULES {
@@ -68,10 +32,11 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             serde_json::to_writer_pretty(&mut output, &tools)?;
             writeln!(output, ";")?;
             write!(output, "export const actionTool = ")?;
+            let action = Tool::TrackPosting;
             let action = json!({
-                "name": TRACK_POSTING,
-                "description": TRACK_POSTING_DESCRIPTION,
-                "waitMs": plugin_wait_ms(TRACK_POSTING),
+                "name": action.name(),
+                "description": action.description(),
+                "waitMs": plugin_wait_ms(action),
             });
             serde_json::to_writer_pretty(&mut output, &action)?;
             writeln!(output, ";")?;
@@ -85,17 +50,9 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             let changes = mode == "--claude-manage-changes";
             let (name, _) = MANAGE_MODULES[usize::from(changes)];
             // The management tools as the MCP server lists them, with the plugin's wait.
-            let tools: Vec<_> = MANAGEMENT_TOOLS
-                .into_iter()
+            let tools: Vec<_> = group(ToolGroup::Managing)
                 .filter(|tool| tool.changes() == changes)
-                .map(|tool| {
-                    json!({
-                        "name": tool.name(),
-                        "description": tool.description(),
-                        "waitMs": plugin_wait_ms(tool.name()),
-                        "inputSchema": tool.input_schema(),
-                    })
-                })
+                .map(registered)
                 .collect();
             writeln!(output, "{GENERATED}")?;
             write!(output, "export const {name} = ")?;
@@ -103,14 +60,15 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             write!(output, ";")?;
         }
         "--claude-tool-fallback" => {
-            // Schemars' own Draft 7 form of every tool the plugin registers from the generated
-            // modules, made only for the contracts check, which holds the plugin's fallback rule
-            // to it.
-            let mut fallback = by_name(input_schemas(SchemaSettings::draft07()));
-            for tool in MANAGEMENT_TOOLS {
-                let schema = tool.input_schema_in(SchemaSettings::draft07());
-                fallback.insert(tool.name().to_owned(), Value::Object(schema));
-            }
+            // Schemars' own draft 7 form of every tool the plugin registers from the generated
+            // modules, made only for the contracts check.
+            let fallback: Map<String, Value> = group(ToolGroup::Reviewing)
+                .chain(group(ToolGroup::Managing))
+                .filter_map(|tool| {
+                    let schema = tool.input_schema_in(SchemaSettings::draft07())?;
+                    Some((tool.name().to_owned(), Value::Object(schema)))
+                })
+                .collect();
             serde_json::to_writer_pretty(&mut output, &fallback)?;
         }
         _ => return Err(format!("Unknown contract export mode: {mode}").into()),
@@ -119,172 +77,22 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// How long the plugin waits for the bridge's answer to a call of the tool it registers as
-/// `name`, in milliseconds.
-fn plugin_wait_ms(name: &str) -> u128 {
-    tool_deadline(name).plugin_wait().as_millis()
+/// The tools of `group`, in table order.
+fn group(group: ToolGroup) -> impl Iterator<Item = Tool> {
+    TOOLS.into_iter().filter(move |tool| tool.group() == group)
 }
 
-fn input_schemas(settings: SchemaSettings) -> Vec<(LedgerTool, Value)> {
-    LEDGER_TOOLS
-        .map(|tool| (tool, input_schema(tool, settings.clone())))
-        .into()
+/// A tool as the plugin registers it: its name, description, wait and input schema.
+fn registered(tool: Tool) -> Value {
+    json!({
+        "name": tool.name(),
+        "description": tool.description(),
+        "waitMs": plugin_wait_ms(tool),
+        "inputSchema": tool.input_schema(),
+    })
 }
 
-fn input_schema(tool: LedgerTool, settings: SchemaSettings) -> Value {
-    let mut schema = match tool {
-        LedgerTool::SaveFinding => root::<SaveFinding>(settings),
-        LedgerTool::SetFindingOutcome => root::<SetFindingOutcome>(settings),
-        LedgerTool::SaveSection => root::<SaveSection>(settings),
-        LedgerTool::ReadDraft => root::<ReadDraft>(settings),
-        LedgerTool::SubmitReview => root::<SubmitReview>(settings),
-        LedgerTool::WaitForUser => root::<WaitForUser>(settings),
-    };
-    adapt_strings(&mut schema);
-    schema
-}
-
-/// One self-contained schema, which a host registers as a tool's input schema as is.
-fn root<T: JsonSchema>(settings: SchemaSettings) -> Value {
-    settings
-        .for_deserialize()
-        .into_generator()
-        .into_root_schema_for::<T>()
-        .to_value()
-}
-
-/// Native tool inputs arrive as UTF-8, so UTF-16 surrogates cannot reach these patterns, and
-/// the Rust regex engine rejects them. A string bounded only in bytes also gets that bound as
-/// its character maximum, which the model reads. A description wrapped across doc-comment lines
-/// reads as one paragraph.
-fn adapt_strings(schema: &mut Value) {
-    match schema {
-        Value::Object(object) => {
-            if let Some(Value::String(description)) = object.get_mut("description") {
-                *description = description
-                    .split("\n\n")
-                    .map(|paragraph| paragraph.replace('\n', " "))
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-            }
-            if let Some(Value::String(pattern)) = object.get_mut("pattern") {
-                *pattern = pattern.replace(r"\ud800-\udfff", "");
-            }
-            if let Some(bytes) = object.get("maxUtf8Bytes").cloned()
-                && !object.contains_key("maxLength")
-            {
-                object.insert("maxLength".into(), bytes);
-            }
-            object.values_mut().for_each(adapt_strings);
-        }
-        Value::Array(items) => items.iter_mut().for_each(adapt_strings),
-        _ => (),
-    }
-}
-
-fn by_name(entries: Vec<(LedgerTool, Value)>) -> Map<String, Value> {
-    entries
-        .into_iter()
-        .map(|(tool, value)| (tool.name().to_owned(), value))
-        .collect()
-}
-
-/// One valid input per tool, after the spec's worked calls.
-fn examples() -> Result<Vec<(LedgerTool, Value)>, Box<dyn Error>> {
-    let finding = || FindingIdDto::new("F-01").ok_or("example finding ID");
-    let save_finding = SaveFinding {
-        id: None,
-        expected_revision: None,
-        title: Some("Retry writes the same invoice twice".into()),
-        severity: Some(Severity::P1),
-        blocking: Some(true),
-        kind: Some(FindingKind::Functional),
-        category: None,
-        locations: Some(vec![FindingLocation {
-            path: "src/invoices.rs".into(),
-            line: Some(74),
-        }]),
-        issue: Some(
-            "The retry builds a fresh idempotency key after the first insert commits.".into(),
-        ),
-        consequence: Some("A lost acknowledgement creates a duplicate invoice.".into()),
-        evidence: Some(FindingBasis {
-            kind: FindingBasisKind::Observed,
-            text: "Replaying the request after a dropped reply inserted two rows.".into(),
-        }),
-        proposed_comment: Some(
-            "Reuse the key stored with the first attempt instead of building a new one.".into(),
-        ),
-        reply_to_note: Some("9001".into()),
-        details: None,
-    };
-    let set_finding_outcome = SetFindingOutcome {
-        id: finding()?,
-        expected_revision: 1,
-        outcome: FindingConclusion::Fixed,
-        reason: "The retry now reuses the stored key.".into(),
-        discussion_ids: Vec::new(),
-        checked_sha: None,
-    };
-    let save_section = SaveSection {
-        section: NoteSection::Summary,
-        title: None,
-        body: "The MR retries invoice creation when the payment provider times out.".into(),
-        expected_revision: None,
-    };
-    let read_draft = ReadDraft {
-        ids: vec![finding()?],
-        ..ReadDraft::default()
-    };
-    let submit_review = SubmitReview {
-        verdict: Some(ClosingVerdict::RequestChanges),
-        revision: Some(ReportRevision {
-            sha: Some(
-                GitShaDto::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").ok_or("example SHA")?,
-            ),
-            reason: None,
-        }),
-        full_review: false,
-        assessments: Vec::new(),
-    };
-    let wait_for_user = WaitForUser {
-        question: "Should a retried invoice keep its original number?".into(),
-    };
-    // A selected-thread close from the spec, kept here so the assessment shape is exercised too.
-    let selected_thread_close = SubmitReview {
-        verdict: None,
-        revision: None,
-        full_review: false,
-        assessments: vec![Assessment {
-            discussion_id: DiscussionIdDto::new("D7").ok_or("example discussion ID")?,
-            conclusion: FindingConclusion::StillPresent,
-            reason: "The selected guard still permits an empty list. The original note already asks for that guard.".into(),
-            finding_ids: vec![finding()?],
-            next_action: NextAction::WaitingAuthor,
-        }],
-    };
-    if let Err(errors) = validate_against(
-        &input_schema(LedgerTool::SubmitReview, SchemaSettings::draft2020_12()),
-        LedgerTool::SubmitReview,
-        &serde_json::to_value(&selected_thread_close)?,
-    ) {
-        return Err(format!("the selected-thread example is refused: {errors:?}").into());
-    }
-    Ok(vec![
-        (LedgerTool::SaveFinding, serde_json::to_value(save_finding)?),
-        (
-            LedgerTool::SetFindingOutcome,
-            serde_json::to_value(set_finding_outcome)?,
-        ),
-        (LedgerTool::SaveSection, serde_json::to_value(save_section)?),
-        (LedgerTool::ReadDraft, serde_json::to_value(read_draft)?),
-        (
-            LedgerTool::SubmitReview,
-            serde_json::to_value(submit_review)?,
-        ),
-        (
-            LedgerTool::WaitForUser,
-            serde_json::to_value(wait_for_user)?,
-        ),
-    ])
+/// How long the plugin waits for the bridge's answer to a call of `tool`, in milliseconds.
+fn plugin_wait_ms(tool: Tool) -> u128 {
+    tool.deadline().plugin_wait().as_millis()
 }

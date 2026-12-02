@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use reviewq_domain::identity::ReportHash;
+use reviewq_protocol::ids::ReportHash;
 
 use crate::access::AppError;
 use crate::reading::table::paged::{self, TablePage};

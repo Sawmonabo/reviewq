@@ -5,22 +5,21 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
     QuestionReceipt, QuestionStatus, QuestionsPort,
 };
 use reviewq_app::record::until_recorded;
-use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::HostProvider;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::AgentSessionId;
+use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-use crate::question_wire::{NativeQuestion, project_questions, request_id, visible};
 
 use super::Codex;
 use super::connection::AnswerError;
 use super::session::{Thread, ThreadStatus, canonical_cwd};
+use crate::question_wire::{NativeQuestion, project_questions, request_id, visible};
 
 const MAX_FORMS: usize = 64;
 const MAX_RESULT_SECONDS: u64 = 8;
@@ -53,7 +52,7 @@ struct NativeForm {
 }
 
 impl QuestionsPort for Codex {
-    fn supports_questions(&self, identity: &reviewq_domain::session::NativeIdentity) -> bool {
+    fn supports_questions(&self, identity: &reviewq_app::hosts::identity::NativeIdentity) -> bool {
         identity.profile() == &self.profile && identity.provider() == HostProvider::Codex
     }
 
@@ -394,7 +393,7 @@ fn display_status(durable: QuestionStatus, live: Option<QuestionStatus>) -> Ques
 }
 
 impl Questions {
-    pub(super) fn pending_threads(&mut self) -> Vec<NativeSessionId> {
+    pub(super) fn pending_threads(&mut self) -> Vec<AgentSessionId> {
         self.prune();
         let mut threads: Vec<_> = self
             .0

@@ -19,7 +19,7 @@ import type {
   PatchFile,
   PatchPath,
   PatchSearchMatch,
-} from "../../../api/generated/contracts";
+} from "../../../api/generated";
 import { Empty, Notice } from "../../../components/PanelState";
 import { safeUrl } from "../../../lib/presentation";
 import { ChangedFilePicker } from "./ChangedFilePicker";

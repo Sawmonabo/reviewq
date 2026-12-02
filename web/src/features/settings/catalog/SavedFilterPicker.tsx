@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { CatalogItem } from "../../../api/generated/contracts/settings";
+import type { CatalogItem } from "../../../api/generated";
 import { Empty, Loading, Notice } from "../../../components/PanelState";
 import type { CatalogConnection } from "../scope-draft";
 import { useCatalogLookup } from "./useCatalogLookup";

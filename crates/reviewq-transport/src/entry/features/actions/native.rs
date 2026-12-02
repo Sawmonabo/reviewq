@@ -7,10 +7,10 @@ use reviewq_app::access::AppError;
 use reviewq_app::actions::{
     ActionDeclaration, CommentTarget, Intent, declare_publication, reconcile_publication,
 };
-use reviewq_domain::identity::ReportHash;
-use reviewq_domain::session::{HostProvider, LeadTarget};
-use reviewq_protocol::Success;
-use reviewq_protocol::actions as dto;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_protocol::api::actions as dto;
+use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::reply::Success;
 use sha2::{Digest, Sha256};
 
 use super::project;
@@ -43,7 +43,7 @@ pub(in crate::entry::features) async fn declare(
     headers: HeaderMap,
     bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<dto::Action>>, ApiError> {
+) -> Result<Json<Success<dto::PublicationAction>>, ApiError> {
     let command: dto::DeclareCommand = bridge.command(&bytes, MAX_DECLARE_BODY_BYTES)?;
     let encoded = serde_json::to_vec(&command.declaration).map_err(|_| AppError::Internal)?;
     if encoded.len() > 64 * 1024 {
@@ -115,7 +115,7 @@ pub(in crate::entry::features) async fn reconcile(
     headers: HeaderMap,
     bridge: Bridge,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<Option<dto::Action>>>, ApiError> {
+) -> Result<Json<Success<Option<dto::PublicationAction>>>, ApiError> {
     let command: dto::ReconcileCommand = bridge.command(&bytes, MAX_RECONCILE_BODY_BYTES)?;
     let proof = entry.workflow.proof.as_ref();
     let source = entry.source_reader().await?;

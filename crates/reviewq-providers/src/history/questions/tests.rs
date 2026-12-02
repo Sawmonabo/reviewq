@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use reviewq_app::history::{HistorySession, NativeHistoryReader, VisiblePartKind};
-use reviewq_domain::session::{NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_app::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
@@ -206,7 +206,7 @@ async fn native_opening_is_located_without_showing_tool_payloads() {
     fs::write(rollout, bytes).unwrap();
     let cancel = AtomicBool::new(false);
     let source = locator::locate(&session, &cancel).unwrap().unwrap();
-    let target: (NativeTurnId, NativeInputId) = (turn.parse().unwrap(), id.parse().unwrap());
+    let target: (TurnId, InputId) = (turn.parse().unwrap(), id.parse().unwrap());
     let wrong_turn = ("other-turn".parse().unwrap(), target.1.clone());
     let found = native_locations(&source, &[wrong_turn, target.clone()], &cancel).unwrap();
     assert_eq!(found.len(), 1);

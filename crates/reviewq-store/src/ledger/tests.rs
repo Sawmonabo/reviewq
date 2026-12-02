@@ -1,11 +1,10 @@
 use reviewq_app::ledger::{
     CallBinding, FindingFields, HostSession, LedgerRead, LedgerSelection, LedgerStore, NoteKey,
-    NoteSection, NoteWrite, RecordWrite,
+    NoteWrite, RecordWrite,
 };
-use reviewq_app::reports::{
-    FindingBasis, FindingBasisKind, FindingDetails, FindingKind, FindingLocation, Severity,
-};
-use reviewq_domain::ledger::Tool;
+use reviewq_app::reports::{FindingBasis, FindingDetails, FindingLocation};
+use reviewq_protocol::api::reports::{FindingBasisKind, FindingKind, NoteSection, Severity};
+use reviewq_protocol::tools::Tool;
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::SqliteStore;

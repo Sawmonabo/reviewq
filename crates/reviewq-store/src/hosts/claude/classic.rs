@@ -1,8 +1,9 @@
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
 use reviewq_app::hosts::ClaudeClassicEvent;
-use reviewq_domain::identity::{NotificationId, RunId, SessionKey};
-use reviewq_domain::session::LeadTarget;
+use reviewq_app::hosts::identity::LeadTarget;
+use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{NotificationId, RunId, SessionKey};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -90,14 +91,14 @@ pub(super) fn permission_alert(
     turn: String,
 ) -> Result<Option<NotificationId>, StoreError> {
     let occurrence = reviewq_app::notifications::NativeOccurrence {
-        kind: reviewq_app::notifications::Kind::AgentPermission,
+        kind: NotificationKind::AgentPermission,
         native_ref: turn,
         at_ms: Some(unix_millis().ok_or(AppError::Internal)?),
         desktop_episode: None,
     };
     crate::notifications::native::insert(
         db,
-        reviewq_domain::session::HostProvider::Claude,
+        reviewq_app::hosts::identity::HostProvider::Claude,
         lead.target(),
         occurrence,
     )

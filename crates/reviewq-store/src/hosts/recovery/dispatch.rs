@@ -1,4 +1,6 @@
 use reviewq_app::access::AppError;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
 use reviewq_app::hosts::{
     DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose,
@@ -7,9 +9,9 @@ use reviewq_app::ledger::readback::{PRIVATE_WORK, append_rule};
 use reviewq_app::workflow::{
     WorkflowAdmission, WorkflowBinding, WorkflowRequirement, WorkflowRequirements,
 };
-use reviewq_domain::identity::{MrIdentity, ReportHash, SubmissionId};
-use reviewq_domain::ledger::Tool;
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{ReportHash, SubmissionId};
+use reviewq_protocol::tools::Tool;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
@@ -252,9 +254,7 @@ pub(crate) fn advance(
                 auth.episode,submission.as_str()],
         )?;
         if adopted != 0 {
-            tx.emit(&[reviewq_app::events::ResourceKey::Followup(Some(
-                lead.review_id().clone(),
-            ))])?;
+            tx.emit(&[ResourceKey::Followup(Some(lead.review_id().clone()))])?;
         }
     }
     if changed != 0 {

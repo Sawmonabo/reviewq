@@ -1,19 +1,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_domain::identity::{GitSha, NativeSessionId, RunId, SessionKey, SubmissionId};
+use reviewq_protocol::ids::{AgentSessionId, GitSha, RunId, SessionKey, SubmissionId};
 use tokio::time::Instant;
-
-use crate::access::{Actor, AppError};
-use crate::events::Snapshot;
-use crate::record::until_recorded;
-use crate::settings::RuntimeSources;
-use crate::workflow::{WorkflowBinding, WorkflowRequirement};
 
 use super::{
     DeliveryClaim, DeliveryReceipt, DeliveryWork, LeadStore, MessageBody, NativeHost,
     RecoverableDelivery, SubmitMessage,
 };
+use crate::access::{Actor, AppError};
+use crate::events::Snapshot;
+use crate::record::until_recorded;
+use crate::settings::RuntimeSources;
+use crate::workflow::{WorkflowBinding, WorkflowRequirement};
 
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
 /// service cuts `recover_delivery` at this time. Within it the host must return its
@@ -41,11 +40,11 @@ pub struct FollowupResume {
 }
 
 impl FollowupResume {
-    pub fn thread(&self) -> &NativeSessionId {
+    pub fn thread(&self) -> &AgentSessionId {
         self.claim.target.binding().identity().native_id()
     }
 
-    pub async fn check(self, pending_threads: Vec<NativeSessionId>) -> Result<(), AppError> {
+    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), AppError> {
         self.store
             .authorize_followup_dispatch(self.claim, pending_threads)
             .await
@@ -126,7 +125,7 @@ impl DispatchGuard {
     pub fn confirm_workflow(
         mut self,
         settings: &crate::workflow::ReadyWorkflow,
-        head: &reviewq_domain::identity::GitSha,
+        head: &reviewq_protocol::ids::GitSha,
     ) -> Result<Self, AppError> {
         let guard = self.workflow().ok_or(AppError::InvalidRequest)?;
         if &guard.ready != settings || &guard.head != head {
@@ -136,7 +135,7 @@ impl DispatchGuard {
         Ok(self)
     }
 
-    pub async fn check(self, pending_threads: Vec<NativeSessionId>) -> Result<(), AppError> {
+    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), AppError> {
         if self.workflow().is_some() && !self.workflow_confirmed {
             return Err(AppError::Forbidden);
         }

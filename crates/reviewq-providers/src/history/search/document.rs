@@ -5,14 +5,13 @@ use reviewq_app::history::FileContentRef;
 use reviewq_app::history::document::{Position, Query, WindowResult};
 use reviewq_app::history::search::SearchPoint;
 use reviewq_app::history::search::document::{Projection, occurrences, project};
+use reviewq_app::hosts::identity::SessionTarget;
 use reviewq_app::reading::table::paged::MAX_INDEXED_BYTES;
-use reviewq_domain::session::SessionTarget;
 use reviewq_utils::wait::{self, Budget};
 
+use super::{MatchSource, Matches};
 use crate::history::documents::{self, Documents};
 use crate::history::locator::Source;
-
-use super::{MatchSource, Matches};
 
 pub(super) fn scan(
     matches: &mut Matches<'_>,

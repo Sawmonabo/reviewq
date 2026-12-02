@@ -3,14 +3,15 @@
 
 use std::fmt::Write as _;
 
-use reviewq_domain::ledger::{GateDecision, PassKind, PassState, Tool};
+use reviewq_protocol::api::reports::{PassKind, PassState};
+use reviewq_protocol::tools::Tool;
 
 use super::readback::push_quoted;
 use super::record::capitalized;
 use super::refusal::{for_agent, root};
-use super::required;
-use super::{CallBinding, GateAnswer, GateRequest, HoldReceipt, LedgerStore, OpenPass};
+use super::{CallBinding, GateAnswer, GateRequest, HoldReceipt, LedgerStore, OpenPass, required};
 use crate::access::AppError;
+use crate::ledger::rules::GateDecision;
 
 /// Holds the run's open pass with `question`, the question the user must answer, until the
 /// lead's next turn starts. Completes no assessment and lets the turn end.

@@ -4,14 +4,13 @@ use std::io::Read;
 use reviewq_app::access::AppError;
 use reviewq_app::history::{QuestionOutcome, VisibleKind, VisiblePartKind};
 use reviewq_app::hosts::Question;
-use reviewq_domain::identity::{NativeInputId, NativeSessionId};
+use reviewq_protocol::ids::{AgentSessionId, InputId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
-
-use crate::question_wire::{claude, request_id, visible};
 
 use super::{
     BodySink, ID_BYTES, Message, Projection, Text, Window, contents, date, invalid, object, string,
 };
+use crate::question_wire::{claude, request_id, visible};
 
 pub(in crate::history) const ASK_USER_QUESTION: &str = "AskUserQuestion";
 pub(super) const INPUT_WINDOW: Window = Window {
@@ -22,8 +21,8 @@ pub(super) const INPUT_WINDOW: Window = Window {
 
 pub(super) fn project<R: Read>(
     reader: &mut JsonStreamReader<R>,
-    native: &NativeSessionId,
-    root: Option<&NativeSessionId>,
+    native: &AgentSessionId,
+    root: Option<&AgentSessionId>,
     window: Window,
     output: &mut BodySink<'_>,
 ) -> Result<Projection, AppError> {
@@ -152,8 +151,8 @@ impl QuestionResult {
 pub(in crate::history) fn result(
     source: &super::super::locator::Source,
     input: impl Read,
-    assistant: &NativeInputId,
-    call: &NativeInputId,
+    assistant: &InputId,
+    call: &InputId,
     questions: &[Question],
 ) -> Option<QuestionResult> {
     let mut reader = JsonStreamReader::new(super::NameBudget::new(input));
@@ -259,7 +258,7 @@ pub(in crate::history) fn result(
 
 fn result_block<R: Read>(
     reader: &mut JsonStreamReader<R>,
-    call: &NativeInputId,
+    call: &InputId,
 ) -> Result<Option<bool>, AppError> {
     if reader.peek().map_err(invalid)? != ValueType::Object {
         reader.skip_value().map_err(invalid)?;

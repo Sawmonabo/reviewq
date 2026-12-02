@@ -1,20 +1,22 @@
 //! Lead registration, durable admission and claimed native delivery ports.
 
-use reviewq_domain::identity::{
-    DeliveryFence, DeliveryId, NativeInputId, NativeSessionId, NativeTurnId, ReceiptId, ReportHash,
-    ReviewId, Revision, RunId, SessionKey, SubmissionId,
+use reviewq_protocol::ids::numbers::{DeliveryFence, Revision};
+use reviewq_protocol::ids::{
+    AgentSessionId, DeliveryId, InputId, ReceiptId, ReportHash, ReviewId, RunId, SessionKey,
+    SubmissionId, TurnId,
 };
-use reviewq_domain::session::{HostProvider, LeadTarget, NativeBinding, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;
 use crate::history::{HistorySession, NativeHistoryPage, NativePosition};
+use crate::hosts::identity::{HostProvider, LeadTarget, NativeBinding, SessionTarget};
 use crate::queue::{ReviewLookup, ReviewSource};
 use crate::sources::{ProjectHistoryStore, ReviewResolution, ReviewSourceReader, resolve_review};
 use crate::workspace::WorkspaceStore;
 
 mod claude;
+pub mod identity;
 mod messages;
 mod questions;
 mod registration;
@@ -80,7 +82,7 @@ pub enum HostPhase {
 }
 
 pub trait NativeHost: QuestionsPort + Send + Sync {
-    fn prove(&self, native_id: NativeSessionId) -> AppFuture<'_, HostProof>;
+    fn prove(&self, native_id: AgentSessionId) -> AppFuture<'_, HostProof>;
     fn history(
         &self,
         target: HistorySession,
@@ -153,23 +155,23 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
     fn history_around(
         &self,
         _target: HistorySession,
-        _id: NativeInputId,
+        _id: InputId,
         _anchor: Option<(NativePosition, String)>,
         _limit: u16,
     ) -> AppFuture<'_, NativeHistoryPage> {
         Box::pin(async { Err(AppError::Unavailable) })
     }
 
-    fn interruptible_turn(&self, target: LeadTarget) -> AppFuture<'_, Option<NativeTurnId>>;
+    fn interruptible_turn(&self, target: LeadTarget) -> AppFuture<'_, Option<TurnId>>;
 
-    fn observe_interrupt(&self, _target: LeadTarget, _turn: NativeTurnId) -> AppFuture<'_, bool> {
+    fn observe_interrupt(&self, _target: LeadTarget, _turn: TurnId) -> AppFuture<'_, bool> {
         Box::pin(async { Ok(false) })
     }
 
     fn interrupt_managed(
         &self,
         _target: LeadTarget,
-        _turn: NativeTurnId,
+        _turn: TurnId,
     ) -> AppFuture<'_, recovery::InterruptState> {
         Box::pin(async { Err(AppError::Unavailable) })
     }
@@ -198,7 +200,7 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
 
     /// Whether the open conversation `thread` runs ReviewQ's approved hooks now. A host that
     /// holds it without them is asked once to reload them first.
-    fn hooks_live(&self, thread: NativeSessionId) -> AppFuture<'_, LiveHooks>;
+    fn hooks_live(&self, thread: AgentSessionId) -> AppFuture<'_, LiveHooks>;
 }
 
 /// What a host shows of ReviewQ's hooks in one open conversation.
@@ -232,7 +234,7 @@ pub enum HookApproval {
 /// Resolves the companion's identity against the service-selected Claude profile.
 pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool;
-    fn inspect_lead(&self, session: NativeSessionId) -> AppFuture<'_, HostProof>;
+    fn inspect_lead(&self, session: AgentSessionId) -> AppFuture<'_, HostProof>;
     /// Proves the lead conversation `context` names from the rows of its file, at the place
     /// the context names or wherever it is found, or names only that place while Claude Code
     /// has written the conversation nowhere. `NotFound` when the named file holds another
@@ -248,7 +250,7 @@ pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
         &self,
         session: HistorySession,
         anchor: ClaudeAnchor,
-        entry: NativeInputId,
+        entry: InputId,
         text: MessageBody,
     ) -> AppFuture<'_, ()>;
 
@@ -270,7 +272,7 @@ pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
 }
 
 pub struct ClaudeContext {
-    pub session_id: NativeSessionId,
+    pub session_id: AgentSessionId,
     pub profile: AbsolutePath,
     pub cwd: AbsolutePath,
     pub transcript: Option<AbsolutePath>,
@@ -303,7 +305,7 @@ pub async fn link_codex(
     store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
     source: &dyn ReviewSourceReader,
     host: &dyn NativeHost,
-    native_id: NativeSessionId,
+    native_id: AgentSessionId,
     target: String,
 ) -> Result<NativeLink, AppError> {
     let proof = host.prove(native_id).await?;
@@ -342,7 +344,7 @@ pub struct RegisterLead {
     pub review: ReviewSource,
     pub provider: HostProvider,
     pub profile: AbsolutePath,
-    pub native_id: NativeSessionId,
+    pub native_id: AgentSessionId,
     pub session_key: SessionKey,
     pub cwd: AbsolutePath,
     pub native_source: Option<AbsolutePath>,
@@ -527,8 +529,8 @@ pub struct DeliveryReceipt {
 /// An exact native input address within the receipt's run/session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedInput {
-    pub turn_id: NativeTurnId,
-    pub entry_id: NativeInputId,
+    pub turn_id: TurnId,
+    pub entry_id: InputId,
 }
 
 /// The recorded result. Started always includes the input that proves it.
@@ -669,7 +671,7 @@ pub trait LeadStore: Send + Sync {
     fn authorize_followup_dispatch(
         &self,
         claim: DeliveryClaim,
-        pending_threads: Vec<NativeSessionId>,
+        pending_threads: Vec<AgentSessionId>,
     ) -> AppFuture<'_, ()>;
 
     /// Fresh-source proof requirements for exactly one current automatic claim.

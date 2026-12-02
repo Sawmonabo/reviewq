@@ -11,8 +11,8 @@ use reviewq_app::reports::{
     MAX_DISPLAY_BLOCKS, MAX_DISPLAY_CARD_LEADS_BYTES, MAX_DISPLAY_HEADINGS_BYTES, ReportReference,
     build_report_display_index, json_text_bytes,
 };
-use reviewq_domain::identity::{ReportHash, RunId};
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::{ReportHash, RunId};
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::wait::{self, Budget};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};

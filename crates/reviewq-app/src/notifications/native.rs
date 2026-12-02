@@ -1,15 +1,14 @@
-use reviewq_domain::identity::{NativeTurnId, SessionKey};
+use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::ids::{SessionKey, TurnId};
 
 use crate::access::{AppError, AppFuture};
 use crate::history::HistorySession;
 use crate::hosts::{HostActivity, HostProof, NativeSessionMetadata, ObservedAsyncQuestion};
 use crate::workflow::NativeWorkflowProof;
 
-use super::Kind;
-
 pub struct TrackedNative {
     pub session: HistorySession,
-    pub known_failure: Option<NativeTurnId>,
+    pub known_failure: Option<TurnId>,
     pub child_cursor: Option<NativeChildCursor>,
     pub started_at_ms: i64,
     pub questions: Vec<ObservedAsyncQuestion>,
@@ -35,14 +34,14 @@ pub struct NativeAttention {
     pub activity: Option<HostActivity>,
     pub metadata: NativeSessionMetadata,
     pub children: Option<DiscoveredChildren>,
-    pub terminal_failure: Option<NativeTurnId>,
+    pub terminal_failure: Option<TurnId>,
     pub recoverable: Option<crate::hosts::recovery::NativeFailure>,
     pub events: Vec<NativeOccurrence>,
     pub async_questions: Vec<ObservedAsyncQuestion>,
 }
 
 pub struct NativeOccurrence {
-    pub kind: Kind,
+    pub kind: NotificationKind,
     pub native_ref: String,
     pub at_ms: Option<i64>,
     pub desktop_episode: Option<String>,

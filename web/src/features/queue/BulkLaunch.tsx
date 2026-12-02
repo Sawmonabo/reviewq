@@ -4,11 +4,12 @@ import type { KeyboardEvent } from "react";
 import { readOverview } from "../../api/client";
 import type {
   HostProviderDto,
+  Preview,
+  Receipt,
   ReviewOverview,
   RunPrepareRequest,
   RunStartRequest,
-} from "../../api/generated/contracts";
-import type { Preview, Receipt } from "../../api/generated/contracts/launch";
+} from "../../api/generated";
 import { prepareRun, registerRun, runCatalog } from "../../api/launch";
 import { readQueue, trackReview } from "../../api/workspace";
 import { Modal } from "../../components/Modal";

@@ -5,17 +5,14 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::launch as app;
-use reviewq_domain::identity::{GitSha, ReviewId, Revision, SubmissionId};
-use reviewq_domain::session::HostProvider;
-use reviewq_domain::settings::NativeSkill;
-use reviewq_protocol::launch as dto;
-use reviewq_protocol::settings::Skill;
-use reviewq_protocol::{
-    GitShaDto, HistoryEntryIdDto, HistoryTurnIdDto, HostProviderDto, ObservedInputDto,
-    ResourceIdDto, ReviewIdDto, RevisionDto, RunIdDto, SessionKeyDto, SubmissionIdDto,
-    UtcTimestampDto,
-};
+use reviewq_app::settings::scope::NativeSkill;
+use reviewq_protocol::api::sessions::{HostProviderDto, ObservedInputDto};
+use reviewq_protocol::api::settings::Skill;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, ResourceId, ReviewId, SubmissionId, TranscriptItemId};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
@@ -29,15 +26,17 @@ pub(super) mod queue;
 
 pub(super) use cancel::cancel;
 use prepare::{Preparer, load};
+use reviewq_protocol::api::launch as dto;
+use reviewq_protocol::ids::TranscriptGeneration;
 use reviewq_utils::fs::AbsolutePath;
 
 pub(super) async fn catalog(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     ApiBytes(bytes): ApiBytes,
-) -> Result<Json<dto::CatalogResponse>, ApiError> {
+) -> Result<Json<dto::RunCatalogResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let request: dto::CatalogRequest = decode(&bytes)?;
+    let request: dto::RunCatalogRequest = decode(&bytes)?;
     let found = load(
         &entry,
         actor,
@@ -49,7 +48,7 @@ pub(super) async fn catalog(
     let result = dto::Catalog {
         review_id: request.review_id,
         provider: request.provider,
-        settings_revision: RevisionDto::new(value.settings.get()).ok_or(AppError::Internal)?,
+        settings_revision: value.settings,
         checkout: path(&value.checkout.root)?,
         default_skill: value.default_skill.map(skill).transpose()?,
         skills: value
@@ -130,10 +129,7 @@ pub(super) fn dashboard_command(bytes: &[u8]) -> Result<LaunchCommand, AppError>
             input.model,
             input.effort,
         )?,
-        expected_revision: Some(
-            Revision::try_from(input.expected_settings_revision.get())
-                .map_err(|_| AppError::InvalidRequest)?,
-        ),
+        expected_revision: Some(input.expected_settings_revision),
         expected_sha: Some(parse(input.source_sha.as_str())?),
         digest: Sha256::digest(&request).into(),
         door: app::LaunchDoor::Dashboard,
@@ -193,11 +189,11 @@ fn queued(
     since_ms: i64,
     cause: Option<app::Cause>,
 ) -> Result<dto::Receipt, AppError> {
-    let since = || UtcTimestampDto::from_unix_milliseconds(since_ms).ok_or(AppError::Internal);
+    let since = || Timestamp::from_unix_milliseconds(since_ms).ok_or(AppError::Internal);
     Ok(dto::Receipt {
-        review_id: ReviewIdDto::new(review.as_str()).ok_or(AppError::Internal)?,
-        submission_id: SubmissionIdDto::new(submission.as_str()).ok_or(AppError::Internal)?,
-        state: dto::State::Queued,
+        review_id: review.clone(),
+        submission_id: submission.clone(),
+        state: dto::LaunchState::Queued,
         run_id: None,
         session_key: None,
         native_id: None,
@@ -362,40 +358,32 @@ pub(super) async fn receipt(
 
 pub(super) fn project_receipt(receipt: app::LaunchReceipt) -> Result<dto::Receipt, AppError> {
     Ok(dto::Receipt {
-        review_id: ReviewIdDto::new(receipt.review.as_str()).ok_or(AppError::Internal)?,
-        submission_id: SubmissionIdDto::new(receipt.submission.as_str())
-            .ok_or(AppError::Internal)?,
-        state: project_state(receipt.state),
-        run_id: receipt
-            .run
-            .map(|run| RunIdDto::new(run.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
-        session_key: receipt
-            .session
-            .map(|session| SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        review_id: receipt.review.clone(),
+        submission_id: receipt.submission.clone(),
+        state: receipt.state,
+        run_id: receipt.run,
+        session_key: receipt.session,
         native_id: receipt
             .native
-            .map(|native| ResourceIdDto::new(native.as_str()).ok_or(AppError::Internal))
+            .map(|native| ResourceId::new(native.as_str()).map_err(|_| AppError::Internal))
             .transpose()?,
         native_job_id: receipt
             .job
-            .map(|id| ResourceIdDto::new(id).ok_or(AppError::Internal))
+            .map(|id| ResourceId::new(&id).map_err(|_| AppError::Internal))
             .transpose()?,
         observed_input: receipt
             .observed_input
             .map(|input| {
                 Ok::<_, AppError>(ObservedInputDto {
-                    turn_id: HistoryTurnIdDto::new(input.turn_id.as_str())
-                        .ok_or(AppError::Internal)?,
-                    entry_id: HistoryEntryIdDto::new(input.entry_id.as_str())
-                        .ok_or(AppError::Internal)?,
+                    turn_id: input.turn_id.clone(),
+                    entry_id: TranscriptItemId::new(input.entry_id.as_str())
+                        .map_err(|_| AppError::Internal)?,
                 })
             })
             .transpose()?,
-        created_at: UtcTimestampDto::from_unix_milliseconds(receipt.created_at_ms)
+        created_at: Timestamp::from_unix_milliseconds(receipt.created_at_ms)
             .ok_or(AppError::Internal)?,
-        updated_at: UtcTimestampDto::from_unix_milliseconds(receipt.updated_at_ms)
+        updated_at: Timestamp::from_unix_milliseconds(receipt.updated_at_ms)
             .ok_or(AppError::Internal)?,
         waiting: None,
     })
@@ -420,7 +408,7 @@ async fn prove(
     receipt: Snapshot<app::LaunchReceipt>,
 ) -> Result<Snapshot<app::LaunchReceipt>, AppError> {
     let value = &receipt.value;
-    if value.state != app::LaunchState::Uncertain {
+    if value.state != dto::LaunchState::Uncertain {
         return Ok(receipt);
     }
     if value.provider == HostProvider::Claude {
@@ -505,7 +493,7 @@ async fn prove(
         )
         .await?
         .ok_or(AppError::NotFound)?;
-    if current.value.state != app::LaunchState::Uncertain {
+    if current.value.state != dto::LaunchState::Uncertain {
         return Ok(current);
     }
     entry
@@ -552,13 +540,13 @@ fn preview(input: app::LaunchInput) -> Result<dto::Preview, AppError> {
     let prompt = input.prompt();
     let invocation = project_invocation(input.invocation)?;
     Ok(dto::Preview {
-        review_id: ReviewIdDto::new(input.review.as_str()).ok_or(AppError::Internal)?,
+        review_id: input.review.clone(),
         provider: match input.provider {
             HostProvider::Codex => HostProviderDto::Codex,
             HostProvider::Claude => HostProviderDto::Claude,
         },
-        settings_revision: RevisionDto::new(input.settings.get()).ok_or(AppError::Internal)?,
-        source_sha: GitShaDto::new(input.source.head_sha.as_str()).ok_or(AppError::Internal)?,
+        settings_revision: input.settings,
+        source_sha: input.source.head_sha.clone(),
         checkout: path(&input.checkout.root)?,
         invocation,
         context: input.context,
@@ -579,12 +567,11 @@ pub(super) fn project_request_evidence(
                     app::RequestInputSlot::ReviewRequest => dto::RequestInputSlot::ReviewRequest,
                     app::RequestInputSlot::SkillArguments => dto::RequestInputSlot::SkillArguments,
                 },
-                turn_id: reviewq_protocol::HistoryTurnIdDto::new(input.turn.as_str())
-                    .ok_or(AppError::Internal)?,
-                entry_id: reviewq_protocol::HistoryEntryIdDto::new(input.entry.as_str())
-                    .ok_or(AppError::Internal)?,
-                generation: reviewq_protocol::HistoryGenerationDto::new(input.generation)
-                    .ok_or(AppError::Internal)?,
+                turn_id: input.turn.clone(),
+                entry_id: reviewq_protocol::ids::TranscriptItemId::new(input.entry.as_str())
+                    .map_err(|_| AppError::Internal)?,
+                generation: TranscriptGeneration::new(&input.generation)
+                    .map_err(|_| AppError::Internal)?,
             })
         })
         .transpose()?;
@@ -600,8 +587,8 @@ pub(super) fn project_run_launch(
     value: app::LaunchDetails,
 ) -> Result<dto::RunLaunchDetails, AppError> {
     Ok(dto::RunLaunchDetails {
-        source_sha: GitShaDto::new(value.source.as_str()).ok_or(AppError::Internal)?,
-        state: project_state(value.state),
+        source_sha: value.source.clone(),
+        state: value.state,
         invocation: project_invocation(value.invocation)?,
         context: value.context,
         requested_model: value.requested_model,
@@ -620,15 +607,6 @@ fn project_invocation(value: app::Invocation) -> Result<dto::Invocation, AppErro
             args,
         },
     })
-}
-
-fn project_state(state: app::LaunchState) -> dto::State {
-    match state {
-        app::LaunchState::Pending => dto::State::Pending,
-        app::LaunchState::Confirmed => dto::State::Confirmed,
-        app::LaunchState::Rejected => dto::State::Rejected,
-        app::LaunchState::Uncertain => dto::State::Uncertain,
-    }
 }
 
 fn skill(value: NativeSkill) -> Result<Skill, AppError> {

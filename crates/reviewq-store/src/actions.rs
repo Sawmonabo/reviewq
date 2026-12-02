@@ -5,7 +5,8 @@ mod commands;
 mod work;
 use reviewq_app::actions::{Action, ActionStore, Target};
 use reviewq_app::events::Snapshot;
-use reviewq_domain::identity::{ActionId, Revision, RunId};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ActionId, RunId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::events::snapshot;

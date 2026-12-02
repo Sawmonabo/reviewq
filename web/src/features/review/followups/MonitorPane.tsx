@@ -2,8 +2,12 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { readPatchDiscussions, readPatchFiles } from "../../../api/changes";
 import { readOverview } from "../../../api/client";
-import type { FollowupConfigureRequest, PatchDiscussion } from "../../../api/generated/contracts";
-import type { SelectedThread, Selection } from "../../../api/generated/contracts/followups";
+import type {
+  FollowupConfigureRequest,
+  PatchDiscussion,
+  SelectedThread,
+  Selection,
+} from "../../../api/generated";
 import { changeFollowup, followupEnrollment } from "../../../api/review";
 import { Modal } from "../../../components/Modal";
 import { Empty, Loading, Notice } from "../../../components/PanelState";

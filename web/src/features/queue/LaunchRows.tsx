@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { ApiResponseError } from "../../api/client";
-import type { Waiting } from "../../api/generated/contracts/launch";
+import type { Waiting } from "../../api/generated";
 import { ActionMenu } from "../../components/ActionMenu";
 import type { PendingLaunch } from "./pending-launches";
 import type { LaunchTarget } from "./types";

@@ -2,21 +2,23 @@
 
 use std::sync::Arc;
 
-use reviewq_domain::identity::{GitSha, NativeTurnId, ReportHash, Revision, RunId, SessionKey};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::{GitSha, ReportHash, RunId, SessionKey, TurnId};
+use reviewq_protocol::labelled;
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
-use crate::labels::labels;
+use crate::hosts::identity::LeadTarget;
 use crate::sources::ReviewSourceReader;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow};
 
-labels!(RecoveryKind { UsageLimit=>"usage_limit",ModelCapacity=>"model_capacity",Access=>"access" });
-labels!(RecoveryState {
+labelled!(RecoveryKind { UsageLimit=>"usage_limit",ModelCapacity=>"model_capacity",Access=>"access" });
+labelled!(RecoveryState {
     Disabled=>"disabled", Waiting=>"waiting", Queued=>"queued", Started=>"started",
     Uncertain=>"uncertain", Cancelled=>"cancelled", Complete=>"complete",
 });
-labels!(InterruptState { Reserved=>"reserved", Interrupted=>"interrupted", Deferred=>"deferred", Rejected=>"rejected", Uncertain=>"uncertain" });
+labelled!(InterruptState { Reserved=>"reserved", Interrupted=>"interrupted", Deferred=>"deferred", Rejected=>"rejected", Uncertain=>"uncertain" });
 
 pub struct Preferences {
     pub revision: Revision,
@@ -26,7 +28,7 @@ pub struct Preferences {
 pub struct Episode {
     pub id: String,
     pub revision: Revision,
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
     pub kind: RecoveryKind,
     pub state: RecoveryState,
     pub reason: Option<String>,
@@ -36,7 +38,7 @@ pub struct Episode {
 pub struct Candidate {
     pub episode: Episode,
     pub lead: LeadTarget,
-    pub identity: reviewq_domain::identity::MrIdentity,
+    pub identity: crate::git_hosting::MrIdentity,
     pub head: GitSha,
     pub settings: Revision,
     pub account: Option<ReportHash>,
@@ -44,7 +46,7 @@ pub struct Candidate {
     pub prior_capacity: Option<ReportHash>,
 }
 pub struct NativeFailure {
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
     pub kind: RecoveryKind,
     pub account: Option<ReportHash>,
     pub model_provider: Option<String>,
@@ -53,8 +55,8 @@ pub struct NativeFailure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecoveryAuthorization {
     pub episode: String,
-    pub failed_turn: NativeTurnId,
-    pub root_turn: NativeTurnId,
+    pub failed_turn: TurnId,
+    pub root_turn: TurnId,
     pub kind: RecoveryKind,
     pub account: ReportHash,
     pub capacity: ReportHash,
@@ -69,17 +71,17 @@ pub struct PreparedRecovery {
 
 pub enum ManagedInterruptTarget {
     Codex(LeadTarget),
-    Claude(NativeTurnId),
+    Claude(TurnId),
 }
 
 #[derive(Clone)]
 pub struct InterruptClaim {
     pub target: LeadTarget,
     pub claude_job: Option<String>,
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
     pub state: InterruptState,
     pub acquired: bool,
-    pub cursor: reviewq_domain::identity::EventCursor,
+    pub cursor: EventCursor,
 }
 
 pub struct InterruptGuard {
@@ -147,7 +149,7 @@ pub trait RecoveryStore: Send + Sync {
         actor: Actor,
         run: RunId,
         session: SessionKey,
-        turn: NativeTurnId,
+        turn: TurnId,
     ) -> AppFuture<'_, InterruptClaim>;
     fn check_interrupt(&self, claim: InterruptClaim) -> AppFuture<'_, ()>;
     fn finish_interrupt(
@@ -175,7 +177,7 @@ pub async fn run_due_recoveries(
             Ok(live)
                 if live.identity != candidate.identity
                     || live.head_sha != candidate.head
-                    || live.state != crate::queue::MergeRequestState::Open =>
+                    || live.state != MergeRequestState::Open =>
             {
                 store
                     .defer_recovery(candidate, "recovery_source_changed", true)

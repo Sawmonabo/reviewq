@@ -4,9 +4,9 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{HistorySession, VisibleKind};
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{ClaudeAnchor, MessageBody};
-use reviewq_domain::identity::NativeInputId;
-use reviewq_domain::session::HostProvider;
+use reviewq_protocol::ids::InputId;
 
 use super::{file, locator, records};
 
@@ -40,7 +40,7 @@ pub(crate) fn claude_anchor(
 pub(crate) fn claude_confirm_prompt(
     session: &HistorySession,
     anchor: &ClaudeAnchor,
-    entry: &NativeInputId,
+    entry: &InputId,
     text: &MessageBody,
     cancelled: &AtomicBool,
 ) -> Result<(), AppError> {

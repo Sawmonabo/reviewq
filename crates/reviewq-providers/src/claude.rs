@@ -7,13 +7,13 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
 use reviewq_app::hosts::{
     ClaudeAnchor, ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress,
     ClaudeQuestionAnswers, HostProof, MessageBody, ProvenClaudeChild, QuestionStatus,
 };
-use reviewq_domain::identity::{NativeInputId, NativeSessionId, ReportHash};
-use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity};
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash};
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::Semaphore;
 
@@ -85,7 +85,7 @@ impl ClaudeCompanion for Claude {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
         profile == &self.profile
     }
-    fn inspect_lead(&self, session: NativeSessionId) -> AppFuture<'_, HostProof> {
+    fn inspect_lead(&self, session: AgentSessionId) -> AppFuture<'_, HostProof> {
         Box::pin(async move {
             validate_id(&session)?;
             let permit = reviewq_utils::wait::owned_until(
@@ -149,7 +149,7 @@ impl ClaudeCompanion for Claude {
         &self,
         session: HistorySession,
         anchor: ClaudeAnchor,
-        entry: NativeInputId,
+        entry: InputId,
         text: MessageBody,
     ) -> AppFuture<'_, ()> {
         self.read_native(session, move |session, cancelled| {
@@ -209,7 +209,7 @@ impl ClaudeCompanion for Claude {
     }
 }
 
-fn validate_id(session: &NativeSessionId) -> Result<(), AppError> {
+fn validate_id(session: &AgentSessionId) -> Result<(), AppError> {
     let native = session.as_str();
     if uuid::Uuid::parse_str(native)
         .is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == native)

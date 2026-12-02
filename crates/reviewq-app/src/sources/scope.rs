@@ -1,17 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
-use reviewq_domain::identity::{MrIdentity, ProjectId, TicketKey};
-use reviewq_domain::settings::{BoardScope, BoardType, WorkspaceScope};
-
-use crate::access::{AppError, Service};
-use crate::queue::LoadedSprint;
-use crate::queue::ReviewSource;
-use crate::workspace::ConfiguredProject;
+use reviewq_protocol::api::settings::BoardType;
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::ids::provider::ProjectId;
 
 use super::{
     MAX_PUBLICATION_REVIEWS, RefreshAttempt, ReviewSourceReader, ScopedTicket, SourceRefreshStore,
     TicketSourceReader,
 };
+use crate::access::{AppError, Service};
+use crate::git_hosting::MrIdentity;
+use crate::queue::{LoadedSprint, ReviewSource};
+use crate::settings::scope::{BoardScope, WorkspaceScope};
+use crate::workspace::ConfiguredProject;
 
 const MAX_PAGES: usize = 2_000;
 const MAX_ISSUES: usize = 8_192;

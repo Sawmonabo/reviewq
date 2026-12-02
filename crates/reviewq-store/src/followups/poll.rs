@@ -1,9 +1,9 @@
 use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::events::ResourceKey;
 use reviewq_app::followups::{FollowupObservationStore, MonitoredReview, TrackedReview};
-use reviewq_app::queue::MergeRequestState;
 use reviewq_app::sources::{DiscoveryEvidence, WorkflowSnapshot};
-use reviewq_domain::identity::ReviewId;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ReviewId;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 

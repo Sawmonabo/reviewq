@@ -4,7 +4,7 @@ use reviewq_app::access::AppError;
 use reviewq_app::sources::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
-use reviewq_domain::identity::TicketKey;
+use reviewq_protocol::ids::TicketKey;
 use serde::Deserialize;
 use serde_json::Value;
 

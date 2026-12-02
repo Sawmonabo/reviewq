@@ -3,28 +3,29 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_app::access::AppError;
 use reviewq_app::events::Snapshot;
 use reviewq_app::hosts::HostPhase;
-use reviewq_app::queue::{
-    MAX_QUEUE_PAGE, MergeRequestState, PageContext, QueueItem, RunPosition, SessionPosition,
-};
+use reviewq_app::hosts::identity::HostProvider;
+use reviewq_app::queue::{MAX_QUEUE_PAGE, PageContext, QueueItem, RunPosition, SessionPosition};
 use reviewq_app::settings::ActiveSource;
 use reviewq_app::sources::{SourceFailure, SourceSync};
-use reviewq_domain::identity::{EventCursor, ReviewId, RunId};
-use reviewq_domain::session::HostProvider;
-use reviewq_protocol::queue::{
-    CompactTicket, FocusedLaunch, MergeRequestRow, MergeRequestStatus, QueueStatus, QueueSync,
-    QueueSyncMode, ReviewOverview, ReviewOverviewResponse, ReviewSelection,
-    ReviewSelectionResponse, RunStage, RunSummary,
+use reviewq_protocol::api::queue::{
+    CompactTicket, FocusedLaunch, MergeRequestRow, QueueStatus, QueueSync, ReviewOverview,
+    ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse, RunStage, RunSummary,
+    StageReason,
 };
-use reviewq_protocol::{
-    CheckpointIdDto, ErrorCode, ErrorDto, EventCursorDto, GitShaDto, HostProviderDto,
-    MergeRequestIidDto, Page, PageCursorDto, ProjectIdDto, ResourceIdDto, ReviewIdDto, RevisionDto,
-    RunDetail, RunDetailResponse, RunIdDto, SafeCountDto, SessionKeyDto, SessionSummary, Success,
-    TicketKeyDto, UpstreamIdDto, UtcTimestampDto,
+use reviewq_protocol::api::sessions::{
+    HostProviderDto, RunDetail, RunDetailResponse, SessionMetadata, SessionSummary,
 };
+use reviewq_protocol::api::settings::ConnectionsState;
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::{CheckpointId, PageCursor, ResourceId, ReviewId, RunId};
+use reviewq_protocol::reply::{ErrorBody, ErrorCode, Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiPath as Path, ApiQuery as Query};
@@ -69,7 +70,7 @@ pub(super) struct Context {
 }
 
 /// The queue's sentence for the failure a refresh recorded.
-pub(super) fn source_failure(failure: SourceFailure) -> ErrorDto {
+pub(super) fn source_failure(failure: SourceFailure) -> ErrorBody {
     let (code, message, retryable) = match failure {
         SourceFailure::Source(problem) => {
             return super::error::failure(AppError::Source(problem)).1.error;
@@ -95,7 +96,7 @@ pub(super) fn source_failure(failure: SourceFailure) -> ErrorDto {
             true,
         ),
     };
-    ErrorDto {
+    ErrorBody {
         code,
         message: message.into(),
         retryable,
@@ -106,21 +107,21 @@ pub(super) fn queue_sync(active: &ActiveSource, sync: SourceSync) -> QueueSync {
     let error = sync.error.map(source_failure);
     QueueSync {
         mode: if active.collection_enabled {
-            QueueSyncMode::Connected
+            ConnectionsState::Connected
         } else if active.configured {
-            QueueSyncMode::Disconnected
+            ConnectionsState::Disconnected
         } else {
-            QueueSyncMode::Setup
+            ConnectionsState::Setup
         },
         active: sync.active,
         stale: active.configured
             && (!active.collection_enabled || sync.last_success_at_ms.is_none() || error.is_some()),
         last_attempt_at: sync
             .last_attempt_at_ms
-            .and_then(UtcTimestampDto::from_unix_milliseconds),
+            .and_then(Timestamp::from_unix_milliseconds),
         last_success_at: sync
             .last_success_at_ms
-            .and_then(UtcTimestampDto::from_unix_milliseconds),
+            .and_then(Timestamp::from_unix_milliseconds),
         error,
     }
 }
@@ -159,11 +160,10 @@ pub(super) async fn overview(
         .iter()
         .map(|row| {
             Ok(RunSummary {
-                run_id: RunIdDto::new(row.run_id.as_str()).ok_or(AppError::Internal)?,
-                lead_session_key: SessionKeyDto::new(row.lead_session_key.as_str())
-                    .ok_or(AppError::Internal)?,
+                run_id: row.run_id.clone(),
+                lead_session_key: row.lead_session_key.clone(),
                 provider: provider(row.provider),
-                started_at: UtcTimestampDto::from_unix_milliseconds(row.started_at_ms),
+                started_at: Timestamp::from_unix_milliseconds(row.started_at_ms),
                 lead_name: row.lead_name.clone(),
             })
         })
@@ -193,20 +193,18 @@ pub(super) async fn overview(
         our_discussions: value
             .our_discussions
             .map(|value| {
-                Ok::<_, AppError>(reviewq_protocol::queue::DiscussionCounts {
+                Ok::<_, AppError>(reviewq_protocol::api::queue::DiscussionCounts {
                     total: count(u64::from(value.total))?,
                     open: value.open.map(|n| count(u64::from(n))).transpose()?,
                 })
             })
             .transpose()?,
         web_url: value.item.source.web_url()?,
-        decision_revision: RevisionDto::new(value.item.decision.revision.get())
-            .ok_or(AppError::Internal)?,
+        decision_revision: value.item.decision.revision,
         decision: Some(super::features::decisions::project(&value.item.decision)?),
         attention: Some(attention),
-        settings_revision: RevisionDto::new(value.settings_revision.get())
-            .ok_or(AppError::Internal)?,
-        checkpoint_id: Some(CheckpointIdDto::new(checkpoint).ok_or(AppError::Internal)?),
+        settings_revision: value.settings_revision,
+        checkpoint_id: Some(CheckpointId::new(&checkpoint).map_err(|_| AppError::Internal)?),
         runs: Page::new(runs, next).ok_or(AppError::Internal)?,
     };
     Ok(Json(success(data, cursor)?))
@@ -249,14 +247,11 @@ pub(super) async fn read_run(
         .iter()
         .map(|row| {
             Ok(SessionSummary {
-                session_key: SessionKeyDto::new(row.session_key.as_str())
-                    .ok_or(AppError::Internal)?,
-                parent_session_key: row
-                    .parent
-                    .as_ref()
-                    .and_then(|id| SessionKeyDto::new(id.as_str())),
+                session_key: row.session_key.clone(),
+                parent_session_key: row.parent.clone(),
                 provider: provider(row.provider),
-                native_id: ResourceIdDto::new(row.native_id.as_str()).ok_or(AppError::Internal)?,
+                native_id: ResourceId::new(row.native_id.as_str())
+                    .map_err(|_| AppError::Internal)?,
                 cwd: row.cwd.as_path().display().to_string(),
                 metadata: session_metadata(&row.metadata),
             })
@@ -273,12 +268,11 @@ pub(super) async fn read_run(
         })
         .transpose()?;
     let data = RunDetail {
-        review_id: ReviewIdDto::new(value.lead.review_id().as_str()).ok_or(AppError::Internal)?,
-        run_id: RunIdDto::new(value.lead.run_id().as_str()).ok_or(AppError::Internal)?,
-        lead_session_key: SessionKeyDto::new(value.lead.session_key().as_str())
-            .ok_or(AppError::Internal)?,
-        lead_native_id: ResourceIdDto::new(value.lead.binding().identity().native_id().as_str())
-            .ok_or(AppError::Internal)?,
+        review_id: value.lead.review_id().clone(),
+        run_id: value.lead.run_id().clone(),
+        lead_session_key: value.lead.session_key().clone(),
+        lead_native_id: ResourceId::new(value.lead.binding().identity().native_id().as_str())
+            .map_err(|_| AppError::Internal)?,
         lead_cwd: value.lead.binding().cwd().as_path().display().to_string(),
         lead_metadata: session_metadata(&value.lead_metadata),
         sessions: Page::new(sessions, next).ok_or(AppError::Internal)?,
@@ -294,15 +288,13 @@ pub(super) async fn read_run(
     success(data, cursor)
 }
 
-fn session_metadata(
-    value: &reviewq_app::hosts::NativeSessionMetadata,
-) -> reviewq_protocol::NativeSessionMetadata {
-    reviewq_protocol::NativeSessionMetadata {
+fn session_metadata(value: &reviewq_app::hosts::NativeSessionMetadata) -> SessionMetadata {
+    SessionMetadata {
         name: value.name.clone(),
         status: value.status.clone(),
         started_at: value
             .started_at_ms
-            .and_then(UtcTimestampDto::from_unix_milliseconds),
+            .and_then(Timestamp::from_unix_milliseconds),
         model: value.model.clone(),
         effort: value.effort.clone(),
     }
@@ -320,13 +312,12 @@ pub(super) async fn resolve(
         .store
         .resolve_selection(actor, review_id, run_id)
         .await?;
-    let review_id = ReviewIdDto::new(value.review_id().as_str()).ok_or(AppError::Internal)?;
+    let review_id = value.review_id().clone();
     let data = if let Some(lead) = value.lead() {
         ReviewSelection::WithLead {
             review_id,
-            run_id: RunIdDto::new(lead.run_id().as_str()).ok_or(AppError::Internal)?,
-            lead_session_key: SessionKeyDto::new(lead.session_key().as_str())
-                .ok_or(AppError::Internal)?,
+            run_id: lead.run_id().clone(),
+            lead_session_key: lead.session_key().clone(),
         }
     } else {
         ReviewSelection::WithoutLead {
@@ -339,19 +330,12 @@ pub(super) async fn resolve(
 }
 
 pub(super) fn success<T>(data: T, cursor: EventCursor) -> Result<Success<T>, AppError> {
-    Ok(Success {
-        data,
-        cursor: EventCursorDto::new(cursor.get()).ok_or(AppError::Internal)?,
-    })
+    Ok(Success { data, cursor })
 }
 
 pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppError> {
     let source = &item.source;
-    let mr_state = match source.state {
-        MergeRequestState::Open => MergeRequestStatus::Open,
-        MergeRequestState::Closed => MergeRequestStatus::Closed,
-        MergeRequestState::Merged => MergeRequestStatus::Merged,
-    };
+    let mr_state = source.state;
     let signals = &item.signals;
     let (run_stage, reason_kind) = match signals
         .stage_reason
@@ -366,23 +350,25 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
                 "needs_input" => RunStage::NeedsInput,
                 _ => return Err(AppError::Internal),
             };
-            (Some(stage), Some(reason.to_owned()))
+            let reason = reason
+                .parse::<StageReason>()
+                .map_err(|_| AppError::Internal)?;
+            (Some(stage), Some(reason))
         }
         None => (None, None),
     };
     Ok(MergeRequestRow {
-        review_id: ReviewIdDto::new(item.review_id.as_str()).ok_or(AppError::Internal)?,
-        project_id: ProjectIdDto::new(source.identity.project_id().get())
-            .ok_or(AppError::Internal)?,
+        review_id: item.review_id.clone(),
+        project_id: source.identity.project_id(),
         project_path: source.project_path.clone(),
-        iid: MergeRequestIidDto::new(source.identity.iid().get()).ok_or(AppError::Internal)?,
+        iid: source.identity.iid(),
         title: source.title.clone(),
         tickets: item
             .tickets
             .iter()
             .map(|ticket| {
                 Ok(CompactTicket {
-                    key: TicketKeyDto::new(ticket.key.as_str()).ok_or(AppError::Internal)?,
+                    key: ticket.key.clone(),
                     title: ticket.title.clone(),
                 })
             })
@@ -391,13 +377,13 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
             .author
             .as_ref()
             .map(|author| {
-                Ok::<_, AppError>(reviewq_protocol::queue::NamedUpstreamId {
-                    id: UpstreamIdDto::new(author.id).ok_or(AppError::Internal)?,
+                Ok::<_, AppError>(reviewq_protocol::api::queue::NamedUpstreamId {
+                    id: UpstreamIdDto::try_from(author.id).map_err(|_| AppError::Internal)?,
                     label: author.username.clone(),
                 })
             })
             .transpose()?,
-        source_sha: GitShaDto::new(source.head_sha.as_str()).ok_or(AppError::Internal)?,
+        source_sha: source.head_sha.clone(),
         mr_state,
         queue_state: match signals.queue_state.as_str() {
             "archive" => QueueStatus::Archive,
@@ -407,7 +393,7 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
             "waiting_author" => QueueStatus::WaitingAuthor,
             _ => return Err(AppError::Internal),
         },
-        updated_at: UtcTimestampDto::from_unix_milliseconds(source.updated_at_ms)
+        updated_at: Timestamp::from_unix_milliseconds(source.updated_at_ms)
             .ok_or(AppError::Internal)?,
         draft: source.draft,
         own: signals.own,
@@ -418,22 +404,14 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
         run_stage,
         reason_kind,
         has_agent_questions: signals.has_questions,
-        focused_run_id: signals
-            .run
-            .as_ref()
-            .map(|id| RunIdDto::new(id.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
-        focus_session_key: signals
-            .focus
-            .as_ref()
-            .map(|id| SessionKeyDto::new(id.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        focused_run_id: signals.run.clone(),
+        focus_session_key: signals.focus.clone(),
         focused_provider: signals.focused_provider.map(provider),
         focused_activity: signals.focused_activity.map(|phase| match phase {
-            HostPhase::Idle => reviewq_protocol::queue::FocusedActivity::Idle,
-            HostPhase::Working => reviewq_protocol::queue::FocusedActivity::Working,
-            HostPhase::Blocked => reviewq_protocol::queue::FocusedActivity::Blocked,
-            HostPhase::Failed => reviewq_protocol::queue::FocusedActivity::Failed,
+            HostPhase::Idle => reviewq_protocol::api::queue::FocusedActivity::Idle,
+            HostPhase::Working => reviewq_protocol::api::queue::FocusedActivity::Working,
+            HostPhase::Blocked => reviewq_protocol::api::queue::FocusedActivity::Blocked,
+            HostPhase::Failed => reviewq_protocol::api::queue::FocusedActivity::Failed,
         }),
         registered_providers: signals
             .registered_providers
@@ -454,26 +432,20 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
             requested_model: launch.requested_model.clone(),
             requested_effort: launch.requested_effort.clone(),
         }),
-        focused_report_reviewed_sha: signals
-            .focused_report_reviewed_sha
-            .as_ref()
-            .map(|sha| GitShaDto::new(sha.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
-        full_mr_reviewed_sha: signals
-            .full_mr_reviewed_sha
-            .as_ref()
-            .map(|sha| GitShaDto::new(sha.as_str()).ok_or(AppError::Internal))
-            .transpose()?,
+        focused_report_reviewed_sha: signals.focused_report_reviewed_sha.clone(),
+        full_mr_reviewed_sha: signals.full_mr_reviewed_sha.clone(),
         coverage: match signals.coverage.as_deref() {
-            Some("full_mr") => Some(reviewq_protocol::reports::Coverage::FullMr),
-            Some("selected_threads") => Some(reviewq_protocol::reports::Coverage::SelectedThreads),
+            Some("full_mr") => Some(reviewq_protocol::api::reports::Coverage::FullMr),
+            Some("selected_threads") => {
+                Some(reviewq_protocol::api::reports::Coverage::SelectedThreads)
+            }
             None => None,
             _ => return Err(AppError::Internal),
         },
         last_activity_at: signals
             .run
             .as_ref()
-            .and_then(|_| UtcTimestampDto::from_unix_milliseconds(signals.last_activity_ms)),
+            .and_then(|_| Timestamp::from_unix_milliseconds(signals.last_activity_ms)),
     })
 }
 
@@ -488,8 +460,8 @@ fn provider(value: HostProvider) -> HostProviderDto {
     }
 }
 
-pub(super) fn count(value: u64) -> Result<SafeCountDto, AppError> {
-    SafeCountDto::new(value).ok_or(AppError::Internal)
+pub(super) fn count(value: u64) -> Result<SafeCount, AppError> {
+    SafeCount::new(value).ok_or(AppError::Internal)
 }
 
 impl PageQuery {
@@ -510,9 +482,9 @@ impl PageQuery {
 }
 
 impl ServiceEndpoint {
-    fn encode_page(&self, position: PagePosition) -> Result<PageCursorDto, AppError> {
-        PageCursorDto::new(self.encode_cursor(b"reviewq-page-v1", &position)?)
-            .ok_or(AppError::Internal)
+    fn encode_page(&self, position: PagePosition) -> Result<PageCursor, AppError> {
+        PageCursor::new(&self.encode_cursor(b"reviewq-page-v1", &position)?)
+            .map_err(|_| AppError::Internal)
     }
 
     fn decode_page(&self, value: &str) -> Result<PagePosition, AppError> {

@@ -3,71 +3,23 @@ use std::path::Path;
 use std::time::Duration;
 
 use reviewq_app::access::AppError;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
-use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::HostProvider;
-use reviewq_protocol::actions::TRACK_POSTING;
-use reviewq_protocol::deadlines::tool_deadline;
-use reviewq_protocol::ledger::{
-    LedgerBinding, LedgerRequest, LedgerTool, MAX_LEDGER_RESULT_BYTES, MAX_TOOL_INPUT_BYTES,
-    oversized_input,
+use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey, TurnId};
+use reviewq_protocol::reply::ErrorCode;
+use reviewq_protocol::tools::calls::{CallerBinding, ToolCallRequest};
+use reviewq_protocol::tools::managing::{
+    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManageRequest, UNKNOWN_TOOL_CLAUDE,
 };
-use reviewq_protocol::mcp::{
-    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManageRequest, ManagementTool,
-    UNKNOWN_TOOL_CLAUDE,
-};
-use reviewq_protocol::{ErrorCode, HistoryTurnIdDto, ResourceIdDto, SessionKeyDto};
+use reviewq_protocol::tools::reviewing::MAX_TOOL_INPUT_BYTES;
+use reviewq_protocol::tools::validate::oversized_input;
+use reviewq_protocol::tools::{MAX_LEDGER_RESULT_BYTES, Tool, ToolGroup};
 use reviewq_transport::{ServiceEndpoint, field_error_text, refusal_text, tool_refusal_text};
 use serde::Deserialize;
 
 use super::hook::{Answer, GateHost, INPUT_LIMIT, forward};
 use super::{Failure, bounded, bridge_as, client, client_with_timeout, read_input, read_within};
 use crate::runtime;
-
-/// The tool names the hosts register (`reviewq-protocol`) are the names ReviewQ records in
-/// `ledger_calls`, names in prompts and finds in a Claude transcript (`reviewq-domain`). The
-/// two crates may not import each other, so the build fails here when they differ: every
-/// reviewing tool has one domain tool by the same name, the two sets are the same size, and
-/// the publication action tool has one name.
-const _: () = {
-    use reviewq_domain::ledger::Tool;
-    use reviewq_protocol::ledger::LEDGER_TOOLS;
-
-    const fn same(left: &str, right: &str) -> bool {
-        let (left, right) = (left.as_bytes(), right.as_bytes());
-        if left.len() != right.len() {
-            return false;
-        }
-        let mut index = 0;
-        while index < left.len() {
-            if left[index] != right[index] {
-                return false;
-            }
-            index += 1;
-        }
-        true
-    }
-
-    const fn recorded(tool: LedgerTool) -> Tool {
-        match tool {
-            LedgerTool::SaveFinding => Tool::SaveFinding,
-            LedgerTool::SetFindingOutcome => Tool::SetFindingOutcome,
-            LedgerTool::SaveSection => Tool::SaveSection,
-            LedgerTool::ReadDraft => Tool::ReadDraft,
-            LedgerTool::SubmitReview => Tool::SubmitReview,
-            LedgerTool::WaitForUser => Tool::WaitForUser,
-        }
-    }
-
-    let mut index = 0;
-    while index < LEDGER_TOOLS.len() {
-        let tool = LEDGER_TOOLS[index];
-        assert!(same(tool.name(), recorded(tool).as_str()));
-        index += 1;
-    }
-    assert!(LEDGER_TOOLS.len() == Tool::ALL.len());
-    assert!(same(TRACK_POSTING, reviewq_domain::ledger::TRACK_POSTING));
-};
 
 /// Room for the call's other fields, each ID at most 512 bytes, around a tool input of the
 /// largest size. A call above it carries an input above `MAX_TOOL_INPUT_BYTES` as compact JSON.
@@ -105,7 +57,7 @@ pub(crate) async fn claude_bridge(
     operation: ClaudeBridgeOperation,
     session_id: String,
 ) -> Result<(), Failure> {
-    let native: NativeSessionId = session_id.parse()?;
+    let native: AgentSessionId = session_id.parse()?;
     let (path, limit) = match operation {
         ClaudeBridgeOperation::Ledger => return ledger(profile, &native).await,
         ClaudeBridgeOperation::Manage => return manage(profile).await,
@@ -165,7 +117,7 @@ pub(crate) async fn claude_bridge(
         // `track_posting` answers within its tool's deadline, the one limit on the call, so a
         // slow GitLab read ends with its message.
         ClaudeBridgeOperation::Action | ClaudeBridgeOperation::ActionStatus => {
-            let deadline = tool_deadline(TRACK_POSTING);
+            let deadline = Tool::TrackPosting.deadline();
             tokio::time::timeout(
                 deadline.limit,
                 post(&client_with_timeout(None)?, &endpoint, path, body, headers),
@@ -326,11 +278,11 @@ fn action_refusal(declare: bool, reply: &[u8]) -> String {
         }
     };
     // Each sentence names the tool by its one constant.
-    text.replace("{TRACK_POSTING}", TRACK_POSTING)
+    text.replace("{TRACK_POSTING}", Tool::TrackPosting.name())
 }
 
 /// ReviewQ's key for a linked Claude session.
-fn session_key(native: &NativeSessionId) -> Result<String, Failure> {
+fn session_key(native: &AgentSessionId) -> Result<String, Failure> {
     Ok(HostProvider::Claude.session_key(native)?.to_string())
 }
 
@@ -339,9 +291,9 @@ fn session_key(native: &NativeSessionId) -> Result<String, Failure> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LedgerCall {
     tool: String,
-    call_id: ResourceIdDto,
-    turn_id: Option<HistoryTurnIdDto>,
-    agent_id: Option<ResourceIdDto>,
+    call_id: ResourceId,
+    turn_id: Option<TurnId>,
+    agent_id: Option<ResourceId>,
     input: serde_json::Value,
     proof: Option<serde_json::Value>,
 }
@@ -356,19 +308,20 @@ struct LedgerCall {
 /// stderr, when the call on stdin cannot be read, when the listener is not this installation's
 /// ready service, when ReviewQ cannot be reached or gives no readable reply, or with the tool's
 /// timeout sentence when its deadline passes.
-async fn ledger(profile: &Path, native: &NativeSessionId) -> Result<(), Failure> {
+async fn ledger(profile: &Path, native: &AgentSessionId) -> Result<(), Failure> {
     let Some(call) = read_within(LEDGER_CALL_LIMIT)? else {
         return print_refusal(&field_error_text(&[oversized_input()]));
     };
     let call: LedgerCall = serde_json::from_slice(&call)?;
     // A plugin loaded before an update can still call a tool by a name ReviewQ no longer serves.
-    let Some(tool) = LedgerTool::from_name(&call.tool) else {
+    let reviewing = Tool::from_name(&call.tool).and_then(|tool| Some((tool, tool.route()?)));
+    let Some((tool, route)) = reviewing else {
         return print_refusal(UNKNOWN_TOOL_CLAUDE);
     };
-    let body = serde_json::to_vec(&LedgerRequest {
-        binding: LedgerBinding {
-            session_key: SessionKeyDto::new(session_key(native)?)
-                .ok_or("Invalid Claude session.")?,
+    let body = serde_json::to_vec(&ToolCallRequest {
+        binding: CallerBinding {
+            session_key: SessionKey::new(&session_key(native)?)
+                .map_err(|_| "Invalid Claude session.")?,
             call_id: call.call_id,
             turn_id: call.turn_id,
             agent_id: call.agent_id,
@@ -377,8 +330,8 @@ async fn ledger(profile: &Path, native: &NativeSessionId) -> Result<(), Failure>
     })?;
     let endpoint = runtime::read_native_endpoint(profile)?;
     let headers = companion_headers(&endpoint, call.proof)?;
-    let path = format!("/api/v1/native/ledger/{}", tool.route());
-    let deadline = tool_deadline(tool.name());
+    let path = format!("/api/v1/native/ledger/{route}");
+    let deadline = tool.deadline();
     let call = Call {
         path: &path,
         body,
@@ -409,7 +362,8 @@ async fn manage(profile: &Path) -> Result<(), Failure> {
         return print_refusal(&refusal_text(AppError::PayloadTooLarge));
     };
     let call: ManageCall = serde_json::from_slice(&call)?;
-    let Some(tool) = ManagementTool::from_name(&call.tool) else {
+    let managing = Tool::from_name(&call.tool).filter(|tool| tool.group() == ToolGroup::Managing);
+    let Some(tool) = managing else {
         return print_refusal(UNKNOWN_TOOL_CLAUDE);
     };
     let body = serde_json::to_vec(&ManageRequest {
@@ -418,7 +372,7 @@ async fn manage(profile: &Path) -> Result<(), Failure> {
     })?;
     let endpoint = runtime::read_native_endpoint(profile)?;
     let headers = endpoint.bridge_headers()?;
-    let deadline = tool_deadline(tool.name());
+    let deadline = tool.deadline();
     let call = Call {
         path: "/api/v1/native/manage",
         body,
@@ -505,7 +459,7 @@ pub(crate) async fn claude_hook(profile: &Path) -> Result<(), Failure> {
     if bound != hook.session_id.as_str() || hook.agent_id.is_some() {
         return Ok(());
     }
-    let session: NativeSessionId = hook.session_id.parse()?;
+    let session: AgentSessionId = hook.session_id.parse()?;
     let (event, answer) = match hook.hook_event_name.as_str() {
         "PermissionRequest" if hook.tool_name.as_deref() != Some("AskUserQuestion") => {
             (serde_json::json!({"kind": "permission_pending"}), None)

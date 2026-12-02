@@ -16,6 +16,7 @@ pub mod readback;
 pub mod record;
 mod refusal;
 mod required;
+pub mod rules;
 mod version;
 
 pub use links::{MAX_TICKET_LINKS, ReportLinks};
@@ -26,20 +27,21 @@ pub use version::{
     Span, SubmitReceipt, SubmitReview, VersionFacts,
 };
 
-use reviewq_domain::identity::{
-    GitSha, InvalidIdentity, NativeSessionId, NativeTurnId, ReceiptId, Revision, RunId, SessionKey,
+use reviewq_protocol::api::reports::{
+    CallerRole, FailureKind, FindingConclusion, FindingKind, NoteSection, PassKind, PassState,
+    Severity,
 };
-use reviewq_domain::ledger::{
-    CallerRole, FailureKind, FindingId, GateDecision, PassKind, PassState, RecordRevision,
-    SettleFacts, Tool,
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
+use reviewq_protocol::ids::{
+    AgentSessionId, FindingId, GitSha, InvalidId, ReceiptId, RunId, SessionKey, TurnId,
 };
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::labelled;
+use reviewq_protocol::tools::Tool;
 
 use crate::access::AppFuture;
-use crate::labels::labels;
-use crate::reports::{
-    FindingBasis, FindingConclusion, FindingDetails, FindingKind, FindingLocation, Severity,
-};
+use crate::hosts::identity::{HostProvider, LeadTarget};
+use crate::ledger::rules::{GateDecision, SettleFacts};
+use crate::reports::{FindingBasis, FindingDetails, FindingLocation};
 
 /// Active findings one run may hold. The store refuses a write that would exceed it.
 pub const MAX_ACTIVE_FINDINGS: u32 = 200;
@@ -51,20 +53,7 @@ pub const MAX_EXTRA_NOTES: u32 = 12;
 /// page by itself.
 pub const MAX_LEDGER_PAGE_BYTES: usize = 64 * 1024;
 
-labels!(NoteSection {
-    Title => "title",
-    Summary => "summary",
-    Rationale => "rationale",
-    Flow => "flow",
-    Changes => "changes",
-    Threads => "threads",
-    Questions => "questions",
-    Verification => "verification",
-    Publication => "publication",
-    Extra => "extra",
-});
-
-labels!(RecordField {
+labelled!(RecordField {
     Title => "title",
     Severity => "severity",
     Blocking => "blocking",
@@ -116,8 +105,8 @@ pub enum HostSession {
     /// verified as descending from the lead: through `parent` when that is the lead or an
     /// already bound child of the run, otherwise through the children ReviewQ discovered.
     Codex {
-        thread: NativeSessionId,
-        parent: Option<NativeSessionId>,
+        thread: AgentSessionId,
+        parent: Option<AgentSessionId>,
     },
 }
 
@@ -129,7 +118,7 @@ pub enum HookSession {
     /// Claude's hook: the ReviewQ session key of the linked conversation.
     Claude(SessionKey),
     /// Codex's hook: the thread it ran for.
-    Codex(NativeSessionId),
+    Codex(AgentSessionId),
 }
 
 /// One ledger call's identity. A repeat with the same session and call ID returns the stored
@@ -142,7 +131,7 @@ pub struct CallBinding {
     /// Claude's tool-use ID, or the Codex MCP call ID.
     pub call_id: String,
     /// The native turn the call belongs to, when the host names it.
-    pub turn: Option<NativeTurnId>,
+    pub turn: Option<TurnId>,
 }
 
 /// Which agent of a run made a call, as the store attributed it from the `HostSession`.
@@ -155,7 +144,7 @@ pub enum CallingAgent {
     /// lead's session.
     ClaudeSubagent(String),
     /// A Codex child or grandchild, by its own thread, which descends from the lead's thread.
-    CodexThread(NativeSessionId),
+    CodexThread(AgentSessionId),
 }
 
 /// A call the store attributed to a run's lead or to one of its verified children.
@@ -165,7 +154,7 @@ pub struct Caller {
     pub lead: LeadTarget,
     pub agent: CallingAgent,
     pub call_id: String,
-    pub turn: Option<NativeTurnId>,
+    pub turn: Option<TurnId>,
 }
 
 impl CallingAgent {
@@ -189,7 +178,7 @@ impl Caller {
 
     /// The native session the call came from: the lead's own for the lead and for a Claude
     /// subagent, and the child's thread for a Codex child.
-    pub fn native_session(&self) -> &NativeSessionId {
+    pub fn native_session(&self) -> &AgentSessionId {
         match &self.agent {
             CallingAgent::Lead | CallingAgent::ClaudeSubagent(_) => {
                 self.lead.binding().identity().native_id()
@@ -229,12 +218,12 @@ impl PassId {
 }
 
 impl TryFrom<i64> for PassId {
-    type Error = InvalidIdentity;
+    type Error = InvalidId;
 
     /// Fails for zero and negative values.
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         if value < 1 {
-            return Err(InvalidIdentity);
+            return Err(InvalidId);
         }
         Ok(Self(value))
     }
@@ -585,7 +574,7 @@ pub struct HoldReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GateRequest {
     pub session: HookSession,
-    pub turn: Option<NativeTurnId>,
+    pub turn: Option<TurnId>,
     /// The host's `stopHookActive`: this stop follows a block.
     pub stop_hook_active: bool,
 }
@@ -640,7 +629,7 @@ pub struct FailureRecord {
     pub sequence: Revision,
     /// The native turn of a refused closing call, when the host named it. `None` for a
     /// failure found by settling, which belongs to no call.
-    pub turn: Option<NativeTurnId>,
+    pub turn: Option<TurnId>,
 }
 
 /// The ledger's storage. Each write is one short transaction and each read one read

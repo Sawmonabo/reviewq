@@ -2,7 +2,7 @@ import { Header, ListBox, ListBoxItem, ListBoxSection, Text } from "react-aria-c
 import type { Selection } from "react-aria-components/ListBox";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { CatalogItem, ProjectView } from "../../../api/generated/contracts/settings";
+import type { CatalogItem, ProjectView } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
 import { Modal } from "../../../components/Modal";
 import { describeError } from "../../../lib/presentation";

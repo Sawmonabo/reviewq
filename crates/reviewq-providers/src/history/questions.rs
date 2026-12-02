@@ -4,17 +4,17 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::SourceAnchor;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::hosts::{
     ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
 };
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, ReportHash};
-use reviewq_domain::session::HostProvider;
+use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use super::locator::Source;
+use super::{file, records};
 use crate::question_wire::{ASYNC_FORM_BYTES, AsyncQuestions, request_id};
-
-use super::{file, locator::Source, records};
 
 const MAX_FORMS: usize = 8;
 const ANSWER_BYTES: u64 = 384 * 1024;
@@ -222,9 +222,9 @@ pub(super) fn observe(
 
 pub(super) fn native_locations(
     source: &Source,
-    wanted: &[(NativeTurnId, NativeInputId)],
+    wanted: &[(TurnId, InputId)],
     cancel: &AtomicBool,
-) -> Result<HashMap<(NativeTurnId, NativeInputId), SourceAnchor>, AppError> {
+) -> Result<HashMap<(TurnId, InputId), SourceAnchor>, AppError> {
     let generation = file::generation(source)?;
     let mut found = HashMap::new();
     let mut budget = NATIVE_LOCATOR_BYTES;

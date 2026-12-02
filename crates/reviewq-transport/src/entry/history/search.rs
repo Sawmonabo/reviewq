@@ -16,16 +16,16 @@ use reviewq_app::history::{
     RpcContentRef,
 };
 use reviewq_app::reading::Literal;
-use reviewq_domain::identity::{EventCursor, RunId, SessionKey};
-use reviewq_protocol::history::search::{
-    HistorySearchDestination, HistorySearchDestinationResponse, HistorySearchDocument,
-    HistorySearchDocumentMode, HistorySearchHit, HistorySearchPage, HistorySearchResponse,
+use reviewq_protocol::api::transcripts::search::{
+    TranscriptSearchDestination, TranscriptSearchDestinationResponse, TranscriptSearchDocument,
+    TranscriptSearchHit, TranscriptSearchPage, TranscriptSearchResponse,
 };
-use reviewq_protocol::history::{HistoryAvailability, HistoryText};
-use reviewq_protocol::reports::ReportHashDto;
-use reviewq_protocol::{
-    HistoryCursorDto, HistoryEntryIdDto, HistoryGenerationDto, RunIdDto, SafeCountDto,
-    SessionKeyDto,
+use reviewq_protocol::api::transcripts::{
+    TranscriptAvailability, TranscriptSearchDocumentMode, TranscriptText,
+};
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
+use reviewq_protocol::ids::{
+    ReportHash, RunId, SessionKey, TranscriptCursor, TranscriptGeneration, TranscriptItemId,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -143,7 +143,7 @@ struct Hit {
 struct Document {
     sha256: String,
     byte_start: u64,
-    mode: HistorySearchDocumentMode,
+    mode: TranscriptSearchDocumentMode,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -170,7 +170,7 @@ struct SearchScope<'a> {
 }
 
 impl SearchScope<'_> {
-    fn cursor(&self, position: Position, reverse: bool) -> Result<HistoryCursorDto, AppError> {
+    fn cursor(&self, position: Position, reverse: bool) -> Result<TranscriptCursor, AppError> {
         seal(
             self.endpoint,
             PAGE_TOKEN,
@@ -214,15 +214,15 @@ impl SearchScope<'_> {
     fn page(
         &self,
         generation: Option<String>,
-        availability: HistoryAvailability,
-        hits: Vec<HistorySearchHit>,
-        next_cursor: Option<HistoryCursorDto>,
-    ) -> Result<HistorySearchPage, AppError> {
-        Ok(HistorySearchPage {
-            run_id: RunIdDto::new(self.run.as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(self.session.as_str()).ok_or(AppError::Internal)?,
+        availability: TranscriptAvailability,
+        hits: Vec<TranscriptSearchHit>,
+        next_cursor: Option<TranscriptCursor>,
+    ) -> Result<TranscriptSearchPage, AppError> {
+        Ok(TranscriptSearchPage {
+            run_id: self.run.clone(),
+            session_key: self.session.clone(),
             generation: generation
-                .map(|value| HistoryGenerationDto::new(value).ok_or(AppError::Internal))
+                .map(|value| TranscriptGeneration::new(&value).map_err(|_| AppError::Internal))
                 .transpose()?,
             availability,
             hits,
@@ -234,8 +234,8 @@ impl SearchScope<'_> {
         &self,
         found: SearchHit<R, P>,
         origin: HitIdentity,
-        cursors: (HistoryCursorDto, HistoryCursorDto),
-    ) -> Result<HistorySearchHit, AppError> {
+        cursors: (TranscriptCursor, TranscriptCursor),
+    ) -> Result<TranscriptSearchHit, AppError> {
         let signed = Hit {
             target: Target::new(self.run, self.session),
             generation: origin.generation,
@@ -252,18 +252,18 @@ impl SearchScope<'_> {
                 sha256: proof.hash.to_string(),
                 byte_start: proof.byte_start,
                 mode: match proof.mode {
-                    DocumentMatchMode::Window => HistorySearchDocumentMode::Window,
-                    DocumentMatchMode::Canonical => HistorySearchDocumentMode::Canonical,
-                    DocumentMatchMode::TableBody => HistorySearchDocumentMode::TableBody,
-                    DocumentMatchMode::Source => HistorySearchDocumentMode::Source,
+                    DocumentMatchMode::Window => TranscriptSearchDocumentMode::Window,
+                    DocumentMatchMode::Canonical => TranscriptSearchDocumentMode::Canonical,
+                    DocumentMatchMode::TableBody => TranscriptSearchDocumentMode::TableBody,
+                    DocumentMatchMode::Source => TranscriptSearchDocumentMode::Source,
                 },
             }),
             matched: found.matched.clone(),
             ordinal: found.ordinal,
         };
-        Ok(HistorySearchHit {
+        Ok(TranscriptSearchHit {
             hit: seal(self.endpoint, HIT_TOKEN, &signed)?,
-            entry_id: HistoryEntryIdDto::new(signed.entry).ok_or(AppError::Internal)?,
+            entry_id: TranscriptItemId::new(&signed.entry).map_err(|_| AppError::Internal)?,
             before: text(found.before)?,
             matched: text(found.matched)?,
             after: text(found.after)?,
@@ -272,7 +272,7 @@ impl SearchScope<'_> {
         })
     }
 
-    fn file(&self, page: SearchPage) -> Result<HistorySearchPage, AppError> {
+    fn file(&self, page: SearchPage) -> Result<TranscriptSearchPage, AppError> {
         let wire = |point: SearchPoint, reverse| {
             self.cursor(
                 Position::File {
@@ -324,7 +324,7 @@ impl SearchScope<'_> {
         )
     }
 
-    fn rpc(&self, page: RpcSearchPage) -> Result<HistorySearchPage, AppError> {
+    fn rpc(&self, page: RpcSearchPage) -> Result<TranscriptSearchPage, AppError> {
         let stamp = &page.observation;
         let wire =
             |point: RpcSearchPoint, reverse| self.cursor(self.rpc_position(point, stamp), reverse);
@@ -377,7 +377,7 @@ pub(super) async fn read(
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     Query(input): Query<SearchQuery>,
-) -> Result<Json<HistorySearchResponse>, ApiError> {
+) -> Result<Json<TranscriptSearchResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let (page, watermark) = search(
         &entry,
@@ -404,7 +404,7 @@ pub(in crate::entry) async fn search(
     query: &str,
     cursor: Option<&str>,
     reverse: bool,
-) -> Result<(HistorySearchPage, EventCursor), AppError> {
+) -> Result<(TranscriptSearchPage, EventCursor), AppError> {
     let literal = Literal::new(query).ok_or(AppError::InvalidRequest)?;
     let scope = SearchScope {
         endpoint: &entry.auth.endpoint,
@@ -435,7 +435,7 @@ async fn read_authorized(
     target: HistorySession,
     literal: Literal,
     from: Option<Position>,
-) -> Result<HistorySearchPage, AppError> {
+) -> Result<TranscriptSearchPage, AppError> {
     let reverse = scope.reverse;
     let rpc = match from {
         Some(Position::File {
@@ -541,7 +541,7 @@ async fn read_authorized(
     if from_rpc {
         return Err(AppError::CursorExpired);
     }
-    scope.page(None, HistoryAvailability::Unavailable, Vec::new(), None)
+    scope.page(None, TranscriptAvailability::Unavailable, Vec::new(), None)
 }
 
 pub(super) async fn locate(
@@ -549,7 +549,7 @@ pub(super) async fn locate(
     headers: HeaderMap,
     Path((run, session)): Path<(String, String)>,
     Query(input): Query<LocateQuery>,
-) -> Result<Json<HistorySearchDestinationResponse>, ApiError> {
+) -> Result<Json<TranscriptSearchDestinationResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
@@ -591,11 +591,12 @@ pub(super) async fn locate(
         .then(|| content::ranged_reference(endpoint, &run, &session, &source, hit.offset))
         .transpose()?;
     Ok(Json(success(
-        HistorySearchDestination {
-            run_id: RunIdDto::new(run.as_str()).ok_or(AppError::Internal)?,
-            session_key: SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)?,
-            entry_id: HistoryEntryIdDto::new(hit.entry).ok_or(AppError::Internal)?,
-            generation: HistoryGenerationDto::new(hit.generation).ok_or(AppError::Internal)?,
+        TranscriptSearchDestination {
+            run_id: run.clone(),
+            session_key: session.clone(),
+            entry_id: TranscriptItemId::new(&hit.entry).map_err(|_| AppError::Internal)?,
+            generation: TranscriptGeneration::new(&hit.generation)
+                .map_err(|_| AppError::Internal)?,
             locator,
             content_ref,
             content_cursor,
@@ -603,15 +604,15 @@ pub(super) async fn locate(
             native_index: hit.part.map(|index| count(u64::from(index))).transpose()?,
             tool_call_id: hit
                 .tool
-                .map(|tool| HistoryEntryIdDto::new(tool).ok_or(AppError::Internal))
+                .map(|tool| TranscriptItemId::new(&tool).map_err(|_| AppError::Internal))
                 .transpose()?,
             offset: count(hit.offset)?,
             output_bytes: hit.output_bytes.map(count).transpose()?,
             document: hit
                 .document
                 .map(|doc| {
-                    Ok::<_, AppError>(HistorySearchDocument {
-                        sha256: ReportHashDto::new(doc.sha256).ok_or(AppError::Internal)?,
+                    Ok::<_, AppError>(TranscriptSearchDocument {
+                        sha256: ReportHash::new(&doc.sha256).map_err(|_| AppError::Internal)?,
                         byte_start: count(doc.byte_start)?,
                         mode: doc.mode,
                     })
@@ -693,11 +694,11 @@ async fn verify_hit(
     }
 }
 
-fn availability(partial: bool) -> HistoryAvailability {
+fn availability(partial: bool) -> TranscriptAvailability {
     if partial {
-        HistoryAvailability::Partial
+        TranscriptAvailability::Partial
     } else {
-        HistoryAvailability::Available
+        TranscriptAvailability::Available
     }
 }
 
@@ -705,14 +706,14 @@ fn seal(
     endpoint: &ServiceEndpoint,
     purpose: &[u8],
     value: &impl Serialize,
-) -> Result<HistoryCursorDto, AppError> {
-    HistoryCursorDto::new(endpoint.encode_cursor(purpose, value)?).ok_or(AppError::Internal)
+) -> Result<TranscriptCursor, AppError> {
+    TranscriptCursor::new(&endpoint.encode_cursor(purpose, value)?).map_err(|_| AppError::Internal)
 }
 
-fn count(count: u64) -> Result<SafeCountDto, AppError> {
-    SafeCountDto::new(count).ok_or(AppError::Internal)
+fn count(count: u64) -> Result<SafeCount, AppError> {
+    SafeCount::new(count).ok_or(AppError::Internal)
 }
 
-fn text(text: String) -> Result<HistoryText, AppError> {
-    HistoryText::new(text).ok_or(AppError::Internal)
+fn text(text: String) -> Result<TranscriptText, AppError> {
+    TranscriptText::new(text).ok_or(AppError::Internal)
 }

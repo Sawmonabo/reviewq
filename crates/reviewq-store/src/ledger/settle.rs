@@ -2,10 +2,11 @@
 //! session state, and the failures settling and refused calls record.
 
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
+use reviewq_app::ledger::rules::SettleFacts;
 use reviewq_app::ledger::{FailureRecord, PassId, SettleCandidate};
-use reviewq_domain::identity::Revision;
-use reviewq_domain::ledger::{FailureKind, PassState, SettleFacts};
+use reviewq_protocol::api::reports::{FailureKind, PassState};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
@@ -15,7 +16,8 @@ use crate::connection::WriteTx;
 use crate::hosts::claude::watch;
 use crate::notifications::publish;
 use crate::queue::{lead_for_run, parse, text};
-use crate::reports::failures::{self, Noted};
+use crate::reports::failures;
+use crate::reports::failures::Noted;
 use crate::workspace::advance_queue;
 
 /// A session that is working, blocked or asking is not idle. Reads `review_active_sessions`,
@@ -100,7 +102,7 @@ pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, StoreE
                 children_idle: row.get(6)?,
                 recovery_pending: row.get(7)?,
                 pass: state
-                    .map(|state| PassState::from_label(&state).ok_or(AppError::Internal))
+                    .map(|state| state.parse::<PassState>().map_err(|_| AppError::Internal))
                     .transpose()?,
                 has_version: row.get(8)?,
                 unpublished: row.get(9)?,

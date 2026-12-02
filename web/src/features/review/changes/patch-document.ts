@@ -1,4 +1,4 @@
-import type { PatchFile } from "../../../api/generated/contracts";
+import type { PatchFile } from "../../../api/generated";
 import {
   decoratePatchRow,
   keepSplitMatch,

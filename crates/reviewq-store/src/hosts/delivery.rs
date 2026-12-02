@@ -12,22 +12,24 @@ mod workflow;
 pub(crate) use workflow::admit_workflow;
 pub(super) use workflow::authorize_followup_dispatch;
 
-use super::questions::async_answers;
-use crate::StoreError;
-use crate::connection::WriteTx;
-use crate::queue::{lead_for_run, parse, text};
-use crate::workspace::provider_label;
 use reviewq_app::access::AppError;
-use reviewq_app::events::ResourceKey;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use reviewq_app::hosts::{
     DeliveryClaim, DeliveryOutcome, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryReport,
     DeliveryWork, MessageBody, MessagePurpose, ObservedInput, RecoverableDelivery,
     RecoverableDeliveryState, ReportQuote, ReportRef,
 };
-use reviewq_domain::identity::{DeliveryFence, DeliveryId, NativeTurnId};
-use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::DeliveryFence;
+use reviewq_protocol::ids::{DeliveryId, TurnId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use super::questions::async_answers;
+use crate::StoreError;
+use crate::connection::WriteTx;
+use crate::queue::{lead_for_run, parse, text};
+use crate::workspace::provider_label;
 
 /// How long a claim holds its delivery. Its owner records the outcome even after the service
 /// cut the attempt at `DELIVERY_LIMIT`, and that write may wait `LONG` for room, so
@@ -36,7 +38,7 @@ const CLAIM_MS: i64 = 120_000;
 const _: () = assert!(
     CLAIM_MS as u128
         > reviewq_app::hosts::DELIVERY_LIMIT.as_millis()
-            + reviewq_protocol::deadlines::LONG.as_millis()
+            + reviewq_protocol::tools::deadlines::LONG.as_millis()
 );
 const INPUT_OBSERVATION_MS: i64 = 8_000;
 pub(super) const AWAITING_NATIVE_INPUT: &str = "awaiting_native_input";
@@ -398,7 +400,7 @@ pub(super) fn workflow_requirements(
 pub(crate) fn unresolved_workflow_input(
     db: &Connection,
     lead: &LeadTarget,
-    turn: &NativeTurnId,
+    turn: &TurnId,
 ) -> Result<Option<AppError>, StoreError> {
     let ambiguous = db
         .query_row(

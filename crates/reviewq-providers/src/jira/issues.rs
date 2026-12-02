@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 
 use reviewq_app::access::{AppError, AppFuture};
+use reviewq_app::settings::scope::BoardScope;
 use reviewq_app::sources::{
     CommentOrder, ScopedSprint, ScopedTicket, SprintPage, TicketCommentPage, TicketIdentity,
     TicketOpening, TicketPage, TicketSourceReader,
 };
-use reviewq_domain::identity::TicketKey;
-use reviewq_domain::settings::{BoardScope, BoardType};
+use reviewq_protocol::api::settings::BoardType;
+use reviewq_protocol::ids::TicketKey;
 use serde::Deserialize;
 use serde_json::Value;
 

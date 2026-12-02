@@ -1,15 +1,16 @@
 use std::collections::HashSet;
 
-use reviewq_domain::identity::{GitSha, MrIdentity, ReportHash, Revision};
-use reviewq_domain::session::LeadTarget;
-
-use crate::access::{AppError, AppFuture};
-use crate::events::Snapshot;
-use crate::queue::MergeRequestState;
-use crate::sources::{ReviewSourceReader, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
-use crate::workflow::{NativeCall, NativeWorkflowProof};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, ReportHash, SessionKey};
 
 use super::{Action, Approval, Evidence, Intent};
+use crate::access::{AppError, AppFuture};
+use crate::events::Snapshot;
+use crate::git_hosting::MrIdentity;
+use crate::hosts::identity::LeadTarget;
+use crate::sources::{ReviewSourceReader, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
+use crate::workflow::{NativeCall, NativeWorkflowProof};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommentTarget {
@@ -68,7 +69,7 @@ pub struct PublicationEvidence {
 
 pub trait ActionCommandStore: Send + Sync {
     /// Returns the lead of the run whose registered lead is `session`, or `NotFound`.
-    fn run_lead(&self, session: reviewq_domain::identity::SessionKey) -> AppFuture<'_, LeadTarget>;
+    fn run_lead(&self, session: SessionKey) -> AppFuture<'_, LeadTarget>;
 
     fn action_source(&self, lead: LeadTarget) -> AppFuture<'_, (MrIdentity, Revision)>;
 

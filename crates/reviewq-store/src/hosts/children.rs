@@ -1,16 +1,15 @@
 //! Persist native-discovered descendants under an already bound Codex parent.
 
 use reviewq_app::history::HistorySession;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::notifications::DiscoveredChildren;
-use reviewq_domain::identity::{ReportHash, SessionKey};
-use reviewq_domain::session::HostProvider;
+use reviewq_protocol::ids::{ReportHash, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use super::{activity_columns, bytes, metadata};
 use crate::StoreError;
 use crate::queue::parse;
-
-use super::{activity_columns, bytes, metadata};
 
 pub(crate) fn record(
     db: &Connection,

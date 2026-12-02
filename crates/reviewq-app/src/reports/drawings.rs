@@ -1,4 +1,4 @@
-use reviewq_domain::identity::ReportHash;
+use reviewq_protocol::ids::ReportHash;
 use satteri_pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 

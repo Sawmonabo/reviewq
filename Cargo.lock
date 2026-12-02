@@ -1950,7 +1950,6 @@ dependencies = [
  "hyper-util",
  "reqwest",
  "reviewq-app",
- "reviewq-domain",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-providers",
@@ -1977,7 +1976,6 @@ dependencies = [
  "html5ever",
  "icu_casemap",
  "markdown",
- "reviewq-domain",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
@@ -1989,13 +1987,6 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
-]
-
-[[package]]
-name = "reviewq-domain"
-version = "0.1.0"
-dependencies = [
- "reviewq-utils",
 ]
 
 [[package]]
@@ -2015,8 +2006,10 @@ dependencies = [
 name = "reviewq-protocol"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "jiff",
  "jsonschema",
+ "reviewq-utils",
  "schemars",
  "serde",
  "serde_json",
@@ -2036,7 +2029,6 @@ dependencies = [
  "regex",
  "reqwest",
  "reviewq-app",
- "reviewq-domain",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
@@ -2058,7 +2050,6 @@ name = "reviewq-store"
 version = "0.1.0"
 dependencies = [
  "reviewq-app",
- "reviewq-domain",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
@@ -2084,8 +2075,8 @@ dependencies = [
  "hmac",
  "hyper",
  "hyper-util",
+ "jiff",
  "reviewq-app",
- "reviewq-domain",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",

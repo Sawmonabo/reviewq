@@ -14,7 +14,8 @@ use reviewq_app::followups::{
     FollowupStore, MAX_ASSESSMENTS, MAX_RESULTS, MAX_SELECTED_NOTES, Monitor, Preferences,
     ResultPage, ResultPosition, ResultSummary, SelectedThread,
 };
-use reviewq_domain::identity::{ReviewId, Revision};
+use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::events::snapshot;

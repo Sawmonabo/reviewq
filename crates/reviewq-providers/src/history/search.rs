@@ -13,8 +13,8 @@ use reviewq_app::history::search::{
     HistorySearch, MAX_SEARCH_HITS, SearchPage, SearchPoint, SourceObservation,
 };
 use reviewq_app::history::{FileContentRef, FilePosition, VisiblePartKind};
-use reviewq_domain::identity::NativeInputId;
-use reviewq_domain::session::SessionTarget;
+use reviewq_app::hosts::identity::SessionTarget;
+use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 
 use super::documents::Documents;
@@ -252,7 +252,7 @@ pub(super) fn verify_observation(
 struct Body {
     field: BodyField,
     part: Option<u16>,
-    tool_call: Option<NativeInputId>,
+    tool_call: Option<InputId>,
     markdown: bool,
     bytes: u64,
     native_value: Option<NativeValue>,
@@ -542,7 +542,7 @@ fn scan_body(
 
 fn project_body(
     source: &Source,
-    record: &NativeInputId,
+    record: &InputId,
     body: &Body,
     input: impl Read,
     output: &mut dyn Write,

@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 reviewq-app = { path = "../reviewq-app" }
-reviewq-domain = { path = "../reviewq-domain" }
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true

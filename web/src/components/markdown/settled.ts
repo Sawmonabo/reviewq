@@ -1,5 +1,5 @@
 import type { Element, ElementContent, Root, RootContent } from "hast";
-import type { PreparedTable, TableInline } from "../../api/generated/contracts/common";
+import type { PreparedTable, TableInline } from "../../api/generated";
 import { safeUrl } from "../../lib/presentation";
 import { NEWLINE, shiftNodes } from "./live/positions";
 import {

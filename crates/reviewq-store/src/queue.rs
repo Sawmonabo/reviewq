@@ -5,31 +5,33 @@ use std::os::unix::ffi::OsStringExt;
 use std::str::FromStr;
 
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
-use reviewq_app::queue::{
-    CompactTicket, MAX_QUEUE_PAGE, MergeRequestState, PageContext, QueueFilter, QueueItem,
-    QueuePage, QueuePosition, QueueStore, ReviewAuthor, ReviewOverview, ReviewSignals,
-    ReviewSource, RunDetail, RunPosition, RunSummary, SessionPosition, SessionSummary,
-};
-use reviewq_domain::identity::{
-    EventCursor, GitLabOrigin, MergeRequestIid, MrIdentity, ProjectId, ReviewId, RunId,
-};
-use reviewq_domain::session::{
+use reviewq_app::events::Snapshot;
+use reviewq_app::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_app::hosts::identity::{
     HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
 };
+use reviewq_app::queue::{
+    CompactTicket, MAX_QUEUE_PAGE, PageContext, QueueFilter, QueueItem, QueuePage, QueuePosition,
+    QueueStore, ReviewAuthor, ReviewOverview, ReviewSignals, ReviewSource, RunDetail, RunPosition,
+    RunSummary, SessionPosition, SessionSummary,
+};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::{MAX_INVALIDATION_KEYS, ResourceKey};
+use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::{ReviewId, RunId};
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::connection::WriteTx;
-use crate::decisions;
 use crate::events::snapshot;
 use crate::workspace::{
     ReadScope, actor_key, advance_queue, allow_review, operator, queue_revision, scope,
     settings_revision,
 };
-use crate::{SqliteStore, StoreError};
+use crate::{SqliteStore, StoreError, decisions};
 
 mod archive;
 mod cached;
@@ -225,7 +227,7 @@ pub(crate) fn save_observations(
     }
     if !changed.is_empty() {
         advance_queue(&tx.sql)?;
-        for group in changed.chunks(reviewq_app::events::MAX_INVALIDATION_KEYS - 1) {
+        for group in changed.chunks(MAX_INVALIDATION_KEYS - 1) {
             let mut keys = vec![ResourceKey::Queue];
             keys.extend_from_slice(group);
             tx.emit(&keys)?;

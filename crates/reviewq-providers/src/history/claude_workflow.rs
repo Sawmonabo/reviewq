@@ -3,9 +3,9 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{HistorySession, VisibleKind};
-use reviewq_domain::identity::NativeInputId;
-use reviewq_domain::ledger::TRACK_POSTING;
-use reviewq_domain::session::HostProvider;
+use reviewq_app::hosts::identity::HostProvider;
+use reviewq_protocol::ids::InputId;
+use reviewq_protocol::tools::Tool;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -27,10 +27,10 @@ enum Refusal {
 }
 
 /// The refusal for a call recorded under `name`, or `None` for the action tool itself,
-/// `TRACK_POSTING` after `REVIEWQ_TOOL`.
+/// `track_posting` after `REVIEWQ_TOOL`.
 fn named(name: &Value) -> Option<Refusal> {
     match name.as_str().map(|name| name.strip_prefix(REVIEWQ_TOOL)) {
-        Some(Some(TRACK_POSTING)) => None,
+        Some(Some(name)) if name == Tool::TrackPosting.name() => None,
         Some(Some(_)) => Some(Refusal::OutdatedTool),
         _ => Some(Refusal::Conflict),
     }
@@ -68,7 +68,7 @@ impl Row {
 pub(crate) struct ClaudeOpening {
     pub generation: String,
     pub position: u64,
-    pub request: Option<NativeInputId>,
+    pub request: Option<InputId>,
 }
 
 /// Reads the input the open call `call_id` answers: the latest user entry of the lead's
@@ -213,12 +213,7 @@ fn row(
     )
 }
 
-fn user_entry(
-    source: &Source,
-    start: u64,
-    end: u64,
-    cancelled: &AtomicBool,
-) -> Option<NativeInputId> {
+fn user_entry(source: &Source, start: u64, end: u64, cancelled: &AtomicBool) -> Option<InputId> {
     let row = records::project(
         HostProvider::Claude,
         file::input(&source.file, start, end, cancelled),

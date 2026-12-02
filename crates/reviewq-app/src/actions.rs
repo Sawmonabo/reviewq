@@ -3,40 +3,38 @@
 mod publication;
 mod work;
 pub(crate) use publication::proves_target_absence;
-pub use work::{PublicationRetry, PublicationWorkerStore, run_due_publications};
-
 pub use publication::{
     ActionCommandStore, ActionDeclaration, ActionWork, CommentTarget, PublicationEvidence,
     TargetObservation, confirms_prior_target, declare_publication, reconcile_publication,
 };
+pub use work::{PublicationRetry, PublicationWorkerStore, run_due_publications};
 
-use reviewq_domain::identity::{
-    ActionId, GitSha, NativeInputId, NativeTurnId, ReportHash, Revision, RunId, SubmissionId,
-};
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ActionId, GitSha, InputId, ReportHash, RunId, SubmissionId, TurnId};
+use reviewq_protocol::labelled;
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;
-use crate::labels::labels;
 
-labels!(Intent {
+labelled!(Intent {
     Comments => "comments", Approval => "approval", Both => "both", Cancel => "cancel",
 });
-labels!(State {
+labelled!(State {
     Working => "working", Checking => "checking", Completed => "completed",
     RetryWait => "retry_wait", NeedsInput => "needs_input", Cancelled => "cancelled",
 });
-labels!(Evidence {
+labelled!(Evidence {
     Unknown => "unknown", Absent => "absent", Confirmed => "confirmed",
 });
-labels!(Approval {
+labelled!(Approval {
     NotRequested => "not_requested", Unknown => "unknown", Absent => "absent", Confirmed => "confirmed",
 });
 
 pub struct Action {
     pub id: ActionId,
     pub run: RunId,
-    pub request_entry: Option<NativeInputId>,
-    pub turn: Option<NativeTurnId>,
+    pub request_entry: Option<InputId>,
+    pub turn: Option<TurnId>,
     pub call_id: Option<String>,
     pub reviewed_sha: Option<GitSha>,
     pub authority_verified: bool,
@@ -50,7 +48,7 @@ pub struct Action {
     pub attempts: u8,
     pub pending_submission: Option<SubmissionId>,
     pub last_executed_submission: Option<SubmissionId>,
-    pub last_executed_turn: Option<NativeTurnId>,
+    pub last_executed_turn: Option<TurnId>,
     pub next_check_at_ms: Option<i64>,
     pub reason: Option<String>,
 }

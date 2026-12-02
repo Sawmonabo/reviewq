@@ -1,12 +1,12 @@
-use reviewq_domain::identity::{ReviewId, Revision};
-use reviewq_domain::session::LeadTarget;
-
-use crate::access::{Actor, AppError};
-use crate::events::Snapshot;
-use crate::queue::{ReviewLookup, ReviewSource};
-use crate::workspace::WorkspaceStore;
+use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::ids::numbers::Revision;
 
 use super::{HostProof, LeadStore, RegisterLead};
+use crate::access::{Actor, AppError};
+use crate::events::Snapshot;
+use crate::hosts::identity::LeadTarget;
+use crate::queue::{ReviewLookup, ReviewSource};
+use crate::workspace::WorkspaceStore;
 
 /// The stored review `actor` may register a lead on, in a configured project, with the
 /// settings revision it was read under.

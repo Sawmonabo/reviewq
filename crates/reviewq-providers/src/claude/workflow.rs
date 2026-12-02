@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::hosts::ClaudeWorkflowStore;
+use reviewq_app::hosts::identity::LeadTarget;
 use reviewq_app::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
-use reviewq_domain::identity::NativeTurnId;
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::ids::TurnId;
 
 use super::Claude;
 use crate::history::claude_workflow_opening;
@@ -35,7 +35,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
         })
     }
 
-    fn ended_and_idle(&self, lead: LeadTarget, turn: NativeTurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
         Box::pin(async move {
             let current = self.state.claude_workflow_context(lead, Some(turn)).await?;
             Ok(current.idle && current.terminal.is_some())
@@ -45,7 +45,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
     fn verify_active_call(
         &self,
         lead: LeadTarget,
-        turn: Option<NativeTurnId>,
+        turn: Option<TurnId>,
         call_id: String,
     ) -> AppFuture<'_, NativeCall> {
         Box::pin(async move {

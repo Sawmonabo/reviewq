@@ -4,13 +4,13 @@ use std::sync::atomic::AtomicBool;
 use reviewq_app::access::AppError;
 use reviewq_app::history::{VisibleKind, VisiblePartKind};
 use reviewq_app::hosts::Question;
-use reviewq_domain::identity::{NativeSessionId, NativeTurnId};
+use reviewq_protocol::ids::{AgentSessionId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use crate::question_wire::{AsyncQuestions, NATIVE_QUESTION_TOOL, request_id};
-
-use super::super::{locator::Source, turn_metadata};
+use super::super::locator::Source;
+use super::super::turn_metadata;
 use super::{Event, MAX_CONTENT_BLOCKS, Message, Part, Record, Text, Window, invalid, tools};
+use crate::question_wire::{AsyncQuestions, NATIVE_QUESTION_TOOL, request_id};
 
 pub(in crate::history) const NATIVE_QUESTION_TURN_BYTES: u64 = 16 * 1024 * 1024;
 const INLINE_QUESTION_BYTES: u64 = 42 * 1024;
@@ -48,12 +48,12 @@ pub(super) fn delivery<R: Read>(
     }
 }
 
-pub(super) fn attach(event: &mut Event, thread: &NativeSessionId, first_part: u16) {
+pub(super) fn attach(event: &mut Event, thread: &AgentSessionId, first_part: u16) {
     let item = &mut event.item;
     let (Some(turn), Some(id)) = (event.turn.as_deref(), item.id.as_deref()) else {
         return;
     };
-    if !item.async_delivery || item.moderated || turn.parse::<NativeTurnId>().is_err() {
+    if !item.async_delivery || item.moderated || turn.parse::<TurnId>().is_err() {
         return;
     }
     if let Some(mut questions) = item.questions.take()
@@ -80,7 +80,7 @@ pub(super) fn attach(event: &mut Event, thread: &NativeSessionId, first_part: u1
     }
 }
 
-pub(super) fn native_opening(event: &mut Event, thread: &NativeSessionId) -> Option<Message> {
+pub(super) fn native_opening(event: &mut Event, thread: &AgentSessionId) -> Option<Message> {
     if event.kind.as_deref() != Some("function_call")
         || event.tool.as_deref() != Some(NATIVE_QUESTION_TOOL)
         || event
@@ -90,7 +90,7 @@ pub(super) fn native_opening(event: &mut Event, thread: &NativeSessionId) -> Opt
         || event
             .turn
             .as_deref()
-            .is_some_and(|turn| turn.parse::<NativeTurnId>().is_err())
+            .is_some_and(|turn| turn.parse::<TurnId>().is_err())
     {
         return None;
     }
@@ -121,7 +121,7 @@ pub(in crate::history) fn bind_native_question(
     {
         return false;
     }
-    let Ok(turn) = turn.parse::<NativeTurnId>() else {
+    let Ok(turn) = turn.parse::<TurnId>() else {
         return false;
     };
     record.parts.push(Part {

@@ -22,10 +22,10 @@ export const manageChanges = [
               ]
             },
             "receiptId": {
-              "$ref": "#/$defs/ResourceIdDto"
+              "$ref": "#/$defs/ResourceId"
             },
             "reportHash": {
-              "$ref": "#/$defs/ReportHashDto"
+              "$ref": "#/$defs/ReportHash"
             }
           },
           "required": [
@@ -34,22 +34,28 @@ export const manageChanges = [
           ],
           "type": "object"
         },
-        "MessageTextDto": {
+        "MessageText": {
           "description": "Exact message text bounded in Unicode scalar values.",
           "pattern": "^[^\\ud800-\\udfff]{1,12000}$",
+          "type": "string"
+        },
+        "OffsetUnit": {
+          "enum": [
+            "unicode_codepoints"
+          ],
           "type": "string"
         },
         "QuoteRef": {
           "additionalProperties": false,
           "properties": {
             "length": {
-              "$ref": "#/$defs/SafeCountDto"
+              "$ref": "#/$defs/SafeCount"
             },
             "offset": {
-              "$ref": "#/$defs/SafeCountDto"
+              "$ref": "#/$defs/SafeCount"
             },
             "unit": {
-              "$ref": "#/$defs/QuoteUnit"
+              "$ref": "#/$defs/OffsetUnit"
             }
           },
           "required": [
@@ -59,36 +65,30 @@ export const manageChanges = [
           ],
           "type": "object"
         },
-        "QuoteUnit": {
-          "enum": [
-            "unicode_codepoints"
-          ],
-          "type": "string"
-        },
-        "ReportHashDto": {
+        "ReportHash": {
           "description": "SHA-256 of exact report bytes.",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
-        "ResourceIdDto": {
+        "ResourceId": {
           "description": "The public ID carried by a resource invalidation, interpreted by its kind.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SafeCountDto": {
+        "SafeCount": {
           "description": "A nonnegative, exactly representable JSON count or byte offset.",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
-        "SessionKeyDto": {
-          "description": "The verified native session key within a run.",
+        "SessionKey": {
+          "description": "The verified session key within a run.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SubmissionIdDto": {
+        "SubmissionId": {
           "description": "The client-provided stable retry key.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -111,7 +111,7 @@ export const manageChanges = [
         "sessionKey": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionKeyDto"
+              "$ref": "#/$defs/SessionKey"
             },
             {
               "type": "null"
@@ -119,13 +119,13 @@ export const manageChanges = [
           ]
         },
         "submissionId": {
-          "$ref": "#/$defs/SubmissionIdDto"
+          "$ref": "#/$defs/SubmissionId"
         },
         "target": {
           "type": "string"
         },
         "text": {
-          "$ref": "#/$defs/MessageTextDto"
+          "$ref": "#/$defs/MessageText"
         }
       },
       "required": [
@@ -143,7 +143,7 @@ export const manageChanges = [
     "description": "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting. When other launches fill every slot, its launch is still starting near the call's time limit, or a repeat finds it already starting, it returns with a status saying so and the launch goes on by itself; check it with get_review and launchSubmissionId.",
     "inputSchema": {
       "$defs": {
-        "GitShaDto": {
+        "GitSha": {
           "description": "A full SHA-1 or SHA-256 Git object name.",
           "pattern": "^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$",
           "type": "string"
@@ -205,7 +205,7 @@ export const manageChanges = [
             }
           ]
         },
-        "SubmissionIdDto": {
+        "SubmissionId": {
           "description": "The client-provided stable retry key.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -230,7 +230,7 @@ export const manageChanges = [
         "expectedSha": {
           "anyOf": [
             {
-              "$ref": "#/$defs/GitShaDto"
+              "$ref": "#/$defs/GitSha"
             },
             {
               "type": "null"
@@ -257,7 +257,7 @@ export const manageChanges = [
           "$ref": "#/$defs/HostProviderDto"
         },
         "submissionId": {
-          "$ref": "#/$defs/SubmissionIdDto"
+          "$ref": "#/$defs/SubmissionId"
         },
         "target": {
           "type": "string"
@@ -278,19 +278,19 @@ export const manageChanges = [
     "description": "Answers a question that a reviewing agent asked through its host's own question prompt: give that prompt's requestId and one answer per question. submissionId is a new random UUID, reused only to retry this same call. Only a Codex agent's prompt can be answered here; a Claude agent's question is answered in its terminal or in ReviewQ. A review paused with wait_for_user is not answered with this tool: send the agent a message with send_agent_message, or type the reply in its terminal.",
     "inputSchema": {
       "$defs": {
-        "ResourceIdDto": {
+        "ResourceId": {
           "description": "The public ID carried by a resource invalidation, interpreted by its kind.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SessionKeyDto": {
-          "description": "The verified native session key within a run.",
+        "SessionKey": {
+          "description": "The verified session key within a run.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SubmissionIdDto": {
+        "SubmissionId": {
           "description": "The client-provided stable retry key.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -322,12 +322,12 @@ export const manageChanges = [
           "type": "object"
         },
         "requestId": {
-          "$ref": "#/$defs/ResourceIdDto"
+          "$ref": "#/$defs/ResourceId"
         },
         "sessionKey": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionKeyDto"
+              "$ref": "#/$defs/SessionKey"
             },
             {
               "type": "null"
@@ -335,7 +335,7 @@ export const manageChanges = [
           ]
         },
         "submissionId": {
-          "$ref": "#/$defs/SubmissionIdDto"
+          "$ref": "#/$defs/SubmissionId"
         },
         "target": {
           "type": "string"
@@ -373,18 +373,18 @@ export const manageChanges = [
           ],
           "type": "string"
         },
-        "ResourceIdDto": {
+        "ResourceId": {
           "description": "The public ID carried by a resource invalidation, interpreted by its kind.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "RevisionDto": {
+        "Revision": {
           "description": "A logical settings or decision revision.",
           "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0}|9223372036854775807)$",
           "type": "string"
         },
-        "RunIdDto": {
+        "RunId": {
           "description": "A registered run identifier.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -394,12 +394,12 @@ export const manageChanges = [
           "additionalProperties": false,
           "properties": {
             "discussionId": {
-              "$ref": "#/$defs/ResourceIdDto"
+              "$ref": "#/$defs/ResourceId"
             },
             "findingIds": {
               "default": [],
               "items": {
-                "$ref": "#/$defs/ResourceIdDto"
+                "$ref": "#/$defs/ResourceId"
               },
               "type": "array"
             },
@@ -416,13 +416,13 @@ export const manageChanges = [
           ],
           "type": "object"
         },
-        "SessionKeyDto": {
-          "description": "The verified native session key within a run.",
+        "SessionKey": {
+          "description": "The verified session key within a run.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
           "type": "string"
         },
-        "SubmissionIdDto": {
+        "SubmissionId": {
           "description": "The client-provided stable retry key.",
           "maxUtf8Bytes": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$",
@@ -443,7 +443,7 @@ export const manageChanges = [
         "expectedGeneration": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RevisionDto"
+              "$ref": "#/$defs/Revision"
             },
             {
               "type": "null"
@@ -453,7 +453,7 @@ export const manageChanges = [
         "runId": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RunIdDto"
+              "$ref": "#/$defs/RunId"
             },
             {
               "type": "null"
@@ -463,7 +463,7 @@ export const manageChanges = [
         "sessionKey": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SessionKeyDto"
+              "$ref": "#/$defs/SessionKey"
             },
             {
               "type": "null"
@@ -481,7 +481,7 @@ export const manageChanges = [
           ]
         },
         "submissionId": {
-          "$ref": "#/$defs/SubmissionIdDto"
+          "$ref": "#/$defs/SubmissionId"
         },
         "target": {
           "type": "string"

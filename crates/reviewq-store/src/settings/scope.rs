@@ -1,17 +1,19 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::AppError;
-use reviewq_domain::identity::ProjectId;
-use reviewq_domain::settings::{
-    BoardScope, BoardSelection, BoardSelectionDraft, BoardType, CheckoutBinding, DefaultSkills,
-    NativeSkill, RepositoryBinding, WorkspaceScope,
+use reviewq_app::settings::scope::{
+    BoardScope, BoardSelectionDraft, CheckoutBinding, DefaultSkills, NativeSkill,
+    RepositoryBinding, WorkspaceScope,
 };
+use reviewq_protocol::api::settings::{BoardSelection, BoardType};
+use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{StoreError, queue::path};
+use crate::StoreError;
+use crate::queue::path;
 
 pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, StoreError> {
     let mut query = db.prepare_cached(

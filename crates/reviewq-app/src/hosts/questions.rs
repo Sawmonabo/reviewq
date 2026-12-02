@@ -1,14 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, ReceiptId, ReportHash, SubmissionId};
-use reviewq_domain::session::NativeIdentity;
-
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
-use crate::history::{HistorySession, HistoryStore, SourceAnchor};
+use reviewq_protocol::ids::{InputId, ReceiptId, ReportHash, SubmissionId, TurnId};
 use sha2::{Digest, Sha256};
 
 use super::MessageBody;
+use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::history::{HistorySession, HistoryStore, SourceAnchor};
+use crate::hosts::identity::NativeIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Question {
@@ -31,8 +30,8 @@ pub struct QuestionOption {
 #[derive(Clone, Eq, PartialEq)]
 pub struct QuestionForm {
     pub request: String,
-    pub turn: NativeTurnId,
-    pub item: NativeInputId,
+    pub turn: TurnId,
+    pub item: InputId,
     pub blocking: bool,
     pub mode: QuestionMode,
     pub state: QuestionStatus,
@@ -118,8 +117,8 @@ pub struct QuestionAnchor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuestionKey {
     pub request: String,
-    pub turn: NativeTurnId,
-    pub item: NativeInputId,
+    pub turn: TurnId,
+    pub item: InputId,
     pub anchor: QuestionAnchor,
 }
 
@@ -254,7 +253,7 @@ pub struct QuestionAnswer {
     pub submission: SubmissionId,
     pub answers: BTreeMap<String, Vec<String>>,
     pub access: QuestionAccess,
-    address: Option<(NativeTurnId, NativeInputId)>,
+    address: Option<(TurnId, InputId)>,
 }
 
 impl QuestionAnswer {
@@ -263,7 +262,7 @@ impl QuestionAnswer {
         submission: SubmissionId,
         answers: BTreeMap<String, Vec<String>>,
         access: QuestionAccess,
-        address: Option<(NativeTurnId, NativeInputId)>,
+        address: Option<(TurnId, InputId)>,
     ) -> Self {
         Self {
             request,
@@ -285,8 +284,8 @@ impl QuestionAnswer {
     pub fn check_address(
         &self,
         request: &str,
-        turn: &NativeTurnId,
-        item: &NativeInputId,
+        turn: &TurnId,
+        item: &InputId,
     ) -> Result<(), AppError> {
         if self.request != request
             || self

@@ -1,7 +1,8 @@
 use reviewq_app::access::{Actor, AppError, AppFuture};
 use reviewq_app::changes::{DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation};
-use reviewq_app::events::ResourceKey;
-use reviewq_domain::identity::{EventCursor, ReviewId, Revision};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::{allow_review, identity_for_review, scope, settings_revision};

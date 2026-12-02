@@ -2,12 +2,11 @@ use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::actions::{
     ActionWork, PublicationEvidence, PublicationRetry, PublicationWorkerStore,
 };
-use reviewq_app::events::ResourceKey;
+use reviewq_protocol::events::ResourceKey;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
 use super::commands::{record_evidence, work_for_lead};
-
 use crate::queue::{lead_for_run, parse, text};
 use crate::{SqliteStore, StoreError};
 

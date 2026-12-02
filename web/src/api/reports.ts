@@ -2,24 +2,22 @@ import { queryString, read, write } from "./client";
 import { drawingFontHeaders } from "./drawing-font";
 import { validateTablePage } from "./table-page";
 import type {
+  DeliveryReceiptResponse,
+  ReportContextResponse,
   ReportDispositionRequest,
+  ReportDispositionResponse,
   ReportFeedbackRequest,
+  ReportHistoryResponse,
   ReportQuoteResolveRequest,
-  ReportViewedRequest,
+  ReportQuoteResolveResponse,
+  ReportSectionResponse,
   ReportSummary,
-} from "./generated/contracts";
-import {
-  isDeliveryReceiptResponse,
-  isReportContextResponse,
-  isReportDispositionResponse,
-  isReportHistoryResponse,
-  isReportQuoteResolveResponse,
-  isReportSectionResponse,
-  isReportTableResponse,
-  isReportViewResponse,
-  isReportViewedResponse,
-  isReportWindowResponse,
-} from "./generated/validators.mjs";
+  ReportTableResponse,
+  ReportViewResponse,
+  ReportViewedRequest,
+  ReportViewedResponse,
+  ReportWindowResponse,
+} from "./generated";
 import { verifyReceipt } from "./history";
 import type { SessionAddress } from "./history";
 
@@ -29,9 +27,8 @@ export async function reportView(
   receipt?: string,
   view: "summary" | "markdown" = "summary",
 ) {
-  const result = await read(
+  const result = await read<ReportViewResponse>(
     `${versionPath(runId, receipt)}${queryString({ view })}`,
-    isReportViewResponse,
     signal,
     view === "markdown" ? 7 * 1024 * 1024 : 64 * 1024,
     view === "markdown" ? drawingFontHeaders() : undefined,
@@ -52,9 +49,8 @@ export async function reportWindow(
     readonly layout?: boolean;
   },
 ) {
-  const result = await read(
+  const result = await read<ReportWindowResponse>(
     `${versionPath(runId, report.receiptId)}/window${queryString({ sha256: report.sha256, ...range })}`,
-    isReportWindowResponse,
     signal,
     640 * 1024,
     drawingFontHeaders(),
@@ -77,9 +73,8 @@ export async function reportTable(
   byteOffset: number,
   signal: AbortSignal,
 ) {
-  const result = await read(
+  const result = await read<ReportTableResponse>(
     `${versionPath(runId, report.receiptId)}/table${queryString({ sha256: report.sha256, byteOffset })}`,
-    isReportTableResponse,
     signal,
     256 * 1024,
   );
@@ -122,11 +117,10 @@ export async function resolveReportQuote(
   signal: AbortSignal,
 ) {
   const body: ReportQuoteResolveRequest = { sha256: report.sha256, text };
-  const { data } = await write(
+  const { data } = await write<ReportQuoteResolveResponse>(
     `${versionPath(runId, report.receiptId)}/quote/resolve`,
     "POST",
     body,
-    isReportQuoteResolveResponse,
     signal,
   );
   const result = data.result;
@@ -142,9 +136,8 @@ export async function resolveReportQuote(
 }
 
 export function reportHistory(runId: string, cursor: string | undefined, signal: AbortSignal) {
-  return read(
+  return read<ReportHistoryResponse>(
     `${path(runId)}/history${queryString({ cursor })}`,
-    isReportHistoryResponse,
     signal,
     256 * 1024,
   );
@@ -158,9 +151,8 @@ export function reportContext(
   signal: AbortSignal,
   limit?: number,
 ) {
-  return read(
+  return read<ReportContextResponse>(
     `${path(runId)}/context${queryString({ receiptId, collection, cursor, limit })}`,
-    isReportContextResponse,
     signal,
     64 * 1024,
   );
@@ -174,9 +166,8 @@ export async function reportSection(
   signal: AbortSignal,
   characters = 12_000,
 ) {
-  const result = await read(
+  const result = await read<ReportSectionResponse>(
     `${path(runId)}/section${queryString({ receiptId, offset, characters })}`,
-    isReportSectionResponse,
     signal,
     256 * 1024,
   );
@@ -194,11 +185,10 @@ export function reportDownload(runId: string, receiptId: string) {
 }
 
 export async function saveDisposition(runId: string, body: ReportDispositionRequest) {
-  const { data } = await write(
+  const { data } = await write<ReportDispositionResponse>(
     `${path(runId)}/dispositions`,
     "PUT",
     body,
-    isReportDispositionResponse,
   );
   if (
     data.receiptId !== body.receiptId ||
@@ -211,18 +201,17 @@ export async function saveDisposition(runId: string, body: ReportDispositionRequ
 }
 
 export async function markReportViewed(runId: string, body: ReportViewedRequest) {
-  const { data } = await write(`${path(runId)}/viewed`, "POST", body, isReportViewedResponse);
+  const { data } = await write<ReportViewedResponse>(`${path(runId)}/viewed`, "POST", body);
   if (data.receiptId !== body.receiptId || data.renderedBatchId !== (body.renderedBatchId ?? null))
     throw new Error("The report viewed receipt changed.");
   return data;
 }
 
 export async function reportFeedback(target: SessionAddress, body: ReportFeedbackRequest) {
-  const { data } = await write(
+  const { data } = await write<DeliveryReceiptResponse>(
     `${path(target.runId)}/feedback`,
     "POST",
     body,
-    isDeliveryReceiptResponse,
   );
   if (
     data.reportRef?.receiptId !== body.receiptId ||

@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
+use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::launch::{self as app, Blocked, Cause, NativeModels};
 use reviewq_app::settings::{NativeSkills, RuntimeSources};
 use reviewq_app::workspace::ConfiguredProject;
-use reviewq_domain::identity::ReviewId;
-use reviewq_domain::session::HostProvider;
+use reviewq_protocol::ids::ReviewId;
 
 use crate::entry::{Entry, Store};
 

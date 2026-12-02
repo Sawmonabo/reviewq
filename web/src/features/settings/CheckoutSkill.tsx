@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { CheckoutSkillsRequest, Skill } from "../../api/generated/contracts";
+import type { CheckoutSkillsRequest, Skill } from "../../api/generated";
 import { checkoutSkills } from "../../api/settings";
 import { Notice } from "../../components/PanelState";
 import { describeError } from "../../lib/presentation";

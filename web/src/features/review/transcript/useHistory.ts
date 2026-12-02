@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { observeSnapshot, watchResources } from "../../../api/events";
-import type { HistoryPage, HistoryPageResponse } from "../../../api/generated/contracts";
+import type { TranscriptPage, TranscriptPageResponse } from "../../../api/generated";
 import { historyPage, nativeHistoryUrl } from "../../../api/history";
 import type { SessionAddress } from "../../../api/history";
 import { isWorkspaceConnectionFailure } from "../../../hooks/useWorkspaceResource";
@@ -39,7 +39,7 @@ export function useHistory(
   beforeUpdate: (position: ReadPosition, anchor: Anchor | undefined, extend: boolean) => void,
 ) {
   const { runId, sessionKey } = target;
-  const [pages, setPages] = useState<readonly HistoryPage[]>([]);
+  const [pages, setPages] = useState<readonly TranscriptPage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<{ message: string; connection: boolean }>();
   const [online, setOnline] = useState(true);
@@ -78,7 +78,7 @@ export function useHistory(
     }
   }
 
-  function openPrepared(response: HistoryPageResponse, wanted: Anchor) {
+  function openPrepared(response: TranscriptPageResponse, wanted: Anchor) {
     if (currentView.current.pinned.size || response.data.reset) return false;
     active.current?.controller.abort();
     active.current = undefined;
@@ -119,7 +119,7 @@ export function useHistory(
     if ((position === "older" || position === "newer") && !cursor) return;
     const adjacent = position === "older" || position === "newer";
     const evict = position === "older" ? last : first;
-    function held(replace: boolean, refreshed?: HistoryPage) {
+    function held(replace: boolean, refreshed?: TranscriptPage) {
       const protectedIds = currentView.current.pinned;
       if (!protectedIds.size) return false;
       if (background && isReadingLiveDiagram(live?.entryId) && !resetWhileFocused.current) {

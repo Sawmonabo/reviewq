@@ -9,15 +9,16 @@ use reviewq_app::queue::{
     MAX_QUEUE_PAGE, QueueFacet, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePhase,
     QueuePosition, QueueSortKey, SprintFilter, SprintPair,
 };
-use reviewq_domain::settings::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
-use reviewq_protocol::queue as dto;
-use reviewq_protocol::{Page, PageCursorDto, RevisionDto, TicketKeyDto, UpstreamIdDto};
+use reviewq_app::settings::scope::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::ids::PageCursor;
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::reply::Page;
 use serde::{Deserialize, Serialize};
 
+use super::signature;
 use crate::entry::pages::{Context, count, project_review, queue_sync, success};
 use crate::entry::{ApiError, Entry};
-
-use super::signature;
 
 const CURSOR: &[u8] = b"reviewq-queue-filter-v1";
 
@@ -95,7 +96,7 @@ pub(in crate::entry) async fn list(
                     ),
                 },
             )?;
-            PageCursorDto::new(token).ok_or(AppError::Internal)
+            PageCursor::new(&token).map_err(|_| AppError::Internal)
         })
         .transpose()?;
     let items = page
@@ -108,7 +109,7 @@ pub(in crate::entry) async fn list(
             }
             QueueListItem::Unmatched(item) => {
                 Ok(dto::QueueRow::UnmatchedTicket(dto::UnmatchedTicket {
-                    key: TicketKeyDto::new(item.ticket.key.as_str()).ok_or(AppError::Internal)?,
+                    key: item.ticket.key.clone(),
                     title: item.ticket.title,
                     status: item.status,
                     priority: item.priority,
@@ -143,8 +144,7 @@ pub(in crate::entry) async fn list(
                 hide_in_progress: count(facets.hide_in_progress)?,
             },
             sync: queue_sync(&active, page.value.sync),
-            settings_revision: RevisionDto::new(page.value.settings_revision.get())
-                .ok_or(AppError::Internal)?,
+            settings_revision: page.value.settings_revision,
         },
         page.cursor,
     )?))
@@ -163,7 +163,7 @@ fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, AppError
 }
 
 fn upstream(value: u64) -> Result<UpstreamIdDto, AppError> {
-    UpstreamIdDto::new(value).ok_or(AppError::Internal)
+    UpstreamIdDto::try_from(value).map_err(|_| AppError::Internal)
 }
 
 fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError> {

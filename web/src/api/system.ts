@@ -1,14 +1,18 @@
 import { read, request, write } from "./client";
-import type { LoginStartRequest, UninstallRequest } from "./generated/contracts";
-import { isLoginStartResponse, isSystemFactsResponse } from "./generated/validators.mjs";
+import type {
+  LoginStartRequest,
+  LoginStartResponse,
+  SystemFactsResponse,
+  UninstallRequest,
+} from "./generated";
 import { ApiTransportError } from "./transport-error";
 
 export function readSystem(signal: AbortSignal) {
-  return read("/system", isSystemFactsResponse, signal);
+  return read<SystemFactsResponse>("/system", signal);
 }
 
 export function setLoginStart(body: LoginStartRequest) {
-  return write("/system/login-start", "POST", body, isLoginStartResponse);
+  return write<LoginStartResponse>("/system/login-start", "POST", body);
 }
 
 export async function quitReviewQ() {

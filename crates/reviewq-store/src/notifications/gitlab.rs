@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use reviewq_app::access::AppError;
-use reviewq_app::notifications::{Kind, Observation, Source};
+use reviewq_app::notifications::Observation;
 use reviewq_app::sources::{WorkflowDiscussion, WorkflowSnapshot};
-use reviewq_domain::identity::{GitSha, NotificationId, ReviewId};
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::insert_notification;
@@ -57,7 +58,7 @@ pub(crate) fn observe_head(
     observe(
         db,
         review,
-        Kind::NewHead,
+        NotificationKind::NewHead,
         "head",
         Some(head.to_string()),
         version,
@@ -103,7 +104,7 @@ pub(crate) fn collect(
         && let Some(id) = observe(
             db,
             review,
-            Kind::ApprovalWithdrawn,
+            NotificationKind::ApprovalWithdrawn,
             "approval",
             None,
             version,
@@ -196,13 +197,13 @@ impl Compare<'_> {
                 Some((actor, body, _))
                     if actor == author && body != hash && self.last.is_some() =>
                 {
-                    Some(Kind::EditedReply)
+                    Some(NotificationKind::EditedReply)
                 }
                 None if self
                     .last
                     .is_some_and(|previous| prior.is_some() || note.created_at_ms > previous) =>
                 {
-                    Some(Kind::Reply)
+                    Some(NotificationKind::Reply)
                 }
                 _ => None,
             };
@@ -245,9 +246,9 @@ impl Compare<'_> {
                 .is_some_and(|actor| self.reviewers.contains(&actor))
         {
             let kind = if resolved {
-                Kind::Resolved
+                NotificationKind::Resolved
             } else {
-                Kind::Reopened
+                NotificationKind::Reopened
             };
             self.event(
                 discussion,
@@ -264,7 +265,7 @@ impl Compare<'_> {
     fn event(
         &mut self,
         discussion: &WorkflowDiscussion,
-        kind: Kind,
+        kind: NotificationKind,
         identity: &str,
         note_id: Option<&str>,
         hash: Option<&str>,
@@ -298,7 +299,7 @@ pub(crate) fn occurrence_for(
     db: &Connection,
     review: &ReviewId,
     discussion: &str,
-    kind: Kind,
+    kind: NotificationKind,
     note: Option<u64>,
     hash: Option<&str>,
     observed: i64,
@@ -314,25 +315,25 @@ pub(crate) fn occurrence_for(
 fn observe(
     db: &Connection,
     review: &ReviewId,
-    kind: Kind,
+    kind: NotificationKind,
     identity: &str,
     event_ref: Option<String>,
     version: i64,
     at: i64,
 ) -> Result<Option<NotificationId>, StoreError> {
     let label = match kind {
-        Kind::NewHead => "New code after review",
-        Kind::ApprovalWithdrawn => "Your GitLab approval was withdrawn",
-        Kind::Reply => "New reply on a review discussion",
-        Kind::EditedReply => "A reply on a review discussion changed",
-        Kind::Resolved => "A review discussion was resolved",
-        Kind::Reopened => "A review discussion was reopened",
+        NotificationKind::NewHead => "New code after review",
+        NotificationKind::ApprovalWithdrawn => "Your GitLab approval was withdrawn",
+        NotificationKind::Reply => "New reply on a review discussion",
+        NotificationKind::EditedReply => "A reply on a review discussion changed",
+        NotificationKind::Resolved => "A review discussion was resolved",
+        NotificationKind::Reopened => "A review discussion was reopened",
         _ => return Err(AppError::Internal.into()),
     };
     insert_notification(
         db,
         Observation {
-            source: Source::GitLab,
+            source: NotificationSource::GitLab,
             occurrence_id: format!("{review}:{identity}:{version}"),
             kind,
             review: review.clone(),

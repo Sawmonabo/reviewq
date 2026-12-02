@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use reviewq_domain::identity::{ProjectId, ReviewId, Revision, TicketKey};
-use reviewq_domain::settings::WorkspaceScope;
-
-use crate::access::{Actor, AppError, AppFuture};
-use crate::events::Snapshot;
-use crate::sources::TicketSourceReader;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::{ReviewId, TicketKey};
 
 use super::{PageContext, RunCard, SprintPair};
+use crate::access::{Actor, AppError, AppFuture};
+use crate::events::Snapshot;
+use crate::settings::scope::WorkspaceScope;
+use crate::sources::TicketSourceReader;
 
 #[derive(Eq, PartialEq)]
 pub struct ArchiveScope {

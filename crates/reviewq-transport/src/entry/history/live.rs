@@ -12,7 +12,7 @@ use reviewq_app::history::{
     HistorySession, NativeHistoryReader, NativeLiveSignal, NativeRpcStamp, SourceAnchor,
 };
 use reviewq_app::hosts::NativeHost;
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, RunId, SessionKey};
+use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, broadcast, watch};
 use tokio::task::JoinHandle;
@@ -53,8 +53,8 @@ struct Update {
 
 struct Fragment {
     epoch: u64,
-    turn: NativeTurnId,
-    entry: NativeInputId,
+    turn: TurnId,
+    entry: InputId,
     offset: u64,
     text: String,
 }
@@ -174,7 +174,7 @@ async fn run(
             }
             Ok(None)
                 if session.binding.identity().provider()
-                    == reviewq_domain::session::HostProvider::Codex
+                    == reviewq_app::hosts::identity::HostProvider::Codex
                     && host.is_some() =>
             {
                 match host
@@ -278,7 +278,8 @@ async fn run(
         if availability == "available"
             && live.is_none()
             && let Some(host) = host.as_ref()
-            && session.binding.identity().provider() == reviewq_domain::session::HostProvider::Codex
+            && session.binding.identity().provider()
+                == reviewq_app::hosts::identity::HostProvider::Codex
             && tokio::time::Instant::now() >= retry_live
             && let Some(generation) = selected_generation
         {

@@ -9,9 +9,9 @@ use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
 use reviewq_app::access::AppError;
 use reviewq_app::notifications::DesktopClaim;
-use reviewq_domain::identity::NotificationId;
 use reviewq_platform::desktop::DesktopOutcome;
-use reviewq_protocol::notifications::desktop::{BrowserFrame, DesktopFrame};
+use reviewq_protocol::api::notifications::desktop::{BrowserFrame, DesktopFrame};
+use reviewq_protocol::ids::NotificationId;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
@@ -19,7 +19,8 @@ use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message, Role, WebSocketConfig};
 
-use super::{ApiError, Entry, auth::Auth};
+use super::auth::Auth;
+use super::{ApiError, Entry};
 
 const MAX_CLIENTS: usize = 8;
 const MAX_FRAME_BYTES: usize = 2048;
@@ -353,7 +354,7 @@ async fn close(socket: &mut WebSocket, code: CloseCode, reason: &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use reviewq_app::notifications::Kind;
+    use reviewq_protocol::api::notifications::NotificationKind;
 
     use super::*;
 
@@ -367,7 +368,7 @@ mod tests {
             review: "review".parse().unwrap(),
             run: None,
             session: None,
-            kind: Kind::Reply,
+            kind: NotificationKind::Reply,
             label: "Review\tupdated".into(),
             event_count: 3,
         };

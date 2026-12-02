@@ -6,15 +6,14 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::{Actor, ActorScope, AppError};
 use reviewq_app::history::HistoryBookmark;
+use reviewq_app::hosts::identity::{HostProvider, NativeIdentity};
 use reviewq_app::hosts::{
     ObservedAsyncQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
     QuestionStatus, QuestionsPort,
 };
-use reviewq_domain::identity::{NativeInputId, NativeTurnId, RunId, SessionKey, SubmissionId};
-use reviewq_domain::session::{HostProvider, NativeIdentity};
-use reviewq_protocol::questions as dto;
-use reviewq_protocol::{
-    HistoryEntryIdDto, HistoryTurnIdDto, ResourceIdDto, RunIdDto, SessionKeyDto,
+use reviewq_protocol::api::sessions::{QuestionState, questions as dto};
+use reviewq_protocol::ids::{
+    InputId, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId, TurnId,
 };
 use serde::Deserialize;
 
@@ -138,8 +137,8 @@ pub(super) async fn read(
         .collect::<Result<_, _>>()?;
     success(
         dto::Forms {
-            run_id: run_id(&run)?,
-            session_key: session_key(&session)?,
+            run_id: run.clone(),
+            session_key: session.clone(),
             available,
             items,
         },
@@ -180,7 +179,7 @@ pub(super) struct Submission {
     pub request: String,
     pub id: SubmissionId,
     pub answers: BTreeMap<String, dto::Values>,
-    pub address: Option<(NativeTurnId, NativeInputId)>,
+    pub address: Option<(TurnId, InputId)>,
 }
 
 pub(super) async fn respond(
@@ -319,15 +318,15 @@ fn project(
         })
         .transpose()?;
     Ok(dto::Form {
-        run_id: run_id(run)?,
-        session_key: session_key(session)?,
-        request_id: ResourceIdDto::new(value.request).ok_or(AppError::Internal)?,
-        turn_id: HistoryTurnIdDto::new(value.turn.as_str()).ok_or(AppError::Internal)?,
-        item_id: HistoryEntryIdDto::new(value.item.as_str()).ok_or(AppError::Internal)?,
+        run_id: run.clone(),
+        session_key: session.clone(),
+        request_id: ResourceId::new(&value.request).map_err(|_| AppError::Internal)?,
+        turn_id: value.turn.clone(),
+        item_id: TranscriptItemId::new(value.item.as_str()).map_err(|_| AppError::Internal)?,
         blocking: value.blocking,
         mode: match value.mode {
-            QuestionMode::Native => dto::Mode::Native,
-            QuestionMode::Async => dto::Mode::Async,
+            QuestionMode::Native => reviewq_protocol::api::sessions::QuestionMode::Native,
+            QuestionMode::Async => reviewq_protocol::api::sessions::QuestionMode::Async,
         },
         answerable: can_answer
             && value.state == QuestionStatus::Pending
@@ -336,12 +335,12 @@ fn project(
                 || (value.mode == QuestionMode::Native && value.blocking && local_operator)),
         answered_elsewhere: value.answered_elsewhere,
         status: match value.state {
-            QuestionStatus::Pending => dto::Status::Pending,
-            QuestionStatus::Submitting => dto::Status::Submitting,
-            QuestionStatus::Answered => dto::Status::Answered,
-            QuestionStatus::Closed => dto::Status::Closed,
-            QuestionStatus::Unavailable => dto::Status::Unavailable,
-            QuestionStatus::Uncertain => dto::Status::Uncertain,
+            QuestionStatus::Pending => QuestionState::Pending,
+            QuestionStatus::Submitting => QuestionState::Submitting,
+            QuestionStatus::Answered => QuestionState::Answered,
+            QuestionStatus::Closed => QuestionState::Closed,
+            QuestionStatus::Unavailable => QuestionState::Unavailable,
+            QuestionStatus::Uncertain => QuestionState::Uncertain,
         },
         questions: value.questions.iter().map(project_question).collect(),
         locator,
@@ -368,14 +367,6 @@ pub(super) fn project_question(value: &Question) -> dto::Question {
     }
 }
 
-fn run_id(run: &RunId) -> Result<RunIdDto, AppError> {
-    RunIdDto::new(run.as_str()).ok_or(AppError::Internal)
-}
-
-fn session_key(session: &SessionKey) -> Result<SessionKeyDto, AppError> {
-    SessionKeyDto::new(session.as_str()).ok_or(AppError::Internal)
-}
-
 fn question_port<'a>(entry: &'a Entry, identity: &NativeIdentity) -> Option<&'a dyn QuestionsPort> {
     let port: &dyn QuestionsPort = match identity.provider() {
         HostProvider::Codex => entry.host.as_deref()?,
@@ -385,7 +376,7 @@ fn question_port<'a>(entry: &'a Entry, identity: &NativeIdentity) -> Option<&'a 
 }
 
 fn validate_request(request: Option<&str>) -> Result<(), AppError> {
-    if request.is_some_and(|value| ResourceIdDto::new(value).is_none()) {
+    if request.is_some_and(|value| ResourceId::new(value).is_err()) {
         return Err(AppError::InvalidRequest);
     }
     Ok(())

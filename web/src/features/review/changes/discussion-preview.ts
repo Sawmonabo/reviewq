@@ -1,5 +1,5 @@
 import { patchDiscussionText } from "../../../api/changes";
-import type { PatchDiscussionNote } from "../../../api/generated/contracts";
+import type { PatchDiscussionNote } from "../../../api/generated";
 import { projectMarkdownText } from "../../../components/markdown/parse-markdown";
 
 const previews = new WeakMap<PatchDiscussionNote, string>();

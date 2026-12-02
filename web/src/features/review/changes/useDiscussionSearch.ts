@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { readDiscussionSearch } from "../../../api/discussion-search";
 import { observeSnapshot } from "../../../api/events";
-import type { DiscussionSearch } from "../../../api/generated/contracts";
+import type { DiscussionSearch } from "../../../api/generated";
 import { describeError } from "../../../lib/presentation";
 
 type Trail = { readonly scope: string; readonly cursors: readonly string[] };

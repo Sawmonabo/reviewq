@@ -47,7 +47,7 @@ make web-build
 make web-test
 ```
 
-`make check` runs crate boundary checks, Rust formatting/lints/tests/doctests and web static checks. The next two commands build production assets and run Playwright. On a fresh development machine, `pnpm --dir web exec playwright install chromium` provisions the browser. `make check-low` uses one Rust build job and one test slot. Developers using mbx can run `make check-cached`. The [CI workflow](../.github/workflows/ci.yml) runs `make check` on every push to `main` and every pull request; the README's CI badge shows its result. [Make targets](../Makefile) · [Rust toolchain](../rust-toolchain.toml) · [Web tooling](../web/package.json)
+`make check` runs crate boundary checks, compares the browser types (`make types-check`) and the Claude plugin's tool modules (`make contracts-check`) with the Rust types, and runs Rust formatting/lints/tests/doctests and web static checks. The next two commands build production assets and run Playwright. On a fresh development machine, `pnpm --dir web exec playwright install chromium` provisions the browser. `make check-low` uses one Rust build job and one test slot. Developers using mbx can run `make check-cached`. The [CI workflow](../.github/workflows/ci.yml) runs `make check` on every push to `main` and every pull request; the README's CI badge shows its result. [Make targets](../Makefile) · [Rust toolchain](../rust-toolchain.toml) · [Web tooling](../web/package.json)
 
 ## The installer and a release
 

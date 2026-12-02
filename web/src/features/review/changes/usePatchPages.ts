@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { locatePatchPath, PATCH_FILES_PER_PAGE, readPatchFiles } from "../../../api/changes";
 import type { PatchIndex } from "../../../api/changes";
 import { observeSnapshot } from "../../../api/events";
-import type { PatchPath } from "../../../api/generated/contracts";
+import type { PatchPath } from "../../../api/generated";
 
 const RETAINED_PAGES = 5;
 

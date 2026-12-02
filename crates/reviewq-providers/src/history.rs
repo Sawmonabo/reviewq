@@ -12,8 +12,8 @@ use reviewq_app::history::{
     NavigationQuery, SourceAnchor,
 };
 use reviewq_app::hosts::{ObservedAsyncQuestion, QuestionForm};
-use reviewq_domain::identity::NativeInputId;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_protocol::ids::InputId;
+use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 mod claude;
@@ -152,7 +152,7 @@ impl NativeHistoryReader for FileHistory {
     fn around(
         &self,
         session: HistorySession,
-        id: NativeInputId,
+        id: InputId,
         anchor: Option<SourceAnchor>,
         limit: u16,
     ) -> AppFuture<'_, Option<NativeHistoryPage>> {

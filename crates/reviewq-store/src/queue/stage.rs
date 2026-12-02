@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
-use reviewq_app::events::ResourceKey;
+use reviewq_app::queue::stage::{WorkspaceEvidence, classify_review, queue_state};
 use reviewq_app::sources::{DiscussionNoteTime, WorkflowSnapshot};
-use reviewq_domain::identity::{GitSha, ReviewId, Revision};
-use reviewq_domain::review_stage::{WorkspaceEvidence, classify_review, queue_state};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, ReviewId};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 
@@ -43,7 +44,7 @@ pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {
             reviewer_comments: args.get(17)?,
             recovery: recovery.as_deref(),
         });
-        Ok(stage.map(|stage| format!("{}/{}", stage.stage.as_str(), stage.reason)))
+        Ok(stage.map(|stage| format!("{}/{}", stage.stage, stage.reason)))
     })?;
     db.create_scalar_function("reviewq_fold", 1, flags, |args| {
         Ok(args.get::<String>(0)?.to_lowercase())
@@ -111,10 +112,10 @@ pub(crate) struct ObservedComments {
 }
 
 pub(crate) fn count_discussions<A: IntoIterator<Item = DiscussionNoteTime>>(
-    threads: impl Iterator<Item = (reviewq_app::changes::DiscussionResolution, A)>,
+    threads: impl Iterator<Item = (reviewq_protocol::api::changes::DiscussionResolution, A)>,
     reviewers: &BTreeSet<u64>,
 ) -> ObservedComments {
-    use reviewq_app::changes::DiscussionResolution;
+    use reviewq_protocol::api::changes::DiscussionResolution;
     let mut result = ObservedComments {
         count: 0,
         total: 0,

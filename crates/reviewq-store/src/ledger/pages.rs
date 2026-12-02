@@ -1,12 +1,15 @@
 //! `read_draft`: one page of a run's ledger, holding whole records up to the page budget.
 
 use reviewq_app::access::{AppError, FieldError};
+use reviewq_app::ledger::rules::may_call;
 use reviewq_app::ledger::{
     FindingRecord, HostSession, LedgerCursor, LedgerEntries, LedgerPage, LedgerRead,
-    LedgerSelection, MAX_LEDGER_PAGE_BYTES, NoteKey, NoteLine, NoteRecord, NoteSection,
+    LedgerSelection, MAX_LEDGER_PAGE_BYTES, NoteKey, NoteLine, NoteRecord,
 };
-use reviewq_domain::identity::RunId;
-use reviewq_domain::ledger::{FindingId, RecordRevision, Tool, may_call};
+use reviewq_protocol::api::reports::NoteSection;
+use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::ids::{FindingId, RunId};
+use reviewq_protocol::tools::Tool;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::rows::{self, FINDING_COLUMNS, NOTE_COLUMNS, section_order};

@@ -1,4 +1,4 @@
-import type { TablePage } from "./generated/contracts/common";
+import type { TablePage } from "./generated";
 
 const utf8 = new TextEncoder();
 

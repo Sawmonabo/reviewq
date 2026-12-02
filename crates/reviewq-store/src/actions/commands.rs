@@ -3,13 +3,17 @@ use reviewq_app::actions::{
     Action, ActionCommandStore, ActionDeclaration, ActionWork, Approval, Evidence, Intent,
     PublicationEvidence, PublicationRetry, State, confirms_prior_target,
 };
-use reviewq_app::events::{ResourceKey, Snapshot};
-use reviewq_app::notifications::{Kind, Observation, Source};
-use reviewq_app::queue::MergeRequestState;
+use reviewq_app::events::Snapshot;
+use reviewq_app::git_hosting::MrIdentity;
+use reviewq_app::hosts::identity::LeadTarget;
+use reviewq_app::notifications::Observation;
 use reviewq_app::sources::WorkflowSnapshot;
 use reviewq_app::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
-use reviewq_domain::identity::{MrIdentity, ReportHash, Revision, SubmissionId};
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReportHash, SessionKey, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -25,7 +29,7 @@ use crate::workspace::{advance_queue, configured, settings_revision};
 use crate::{SqliteStore, StoreError};
 
 impl ActionCommandStore for SqliteStore {
-    fn run_lead(&self, session: reviewq_domain::identity::SessionKey) -> AppFuture<'_, LeadTarget> {
+    fn run_lead(&self, session: SessionKey) -> AppFuture<'_, LeadTarget> {
         Box::pin(async move {
             self.read(move |db| crate::reports::authority::run_lead(db, &session))
                 .await
@@ -530,9 +534,9 @@ fn emit(tx: &mut WriteTx<'_>, target: &LeadTarget, notify: Option<&str>) -> Resu
         && let Some(notification) = insert_notification(
             &tx.sql,
             Observation {
-                source: Source::Action,
+                source: NotificationSource::Action,
                 occurrence_id: action.to_owned(),
-                kind: Kind::ActionNeedsInput,
+                kind: NotificationKind::ActionNeedsInput,
                 review: target.review_id().clone(),
                 run: Some(target.run_id().clone()),
                 session: Some(target.session_key().clone()),

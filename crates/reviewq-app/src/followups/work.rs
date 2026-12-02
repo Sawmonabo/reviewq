@@ -1,18 +1,18 @@
 use std::collections::BTreeSet;
 
-use reviewq_domain::identity::{GitSha, NativeTurnId, Revision};
-use reviewq_domain::ledger::Tool;
-use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{GitSha, TurnId};
+use reviewq_protocol::tools::Tool;
 
+use super::MonitoredReview;
 use crate::access::{AppError, AppFuture};
 use crate::hosts::MessageBody;
+use crate::hosts::identity::LeadTarget;
 use crate::ledger::readback::{PRIVATE_WORK, append_rule};
-use crate::queue::MergeRequestState;
 use crate::reports::ReportReference;
 use crate::sources::ReviewSourceReader;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, SelectedNote, WorkflowReadiness};
-
-use super::MonitoredReview;
 
 pub const MAX_FROZEN_OBSERVATIONS: u16 = 10;
 
@@ -47,7 +47,7 @@ pub struct PreparedCheck {
 pub struct ExecutingCheck {
     pub batch_id: String,
     pub lead: LeadTarget,
-    pub turn: NativeTurnId,
+    pub turn: TurnId,
 }
 
 pub trait FollowupWorkerStore: Send + Sync {

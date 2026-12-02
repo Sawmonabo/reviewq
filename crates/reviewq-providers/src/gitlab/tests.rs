@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use reviewq_app::sources::UpdateSeek;
-use reviewq_domain::identity::ProjectId;
+use reviewq_protocol::ids::provider::ProjectId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 

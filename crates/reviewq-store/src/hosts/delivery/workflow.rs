@@ -1,12 +1,13 @@
 use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::ResourceKey;
+use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_app::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
 use reviewq_app::workflow::{
     ReadyWorkflow, SelectedDiscussion, WorkflowAdmission, WorkflowBinding, WorkflowGuard,
     WorkflowRequirement, WorkflowRequirements,
 };
-use reviewq_domain::identity::{DeliveryId, NativeSessionId, Revision, SubmissionId};
-use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, SubmissionId};
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -86,7 +87,7 @@ pub(crate) fn admit_workflow(
 pub(in crate::hosts) fn authorize_followup_dispatch(
     db: &Connection,
     claim: DeliveryClaim,
-    pending_threads: Vec<NativeSessionId>,
+    pending_threads: Vec<AgentSessionId>,
 ) -> Result<(), StoreError> {
     let target = &claim.target;
     let identity = target.binding().identity();
@@ -95,10 +96,7 @@ pub(in crate::hosts) fn authorize_followup_dispatch(
         return Err(AppError::Forbidden.into());
     }
     if !pending_threads.is_empty() {
-        let ids: Vec<_> = pending_threads
-            .iter()
-            .map(NativeSessionId::as_str)
-            .collect();
+        let ids: Vec<_> = pending_threads.iter().map(AgentSessionId::as_str).collect();
         let ids = serde_json::to_string(&ids).map_err(|_| AppError::Internal)?;
         let pending: bool = db.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM json_each(?3) pending CROSS JOIN sessions s
@@ -311,8 +309,9 @@ pub(super) fn requirements(
             })
         }
         WorkflowBinding::Followup(batch) => {
-            use crate::followups::work::FrozenManifest;
             use std::collections::{BTreeMap, BTreeSet};
+
+            use crate::followups::work::FrozenManifest;
 
             let (manifest,reviewer):(String,String)=db.query_row(
                 "SELECT b.private_manifest,m.reviewer_id FROM followup_batches b JOIN followup_monitors m USING(review_id)

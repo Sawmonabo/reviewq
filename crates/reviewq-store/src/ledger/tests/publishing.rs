@@ -8,17 +8,21 @@ use reviewq_app::ledger::publish::{settle_due, submit_review};
 use reviewq_app::ledger::{
     CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind, Composed,
     FailureRecord, FindingAssessment, FindingOutcome, FindingPatch, LedgerStore, NewVersion,
-    NoteSection, PublishCommit, PublishOutcome, RecordWrite, ReportLinks, SectionSpan, Span,
-    SubmitReceipt, SubmitReview, VersionFacts,
+    PublishCommit, PublishOutcome, RecordWrite, ReportLinks, SectionSpan, Span, SubmitReceipt,
+    SubmitReview, VersionFacts,
 };
-use reviewq_app::notifications::{InboxStore, InboxView, Kind};
+use reviewq_app::notifications::{InboxStore, InboxView};
 use reviewq_app::reports::{
-    ArtifactStats, Assessment, Collection, ContextRequest, Coverage, Descriptor, DispositionEdit,
-    FindingConclusion, ReportDeliveryState, ReportEdits, ReportMutationStore, ReportStore,
-    RevisionEvidence, Severity, Verdict,
+    ArtifactStats, Assessment, Collection, ContextRequest, Descriptor, DispositionEdit,
+    ReportEdits, ReportMutationStore, ReportStore, RevisionEvidence,
 };
-use reviewq_domain::identity::{GitSha, ReportHash, Revision, RunId};
-use reviewq_domain::ledger::{FailureKind, FindingId, PassKind, RecordRevision, VersionKind};
+use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::api::reports::{
+    Coverage, FailureKind, FindingConclusion, NoteSection, PassKind, ReportDeliveryState, Severity,
+    Verdict, VersionKind,
+};
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
+use reviewq_protocol::ids::{FindingId, GitSha, ReportHash, RunId};
 use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
@@ -52,7 +56,7 @@ fn publish_is_conditional() {
             })
             .await
             .unwrap();
-        assert_eq!(inbox(&store).await, [Kind::ReportFailed]);
+        assert_eq!(inbox(&store).await, [NotificationKind::ReportFailed]);
 
         // A record saved after the snapshot makes the commit stale.
         let early = closing(&store, "finish").await;
@@ -72,7 +76,7 @@ fn publish_is_conditional() {
         else {
             panic!("a current snapshot publishes");
         };
-        assert_eq!(inbox(&store).await, [Kind::ReportReady]);
+        assert_eq!(inbox(&store).await, [NotificationKind::ReportReady]);
         let view = store.read_report(actor.clone(), run_id.clone(), None, false);
         let view = view.await.unwrap().value;
         assert_eq!(view.report.unwrap().reference.receipt_id, receipt);
@@ -373,7 +377,7 @@ fn span(text: &str, start: usize) -> Span {
 }
 
 /// The kinds of the notifications the inbox lists, read or unread.
-async fn inbox(store: &SqliteStore) -> Vec<Kind> {
+async fn inbox(store: &SqliteStore) -> Vec<NotificationKind> {
     let page = store
         .read_inbox(Actor::local_operator(), InboxView::All, None, 10)
         .await

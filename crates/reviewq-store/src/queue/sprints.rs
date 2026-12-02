@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 
 use reviewq_app::access::{Actor, AppError, AppFuture};
-use reviewq_app::events::{ResourceKey, Snapshot};
+use reviewq_app::events::Snapshot;
 use reviewq_app::queue::{LoadedSprint, SprintPair, SprintStore};
-use reviewq_domain::identity::Revision;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, params};
 
 use crate::events::snapshot;

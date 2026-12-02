@@ -12,7 +12,6 @@ Matching names makes it easy to find a package's source from a command like `car
 
 | Package | Owns | Example |
 | --- | --- | --- |
-| `reviewq-domain` | Validated identities, states, transition rules. Uses the standard library. | A run ID cannot stand in for a native session ID. |
 | `reviewq-protocol` | Versioned requests, projections, errors and serialized discriminants. | A history page exposes bounded entries and a continuation. |
 | `reviewq-app` | Shared use cases, transaction requirements and the small traits each operation consumes. | Send to a confirmed lead using an immutable submission identity. |
 | `reviewq-store` | SQLite connection ownership, SQL, row conversion and atomic commits. | Commit the submission and its dispatch intent together. |

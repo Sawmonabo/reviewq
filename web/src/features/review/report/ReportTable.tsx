@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { reportTable } from "../../../api/reports";
-import type { ReportSummary } from "../../../api/generated/contracts/reports";
+import type { ReportSummary } from "../../../api/generated";
 import { Loading, Notice } from "../../../components/PanelState";
 import { MarkdownTree } from "../../../components/markdown/MarkdownContent";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";

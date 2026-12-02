@@ -7,17 +7,20 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
+use reviewq_app::history::FileContentRef;
 use reviewq_app::history::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, Window};
-use reviewq_app::history::{FileContentRef, search::SourceObservation};
-use reviewq_domain::identity::ReportHash;
-use reviewq_domain::session::SessionTarget;
-use reviewq_protocol::deadlines::LONG;
+use reviewq_app::history::search::SourceObservation;
+use reviewq_app::hosts::identity::SessionTarget;
+use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait::{Place, Places, Turn};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit};
 use tokio::time::Instant as Deadline;
 
-use super::{file, locator::Source, native_string::NativeString, records, search};
+use super::locator::Source;
+use super::native_string::NativeString;
+use super::{file, records, search};
 
 const MAX_DOCUMENTS: usize = 3;
 const RETENTION: Duration = Duration::from_secs(30);

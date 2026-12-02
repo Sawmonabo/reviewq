@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { isPatchScopeChanged, PatchRangeUnavailable } from "../../../api/changes";
 import type { PatchRange } from "../../../api/changes";
-import type { PatchDiscussion, PatchFile } from "../../../api/generated/contracts";
+import type { PatchDiscussion, PatchFile } from "../../../api/generated";
 import { Empty, Loading, Notice } from "../../../components/PanelState";
 import { PatchDocumentView } from "./PatchDocumentView";
 import { copyPatchRange } from "./patch/copy-range";
