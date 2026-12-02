@@ -38,26 +38,6 @@ pub(in crate::changes) struct Rows<'a> {
     window: Vec<u8>,
 }
 
-/// The next line number of one side of a hunk, and how many of its rows remain.
-#[derive(Clone, Copy, Default)]
-pub(in crate::changes) struct SideRows {
-    next: u32,
-    pub(in crate::changes) remaining: usize,
-}
-
-enum Line {
-    Header {
-        offset: usize,
-    },
-    Code {
-        side: PatchSide,
-        line: u32,
-        start: usize,
-        checked: usize,
-    },
-    Other,
-}
-
 impl<'a> Rows<'a> {
     pub(super) fn new(query: &'a Regex, match_bytes: usize, after: usize, limit: usize) -> Self {
         Self {
@@ -250,6 +230,13 @@ impl<'a> Rows<'a> {
     }
 }
 
+/// The next line number of one side of a hunk, and how many of its rows remain.
+#[derive(Clone, Copy, Default)]
+pub(in crate::changes) struct SideRows {
+    next: u32,
+    pub(in crate::changes) remaining: usize,
+}
+
 impl SideRows {
     pub(in crate::changes) fn from((next, remaining): (u32, usize)) -> Self {
         Self { next, remaining }
@@ -262,6 +249,19 @@ impl SideRows {
         self.next += 1;
         current
     }
+}
+
+enum Line {
+    Header {
+        offset: usize,
+    },
+    Code {
+        side: PatchSide,
+        line: u32,
+        start: usize,
+        checked: usize,
+    },
+    Other,
 }
 
 #[cfg(test)]

@@ -528,26 +528,26 @@ pub trait ReportMutationStore: Send + Sync {
 }
 
 pub async fn send_feedback(
-    store: &(impl crate::hosts::LeadStore + crate::queue::QueueStore + ?Sized),
+    core: &Core,
     actor: Actor,
     run: RunId,
     submission_id: SubmissionId,
     text: crate::hosts::MessageBody,
     reference: crate::hosts::ReportRef,
 ) -> Result<Snapshot<crate::hosts::DeliveryReceipt>, Error> {
-    use crate::hosts::SubmitMessage;
+    use crate::hosts::{LeadStore, SubmitMessage};
 
-    let target = store
+    let target = core
+        .queue()
         .read_run(actor.clone(), run, None, 1)
         .await?
         .value
         .lead;
-    store
-        .admit_message(
-            actor,
-            SubmitMessage::user_input(target, submission_id, text, Some(reference)),
-        )
-        .await
+    core.admit_message(
+        actor,
+        SubmitMessage::user_input(target, submission_id, text, Some(reference)),
+    )
+    .await
 }
 
 /// What reports raises in the notification list.

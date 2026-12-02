@@ -36,15 +36,6 @@ struct Checkpoint {
     new: Side,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Row {
-    pub(super) at: PatchSourceCursor,
-    after: Checkpoint,
-    pub(super) hunk: Option<usize>,
-    pub(super) old_line: Option<u32>,
-    pub(super) new_line: Option<u32>,
-}
-
 impl Checkpoint {
     fn row(mut self, end: usize, first: Option<u8>, header: &[u8]) -> Row {
         let at = self.at;
@@ -79,6 +70,15 @@ impl Checkpoint {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Row {
+    pub(super) at: PatchSourceCursor,
+    after: Checkpoint,
+    pub(super) hunk: Option<usize>,
+    pub(super) old_line: Option<u32>,
+    pub(super) new_line: Option<u32>,
+}
+
 impl Row {
     pub(super) fn end(self) -> PatchSourceCursor {
         self.after.at
@@ -111,48 +111,6 @@ pub(in crate::changes) struct SourceIndex {
     long_rows: Vec<Row>,
     old_disordered: bool,
     new_disordered: bool,
-}
-
-#[derive(Default)]
-pub(in crate::changes) struct IndexBuilder {
-    at: Checkpoint,
-    checkpoints: Vec<Checkpoint>,
-    long_rows: Vec<Row>,
-    old_disordered: bool,
-    new_disordered: bool,
-}
-
-impl IndexBuilder {
-    pub(in crate::changes) fn push(&mut self, end: usize, first: Option<u8>, header: &[u8]) {
-        let at = self.at;
-        if self.checkpoints.last().is_none_or(|previous| {
-            // Small physical rows still yield a bounded lookup by bytes and
-            // cannot grow the index in proportion to their row count.
-            (at.at.row - previous.at.row >= CHECKPOINT_ROWS
-                && at.at.byte - previous.at.byte >= MIN_CHECKPOINT_BYTES)
-                || end - previous.at.byte > CHECKPOINT_BYTES
-        }) {
-            self.checkpoints.push(at);
-        }
-        let row = at.row(end, first, header);
-        if end - at.at.byte > CHECKPOINT_BYTES {
-            // With checkpoints on either side, no lookup has to walk this line.
-            self.long_rows.push(row);
-        }
-        self.old_disordered |= row.old_line.is_some_and(|line| line <= at.old.seen);
-        self.new_disordered |= row.new_line.is_some_and(|line| line <= at.new.seen);
-        self.at = row.after;
-    }
-
-    pub(in crate::changes) fn finish(self) -> SourceIndex {
-        SourceIndex {
-            total: self.at.at,
-            checkpoints: self.checkpoints,
-            long_rows: self.long_rows,
-            old_disordered: self.old_disordered,
-            new_disordered: self.new_disordered,
-        }
-    }
 }
 
 impl SourceIndex {
@@ -232,5 +190,47 @@ impl SourceIndex {
         self.checkpoints
             .get(next)
             .map_or(self.total.byte, |point| point.at.byte)
+    }
+}
+
+#[derive(Default)]
+pub(in crate::changes) struct IndexBuilder {
+    at: Checkpoint,
+    checkpoints: Vec<Checkpoint>,
+    long_rows: Vec<Row>,
+    old_disordered: bool,
+    new_disordered: bool,
+}
+
+impl IndexBuilder {
+    pub(in crate::changes) fn push(&mut self, end: usize, first: Option<u8>, header: &[u8]) {
+        let at = self.at;
+        if self.checkpoints.last().is_none_or(|previous| {
+            // Small physical rows still yield a bounded lookup by bytes and
+            // cannot grow the index in proportion to their row count.
+            (at.at.row - previous.at.row >= CHECKPOINT_ROWS
+                && at.at.byte - previous.at.byte >= MIN_CHECKPOINT_BYTES)
+                || end - previous.at.byte > CHECKPOINT_BYTES
+        }) {
+            self.checkpoints.push(at);
+        }
+        let row = at.row(end, first, header);
+        if end - at.at.byte > CHECKPOINT_BYTES {
+            // With checkpoints on either side, no lookup has to walk this line.
+            self.long_rows.push(row);
+        }
+        self.old_disordered |= row.old_line.is_some_and(|line| line <= at.old.seen);
+        self.new_disordered |= row.new_line.is_some_and(|line| line <= at.new.seen);
+        self.at = row.after;
+    }
+
+    pub(in crate::changes) fn finish(self) -> SourceIndex {
+        SourceIndex {
+            total: self.at.at,
+            checkpoints: self.checkpoints,
+            long_rows: self.long_rows,
+            old_disordered: self.old_disordered,
+            new_disordered: self.new_disordered,
+        }
     }
 }

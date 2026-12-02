@@ -11,11 +11,12 @@ use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{Queue, TrackingStore};
+use super::Queue;
+use super::tracking::ticket_authority;
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::issue_trackers::provider;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 const COMMENTS: &[u8] = b"reviewq-ticket-comments-v1";
 const TICKET_SCOPE: &[u8] = b"reviewq-ticket-scope-v1";
@@ -81,7 +82,7 @@ impl Queue<'_> {
     /// The ticket `key`'s detail, or a page of its comments, as `query` asks.
     pub async fn ticket(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         key: TicketKey,
         query: TicketQuery,
@@ -94,10 +95,7 @@ impl Queue<'_> {
             return Err(Error::InvalidRequest);
         }
         let active = sources.current().await?;
-        let allowed = self
-            .core
-            .ticket_authority(actor.clone(), key.clone())
-            .await?;
+        let allowed = ticket_authority(self.core, actor.clone(), key.clone()).await?;
         if active.revision != allowed.value.settings {
             return Err(Error::StaleRevision);
         }
@@ -190,7 +188,7 @@ impl Queue<'_> {
                 PageCursor::new(&cursor).map_err(|_| Error::Internal)
             })
             .transpose()?;
-        let current = core.ticket_authority(actor, key.clone()).await?;
+        let current = ticket_authority(core, actor, key.clone()).await?;
         if current.value != allowed.value {
             return Err(Error::StaleRevision);
         }

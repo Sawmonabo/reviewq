@@ -21,7 +21,7 @@ use super::{Changes, State, check_source, parse_review, read_source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 /// The most bytes one read of a large patch fetches again around what it needs.
 pub(super) const READ_AHEAD_BYTES: usize = 1024 * 1024;
@@ -172,7 +172,7 @@ impl Changes<'_> {
     /// The bytes of one complete patch, as `read` asks, after the review is checked again.
     pub async fn patch(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         revision: String,

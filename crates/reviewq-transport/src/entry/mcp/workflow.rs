@@ -213,7 +213,8 @@ pub(super) async fn followups(
                 Some(run) => run,
                 None => {
                     let choices = entry
-                        .store
+                        .core
+                        .queue()
                         .management_runs(actor.clone(), review.clone(), 0, 10)
                         .await?
                         .value;
@@ -313,13 +314,15 @@ pub(super) async fn answer(
     )?;
     let (run, session) = if let Some(session) = session {
         let run = entry
-            .store
+            .core
+            .queue()
             .run_for_session(actor.clone(), review.clone(), session.clone())
             .await?;
         (run, session)
     } else {
         let choices = entry
-            .store
+            .core
+            .queue()
             .management_runs(actor.clone(), review.clone(), 0, 10)
             .await?
             .value;
@@ -361,7 +364,8 @@ async fn exact_lead(
 ) -> Result<Option<RunId>, Error> {
     if let Some(session) = session {
         let found = entry
-            .store
+            .core
+            .queue()
             .run_for_session(actor.clone(), review.clone(), session.clone())
             .await?;
         if run.as_ref().is_some_and(|run| run != &found) {
@@ -371,7 +375,8 @@ async fn exact_lead(
     }
     if let Some(run) = &run {
         let found = entry
-            .store
+            .core
+            .queue()
             .resolve_selection(actor.clone(), review.clone(), Some(run.clone()))
             .await?
             .value;

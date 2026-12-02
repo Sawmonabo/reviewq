@@ -14,7 +14,7 @@ use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::{Deserialize, Serialize};
 
-use super::notes::{DiscussionEpochStore, DiscussionInvalidation, Scope};
+use super::notes::Scope;
 use super::revision::{PatchRevision, revision_from_refs};
 use super::{
     Changes, DISCUSSION_CURSOR, SelectedSource, State, check_source, encode, parse_review,
@@ -27,7 +27,11 @@ use crate::providers::git_hosting::discussions::{
     Discussion, DiscussionAnchor, DiscussionLine, DiscussionPosition, DiscussionRows,
     DiscussionTarget, NoteAddress,
 };
-use crate::settings::{ActiveSource, RuntimeSources};
+use crate::providers::git_hosting::links::LinkTarget;
+use crate::providers::git_hosting::provider::GitHostingProvider;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
+use crate::settings;
 use crate::{Core, Error};
 
 mod drafts;
@@ -162,7 +166,7 @@ impl Changes<'_> {
     /// asks for it on the first page. The route checks `query` before sign-in.
     pub async fn discussions(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: DiscussionQuery,
@@ -172,8 +176,7 @@ impl Changes<'_> {
         let review_id = parse_review(review)?;
         let source = read_source(core, sources, &actor, &review_id).await?;
         let include_text_projection = query.cursor.is_none() && with_text;
-        let epoch = core
-            .discussion_epoch(review_id.clone(), source.context.revision)
+        let epoch = discussion_epoch(core, review_id.clone(), source.context.revision)
             .await?
             .cursor;
         let requested = query.limit.unwrap_or(DISCUSSION_LIMIT);
@@ -222,7 +225,8 @@ impl Changes<'_> {
         };
         let (response, limit, anchor) = match read.await {
             Err(error) if loses_access(&error) => {
-                core.invalidate_discussions(
+                invalidate_discussions(
+                    core,
                     review_id,
                     source.context.revision,
                     epoch,
@@ -247,10 +251,11 @@ impl Changes<'_> {
         let next = cursor(response.next_page.and_then(|_| position.next()))?;
         let previous_cursor = cursor(position.previous())?;
         let web_url = source.value.web_url()?;
+        let provider = sources.git_hosting()?;
         let items = anchor
             .iter()
             .chain(response.items.iter())
-            .map(|row| discussion(row, &web_url, &source.context))
+            .map(|row| discussion(row, &source, provider.as_ref(), &web_url))
             .collect::<Result<Vec<_>, _>>()?;
         let text_projections = if include_text_projection {
             text::project_page(&items).await
@@ -452,21 +457,20 @@ async fn read_discussion_page(
 
 pub(super) async fn check_discussions(
     core: &Core,
-    sources: &RuntimeSources,
+    sources: &settings::State,
     actor: &Actor,
     review: &ReviewId,
     source: &SelectedSource,
     epoch: EventCursor,
 ) -> Result<(), Error> {
     check_source(core, sources, actor, review, source).await?;
-    let current = core
-        .discussion_epoch(review.clone(), source.context.revision)
-        .await?;
+    let current = discussion_epoch(core, review.clone(), source.context.revision).await?;
     if current.cursor != epoch {
         return Err(Error::CursorExpired);
     }
     if current.denied {
-        core.invalidate_discussions(
+        invalidate_discussions(
+            core,
             review.clone(),
             source.context.revision,
             epoch,
@@ -484,13 +488,15 @@ pub(super) fn loses_access(error: &Error) -> bool {
 
 pub(super) fn discussion(
     discussion: &Discussion,
+    source: &SelectedSource,
+    provider: &dyn GitHostingProvider,
     mr_web_url: &str,
-    context: &ActiveSource,
 ) -> Result<dto::PatchDiscussion, Error> {
-    let web_url = discussion.notes.first().map_or_else(
-        || mr_web_url.to_string(),
-        |first| format!("{mr_web_url}#note_{}", first.id),
-    );
+    let context = &source.context;
+    let web_url = match discussion.notes.first() {
+        Some(first) => note_link(provider, &source.value, first.id)?,
+        None => mr_web_url.to_string(),
+    };
     let ours = |id: Option<u64>| {
         id.is_some_and(|id| {
             context.gitlab_account == Some(id) || context.scope.additional_reviewers.contains(&id)
@@ -507,25 +513,27 @@ pub(super) fn discussion(
     let notes = discussion
         .notes
         .iter()
-        .map(|row| dto::PatchDiscussionNote {
-            note_id: row.id.to_string(),
-            web_url: format!("{mr_web_url}#note_{}", row.id),
-            author: row.author.clone(),
-            author_id: row
-                .author_id
-                .and_then(|id| UpstreamIdDto::try_from(id).ok()),
-            ours: ours(row.author_id),
-            body: row.body.clone(),
-            created_at: row
-                .created_at_ms
-                .and_then(Timestamp::from_unix_milliseconds),
-            resolvable: row.resolvable,
-            resolved: row.resolved,
-            resolved_by: row
-                .resolved_by
-                .and_then(|id| UpstreamIdDto::try_from(id).ok()),
+        .map(|row| {
+            Ok(dto::PatchDiscussionNote {
+                note_id: row.id.to_string(),
+                web_url: note_link(provider, &source.value, row.id)?,
+                author: row.author.clone(),
+                author_id: row
+                    .author_id
+                    .and_then(|id| UpstreamIdDto::try_from(id).ok()),
+                ours: ours(row.author_id),
+                body: row.body.clone(),
+                created_at: row
+                    .created_at_ms
+                    .and_then(Timestamp::from_unix_milliseconds),
+                resolvable: row.resolvable,
+                resolved: row.resolved,
+                resolved_by: row
+                    .resolved_by
+                    .and_then(|id| UpstreamIdDto::try_from(id).ok()),
+            })
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     Ok(dto::PatchDiscussion {
         discussion_id: discussion.id.clone(),
         anchor,
@@ -535,6 +543,22 @@ pub(super) fn discussion(
         resolution,
         notes,
     })
+}
+
+/// The web link of note `note` on `review`, as the Git hosting provider builds it.
+fn note_link(
+    provider: &dyn GitHostingProvider,
+    review: &ReviewSource,
+    note: u64,
+) -> Result<String, Error> {
+    provider.link(
+        review.identity.origin(),
+        LinkTarget::Note {
+            path: &review.project_path,
+            iid: review.identity.iid(),
+            note: &note.to_string(),
+        },
+    )
 }
 
 pub(super) fn project_anchor(

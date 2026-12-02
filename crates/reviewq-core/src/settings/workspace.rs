@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::Settings;
-use super::active::RuntimeSources;
+use super::active::State;
 use super::connections::{SavedConnections, TokenChange, resource};
 use super::scope::Provider;
 use super::skills::NativeSkill;
@@ -148,7 +148,7 @@ pub(super) fn skill(value: NativeSkill) -> Result<dto::Skill, Error> {
 /// The narrowed workspace when the draft keeps both saved connections and tokens and only
 /// removes from the saved workspace; `None` when the draft must be verified.
 pub(super) fn local_reduction(
-    sources: &RuntimeSources,
+    sources: &State,
     current: &SavedConnections,
     expected: Revision,
     gitlab: &DraftConnection,
@@ -176,7 +176,7 @@ pub(super) fn local_reduction(
 /// Checks a workspace draft in today's order: the local checks, then each repository with the
 /// Git hosting provider, then, when there are boards, each board with the issue tracker.
 pub(super) async fn verify_workspace(
-    sources: &RuntimeSources,
+    sources: &State,
     gitlab: &SavedConnection,
     jira: &SavedConnection,
     draft: WorkspaceDraft,

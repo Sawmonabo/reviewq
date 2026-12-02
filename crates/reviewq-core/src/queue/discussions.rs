@@ -2,7 +2,6 @@
 //! last observation of its discussions. A row lasts as long as the journal holds the change it
 //! names, so an epoch older than the journal's window reads as none, as a pruned journal row did.
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
@@ -13,66 +12,69 @@ use super::reviews::{allow_review, scope};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::changes::{DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation};
 use crate::settings;
 
-impl DiscussionEpochStore for Core {
-    fn discussion_epoch(
-        &self,
-        review: ReviewId,
-        settings: Revision,
-    ) -> BoxFuture<'_, Result<DiscussionEpoch, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| epoch(db, &review, settings))
-                .await
-        })
-    }
+pub(crate) struct DiscussionEpoch {
+    pub(crate) cursor: EventCursor,
+    pub(crate) denied: bool,
+}
 
-    fn invalidate_discussions(
-        &self,
-        review: ReviewId,
-        settings: Revision,
-        expected: EventCursor,
-        change: DiscussionInvalidation,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| {
-                    let current = epoch(tx, &review, settings)?;
-                    let denied = change == DiscussionInvalidation::Denied;
-                    if current.cursor == expected
-                        && (change == DiscussionInvalidation::Changed || denied != current.denied)
-                    {
-                        let identity = super::identity(tx, &review)?;
-                        allow_review(tx, scope(tx, &Actor::local_operator())?, &review, &identity)?;
-                        let denied = if change == DiscussionInvalidation::Changed {
-                            current.denied
-                        } else {
-                            denied
-                        };
-                        let at = crate::events::record(
-                            tx,
-                            &[ResourceKey::Discussions(Some(review.clone()))],
-                        )?;
-                        tx.execute(
-                            "INSERT INTO discussion_epochs(review_id,cursor,denied_settings)
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum DiscussionInvalidation {
+    Changed,
+    Denied,
+    Restored,
+}
+
+pub(crate) async fn discussion_epoch(
+    core: &Core,
+    review: ReviewId,
+    settings: Revision,
+) -> Result<DiscussionEpoch, Error> {
+    core.store()
+        .read(move |db| epoch(db, &review, settings))
+        .await
+}
+
+pub(crate) async fn invalidate_discussions(
+    core: &Core,
+    review: ReviewId,
+    settings: Revision,
+    expected: EventCursor,
+    change: DiscussionInvalidation,
+) -> Result<(), Error> {
+    core.store()
+        .write(move |tx| {
+            let current = epoch(tx, &review, settings)?;
+            let denied = change == DiscussionInvalidation::Denied;
+            if current.cursor == expected
+                && (change == DiscussionInvalidation::Changed || denied != current.denied)
+            {
+                let identity = super::identity(tx, &review)?;
+                allow_review(tx, scope(tx, &Actor::local_operator())?, &review, &identity)?;
+                let denied = if change == DiscussionInvalidation::Changed {
+                    current.denied
+                } else {
+                    denied
+                };
+                let at =
+                    crate::events::record(tx, &[ResourceKey::Discussions(Some(review.clone()))])?;
+                tx.execute(
+                    "INSERT INTO discussion_epochs(review_id,cursor,denied_settings)
                              VALUES (?1,?2,?3)
                              ON CONFLICT(review_id) DO UPDATE SET
                                cursor=excluded.cursor,denied_settings=excluded.denied_settings",
-                            params![
-                                review.as_str(),
-                                at.as_sqlite_integer(),
-                                denied.then_some(settings.as_sqlite_integer())
-                            ],
-                        )?;
-                        prune(tx)?;
-                    }
-                    Ok(())
-                })
-                .await
+                    params![
+                        review.as_str(),
+                        at.as_sqlite_integer(),
+                        denied.then_some(settings.as_sqlite_integer())
+                    ],
+                )?;
+                prune(tx)?;
+            }
+            Ok(())
         })
-    }
+        .await
 }
 
 /// Records that `review`'s discussions were observed under `settings` at `observed_at` with

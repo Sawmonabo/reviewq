@@ -25,7 +25,6 @@ pub(super) const METADATA_LIMIT: usize = 1024 * 1024;
 const MAX_PROJECT_PATH_BYTES: usize = 512;
 
 /// A GitLab client pinned to one configured, verified transport origin.
-#[derive(Clone)]
 pub(super) struct GitLab {
     pub(super) origin: Url,
     pub(super) identity: GitHostingOrigin,

@@ -3,7 +3,6 @@
 
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId};
 use reviewq_store::Schema;
@@ -16,15 +15,17 @@ use crate::{Core, Error};
 
 pub use archive::{
     ArchiveBoard, ArchiveDate, ArchiveFilter, ArchiveItem, ArchiveMembership, ArchiveMetadata,
-    ArchivePage, ArchivePosition, ArchiveScope, ArchiveStore, ArchiveTarget,
+    ArchivePage, ArchivePosition, ArchiveScope, ArchiveTarget,
 };
 pub use history::{HistoryPage, HistoryStart, ProjectHistoryStore};
-pub use list::{
-    CompactTicket, Context, FocusedLaunch, QueueFacet, QueueFacets, QueueFilter, QueueItem,
-    QueueListItem, QueueOrder, QueueOwnership, QueuePage, QueuePhase, QueuePosition, QueueSortKey,
-    ReviewSignals, SprintFilter, SprintPair, UnmatchedTicket, project_review, provider,
+pub use item::{
+    CompactTicket, Context, FocusedLaunch, QueueItem, ReviewSignals, project_review, provider,
 };
-pub use lookup::{ReviewLookup, SelectedLead};
+pub use list::{
+    QueueFacet, QueueFacets, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePage,
+    QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,
+};
+pub use lookup::SelectedLead;
 pub use management::{FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns};
 pub use overview::{
     DiscussionCounts, ReviewOverview, RunDetail, RunPosition, RunSummary, SessionPosition,
@@ -32,26 +33,30 @@ pub use overview::{
 };
 pub use refresh::{
     MAX_PUBLICATION_REVIEWS, MatchedReview, RefreshAdmission, RefreshAttempt, RefreshReceipt,
-    ScopedIssue, ScopedMatch, SourceFailure, SourceObservation, SourceRefreshStore, SourceSync,
-    queue_sync, refresh_queue,
+    ScopedIssue, ScopedMatch, SourceFailure, SourceObservation, SourceSync, queue_sync,
+    refresh_queue,
 };
-pub use runs::{RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue};
-pub use sprints::{LoadedSprint, SprintStore};
+pub use runs::{RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts};
+pub use sprints::LoadedSprint;
 pub use tickets::{TicketQuery, TicketReply};
-pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
+pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt};
 
-pub(crate) use discussions::record_discussions;
+pub(crate) use discussions::{
+    DiscussionInvalidation, discussion_epoch, invalidate_discussions, record_discussions,
+};
 pub(crate) use overview::lead_for_run;
 pub(crate) use reviews::{
     ReadScope, allow_review, check_observation, configured, identity, save_observations,
     save_review, scope, source,
 };
 pub(crate) use signals::{count_discussions, observe_signals, observe_source};
+pub(crate) use stage::sql_functions;
 
 mod archive;
 mod discussions;
 mod focus;
 mod history;
+mod item;
 mod list;
 mod lookup;
 mod management;
@@ -96,6 +101,72 @@ pub struct Queue<'a> {
     core: &'a Core,
 }
 
+impl Queue<'_> {
+    /// The settings revision, the configured projects, the open merge requests the queue holds,
+    /// and the sync state, as the status reply shows them.
+    pub async fn readiness(&self, actor: Actor) -> Result<Snapshot<QueueReadiness>, Error> {
+        actor.require_operator()?;
+        self.core.store().read(|db| {
+            let settings = settings::revision(db)?;
+            let (projects,total) = db.query_row(
+                "SELECT (SELECT count(*) FROM settings_projects),
+                      (SELECT count(*) FROM reviews r JOIN settings_projects p USING(origin,project_id)
+                       WHERE r.state='open' AND (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
+                            OR EXISTS(SELECT 1 FROM review_tracking t WHERE t.review_id=r.review_id)))",
+                [],
+                |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))
+            )?;
+            snapshot(db,QueueReadiness {
+                settings,projects:projects.try_into().map_err(|_|Error::Internal)?,
+                total_mrs:total.try_into().map_err(|_|Error::Internal)?,
+                sync:refresh::read_sync(db,settings)?,
+            })
+        }).await
+    }
+
+    async fn read_queue(
+        &self,
+        actor: Actor,
+        filter: QueueFilter,
+        after: Option<QueuePosition>,
+        limit: u16,
+    ) -> Result<Snapshot<QueuePage>, Error> {
+        check_limit(limit)?;
+        self.core
+            .store()
+            .read(move |tx| snapshot(tx, list::queue(tx, actor, filter, after, limit)?))
+            .await
+    }
+
+    pub async fn read_review(
+        &self,
+        actor: Actor,
+        review_id: ReviewId,
+        after: Option<RunPosition>,
+        limit: u16,
+    ) -> Result<Snapshot<ReviewOverview>, Error> {
+        check_limit(limit)?;
+        self.core
+            .store()
+            .read(move |tx| snapshot(tx, overview::overview(tx, actor, review_id, after, limit)?))
+            .await
+    }
+
+    pub async fn read_run(
+        &self,
+        actor: Actor,
+        run_id: RunId,
+        after: Option<SessionPosition>,
+        limit: u16,
+    ) -> Result<Snapshot<RunDetail>, Error> {
+        check_limit(limit)?;
+        self.core
+            .store()
+            .read(move |tx| snapshot(tx, overview::run_detail(tx, actor, run_id, after, limit)?))
+            .await
+    }
+}
+
 impl Core {
     pub fn queue(&self) -> Queue<'_> {
         Queue { core: self }
@@ -108,116 +179,6 @@ impl Core {
 pub(crate) struct State {
     archive: archive::ArchiveCache,
     sprint_load: tokio::sync::Mutex<()>,
-}
-
-pub trait QueueStore: Send + Sync {
-    fn queue_readiness(
-        &self,
-        actor: Actor,
-    ) -> BoxFuture<'_, Result<Snapshot<QueueReadiness>, Error>>;
-    fn read_queue(
-        &self,
-        actor: Actor,
-        filter: QueueFilter,
-        after: Option<QueuePosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<QueuePage>, Error>>;
-
-    fn read_review(
-        &self,
-        actor: Actor,
-        review_id: ReviewId,
-        after: Option<RunPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ReviewOverview>, Error>>;
-
-    fn read_run(
-        &self,
-        actor: Actor,
-        run_id: RunId,
-        after: Option<SessionPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<RunDetail>, Error>>;
-}
-
-impl QueueStore for Core {
-    fn queue_readiness(
-        &self,
-        actor: Actor,
-    ) -> BoxFuture<'_, Result<Snapshot<QueueReadiness>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store().read(|db| {
-                let settings = settings::revision(db)?;
-                let (projects,total) = db.query_row(
-                    "SELECT (SELECT count(*) FROM settings_projects),
-                      (SELECT count(*) FROM reviews r JOIN settings_projects p USING(origin,project_id)
-                       WHERE r.state='open' AND (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
-                            OR EXISTS(SELECT 1 FROM review_tracking t WHERE t.review_id=r.review_id)))",
-                    [],
-                    |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))
-                )?;
-                snapshot(db,QueueReadiness {
-                    settings,projects:projects.try_into().map_err(|_|Error::Internal)?,
-                    total_mrs:total.try_into().map_err(|_|Error::Internal)?,
-                    sync:refresh::read_sync(db,settings)?,
-                })
-            }).await
-        })
-    }
-    fn read_queue(
-        &self,
-        actor: Actor,
-        filter: QueueFilter,
-        after: Option<QueuePosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<QueuePage>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |tx| snapshot(tx, list::queue(tx, actor, filter, after, limit)?))
-                .await
-        })
-    }
-
-    fn read_review(
-        &self,
-        actor: Actor,
-        review_id: ReviewId,
-        after: Option<RunPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ReviewOverview>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |tx| {
-                    snapshot(tx, overview::overview(tx, actor, review_id, after, limit)?)
-                })
-                .await
-        })
-    }
-
-    fn read_run(
-        &self,
-        actor: Actor,
-        run_id: RunId,
-        after: Option<SessionPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<RunDetail>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |tx| {
-                    snapshot(tx, overview::run_detail(tx, actor, run_id, after, limit)?)
-                })
-                .await
-        })
-    }
-}
-
-/// The queue's SQL functions: the stage classifier and the queue state.
-pub(crate) fn sql_functions(connection: &Connection) -> rusqlite::Result<()> {
-    stage::register(connection)
 }
 
 /// The queue's revision: every change to what a queue page shows moves it.

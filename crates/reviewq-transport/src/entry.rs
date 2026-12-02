@@ -20,12 +20,8 @@ use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
-use reviewq_core::queue::SourceRefreshStore;
-use reviewq_core::queue::{
-    ArchiveStore, QueueStore, ReviewLookup, SprintStore, TrackingStore, WorkspaceQueue,
-};
 use reviewq_core::reports::{ReportMutationStore, ReportStore};
-use reviewq_core::settings::{NativeSkills, RuntimeSources};
+use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
 use reviewq_core::workflow::NativeWorkflowProof;
 use reviewq_core::{Core, Error};
@@ -72,13 +68,7 @@ use reviewq_protocol::ids::numbers::Revision;
 
 /// Shared application ports for one ReviewQ listener pair.
 pub trait Store:
-    QueueStore
-    + ArchiveStore
-    + SprintStore
-    + WorkspaceQueue
-    + TrackingStore
-    + ReviewLookup
-    + EventLog
+    EventLog
     + LeadStore
     + SessionCallbacks
     + Presence
@@ -86,7 +76,6 @@ pub trait Store:
     + QuestionCallbacks
     + HistoryStore
     + reviewq_core::hosts::QuestionStore
-    + SourceRefreshStore
     + ReportStore
     + ReportMutationStore
     + MessageHistoryStore
@@ -95,13 +84,7 @@ pub trait Store:
 {
 }
 impl<
-    S: QueueStore
-        + ArchiveStore
-        + SprintStore
-        + WorkspaceQueue
-        + TrackingStore
-        + ReviewLookup
-        + EventLog
+    S: EventLog
         + LeadStore
         + SessionCallbacks
         + Presence
@@ -109,7 +92,6 @@ impl<
         + QuestionCallbacks
         + HistoryStore
         + reviewq_core::hosts::QuestionStore
-        + SourceRefreshStore
         + ReportStore
         + ReportMutationStore
         + MessageHistoryStore
@@ -128,7 +110,7 @@ pub(super) struct Entry {
     store: Arc<dyn Store>,
     /// The running core: it seals and opens page cursors.
     core: Core,
-    source: Arc<RuntimeSources>,
+    source: Arc<reviewq_core::settings::State>,
     skills: NativeSkills,
     models: NativeModels,
     launchers: NativeLaunchers,
@@ -219,7 +201,7 @@ pub struct ServiceRuntime<'a> {
 /// Mounts production assets and the private versioned HTTP routes.
 pub fn router(
     store: Arc<dyn Store>,
-    source: Arc<RuntimeSources>,
+    source: Arc<reviewq_core::settings::State>,
     host: Option<Arc<dyn NativeHost>>,
     file_history: Arc<dyn NativeHistoryReader>,
     runtime: ServiceRuntime<'_>,
@@ -554,7 +536,11 @@ async fn status(
 ) -> Result<Response, ApiError> {
     let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
     let proof = entry.auth.control("GET", target, &headers, b"")?;
-    let queue = entry.store.queue_readiness(Actor::local_operator()).await?;
+    let queue = entry
+        .core
+        .queue()
+        .readiness(Actor::local_operator())
+        .await?;
     let active = entry.source.current().await?;
     if queue.value.settings != active.revision {
         return control_ops::signed(

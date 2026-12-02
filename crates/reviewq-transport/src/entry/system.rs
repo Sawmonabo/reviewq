@@ -42,7 +42,12 @@ async fn facts(
     // last refresh unknown, so Quit and Uninstall stay on the page.
     let sync = async {
         let active = entry.source.current().await.ok()?;
-        entry.store.refresh_sync(actor, active.revision).await.ok()
+        entry
+            .core
+            .queue()
+            .refresh_sync(actor, active.revision)
+            .await
+            .ok()
     };
     let (facts, sync) = tokio::join!(controls.facts(), sync);
     let facts = facts?;

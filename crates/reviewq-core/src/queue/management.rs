@@ -5,7 +5,7 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{FindingId, ReceiptId, ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, Row, params};
 
-use super::list::{
+use super::item::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, QueueItem, SCOPE_PREDICATE, queue_item,
 };
 use super::overview::RunSummary;

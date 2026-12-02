@@ -15,7 +15,7 @@ use super::revision::PatchRevision;
 use super::{Changes, check_source, parse_review, patch_revision, read_source, valid_revision};
 use crate::Error;
 use crate::actor::Actor;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 mod index;
 mod window;
@@ -131,7 +131,7 @@ impl Changes<'_> {
     /// with the patch's ETag. `if_match` is the one ETag the caller sent.
     pub async fn patch_source(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: SourceQuery,

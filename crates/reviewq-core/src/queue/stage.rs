@@ -33,7 +33,8 @@ struct WorkspaceEvidence<'a> {
     pub recovery: Option<&'a str>,
 }
 
-pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {
+/// The queue's SQL functions: the stage classifier and the queue state.
+pub(crate) fn sql_functions(db: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;

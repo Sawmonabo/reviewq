@@ -72,7 +72,8 @@ async fn decide(
         ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
     };
     let snapshot = entry
-        .store
+        .core
+        .queue()
         .read_review(actor.clone(), review.clone(), None, 1)
         .await?;
     let stored = entry

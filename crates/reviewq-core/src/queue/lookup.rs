@@ -1,7 +1,6 @@
 //! Finding a stored review: by merge request, by a link the last refresh read, by session, and
 //! the lead a selection names.
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -10,8 +9,7 @@ use super::management::{self, ManagementFilter, ManagementReviews, ManagementRun
 use super::overview::lead_for_run;
 use super::refresh::read_sync;
 use super::reviews::{allow_review, find_review_id, scope};
-use super::{check_limit, identity, source};
-use crate::Core;
+use super::{Queue, check_limit, identity, source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
@@ -50,223 +48,164 @@ impl SelectedLead {
     }
 }
 
-/// Direct lookup used by review bookmarks and the selected-run browser path.
-pub trait ReviewLookup: Send + Sync {
-    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> BoxFuture<'_, Result<ReviewId, Error>>;
+impl Queue<'_> {
+    pub(crate) async fn review_by_mr(
+        &self,
+        actor: Actor,
+        mr: MrIdentity,
+    ) -> Result<ReviewId, Error> {
+        self.core
+            .store()
+            .read(move |connection| {
+                let access = scope(connection, &actor)?;
+                let id = find_review_id(connection, &mr)?.ok_or(Error::NotFound)?;
+                allow_review(connection, access, &id, &mr)?;
+                Ok(id)
+            })
+            .await
+    }
 
     /// The stored review at `address` when the store can vouch that its path is the one
     /// GitLab gave at the last refresh: the last refresh under the current settings
     /// succeeded, the review is the only stored row with that origin, path and IID, and it
     /// is open and discovered in a configured project. `None` otherwise, so the caller asks
     /// the source.
-    fn known_review(
+    pub(crate) async fn known_review(
         &self,
         address: MergeRequestAddress,
-    ) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>>;
+    ) -> Result<Option<ReviewSource>, Error> {
+        self.core
+            .store()
+            .read(move |db| known_review(db, &address))
+            .await
+    }
 
-    fn authorized_source(
+    pub(crate) async fn authorized_source(
         &self,
         actor: Actor,
         review: ReviewId,
-    ) -> BoxFuture<'_, Result<Snapshot<(Revision, ReviewSource)>, Error>>;
+    ) -> Result<Snapshot<(Revision, ReviewSource)>, Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                let source = source(db, &review)?;
+                allow_review(db, scope(db, &actor)?, &review, &source.identity)?;
+                snapshot(db, (settings::revision(db)?, source))
+            })
+            .await
+    }
 
-    fn registered_session(
+    pub(crate) async fn registered_session(
         &self,
         actor: Actor,
         session: SessionKey,
-    ) -> BoxFuture<'_, Result<Option<SessionTarget>, Error>>;
+    ) -> Result<Option<SessionTarget>, Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                let binding = db
+                    .prepare_cached(
+                        "SELECT r.review_id, r.run_id FROM sessions s JOIN runs r USING(run_id)
+                     WHERE s.session_key=?1",
+                    )?
+                    .query_row([session.as_str()], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .optional()?;
+                let Some((review, run)) = binding else {
+                    return Ok(None);
+                };
+                let review = parse(&review)?;
+                let mr = identity(db, &review)?;
+                allow_review(db, scope(db, &actor)?, &review, &mr)?;
+                Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
+            })
+            .await
+    }
 
-    fn run_for_session(
+    pub async fn run_for_session(
         &self,
         actor: Actor,
         review: ReviewId,
         session: SessionKey,
-    ) -> BoxFuture<'_, Result<RunId, Error>>;
+    ) -> Result<RunId, Error> {
+        self.core.store().read(move |connection| {
+            let access = scope(connection, &actor)?;
+            let mr = identity(connection, &review)?;
+            allow_review(connection, access, &review, &mr)?;
+            let id = connection.query_row(
+                "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
+                params![review.as_str(), session.as_str()],
+                |row| row.get::<_, String>(0),
+            ).optional()?.ok_or(Error::NotFound)?;
+            parse(&id)
+        }).await
+    }
 
     /// A page of the reviews `filter` selects. A non-empty `search` also requires the text the
     /// dashboard's queue search matches, or the title of a finding a published version of one
     /// of the review's runs showed; it is at most 200 characters.
-    fn management_reviews(
+    pub async fn management_reviews(
         &self,
         actor: Actor,
         filter: ManagementFilter,
         search: String,
         offset: u32,
         limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ManagementReviews>, Error>>;
+    ) -> Result<Snapshot<ManagementReviews>, Error> {
+        check_limit(limit)?;
+        self.core
+            .store()
+            .read(move |tx| {
+                let page = management::reviews(tx, actor, filter, search, offset, limit)?;
+                snapshot(tx, page)
+            })
+            .await
+    }
 
-    fn management_runs(
+    pub async fn management_runs(
         &self,
         actor: Actor,
         review: ReviewId,
         offset: u32,
         limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ManagementRuns>, Error>>;
+    ) -> Result<Snapshot<ManagementRuns>, Error> {
+        check_limit(limit)?;
+        self.core
+            .store()
+            .read(move |tx| snapshot(tx, management::runs(tx, actor, review, offset, limit)?))
+            .await
+    }
 
     /// An explicit missing or foreign run always returns scoped not-found.
-    fn resolve_selection(
+    pub async fn resolve_selection(
         &self,
         actor: Actor,
         review_id: ReviewId,
         run_id: Option<RunId>,
-    ) -> BoxFuture<'_, Result<Snapshot<SelectedLead>, Error>>;
-}
-
-impl ReviewLookup for Core {
-    fn management_reviews(
-        &self,
-        actor: Actor,
-        filter: ManagementFilter,
-        search: String,
-        offset: u32,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ManagementReviews>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |tx| {
-                    let page = management::reviews(tx, actor, filter, search, offset, limit)?;
-                    snapshot(tx, page)
-                })
-                .await
-        })
-    }
-
-    fn management_runs(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        offset: u32,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ManagementRuns>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |tx| snapshot(tx, management::runs(tx, actor, review, offset, limit)?))
-                .await
-        })
-    }
-
-    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> BoxFuture<'_, Result<ReviewId, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |connection| {
-                    let access = scope(connection, &actor)?;
-                    let id = find_review_id(connection, &mr)?.ok_or(Error::NotFound)?;
-                    allow_review(connection, access, &id, &mr)?;
-                    Ok(id)
-                })
-                .await
-        })
-    }
-
-    fn known_review(
-        &self,
-        address: MergeRequestAddress,
-    ) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| known_review(db, &address))
-                .await
-        })
-    }
-
-    fn authorized_source(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-    ) -> BoxFuture<'_, Result<Snapshot<(Revision, ReviewSource)>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    let source = source(db, &review)?;
-                    allow_review(db, scope(db, &actor)?, &review, &source.identity)?;
-                    snapshot(db, (settings::revision(db)?, source))
-                })
-                .await
-        })
-    }
-
-    fn registered_session(
-        &self,
-        actor: Actor,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<Option<SessionTarget>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    let binding = db
-                        .prepare_cached(
-                            "SELECT r.review_id, r.run_id FROM sessions s JOIN runs r USING(run_id)
-                     WHERE s.session_key=?1",
-                        )?
-                        .query_row([session.as_str()], |row| {
-                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                        })
-                        .optional()?;
-                    let Some((review, run)) = binding else {
-                        return Ok(None);
-                    };
-                    let review = parse(&review)?;
-                    let mr = identity(db, &review)?;
-                    allow_review(db, scope(db, &actor)?, &review, &mr)?;
-                    Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
-                })
-                .await
-        })
-    }
-
-    fn run_for_session(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<RunId, Error>> {
-        Box::pin(async move {
-            self.store().read(move |connection| {
-                let access = scope(connection, &actor)?;
-                let mr = identity(connection, &review)?;
-                allow_review(connection, access, &review, &mr)?;
-                let id = connection.query_row(
-                    "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
-                    params![review.as_str(), session.as_str()],
-                    |row| row.get::<_, String>(0),
-                ).optional()?.ok_or(Error::NotFound)?;
-                parse(&id)
-            }).await
-        })
-    }
-
-    fn resolve_selection(
-        &self,
-        actor: Actor,
-        review_id: ReviewId,
-        run_id: Option<RunId>,
-    ) -> BoxFuture<'_, Result<Snapshot<SelectedLead>, Error>> {
-        Box::pin(async move {
-            self.store().read(move |tx| {
-                let access = scope(tx, &actor)?;
-                let identity = identity(tx, &review_id)?;
-                allow_review(tx, access, &review_id, &identity)?;
-                let chosen = match run_id {
-                    Some(id) => {
-                        let lead = lead_for_run(tx, &id)?.ok_or(Error::NotFound)?;
-                        if lead.review_id() != &review_id {
-                            return Err(Error::NotFound);
-                        }
-                        Some(lead)
+    ) -> Result<Snapshot<SelectedLead>, Error> {
+        self.core.store().read(move |tx| {
+            let access = scope(tx, &actor)?;
+            let identity = identity(tx, &review_id)?;
+            allow_review(tx, access, &review_id, &identity)?;
+            let chosen = match run_id {
+                Some(id) => {
+                    let lead = lead_for_run(tx, &id)?.ok_or(Error::NotFound)?;
+                    if lead.review_id() != &review_id {
+                        return Err(Error::NotFound);
                     }
-                    None => {
-                        let latest = tx.query_row(
-                            "SELECT run_id FROM runs WHERE review_id=?1 ORDER BY started_at_ms DESC, run_id DESC LIMIT 1",
-                            [review_id.as_str()], |row| row.get::<_, String>(0),
-                        ).optional()?;
-                        latest.map(|id| lead_for_run(tx, &parse(&id)?)).transpose()?.flatten()
-                    }
-                };
-                snapshot(tx, SelectedLead::new(review_id, chosen)?)
-            }).await
-        })
+                    Some(lead)
+                }
+                None => {
+                    let latest = tx.query_row(
+                        "SELECT run_id FROM runs WHERE review_id=?1 ORDER BY started_at_ms DESC, run_id DESC LIMIT 1",
+                        [review_id.as_str()], |row| row.get::<_, String>(0),
+                    ).optional()?;
+                    latest.map(|id| lead_for_run(tx, &parse(&id)?)).transpose()?.flatten()
+                }
+            };
+            snapshot(tx, SelectedLead::new(review_id, chosen)?)
+        }).await
     }
 }
 
@@ -306,7 +245,6 @@ mod tests {
     use crate::Error;
     use crate::providers::git_hosting::GitHostingOrigin;
     use crate::providers::git_hosting::provider::MergeRequestAddress;
-    use crate::queue::ReviewLookup;
     use reviewq_utils::fs::AbsolutePath;
 
     use crate::Core;
@@ -355,7 +293,7 @@ mod tests {
                     project_path: path.into(),
                     iid: iid.parse().unwrap(),
                 };
-                let found = store.known_review(address).await.unwrap();
+                let found = store.queue().known_review(address).await.unwrap();
                 found.map(|review| review.identity.iid().get())
             };
             assert_eq!(known("billing/api", "7").await, Some(7));

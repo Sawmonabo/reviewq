@@ -29,7 +29,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::diffs::DiffReader;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 mod rows;
 
@@ -266,7 +266,7 @@ impl Changes<'_> {
     /// One page of matches of `query.query` in the revision's patches.
     pub async fn search(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: SearchQuery,

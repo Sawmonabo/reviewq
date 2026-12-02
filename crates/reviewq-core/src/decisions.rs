@@ -22,7 +22,7 @@ pub(crate) use frontier::{capture_frontier, mark_handled};
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::rows::{parse, stored};
-use crate::settings::RuntimeSources;
+use crate::settings;
 use crate::{Core, Error};
 use checkpoints::Checkpoints;
 
@@ -53,7 +53,7 @@ impl Decisions<'_> {
     /// Saves the reviewer's disposition, from the save route's body.
     pub async fn save(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: ReviewId,
         request: dto::DecisionRequest,
@@ -78,7 +78,7 @@ impl Decisions<'_> {
     /// Marks handled what the page showed under a checkpoint, from the checkpoint route's body.
     pub async fn save_checkpoint(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: ReviewId,
         request: dto::CheckpointRequest,
@@ -103,7 +103,7 @@ impl Decisions<'_> {
     /// Saves one decision against the live merge request, as the API sends the result.
     pub async fn execute(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         request: DecisionRequest,
     ) -> Result<Snapshot<dto::DecisionResult>, Error> {

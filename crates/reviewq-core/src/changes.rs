@@ -7,14 +7,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use reviewq_protocol::ids::numbers::EventCursor;
-use reviewq_protocol::ids::{PageCursor, PatchRevision as RevisionId, ReviewId};
+use reviewq_protocol::ids::{PageCursor, PatchRevision as RevisionId, ReviewId, lowercase_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::actor::Actor;
 use crate::providers::git_hosting::provider::ChangeReads;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::queue::ReviewLookup;
-use crate::settings::{ActiveSource, RuntimeSources};
+use crate::settings::{self, ActiveConnections};
 use crate::{Core, Error};
 use discussions::observations::DiscussionCache;
 use leases::Leases;
@@ -23,10 +22,7 @@ pub use approvals::ApprovalQuery;
 pub use content::{PatchContent, PatchRange, PatchRead};
 pub use discussions::DiscussionQuery;
 pub use files::MAX_PATCH_FILES;
-pub use notes::{
-    DestinationQuery, DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation,
-    NoteSearchQuery,
-};
+pub use notes::{DestinationQuery, NoteSearchQuery};
 pub use paths::{PatchPath, PathQuery};
 pub use revision::{MAX_PATH_BYTES, PatchRevision, file_lookup_key, revision_from_refs, safe_path};
 pub use search::SearchQuery;
@@ -165,7 +161,7 @@ struct Position {
 struct SelectedSource {
     value: ReviewSource,
     cursor: EventCursor,
-    context: ActiveSource,
+    context: ActiveConnections,
 }
 
 impl SelectedSource {
@@ -178,10 +174,7 @@ impl SelectedSource {
 
 /// Whether `value` names a patch revision: 64 lowercase hexadecimal digits.
 pub fn valid_revision(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    lowercase_hex(value, 64)
 }
 
 fn encode(
@@ -198,12 +191,13 @@ fn encode(
 
 async fn read_source(
     core: &Core,
-    sources: &RuntimeSources,
+    sources: &settings::State,
     actor: &Actor,
     review: &ReviewId,
 ) -> Result<SelectedSource, Error> {
     let context = sources.current().await?;
     let snapshot = core
+        .queue()
         .authorized_source(actor.clone(), review.clone())
         .await?;
     let (settings, identity) = snapshot.value;
@@ -219,7 +213,7 @@ async fn read_source(
 
 async fn check_source(
     core: &Core,
-    sources: &RuntimeSources,
+    sources: &settings::State,
     actor: &Actor,
     review: &ReviewId,
     source: &SelectedSource,

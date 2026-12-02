@@ -81,7 +81,8 @@ pub(super) async fn overview(
         _ => return Err(Error::CursorExpired.into()),
     };
     let Snapshot { value, cursor } = entry
-        .store
+        .core
+        .queue()
         .read_review(actor.clone(), id.clone(), after, limit)
         .await?;
     let runs = value
@@ -168,7 +169,7 @@ pub(super) async fn read_run(
         }),
         _ => return Err(Error::CursorExpired),
     };
-    let Snapshot { value, cursor } = entry.store.read_run(actor, id, after, limit).await?;
+    let Snapshot { value, cursor } = entry.core.queue().read_run(actor, id, after, limit).await?;
     let sessions = value
         .sessions
         .iter()
@@ -238,7 +239,8 @@ pub(super) async fn resolve(
     let review_id = parse(&query.review_id)?;
     let run_id = query.run_id.as_deref().map(parse).transpose()?;
     let Snapshot { value, cursor } = entry
-        .store
+        .core
+        .queue()
         .resolve_selection(actor, review_id, run_id)
         .await?;
     let review_id = value.review_id().clone();

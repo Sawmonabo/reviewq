@@ -7,7 +7,6 @@ use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::provider::SessionProof;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::queue::ReviewLookup;
 use crate::{Core, Error};
 
 /// The stored review `actor` may register a lead on, in a configured project, with the
@@ -17,7 +16,11 @@ pub async fn authorize_registration(
     actor: Actor,
     review: ReviewId,
 ) -> Result<(Revision, ReviewSource), Error> {
-    let (revision, source) = core.authorized_source(actor.clone(), review).await?.value;
+    let (revision, source) = core
+        .queue()
+        .authorized_source(actor.clone(), review)
+        .await?
+        .value;
     let mr = &source.identity;
     let workspace = core.settings().workspace(actor).await?.value;
     if revision != workspace.revision {

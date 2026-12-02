@@ -8,7 +8,7 @@ use reviewq_protocol::api::settings as dto;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::Settings;
-use super::active::RuntimeSources;
+use super::active::State;
 use super::connections::{draft, verify_connection};
 use super::workspace::{self, WorkspaceScope};
 use crate::Error;
@@ -53,7 +53,7 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::CheckoutSkillsRequest,
-        sources: &RuntimeSources,
+        sources: &State,
         skills: &NativeSkills,
     ) -> Result<Snapshot<dto::CheckoutSkills>, Error> {
         let expected = request.expected_revision;

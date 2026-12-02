@@ -12,7 +12,7 @@ use super::{Changes, check_source, parse_review, read_source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::discussions::ApprovalFacts;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,7 +24,7 @@ impl Changes<'_> {
     /// The merge request's approvals and approval rules, as the Git host reports them now.
     pub async fn approvals(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: ApprovalQuery,

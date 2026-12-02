@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-use super::list::{FocusedLaunch, QueueItem};
+use super::item::{FocusedLaunch, QueueItem};
 use crate::Error;
 use crate::hosts::HostPhase;
 use crate::rows::{parse, parsed_optional, text};

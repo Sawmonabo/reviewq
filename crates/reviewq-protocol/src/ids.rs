@@ -411,7 +411,8 @@ fn path_segment(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn lowercase_hex(value: &str, length: usize) -> bool {
+/// Whether `value` is exactly `length` lowercase hexadecimal digits.
+pub fn lowercase_hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(is_lowercase_hex)
 }
 

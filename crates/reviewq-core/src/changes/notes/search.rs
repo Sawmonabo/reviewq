@@ -21,16 +21,14 @@ use super::super::discussions::{
 use super::super::{
     Changes, SelectedSource, parse_review, patch_revision, read_source, valid_revision,
 };
-use super::{
-    Address, DiscussionEpochStore, DiscussionInvalidation, HIT, Hit, NoteOccurrence, Scope,
-    Witness, note_kind, note_occurrence, token,
-};
+use super::{Address, HIT, Hit, NoteOccurrence, Scope, Witness, note_kind, note_occurrence, token};
 use crate::Error;
 use crate::actor::Actor;
 use crate::markdown::displayed_markdown;
 use crate::providers::git_hosting::discussions::{DiscussionAnchor, discussion_page_at};
+use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
 use crate::search::{FoldedText, Literal};
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 const CURSOR: &[u8] = b"reviewq-changes-note-search-v1";
 const MAX_HITS: usize = 16;
@@ -145,7 +143,7 @@ impl Changes<'_> {
     /// One page of the notes and drafts whose shown text has `query.query`.
     pub async fn search_notes(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: NoteSearchQuery,
@@ -158,8 +156,7 @@ impl Changes<'_> {
         let literal = Literal::new(&query.query).ok_or(Error::InvalidRequest)?;
         let query_hash = Sha256::digest(literal.folded().as_bytes()).into();
         let source = read_source(core, sources, &actor, &review_id).await?;
-        let epoch = core
-            .discussion_epoch(review_id.clone(), source.context.revision)
+        let epoch = discussion_epoch(core, review_id.clone(), source.context.revision)
             .await?
             .cursor;
         let fresh = Scope::new(&review_id, &source, query.revision, epoch);
@@ -188,7 +185,8 @@ impl Changes<'_> {
                 let (read, current, physical_limit) =
                     match read_search_page(&source, &scope, page, limit, point).await {
                         Err(error) if loses_access(&error) => {
-                            core.invalidate_discussions(
+                            invalidate_discussions(
+                                core,
                                 review_id,
                                 source.context.revision,
                                 epoch,
@@ -292,7 +290,8 @@ impl Changes<'_> {
                         )
                     }
                     Err(Error::CursorExpired) => {
-                        core.invalidate_discussions(
+                        invalidate_discussions(
+                            core,
                             review_id,
                             source.context.revision,
                             epoch,

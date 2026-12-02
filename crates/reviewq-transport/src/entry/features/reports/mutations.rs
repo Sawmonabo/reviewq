@@ -114,7 +114,7 @@ pub(in crate::entry::features) async fn feedback(
         input.quote_ref,
     )?;
     let receipt = reviewq_core::reports::send_feedback(
-        entry.store.as_ref(),
+        &entry.core,
         actor,
         run,
         parse(input.submission_id.as_str())?,

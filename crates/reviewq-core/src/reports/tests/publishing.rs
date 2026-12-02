@@ -18,7 +18,7 @@ use super::{
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::queue::{ManagementFilter, ReviewLookup};
+use crate::queue::ManagementFilter;
 use crate::reports::{
     ArtifactStats, Assessment, Collection, ContextRequest, Descriptor, DispositionEdit,
     FindingSelection, FindingState, ReportEdits, ReportMutationStore, ReportStore,
@@ -599,6 +599,7 @@ async fn found_by_title(store: &Core, query: &str) -> Option<String> {
         .await
         .unwrap();
     let page = store
+        .queue()
         .management_reviews(
             Actor::local_operator(),
             ManagementFilter::All,

@@ -1,6 +1,5 @@
 //! The run cards page: the reviews with a run, by stage.
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::{self as dto, RunStage};
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{PageCursor, ReviewId, RunId};
@@ -9,7 +8,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::list::{
+use super::item::{
     CACHED_ITEM_FROM, Context, ITEM_COLUMNS, QueueItem, SCOPE_PREDICATE, project_review, queue_item,
 };
 use super::reviews::{ReadScope, scope};
@@ -74,33 +73,6 @@ struct RunPosition {
     review: String,
 }
 
-pub trait WorkspaceQueue: Send + Sync {
-    fn run_cards(
-        &self,
-        actor: Actor,
-        filter: RunCardsFilter,
-        after: Option<RunCardsPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<RunCards>, Error>>;
-}
-
-impl WorkspaceQueue for Core {
-    fn run_cards(
-        &self,
-        actor: Actor,
-        filter: RunCardsFilter,
-        after: Option<RunCardsPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<RunCards>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |db| snapshot(db, cards(db, actor, filter, after, limit)?))
-                .await
-        })
-    }
-}
-
 impl Queue<'_> {
     /// The run cards page under `filter`, after the position `cursor` holds.
     pub async fn runs(
@@ -137,7 +109,7 @@ impl Queue<'_> {
                 })
             })
             .transpose()?;
-        let page = core.run_cards(actor, filter, after, limit).await?;
+        let page = run_cards(core, actor, filter, after, limit).await?;
         let next = page
             .value
             .next
@@ -203,6 +175,19 @@ pub(super) fn read_scope(access: &ReadScope) -> (i64, Option<&str>) {
         ReadScope::Agent => (1, None),
         ReadScope::Review(review) => (2, Some(review.as_str())),
     }
+}
+
+async fn run_cards(
+    core: &Core,
+    actor: Actor,
+    filter: RunCardsFilter,
+    after: Option<RunCardsPosition>,
+    limit: u16,
+) -> Result<Snapshot<RunCards>, Error> {
+    check_limit(limit)?;
+    core.store()
+        .read(move |db| snapshot(db, cards(db, actor, filter, after, limit)?))
+        .await
 }
 
 fn cards(

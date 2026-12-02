@@ -18,8 +18,7 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-use reviewq_core::queue::SourceRefreshStore;
-use reviewq_core::settings::{NativeSkills, RuntimeSources};
+use reviewq_core::settings::NativeSkills;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
@@ -173,11 +172,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             is_key,
         },
     )?;
-    let source = Arc::new(RuntimeSources::new(
+    let source = Arc::new(reviewq_core::settings::State::new(
         Core::clone(&store),
         git_hosting,
         issue_trackers,
-        None,
     ));
     let codex_executable = options.codex_bin.or_else(|| {
         default_executable(
@@ -377,7 +375,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         {
             return Ok(false);
         }
-        store.recover_refresh(Actor::local_operator()).await?;
+        store
+            .queue()
+            .recover_refresh(Actor::local_operator())
+            .await?;
         store.recover_delivery_claims().await?;
         store.recover_launches().await?;
         if browser_desktop.is_some() {
@@ -488,7 +489,7 @@ async fn dispatch_deliveries(
     store: Arc<dyn LeadStore>,
     host: Arc<dyn NativeHost>,
     mut commits: Subscription,
-    sources: Arc<RuntimeSources>,
+    sources: Arc<reviewq_core::settings::State>,
 ) {
     const CONCURRENCY: usize = 4;
     let mut running = tokio::task::JoinSet::new();

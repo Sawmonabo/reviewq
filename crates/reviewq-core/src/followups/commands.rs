@@ -32,7 +32,7 @@ use crate::providers::git_hosting::provider::{ReviewListing, WorkflowSnapshot};
 use crate::queue;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, stored, text};
-use crate::settings::{self, RuntimeSources};
+use crate::settings;
 
 /// The replay operation of a preferences save.
 const SET_PREFERENCES: &str = "followup_preferences";
@@ -194,7 +194,7 @@ impl Followups<'_> {
     /// (except for a pause), then writes.
     pub async fn execute(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         input: MonitorRequest,
     ) -> Result<Snapshot<MonitorReceipt>, Error> {

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
 use reviewq_protocol::ids::provider::{ProjectId, UpstreamIdDto};
@@ -17,10 +16,10 @@ use rusqlite::{Connection, named_params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use super::list::{
-    CACHED_ITEM_FROM, Context, ITEM_COLUMNS, SCOPE_PREDICATE, SprintPair, project_review,
-    queue_item,
+use super::item::{
+    CACHED_ITEM_FROM, Context, ITEM_COLUMNS, SCOPE_PREDICATE, project_review, queue_item,
 };
+use super::list::SprintPair;
 use super::reviews::scope;
 use super::runs::{MR_SEARCH, RUN_IDS, RunCard, read_scope, run_ids, signature};
 use super::{LOCK_WAIT, PageContext, Queue, check_limit, make_context, projection, sprints};
@@ -30,8 +29,8 @@ use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
-use crate::settings::{self, RuntimeSources};
 
 const CURSOR: &[u8] = b"reviewq-archived-reviews-v1";
 
@@ -124,55 +123,11 @@ pub struct ArchivePage {
     pub matching: u64,
 }
 
-pub trait ArchiveStore: Send + Sync {
-    fn archive_scope(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<ArchiveScope>, Error>>;
-    fn read_archive(
-        &self,
-        actor: Actor,
-        captured: Arc<ArchiveScope>,
-        filter: ArchiveFilter,
-        metadata: Arc<ArchiveMetadata>,
-        after: Option<ArchivePosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ArchivePage>, Error>>;
-}
-
-impl ArchiveStore for Core {
-    fn archive_scope(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<ArchiveScope>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| snapshot(db, archive_scope(db, actor)?))
-                .await
-        })
-    }
-    fn read_archive(
-        &self,
-        actor: Actor,
-        captured: Arc<ArchiveScope>,
-        filter: ArchiveFilter,
-        metadata: Arc<ArchiveMetadata>,
-        after: Option<ArchivePosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ArchivePage>, Error>> {
-        Box::pin(async move {
-            check_limit(limit)?;
-            self.store()
-                .read(move |db| {
-                    if &archive_scope(db, actor.clone())? != captured.as_ref() {
-                        return Err(Error::StaleRevision);
-                    }
-                    snapshot(db, archive(db, actor, filter, &metadata, after, limit)?)
-                })
-                .await
-        })
-    }
-}
-
 impl Queue<'_> {
     /// The archive page under `query`, after the position `cursor` holds.
     pub async fn archive(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         query: ArchiveFilter,
         limit: u16,
@@ -209,9 +164,7 @@ impl Queue<'_> {
             })
             .transpose()?;
         let limited = scope.limited;
-        let page = core
-            .read_archive(actor, scope, query, metadata.clone(), after, limit)
-            .await?;
+        let page = read_archive(core, actor, scope, query, metadata.clone(), after, limit).await?;
         let next = page
             .value
             .next
@@ -290,7 +243,7 @@ impl Queue<'_> {
     /// for the same scope. The cache's lock is held until both are read.
     async fn metadata(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: &Actor,
     ) -> Result<(Arc<ArchiveScope>, Arc<ArchiveMetadata>, [u8; 16]), Error> {
         let mut cache = wait::until(
@@ -299,7 +252,7 @@ impl Queue<'_> {
         )
         .await
         .map_err(|_| Error::Busy)?;
-        let scope = self.core.archive_scope(actor.clone()).await?.value;
+        let scope = read_archive_scope(self.core, actor.clone()).await?.value;
         let active = sources.current().await?;
         if scope.settings != active.revision {
             return Err(Error::StaleRevision);
@@ -341,6 +294,32 @@ impl Queue<'_> {
         });
         Ok((scope, membership, generation))
     }
+}
+
+async fn read_archive_scope(core: &Core, actor: Actor) -> Result<Snapshot<ArchiveScope>, Error> {
+    core.store()
+        .read(move |db| snapshot(db, archive_scope(db, actor)?))
+        .await
+}
+
+async fn read_archive(
+    core: &Core,
+    actor: Actor,
+    captured: Arc<ArchiveScope>,
+    filter: ArchiveFilter,
+    metadata: Arc<ArchiveMetadata>,
+    after: Option<ArchivePosition>,
+    limit: u16,
+) -> Result<Snapshot<ArchivePage>, Error> {
+    check_limit(limit)?;
+    core.store()
+        .read(move |db| {
+            if &archive_scope(db, actor.clone())? != captured.as_ref() {
+                return Err(Error::StaleRevision);
+            }
+            snapshot(db, archive(db, actor, filter, &metadata, after, limit)?)
+        })
+        .await
 }
 
 async fn read_archive_metadata(

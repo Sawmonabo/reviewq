@@ -17,8 +17,7 @@ use crate::error::ProblemKind;
 use crate::providers::git_hosting::provider::{HistoryCandidate, ReviewListing, ReviewTarget};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::queue::history::{HISTORY_PAGES, ProjectHistoryStore, catch_up, open_matches};
-use crate::queue::lookup::ReviewLookup;
-use crate::settings::RuntimeSources;
+use crate::settings;
 use crate::{Core, Error};
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
@@ -51,12 +50,13 @@ pub enum ReviewResolution {
 /// the merge request addresses to choose from when it names several.
 pub async fn resolve(
     core: &Core,
-    sources: &RuntimeSources,
+    sources: &settings::State,
     actor: &Actor,
     target: &str,
 ) -> Result<ResolvedReview, Error> {
     if let Ok(id) = target.parse::<ReviewId>() {
         match core
+            .queue()
             .resolve_selection(actor.clone(), id.clone(), None)
             .await
         {
@@ -66,7 +66,7 @@ pub async fn resolve(
         }
     }
     if let Ok(key) = target.parse::<SessionKey>()
-        && let Some(binding) = core.registered_session(actor.clone(), key).await?
+        && let Some(binding) = core.queue().registered_session(actor.clone(), key).await?
     {
         return Ok(ResolvedReview::Review(
             binding.review_id().clone(),
@@ -87,6 +87,7 @@ pub async fn resolve(
     match resolved {
         ReviewResolution::Ambiguous(urls) => Ok(ResolvedReview::Alternatives(urls)),
         ReviewResolution::Found(found) => core
+            .queue()
             .review_by_mr(actor.clone(), found.identity)
             .await
             .map(|id| ResolvedReview::Review(id, None)),
@@ -98,15 +99,15 @@ pub async fn resolve(
 /// reads in `projects`. For a ticket: its one open merge request, or its one closed or merged
 /// one when none is open.
 pub async fn resolve_review(
-    store: &(impl ReviewLookup + ProjectHistoryStore + ?Sized),
+    core: &Core,
     source: &dyn ReviewListing,
     projects: Vec<ConfiguredProject>,
     target: String,
 ) -> Result<ReviewResolution, Error> {
     match source.named(&target)? {
-        ReviewTarget::Ticket(key) => resolve_ticket(store, source, projects, key).await,
+        ReviewTarget::Ticket(key) => resolve_ticket(core, source, projects, key).await,
         ReviewTarget::MergeRequest(address) => {
-            let review = match store.known_review(address.clone()).await? {
+            let review = match core.queue().known_review(address.clone()).await? {
                 Some(review) => review,
                 None => source.resolve(projects, address).await?,
             };

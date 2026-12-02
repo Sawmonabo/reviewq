@@ -7,7 +7,7 @@ use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection as Database, OptionalExtension, params};
 
 use super::Settings;
-use super::active::RuntimeSources;
+use super::active::State;
 use super::scope::{JiraTokenType, Provider};
 use super::workspace::{self, WorkspaceScope};
 use crate::actor::Actor;
@@ -96,7 +96,7 @@ impl Settings<'_> {
 /// The token a draft goes on with: a new one, or the saved one when the draft keeps it for the
 /// same connection. Refuses a stale revision, and an origin change while reviews are kept.
 pub(super) fn source_authority(
-    sources: &RuntimeSources,
+    sources: &State,
     saved: &SavedConnections,
     expected: Revision,
     draft: DraftConnection,
@@ -129,7 +129,7 @@ pub(super) fn source_authority(
 /// Verifies a draft with its provider. While reviews are kept, the account must stay the one
 /// already saved.
 pub(super) async fn verify_connection(
-    sources: &RuntimeSources,
+    sources: &State,
     saved: &SavedConnections,
     expected: Revision,
     draft: DraftConnection,

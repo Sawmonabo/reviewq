@@ -11,7 +11,7 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use super::Settings;
-use super::active::RuntimeSources;
+use super::active::State;
 use super::connections::{draft, resource, source_authority};
 use super::workspace::number;
 use crate::actor::Actor;
@@ -32,7 +32,7 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::CatalogRequest,
-        sources: &RuntimeSources,
+        sources: &State,
     ) -> Result<Snapshot<dto::CatalogResult>, Error> {
         let expected = request.expected_revision;
         let saved = self.read_credentials(actor.clone()).await?;

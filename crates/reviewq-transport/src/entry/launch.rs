@@ -458,7 +458,8 @@ async fn prove(
         return Ok(receipt);
     };
     let selected = entry
-        .store
+        .core
+        .queue()
         .resolve_selection(actor.clone(), value.review.clone(), value.run.clone())
         .await?
         .value;

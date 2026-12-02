@@ -38,7 +38,8 @@ pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Re
         ReviewFilter::Unstarted => ManagementFilter::Unstarted,
     };
     let page = entry
-        .store
+        .core
+        .queue()
         .management_reviews(actor, filter, search, offset, limit)
         .await?
         .value;
@@ -201,7 +202,8 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
         .await?
         .value;
     let page = entry
-        .store
+        .core
+        .queue()
         .management_runs(actor, review.clone(), offset, limit)
         .await?
         .value;
@@ -439,7 +441,8 @@ pub(super) async fn send(
         select(entry, &actor, review.clone(), Some(session)).await?
     } else {
         let choices = entry
-            .store
+            .core
+            .queue()
             .management_runs(actor.clone(), review.clone(), 0, 10)
             .await?
             .value;
@@ -500,13 +503,15 @@ async fn selection(
 ) -> Result<Option<(RunId, SessionKey)>, Error> {
     if let Some(session) = session {
         let run = entry
-            .store
+            .core
+            .queue()
             .run_for_session(actor.clone(), id, session.clone())
             .await?;
         return Ok(Some((run, session)));
     }
     Ok(entry
-        .store
+        .core
+        .queue()
         .resolve_selection(actor.clone(), id, None)
         .await?
         .value

@@ -26,7 +26,7 @@ use crate::settings::workspace::{CheckoutBinding, WorkspaceScope};
 use crate::{Core, Error};
 
 #[derive(Clone)]
-pub struct ActiveSource {
+pub struct ActiveConnections {
     pub revision: Revision,
     pub reader: Option<GitHostingConnection>,
     /// The memory the changes pages keep for `reader`'s change reads under this revision.
@@ -56,32 +56,29 @@ impl ConnectionLease {
 
 /// The built Git hosting and issue tracker providers, and the connections opened from the saved
 /// settings, kept while the settings revision they were opened under is current.
-pub struct RuntimeSources {
+pub struct State {
     core: Core,
     git_hosting: GitHostingRegistry,
     issue_trackers: IssueTrackerRegistry,
-    validation: Option<GitHostingConnection>,
-    active: Mutex<Option<ActiveSource>>,
+    active: Mutex<Option<ActiveConnections>>,
 }
 
-impl RuntimeSources {
+impl State {
     pub fn new(
         core: Core,
         git_hosting: GitHostingRegistry,
         issue_trackers: IssueTrackerRegistry,
-        validation: Option<GitHostingConnection>,
     ) -> Self {
         Self {
             core,
             git_hosting,
             issue_trackers,
-            validation,
             active: Mutex::new(None),
         }
     }
 
     /// Refreshes the immutable client snapshot when the durable settings revision changes.
-    pub async fn current(&self) -> Result<ActiveSource, Error> {
+    pub async fn current(&self) -> Result<ActiveConnections, Error> {
         let current = self.core.settings().revision().await?;
         let mut guard = self.active.lock().await;
         if let Some(cached) = &*guard
@@ -100,8 +97,7 @@ impl RuntimeSources {
             revision: saved.revision,
         };
         let [git_hosting, issue_tracker] = saved.by_kind;
-        let configured =
-            git_hosting.is_some() || issue_tracker.is_some() || self.validation.is_some();
+        let configured = git_hosting.is_some() || issue_tracker.is_some();
         let gitlab_account = git_hosting
             .as_ref()
             .and_then(|account| account.account.identity.id.parse().ok());
@@ -121,7 +117,7 @@ impl RuntimeSources {
                 tickets.is_some(),
             ),
             Some(_) => (None, false),
-            None => (self.validation.clone(), self.validation.is_some()),
+            None => (None, false),
         };
         let changes = reader
             .as_ref()
@@ -129,7 +125,7 @@ impl RuntimeSources {
                 ChangeState::new(&self.core, connection.changes.clone(), discussions).map(Arc::new)
             })
             .transpose()?;
-        let active = ActiveSource {
+        let active = ActiveConnections {
             revision: saved.revision,
             reader,
             changes,
@@ -202,7 +198,7 @@ impl RuntimeSources {
     }
 
     /// The built Git hosting provider.
-    pub(super) fn git_hosting(&self) -> Result<&Arc<dyn GitHostingProvider>, Error> {
+    pub(crate) fn git_hosting(&self) -> Result<&Arc<dyn GitHostingProvider>, Error> {
         let id = ProviderId::new(GITLAB.provider).map_err(|_| Error::Internal)?;
         self.git_hosting.get(&id)
     }

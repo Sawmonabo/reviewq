@@ -6,8 +6,7 @@ use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceRefreshStore};
-use crate::Error;
+use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt};
 use crate::access::{GITLAB, JIRA};
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
@@ -17,6 +16,7 @@ use crate::providers::issue_trackers::provider::{
 };
 use crate::queue::sprints::LoadedSprint;
 use crate::settings::workspace::WorkspaceScope;
+use crate::{Core, Error};
 
 const MAX_PAGES: usize = 2_000;
 const MAX_ISSUES: usize = 8_192;
@@ -64,7 +64,7 @@ impl SourceObservation {
 
 /// Produces a complete compact scope before publishing any discovered row.
 pub(super) async fn collect(
-    store: &(impl SourceRefreshStore + ?Sized),
+    core: &Core,
     gitlab: &dyn ReviewListing,
     jira: &dyn IssueTrackerConnection,
     scope: &WorkspaceScope,
@@ -145,7 +145,7 @@ pub(super) async fn collect(
             // Run with no key left too: that moves the stored history on a little, so lookups
             // find it nearer current, and never holds the refresh back.
             for found in crate::queue::history::closed_matches(
-                store,
+                core,
                 gitlab,
                 &project,
                 keys.keys().cloned().collect(),
@@ -162,7 +162,7 @@ pub(super) async fn collect(
     if !requirements.is_empty() {
         return Err(Error::Conflict);
     }
-    for identity in store.retained_reviews(attempt).await? {
+    for identity in core.queue().retained_reviews(attempt).await? {
         if !observation.reviews.contains_key(&identity) {
             match gitlab.review(identity).await {
                 Ok(review) => observation.owned.push(review),
@@ -172,7 +172,7 @@ pub(super) async fn collect(
         }
     }
     let mut loaded_count = 0;
-    for sprint in store.loaded_sprint_catalog(attempt).await? {
+    for sprint in core.queue().loaded_sprint_catalog(attempt).await? {
         let board = scope.boards.iter().find(|board| {
             board.selection.enabled
                 && board.board_type == BoardType::Scrum

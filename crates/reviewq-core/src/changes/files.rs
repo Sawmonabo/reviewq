@@ -20,7 +20,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::diffs::{DiffPageResponse, DiffReader};
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 /// The most files ReviewQ reads of one merge request.
 pub const MAX_PATCH_FILES: u32 = 10_000;
@@ -79,7 +79,7 @@ impl Changes<'_> {
     /// One page of the revision's files.
     pub async fn files(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: ChangeQuery,
@@ -172,7 +172,7 @@ impl Changes<'_> {
     /// One file of the revision by its ordinal, with its text when it is small.
     pub async fn selected(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: ChangeQuery,

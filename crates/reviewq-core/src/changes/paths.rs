@@ -10,7 +10,7 @@ use super::{Changes, check_source, parse_review, patch_revision, read_source, va
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::diffs::PatchPathCursor;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 const PATH_CURSOR: &[u8] = b"reviewq-changes-paths-v1";
 
@@ -43,7 +43,7 @@ impl Changes<'_> {
     /// One page of the revision's changed paths, for the file tree.
     pub async fn paths(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: PathQuery,

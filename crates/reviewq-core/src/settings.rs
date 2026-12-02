@@ -20,7 +20,7 @@ use crate::settings::workspace::{
 };
 use crate::{Core, Error, queue};
 
-pub use active::{ActiveSource, ConnectionLease, RuntimeSources};
+pub use active::{ActiveConnections, ConnectionLease, State};
 pub use checkout::read_checkout;
 pub use connections::{ConnectionSummary, Connections, SavedConnections, TokenChange};
 pub use skills::{NativeSkill, NativeSkills};
@@ -77,7 +77,7 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::TestConnection,
-        sources: &RuntimeSources,
+        sources: &State,
     ) -> Result<Snapshot<dto::VerifiedConnection>, Error> {
         let expected = request.expected_revision;
         let draft = draft(request.provider, request.connection, request.token)?;
@@ -100,7 +100,7 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::SaveSettings,
-        sources: &RuntimeSources,
+        sources: &State,
         skills: &NativeSkills,
     ) -> Result<Saved, Error> {
         let expected = request.expected_revision;

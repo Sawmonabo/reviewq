@@ -12,7 +12,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::retry::until_recorded;
-use crate::settings::RuntimeSources;
+use crate::settings;
 use crate::workflow::{WorkflowBinding, WorkflowRequirement};
 
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
@@ -30,7 +30,7 @@ pub struct DispatchGuard {
     store: Arc<dyn LeadStore>,
     claim: DeliveryClaim,
     workflow_confirmed: bool,
-    sources: Arc<RuntimeSources>,
+    sources: Arc<settings::State>,
     deadline: Instant,
 }
 
@@ -171,7 +171,7 @@ pub async fn recover_delivery(
     store: Arc<dyn LeadStore>,
     host: &dyn NativeHost,
     candidate: RecoverableDelivery,
-    sources: Arc<RuntimeSources>,
+    sources: Arc<settings::State>,
 ) -> Result<(), Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
     let Some(claim) = store

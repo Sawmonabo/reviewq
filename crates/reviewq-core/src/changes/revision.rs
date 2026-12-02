@@ -14,7 +14,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::diffs::DiffRefs;
-use crate::settings::RuntimeSources;
+use crate::settings;
 
 /// The longest file path ReviewQ keeps.
 pub const MAX_PATH_BYTES: usize = 4096;
@@ -39,7 +39,7 @@ impl Changes<'_> {
     /// The merge request's current patch revision.
     pub async fn revision(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
     ) -> Result<dto::CurrentPatchRevisionResponse, Error> {

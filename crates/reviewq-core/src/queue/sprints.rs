@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::events::ResourceKey;
@@ -20,74 +19,12 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::issue_trackers::provider::{IssueTrackerConnection, ScopedSprint};
+use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
-use crate::settings::{self, RuntimeSources};
 
 pub struct LoadedSprint {
     pub sprint: ScopedSprint,
     pub tickets: BTreeSet<TicketKey>,
-}
-
-pub trait SprintStore: Send + Sync {
-    fn unloaded_sprints(
-        &self,
-        actor: Actor,
-        settings: Revision,
-        pairs: Vec<SprintPair>,
-    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>>;
-    fn publish_sprints(
-        &self,
-        actor: Actor,
-        settings: Revision,
-        loaded: Vec<LoadedSprint>,
-    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>>;
-}
-
-impl SprintStore for Core {
-    fn unloaded_sprints(
-        &self,
-        actor: Actor,
-        settings: Revision,
-        pairs: Vec<SprintPair>,
-    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store()
-                .read(move |db| snapshot(db, unloaded(db, settings, pairs)?))
-                .await
-        })
-    }
-
-    fn publish_sprints(
-        &self,
-        actor: Actor,
-        settings: Revision,
-        loaded: Vec<LoadedSprint>,
-    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store()
-                .write(move |tx| {
-                    let pairs = loaded
-                        .iter()
-                        .map(|entry| SprintPair {
-                            board: entry.sprint.board,
-                            sprint: entry.sprint.id,
-                        })
-                        .collect::<Vec<_>>();
-                    let missing = unloaded(tx, settings, pairs)?
-                        .into_iter()
-                        .collect::<BTreeSet<_>>();
-                    if !missing.is_empty() {
-                        insert(tx, loaded, missing)?;
-                        super::advance(tx)?;
-                        crate::events::record(tx, &[ResourceKey::Queue])?;
-                    }
-                    snapshot(tx, loaded_pairs(tx)?)
-                })
-                .await
-        })
-    }
 }
 
 impl Queue<'_> {
@@ -95,7 +32,7 @@ impl Queue<'_> {
     /// sprint.
     pub async fn load_sprints(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         query: dto::sprints::LoadSprintsRequest,
     ) -> Result<dto::sprints::LoadSprintsResponse, Error> {
@@ -121,9 +58,7 @@ impl Queue<'_> {
                 sprint: pair.sprint_id.get(),
             })
             .collect();
-        let missing = self
-            .core
-            .unloaded_sprints(actor.clone(), expected, pairs)
+        let missing = unloaded_sprints(self.core, actor.clone(), expected, pairs)
             .await?
             .value;
         let loaded = if missing.is_empty() {
@@ -132,7 +67,7 @@ impl Queue<'_> {
             let source = active.tickets.ok_or(Error::Unavailable)?;
             collect_sprint_pairs(source.as_ref(), &active.scope, missing).await?
         };
-        let saved = self.core.publish_sprints(actor, expected, loaded).await?;
+        let saved = publish_sprints(self.core, actor, expected, loaded).await?;
         let loaded_pairs = saved
             .value
             .into_iter()
@@ -154,6 +89,47 @@ pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, Erro
         board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| Error::Internal)?,
         sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| Error::Internal)?,
     })
+}
+
+async fn unloaded_sprints(
+    core: &Core,
+    actor: Actor,
+    settings: Revision,
+    pairs: Vec<SprintPair>,
+) -> Result<Snapshot<Vec<SprintPair>>, Error> {
+    actor.require_operator()?;
+    core.store()
+        .read(move |db| snapshot(db, unloaded(db, settings, pairs)?))
+        .await
+}
+
+async fn publish_sprints(
+    core: &Core,
+    actor: Actor,
+    settings: Revision,
+    loaded: Vec<LoadedSprint>,
+) -> Result<Snapshot<Vec<SprintPair>>, Error> {
+    actor.require_operator()?;
+    core.store()
+        .write(move |tx| {
+            let pairs = loaded
+                .iter()
+                .map(|entry| SprintPair {
+                    board: entry.sprint.board,
+                    sprint: entry.sprint.id,
+                })
+                .collect::<Vec<_>>();
+            let missing = unloaded(tx, settings, pairs)?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            if !missing.is_empty() {
+                insert(tx, loaded, missing)?;
+                super::advance(tx)?;
+                crate::events::record(tx, &[ResourceKey::Queue])?;
+            }
+            snapshot(tx, loaded_pairs(tx)?)
+        })
+        .await
 }
 
 async fn collect_sprint_pairs(

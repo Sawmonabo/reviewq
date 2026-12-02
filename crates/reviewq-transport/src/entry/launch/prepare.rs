@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use reviewq_core::Error;
 use reviewq_core::access::GITLAB;
 use reviewq_core::actor::Actor;
 use reviewq_core::error::ProblemKind;
@@ -12,10 +11,11 @@ use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{self as app, Blocked, Cause, NativeModels};
 use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
-use reviewq_core::settings::{NativeSkills, RuntimeSources};
+use reviewq_core::settings::NativeSkills;
+use reviewq_core::{Core, Error};
 use reviewq_protocol::ids::ReviewId;
 
-use crate::entry::{Entry, Store};
+use crate::entry::Entry;
 
 pub(in crate::entry) async fn load(
     entry: &Entry,
@@ -43,8 +43,8 @@ impl<T> On<T> for Result<T, Error> {
 /// What preparing a launch reads, held apart from the entry so a launch that waits for a slot
 /// in a task of its own prepares itself there.
 pub(super) struct Preparer {
-    store: Arc<dyn Store>,
-    source: Arc<RuntimeSources>,
+    core: Core,
+    source: Arc<reviewq_core::settings::State>,
     models: NativeModels,
     skills: NativeSkills,
 }
@@ -52,7 +52,7 @@ pub(super) struct Preparer {
 impl Preparer {
     pub(super) fn new(entry: &Entry) -> Self {
         Self {
-            store: entry.store.clone(),
+            core: entry.core.clone(),
             source: entry.source.clone(),
             models: NativeModels {
                 codex: entry.models.codex.clone(),
@@ -81,7 +81,8 @@ impl Preparer {
             .on(Cause::GitLab)?
             .reviews;
         let stored = self
-            .store
+            .core
+            .queue()
             .read_review(actor.clone(), review.clone(), None, 1)
             .await
             .on(Cause::ReviewQ)?;
@@ -129,7 +130,8 @@ impl Preparer {
             return Err(Error::Conflict).on(Cause::GitLab);
         }
         let current = self
-            .store
+            .core
+            .queue()
             .read_review(actor, review.clone(), None, 1)
             .await
             .on(Cause::ReviewQ)?;

@@ -126,41 +126,6 @@ pub(super) struct Leases {
     scan_uses: Arc<Places>,
 }
 
-pub(super) struct Body {
-    storage: Storage,
-    index: OnceLock<Arc<SourceIndex>>,
-}
-
-pub(super) enum Storage {
-    Memory(Vec<u8>),
-    File(Arc<ScratchFile>),
-    Window { start: usize, bytes: Vec<u8> },
-}
-
-impl Body {
-    pub(super) fn new(storage: Storage, index: Option<SourceIndex>) -> Self {
-        Self {
-            storage,
-            index: index.map_or_else(OnceLock::new, |value| OnceLock::from(Arc::new(value))),
-        }
-    }
-
-    pub(super) fn memory(&self) -> Option<&Vec<u8>> {
-        match &self.storage {
-            Storage::Memory(bytes) => Some(bytes),
-            _ => None,
-        }
-    }
-
-    pub(super) fn is_window(&self) -> bool {
-        matches!(self.storage, Storage::Window { .. })
-    }
-
-    pub(super) fn index(&self) -> Option<&Arc<SourceIndex>> {
-        self.index.get()
-    }
-}
-
 impl Leases {
     pub(super) fn new(data_dir: PathBuf) -> Self {
         let entries: Arc<Mutex<Leased>> = Arc::new(Mutex::new(SlotCache::new(MAX_LEASES)));
@@ -350,6 +315,41 @@ impl Leases {
             entries.evict_first(|entry| !in_use(entry));
         }
     }
+}
+
+pub(super) struct Body {
+    storage: Storage,
+    index: OnceLock<Arc<SourceIndex>>,
+}
+
+impl Body {
+    pub(super) fn new(storage: Storage, index: Option<SourceIndex>) -> Self {
+        Self {
+            storage,
+            index: index.map_or_else(OnceLock::new, |value| OnceLock::from(Arc::new(value))),
+        }
+    }
+
+    pub(super) fn memory(&self) -> Option<&Vec<u8>> {
+        match &self.storage {
+            Storage::Memory(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_window(&self) -> bool {
+        matches!(self.storage, Storage::Window { .. })
+    }
+
+    pub(super) fn index(&self) -> Option<&Arc<SourceIndex>> {
+        self.index.get()
+    }
+}
+
+pub(super) enum Storage {
+    Memory(Vec<u8>),
+    File(Arc<ScratchFile>),
+    Window { start: usize, bytes: Vec<u8> },
 }
 
 impl PatchContent for Body {

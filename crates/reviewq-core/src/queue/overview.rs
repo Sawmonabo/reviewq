@@ -4,7 +4,7 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::list::{ITEM_COLUMNS, ITEM_FROM, QueueItem, queue_item};
+use super::item::{ITEM_COLUMNS, ITEM_FROM, QueueItem, queue_item};
 use super::reviews::{allow_review, scope};
 use super::{PageContext, focus, page_context};
 use crate::Error;

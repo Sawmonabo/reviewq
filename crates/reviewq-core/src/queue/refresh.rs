@@ -1,7 +1,6 @@
 //! The queue refresh: its attempts and their states, the sync state the queue shows, and one
 //! scan of the configured projects published in one write.
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::{self as dto, QueueSync, RefreshState};
 use reviewq_protocol::api::settings::ConnectionsState;
 use reviewq_protocol::events::ResourceKey;
@@ -21,10 +20,9 @@ use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::issue_trackers::provider::ScopedSprint;
 use crate::queue::Queue;
-use crate::queue::history::ProjectHistoryStore;
 use crate::queue::reviews::row_identity;
 use crate::rows::parse;
-use crate::settings::{self, ActiveSource, RuntimeSources};
+use crate::settings::{self, ActiveConnections};
 use crate::{Core, Error};
 
 pub(crate) use collect::scoped_issues;
@@ -169,217 +167,15 @@ impl SourceFailure {
     }
 }
 
-pub trait SourceRefreshStore: Send + Sync + ProjectHistoryStore {
-    fn refresh_sync(
-        &self,
-        actor: Actor,
-        settings: Revision,
-    ) -> BoxFuture<'_, Result<Snapshot<SourceSync>, Error>>;
-
-    /// Starts a refresh under the current settings revision, or reports an active attempt.
-    fn begin_refresh(
-        &self,
-        actor: Actor,
-        revision: Revision,
-    ) -> BoxFuture<'_, Result<RefreshAdmission, Error>>;
-
-    fn refresh_receipt(
-        &self,
-        actor: Actor,
-        id: EventCursor,
-    ) -> BoxFuture<'_, Result<Snapshot<RefreshReceipt>, Error>>;
-
-    /// Publishes a complete scan and its success together, or records a safe failure.
-    fn finish_refresh(
-        &self,
-        attempt: RefreshAttempt,
-        result: Result<SourceObservation, SourceFailure>,
-    ) -> BoxFuture<'_, Result<(), Error>>;
-
-    fn retained_reviews(
-        &self,
-        attempt: RefreshAttempt,
-    ) -> BoxFuture<'_, Result<Vec<MrIdentity>, Error>>;
-    fn loaded_sprint_catalog(
-        &self,
-        attempt: RefreshAttempt,
-    ) -> BoxFuture<'_, Result<Vec<ScopedSprint>, Error>>;
-
-    /// Marks an unfinished attempt after the previous service process has exited.
-    fn recover_refresh(&self, actor: Actor) -> BoxFuture<'_, Result<(), Error>>;
-}
-
-impl SourceRefreshStore for Core {
-    fn refresh_sync(
-        &self,
-        actor: Actor,
-        settings: Revision,
-    ) -> BoxFuture<'_, Result<Snapshot<SourceSync>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store()
-                .read(move |db| {
-                    if settings::revision(db)? != settings {
-                        return Err(Error::StaleRevision);
-                    }
-                    snapshot(db, read_sync(db, settings)?)
-                })
-                .await
-        })
-    }
-
-    fn begin_refresh(
-        &self,
-        actor: Actor,
-        revision: Revision,
-    ) -> BoxFuture<'_, Result<RefreshAdmission, Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| {
-                    actor.require_operator()?;
-                    if settings::revision(tx)? != revision {
-                        return Err(Error::StaleRevision);
-                    }
-                    let current = tx
-                        .query_row(
-                            "SELECT id FROM queue_refresh_attempts
-                             WHERE settings_revision=?1 AND state='running'",
-                            [revision.as_sqlite_integer()],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()?;
-                    if let Some(id) = current {
-                        return Ok(RefreshAdmission {
-                            receipt: receipt(tx, cursor(id)?)?,
-                            started: false,
-                        });
-                    }
-                    start_refresh(tx, revision)
-                })
-                .await
-        })
-    }
-
-    fn refresh_receipt(
-        &self,
-        actor: Actor,
-        id: EventCursor,
-    ) -> BoxFuture<'_, Result<Snapshot<RefreshReceipt>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store().read(move |db| receipt(db, id)).await
-        })
-    }
-
-    fn finish_refresh(
-        &self,
-        attempt: RefreshAttempt,
-        result: Result<SourceObservation, SourceFailure>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .write_prepared(
-                    move |db| {
-                        publish::prepare(db, result.as_ref().ok())?;
-                        Ok(result)
-                    },
-                    move |tx, result| {
-                        finish(tx, attempt, result)?;
-                        publish::clear(tx)
-                    },
-                )
-                .await
-        })
-    }
-
-    fn retained_reviews(
-        &self,
-        attempt: RefreshAttempt,
-    ) -> BoxFuture<'_, Result<Vec<MrIdentity>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    if settings::revision(db)? != attempt.settings_revision {
-                        return Err(Error::StaleRevision);
-                    }
-                    let mut query = db.prepare_cached(
-                        "SELECT origin,project_id,iid FROM reviews AS r
-                     WHERE r.origin=(SELECT origin FROM connections WHERE kind='git_hosting')
-                     AND r.state<>'merged'
-                     AND EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id)
-                     ORDER BY r.review_id LIMIT ?1",
-                    )?;
-                    let mut rows = query.query([MAX_PUBLICATION_REVIEWS as i64 + 1])?;
-                    let mut retained = Vec::new();
-                    while let Some(row) = rows.next()? {
-                        if retained.len() >= MAX_PUBLICATION_REVIEWS {
-                            return Err(Error::PayloadTooLarge);
-                        }
-                        retained.push(row_identity(row, 0)?);
-                    }
-                    Ok(retained)
-                })
-                .await
-        })
-    }
-
-    fn loaded_sprint_catalog(
-        &self,
-        attempt: RefreshAttempt,
-    ) -> BoxFuture<'_, Result<Vec<ScopedSprint>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    if settings::revision(db)? != attempt.settings_revision {
-                        return Err(Error::StaleRevision);
-                    }
-                    let mut query = db.prepare_cached(
-                        "SELECT board_id,sprint_id,label FROM loaded_sprints
-                         ORDER BY board_id,sprint_id",
-                    )?;
-                    let mut rows = query.query([])?;
-                    let mut sprints = Vec::new();
-                    while let Some(row) = rows.next()? {
-                        sprints.push(ScopedSprint {
-                            board: row
-                                .get::<_, i64>(0)?
-                                .try_into()
-                                .map_err(|_| Error::Internal)?,
-                            id: row
-                                .get::<_, i64>(1)?
-                                .try_into()
-                                .map_err(|_| Error::Internal)?,
-                            label: row.get(2)?,
-                            active: false,
-                        });
-                    }
-                    Ok(sprints)
-                })
-                .await
-        })
-    }
-
-    fn recover_refresh(&self, actor: Actor) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| {
-                    actor.require_operator()?;
-                    refresh_restart(tx)
-                })
-                .await
-        })
-    }
-}
-
 impl Queue<'_> {
     /// The sync state of the current settings, as the queue page shows it.
     pub async fn sync(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
     ) -> Result<Snapshot<QueueSync>, Error> {
         let active = sources.current().await?;
-        let state = self.core.refresh_sync(actor, active.revision).await?;
+        let state = self.refresh_sync(actor, active.revision).await?;
         Ok(Snapshot {
             value: queue_sync(&active, state.value),
             cursor: state.cursor,
@@ -388,7 +184,7 @@ impl Queue<'_> {
 
     /// Starts a refresh of the current settings unless one already runs, and answers the
     /// receipt of the running attempt.
-    pub async fn refresh(&self, sources: &RuntimeSources) -> Result<dto::RefreshResponse, Error> {
+    pub async fn refresh(&self, sources: &settings::State) -> Result<dto::RefreshResponse, Error> {
         let context = sources.current().await?;
         if !context.collection_enabled || context.reader.is_none() {
             return Err(Error::Unavailable);
@@ -396,7 +192,10 @@ impl Queue<'_> {
         let core = self.core.clone();
         let receipt = tokio::spawn(async move {
             let actor = Actor::local_operator();
-            let admission = core.begin_refresh(actor.clone(), context.revision).await?;
+            let admission = core
+                .queue()
+                .begin_refresh(actor.clone(), context.revision)
+                .await?;
             if admission.started {
                 if let Some(tickets) = &context.tickets {
                     tickets.invalidate_issue_details(None);
@@ -415,17 +214,165 @@ impl Queue<'_> {
 
     /// The receipt of one refresh attempt.
     pub async fn refresh_receipt(&self, id: EventCursor) -> Result<dto::RefreshResponse, Error> {
-        project(
-            self.core
-                .refresh_receipt(Actor::local_operator(), id)
-                .await?,
-        )
+        project(self.read_receipt(Actor::local_operator(), id).await?)
+    }
+
+    pub async fn refresh_sync(
+        &self,
+        actor: Actor,
+        settings: Revision,
+    ) -> Result<Snapshot<SourceSync>, Error> {
+        actor.require_operator()?;
+        self.core
+            .store()
+            .read(move |db| {
+                if settings::revision(db)? != settings {
+                    return Err(Error::StaleRevision);
+                }
+                snapshot(db, read_sync(db, settings)?)
+            })
+            .await
+    }
+
+    /// Marks an unfinished attempt after the previous service process has exited.
+    pub async fn recover_refresh(&self, actor: Actor) -> Result<(), Error> {
+        self.core
+            .store()
+            .write(move |tx| {
+                actor.require_operator()?;
+                refresh_restart(tx)
+            })
+            .await
+    }
+
+    /// Starts a refresh under the current settings revision, or reports an active attempt.
+    async fn begin_refresh(
+        &self,
+        actor: Actor,
+        revision: Revision,
+    ) -> Result<RefreshAdmission, Error> {
+        self.core
+            .store()
+            .write(move |tx| {
+                actor.require_operator()?;
+                if settings::revision(tx)? != revision {
+                    return Err(Error::StaleRevision);
+                }
+                let current = tx
+                    .query_row(
+                        "SELECT id FROM queue_refresh_attempts
+                             WHERE settings_revision=?1 AND state='running'",
+                        [revision.as_sqlite_integer()],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                if let Some(id) = current {
+                    return Ok(RefreshAdmission {
+                        receipt: receipt(tx, cursor(id)?)?,
+                        started: false,
+                    });
+                }
+                start_refresh(tx, revision)
+            })
+            .await
+    }
+
+    async fn read_receipt(
+        &self,
+        actor: Actor,
+        id: EventCursor,
+    ) -> Result<Snapshot<RefreshReceipt>, Error> {
+        actor.require_operator()?;
+        self.core.store().read(move |db| receipt(db, id)).await
+    }
+
+    /// Publishes a complete scan and its success together, or records a safe failure.
+    async fn finish_refresh(
+        &self,
+        attempt: RefreshAttempt,
+        result: Result<SourceObservation, SourceFailure>,
+    ) -> Result<(), Error> {
+        self.core
+            .store()
+            .write_prepared(
+                move |db| {
+                    publish::prepare(db, result.as_ref().ok())?;
+                    Ok(result)
+                },
+                move |tx, result| {
+                    finish(tx, attempt, result)?;
+                    publish::clear(tx)
+                },
+            )
+            .await
+    }
+
+    async fn retained_reviews(&self, attempt: RefreshAttempt) -> Result<Vec<MrIdentity>, Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                if settings::revision(db)? != attempt.settings_revision {
+                    return Err(Error::StaleRevision);
+                }
+                let mut query = db.prepare_cached(
+                    "SELECT origin,project_id,iid FROM reviews AS r
+                     WHERE r.origin=(SELECT origin FROM connections WHERE kind='git_hosting')
+                     AND r.state<>'merged'
+                     AND EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id)
+                     ORDER BY r.review_id LIMIT ?1",
+                )?;
+                let mut rows = query.query([MAX_PUBLICATION_REVIEWS as i64 + 1])?;
+                let mut retained = Vec::new();
+                while let Some(row) = rows.next()? {
+                    if retained.len() >= MAX_PUBLICATION_REVIEWS {
+                        return Err(Error::PayloadTooLarge);
+                    }
+                    retained.push(row_identity(row, 0)?);
+                }
+                Ok(retained)
+            })
+            .await
+    }
+
+    async fn loaded_sprint_catalog(
+        &self,
+        attempt: RefreshAttempt,
+    ) -> Result<Vec<ScopedSprint>, Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                if settings::revision(db)? != attempt.settings_revision {
+                    return Err(Error::StaleRevision);
+                }
+                let mut query = db.prepare_cached(
+                    "SELECT board_id,sprint_id,label FROM loaded_sprints
+                         ORDER BY board_id,sprint_id",
+                )?;
+                let mut rows = query.query([])?;
+                let mut sprints = Vec::new();
+                while let Some(row) = rows.next()? {
+                    sprints.push(ScopedSprint {
+                        board: row
+                            .get::<_, i64>(0)?
+                            .try_into()
+                            .map_err(|_| Error::Internal)?,
+                        id: row
+                            .get::<_, i64>(1)?
+                            .try_into()
+                            .map_err(|_| Error::Internal)?,
+                        label: row.get(2)?,
+                        active: false,
+                    });
+                }
+                Ok(sprints)
+            })
+            .await
     }
 }
 
 /// The sync state the queue page and the agent tools show, from the active settings and the
 /// stored attempts.
-pub fn queue_sync(active: &ActiveSource, sync: SourceSync) -> QueueSync {
+pub fn queue_sync(active: &ActiveConnections, sync: SourceSync) -> QueueSync {
     let error = sync.error.map(source_failure);
     QueueSync {
         mode: if active.collection_enabled {
@@ -451,7 +398,7 @@ pub fn queue_sync(active: &ActiveSource, sync: SourceSync) -> QueueSync {
 /// Refreshes the compact queue from the currently configured projects.
 pub async fn refresh_queue(
     core: &Core,
-    context: ActiveSource,
+    context: ActiveConnections,
     actor: Actor,
     attempt: RefreshAttempt,
 ) -> Result<(), Error> {
@@ -484,8 +431,9 @@ pub async fn refresh_queue(
     }
     .await;
     let observation = result.map_err(|error| SourceFailure::of(&error));
-    if let Err(error) = core.finish_refresh(attempt, observation).await {
+    if let Err(error) = core.queue().finish_refresh(attempt, observation).await {
         let _ = core
+            .queue()
             .finish_refresh(attempt, Err(SourceFailure::Unavailable))
             .await;
         return Err(error);

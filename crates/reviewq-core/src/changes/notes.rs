@@ -1,12 +1,11 @@
 //! Notes found by search: the scope and signed witness of a hit, reading the hit's thread or
 //! draft again to show it, and the review's discussion epoch the note routes check.
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::changes::notes::{DiscussionDestination, DiscussionDestinationResponse};
 use reviewq_protocol::api::changes::{
     DiscussionResolution, NoteKind, PatchDiscussion, PatchDiscussionNote,
 };
-use reviewq_protocol::ids::numbers::{EventCursor, Revision, SafeCount};
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
 use reviewq_protocol::ids::provider::UpstreamIdDto;
 use reviewq_protocol::ids::{PageCursor, ReviewId};
 use reviewq_protocol::reply::Success;
@@ -19,42 +18,14 @@ use super::{Changes, SelectedSource, parse_review, patch_revision, read_source, 
 use crate::actor::Actor;
 use crate::markdown::displayed_markdown;
 use crate::providers::git_hosting::discussions::{DiscussionDraft, DiscussionTarget, NoteAddress};
+use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
 use crate::search::TextMatch;
-use crate::settings::RuntimeSources;
+use crate::settings;
 use crate::{Core, Error};
 
 mod search;
 
 const HIT: &[u8] = b"reviewq-changes-note-hit-v1";
-
-/// Only normalized observation metadata is retained in the event journal and store.
-pub trait DiscussionEpochStore: Send + Sync {
-    fn discussion_epoch(
-        &self,
-        review: ReviewId,
-        settings: Revision,
-    ) -> BoxFuture<'_, Result<DiscussionEpoch, Error>>;
-
-    fn invalidate_discussions(
-        &self,
-        review: ReviewId,
-        settings: Revision,
-        expected: EventCursor,
-        change: DiscussionInvalidation,
-    ) -> BoxFuture<'_, Result<(), Error>>;
-}
-
-pub struct DiscussionEpoch {
-    pub cursor: EventCursor,
-    pub denied: bool,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub enum DiscussionInvalidation {
-    Changed,
-    Denied,
-    Restored,
-}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Scope {
@@ -164,7 +135,7 @@ impl Changes<'_> {
     /// The thread or draft a note-search hit points at, after its witness is read again.
     pub async fn note_destination(
         &self,
-        sources: &RuntimeSources,
+        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: DestinationQuery,
@@ -175,8 +146,7 @@ impl Changes<'_> {
             return Err(Error::InvalidRequest);
         }
         let source = read_source(core, sources, &actor, &review_id).await?;
-        let epoch = core
-            .discussion_epoch(review_id.clone(), source.context.revision)
+        let epoch = discussion_epoch(core, review_id.clone(), source.context.revision)
             .await?
             .cursor;
         let hit: Hit = core.decode_cursor(HIT, &query.hit)?;
@@ -195,20 +165,22 @@ impl Changes<'_> {
             .state()?
             .read_discussion_target(source.value.identity.clone(), scope.provider()?, address)
             .await;
-        let destination = match target.and_then(|target| resolve(target, &witness, &source)) {
-            Ok(destination) => destination,
-            Err(error) if invalidates(&error) => {
-                core.invalidate_discussions(
-                    review_id,
-                    source.context.revision,
-                    epoch,
-                    DiscussionInvalidation::Changed,
-                )
-                .await?;
-                return Err(error);
-            }
-            Err(error) => return Err(error),
-        };
+        let destination =
+            match target.and_then(|target| resolve(sources, target, &witness, &source)) {
+                Ok(destination) => destination,
+                Err(error) if invalidates(&error) => {
+                    invalidate_discussions(
+                        core,
+                        review_id,
+                        source.context.revision,
+                        epoch,
+                        DiscussionInvalidation::Changed,
+                    )
+                    .await?;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
         check_discussions(core, sources, &actor, &review_id, &source, epoch).await?;
         Ok(Success {
             cursor: source.cursor,
@@ -257,6 +229,7 @@ pub(super) fn note_occurrence(text: &str, span: TextMatch) -> NoteOccurrence {
 }
 
 fn resolve(
+    sources: &settings::State,
     target: DiscussionTarget,
     witness: &Witness,
     source: &SelectedSource,
@@ -274,7 +247,7 @@ fn resolve(
             verify_occurrence(&confirmed.body, witness)?;
             let kind = note_kind(thread.outdated, thread.anchor.is_some());
             Ok((
-                discussion(&thread, &mr_url, &source.context)?,
+                discussion(&thread, source, sources.git_hosting()?.as_ref(), &mr_url)?,
                 note.to_string(),
                 kind,
                 None,
