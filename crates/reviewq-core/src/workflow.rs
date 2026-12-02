@@ -6,9 +6,9 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ActionId, GitSha, InputId, SubmissionId, TurnId};
 
 use crate::Error;
-use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{MessageBody, MessagePurpose};
+use crate::providers::git_hosting::MrIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCall {
@@ -145,7 +145,7 @@ impl WorkflowRequirements {
     /// Verifies fresh provider evidence immediately before a workflow input may be sent.
     pub fn check(
         &self,
-        source: &crate::sources::WorkflowSnapshot,
+        source: &crate::providers::git_hosting::provider::WorkflowSnapshot,
         pinned_head: &GitSha,
     ) -> Result<(), Error> {
         self.check_review(

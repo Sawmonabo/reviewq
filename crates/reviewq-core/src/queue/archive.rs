@@ -10,8 +10,8 @@ use super::{PageContext, RunCard, SprintPair};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::settings::workspace::WorkspaceScope;
-use crate::sources::TicketSourceReader;
 
 #[derive(Eq, PartialEq)]
 pub struct ArchiveScope {
@@ -93,7 +93,7 @@ pub trait ArchiveStore: Send + Sync {
 
 pub async fn read_archive_metadata(
     scope: &WorkspaceScope,
-    source: Option<&dyn TicketSourceReader>,
+    source: Option<&dyn IssueTrackerConnection>,
     targets: &[ArchiveTarget],
 ) -> Result<ArchiveMetadata, Error> {
     let mut boards = Vec::new();

@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use reviewq_core::Error;
-use reviewq_core::changes::{
-    Discussion, DiscussionAnchor, DiscussionLine, DiscussionNote, DiscussionPage,
-    DiscussionPageRequest, DiscussionPosition, DiscussionRange, PatchRevision, discussion_page_at,
+use reviewq_core::changes::discussions::observations;
+use reviewq_core::changes::{DiscussionPage, DiscussionPageRequest, PatchRevision};
+use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::discussions::{
+    Discussion, DiscussionAnchor, DiscussionLine, DiscussionNote, DiscussionPosition,
+    DiscussionRange, discussion_page_at,
 };
-use reviewq_core::git_hosting::MrIdentity;
-use reviewq_core::sources::{
-    DiscoveryEvidence, DiscussionNoteTime, ReviewSourceReader, WorkflowDiscussion, WorkflowNote,
+use reviewq_core::providers::git_hosting::provider::{
+    DiscoveryEvidence, DiscussionNoteTime, ReviewListing, WorkflowDiscussion, WorkflowNote,
     WorkflowSnapshot,
 };
 use reviewq_protocol::api::changes::DiscussionResolution;
@@ -19,9 +21,7 @@ use sha2::{Digest, Sha256};
 
 use super::{DiffRefs, GitLab, git_sha, revision_from_refs, safe_path};
 
-mod cache;
 mod drafts;
-pub(in crate::gitlab) use cache::DiscussionCache;
 
 const MAX_DISCUSSION_BYTES: usize = 512 * 1024;
 
@@ -180,11 +180,14 @@ impl GitLab {
                 }
                 self.confirm_discussion_context(&source, &current.id, mr_id)
                     .await?;
-                let weight = items.iter().map(cache::discussion_bytes).sum::<usize>()
+                let weight = items
+                    .iter()
+                    .map(observations::discussion_bytes)
+                    .sum::<usize>()
                     + fingerprint.capacity() * size_of::<Option<[u8; 32]>>();
                 let limited = items.iter().any(|thread| thread.limited);
                 items.retain(|thread| !thread.notes.is_empty());
-                Ok::<_, Error>(Some(cache::Page {
+                Ok::<_, Error>(Some(observations::Page {
                     items: Arc::from(items),
                     next,
                     weight,
@@ -357,7 +360,7 @@ impl GitLab {
         &self,
         identity: MrIdentity,
     ) -> Result<DiscoveryEvidence, Error> {
-        let before = ReviewSourceReader::review(self, identity.clone()).await?;
+        let before = ReviewListing::review(self, identity.clone()).await?;
         let authenticated_actor = self.approval_account().await?;
         let (facts, discussions) = tokio::join!(
             self.read_approval_facts(&identity),
@@ -370,9 +373,11 @@ impl GitLab {
                 Some(
                     discussions
                         .into_iter()
-                        .map(|thread| reviewq_core::sources::DiscoveryDiscussion {
-                            resolution: thread.resolution,
-                            notes: thread.notes.iter().map(DiscussionNoteTime::from).collect(),
+                        .map(|thread| {
+                            reviewq_core::providers::git_hosting::provider::DiscoveryDiscussion {
+                                resolution: thread.resolution,
+                                notes: thread.notes.iter().map(DiscussionNoteTime::from).collect(),
+                            }
                         })
                         .collect(),
                 ),
@@ -381,7 +386,7 @@ impl GitLab {
             Err(Error::StaleRevision) => return Err(Error::StaleRevision),
             Err(_) => (None, None),
         };
-        let review = ReviewSourceReader::review(self, identity).await?;
+        let review = ReviewListing::review(self, identity).await?;
         if before != review {
             return Err(Error::StaleRevision);
         }
@@ -540,7 +545,7 @@ impl GitLab {
         &self,
         identity: MrIdentity,
     ) -> Result<WorkflowSnapshot, Error> {
-        let before = ReviewSourceReader::review(self, identity.clone()).await?;
+        let before = ReviewListing::review(self, identity.clone()).await?;
         let user = self.approval_account().await?;
         let (discussions, discussion_fingerprint) = self.workflow_discussions(&identity).await?;
         let approved_reviewers = self.read_approval_facts(&identity).await?.map(|facts| {
@@ -550,7 +555,7 @@ impl GitLab {
                 .map(|actor| actor.id)
                 .collect::<Vec<_>>()
         });
-        let after = ReviewSourceReader::review(self, identity.clone()).await?;
+        let after = ReviewListing::review(self, identity.clone()).await?;
         if before != after || after.identity != identity {
             return Err(Error::StaleRevision);
         }

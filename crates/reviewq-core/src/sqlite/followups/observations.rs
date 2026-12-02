@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::Error;
 use crate::followups::Selection;
-use crate::sources::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
+use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
 use crate::sqlite::queue::lead_for_run;
 
 pub(super) struct VerifiedThread<'a> {

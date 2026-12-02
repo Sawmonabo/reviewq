@@ -2,13 +2,12 @@ use std::collections::HashSet;
 
 use reviewq_core::Error;
 use reviewq_core::providers::connections::{Connection, SavedConnection};
+use reviewq_core::providers::issue_trackers::provider::BoardScope;
 use reviewq_core::settings::read_checkout;
-use reviewq_core::settings::scope::BoardScope;
 use reviewq_core::settings::workspace::{
     CheckoutBinding, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
     WorkspaceDraft, WorkspaceScope,
 };
-use reviewq_core::sources::ReviewSourceReader;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::provider::ProjectId;
 
@@ -164,7 +163,7 @@ pub(super) async fn checked_checkout(
 ) -> Result<CheckoutBinding, Error> {
     let (checked, remote) = read_checkout(path).await?;
     source
-        .verify_checkout(source.configured_project(project), remote)
+        .verify_checkout_remote(source.configured_project(project), remote)
         .await?;
     Ok(checked)
 }

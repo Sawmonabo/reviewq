@@ -100,7 +100,7 @@ impl DispatchGuard {
         if views.revision != guard.settings || !views.collection_enabled {
             return Err(Error::StaleRevision);
         }
-        let reader = views.reader.ok_or(Error::Unavailable)?;
+        let reader = views.reader.ok_or(Error::Unavailable)?.reviews;
         let requirements = self.workflow_requirements().await?;
         if matches!(requirements.requirement, WorkflowRequirement::Recovery) {
             let live = reader

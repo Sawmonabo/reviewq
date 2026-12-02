@@ -6,23 +6,24 @@ use std::sync::Mutex;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
-use reviewq_protocol::ids::{GitSha, TicketKey};
 
 use super::resolve;
 use crate::Error;
-use crate::changes::*;
-use crate::git_hosting::{GitLabOrigin, MrIdentity};
-use crate::queue::ReviewSource;
+use crate::providers::git_hosting::provider::{
+    AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, MergeRequestAddress, OpenListing,
+    ProjectHistoryPage, ProjectHistoryRow, ReviewListing, ReviewTarget, UnverifiedTrack,
+    WorkflowSnapshot,
+};
+use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
+use crate::providers::git_hosting::update_seek::UpdateSeek;
+use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::settings::workspace::CheckoutBinding;
 use crate::sources::{
-    AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, HistoryPage, HistoryStart,
-    MatchedReview, MergeRequestAddress, OpenListing, ProjectHistoryPage, ProjectHistoryRow,
-    ProjectHistoryStore, ReviewResolution, ReviewSourceReader, ReviewTarget, UnverifiedTrack,
-    UpdateSeek, WorkflowSnapshot,
+    HistoryPage, HistoryStart, MatchedReview, ProjectHistoryStore, ReviewResolution,
 };
-use crate::workspace::ConfiguredProject;
 
 const KEY: &str = "RQ-41";
 /// The watermark the stored history had before the lookup.
@@ -32,7 +33,7 @@ const NOW: i64 = STORED + 10_000;
 
 fn project() -> ConfiguredProject {
     ConfiguredProject {
-        origin: GitLabOrigin::from_canonical("https://gitlab.example.com").expect("an origin"),
+        origin: GitHostingOrigin::from_canonical("https://gitlab.example.com").expect("an origin"),
         project_id: ProjectId::try_from(11_u64).expect("a project ID"),
     }
 }
@@ -174,7 +175,7 @@ impl ProjectHistoryStore for Store {
     }
 }
 
-impl ReviewSourceReader for GitLab {
+impl ReviewListing for GitLab {
     fn ticket_reviews(
         &self,
         _: ConfiguredProject,
@@ -216,7 +217,9 @@ impl ReviewSourceReader for GitLab {
         }
         let next = seek
             .next(
-                changed.iter().map(|held| (held.updated_at_ms, held.iid)),
+                changed
+                    .iter()
+                    .map(|held| (held.updated_at_ms, iid(held.iid))),
                 None,
                 None,
             )
@@ -273,13 +276,6 @@ impl ReviewSourceReader for GitLab {
         Box::pin(async move { Ok(verified) })
     }
 
-    fn verify_checkout(
-        &self,
-        _: ConfiguredProject,
-        _: String,
-    ) -> BoxFuture<'_, Result<ConfiguredProject, Error>> {
-        unreachable!()
-    }
     fn verify_launch_checkout(
         &self,
         _: ConfiguredProject,
@@ -323,94 +319,6 @@ impl ReviewSourceReader for GitLab {
         unreachable!()
     }
     fn rate_pause(&self) -> std::time::Duration {
-        unreachable!()
-    }
-}
-
-impl ChangeSource for GitLab {
-    fn revision(&self, _: MrIdentity) -> BoxFuture<'_, Result<PatchRevision, Error>> {
-        unreachable!()
-    }
-    fn approvals(
-        &self,
-        _: MrIdentity,
-        _: Option<GitSha>,
-        _: Vec<u64>,
-    ) -> BoxFuture<'_, Result<ApprovalView, Error>> {
-        unreachable!()
-    }
-    fn files(
-        &self,
-        _: MrIdentity,
-        _: Option<String>,
-        _: u32,
-        _: u16,
-        _: Option<PatchFileSelection>,
-        _: Option<PatchPagePreview>,
-    ) -> BoxFuture<'_, Result<SourcePage<PatchFile>, Error>> {
-        unreachable!()
-    }
-    fn selected(
-        &self,
-        _: MrIdentity,
-        _: String,
-        _: u32,
-        _: Option<String>,
-    ) -> BoxFuture<'_, Result<SelectedPatch, Error>> {
-        unreachable!()
-    }
-    fn paths(
-        &self,
-        _: MrIdentity,
-        _: String,
-        _: String,
-        _: Option<PatchPathCursor>,
-    ) -> BoxFuture<'_, Result<PatchPathPage, Error>> {
-        unreachable!()
-    }
-    fn patch(
-        &self,
-        _: MrIdentity,
-        _: String,
-        _: String,
-        _: PatchRead,
-    ) -> BoxFuture<'_, Result<PatchBytes, Error>> {
-        unreachable!()
-    }
-    fn patch_source(
-        &self,
-        _: MrIdentity,
-        _: PatchSourceRequest,
-    ) -> BoxFuture<'_, Result<PatchSourcePage, Error>> {
-        unreachable!()
-    }
-    fn search(
-        &self,
-        _: MrIdentity,
-        _: PatchSearchRequest,
-    ) -> BoxFuture<'_, Result<PatchSearchPage, Error>> {
-        unreachable!()
-    }
-    fn discussions(
-        &self,
-        _: MrIdentity,
-        _: DiscussionPageRequest,
-    ) -> BoxFuture<'_, Result<DiscussionPage, Error>> {
-        unreachable!()
-    }
-    fn discussion_drafts(
-        &self,
-        _: MrIdentity,
-        _: DiscussionScope,
-    ) -> BoxFuture<'_, Result<DiscussionDrafts, Error>> {
-        unreachable!()
-    }
-    fn discussion_target(
-        &self,
-        _: MrIdentity,
-        _: DiscussionScope,
-        _: NoteAddress,
-    ) -> BoxFuture<'_, Result<DiscussionTarget, Error>> {
         unreachable!()
     }
 }

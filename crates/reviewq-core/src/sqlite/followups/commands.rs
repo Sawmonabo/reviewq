@@ -19,11 +19,11 @@ use crate::followups::{
     FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     MonitoredReview, Preferences, UpdatePreferences,
 };
-use crate::git_hosting::MrIdentity;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::WorkflowSnapshot;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sources::WorkflowSnapshot;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, configured};
 

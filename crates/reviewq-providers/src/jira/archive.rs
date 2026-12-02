@@ -1,9 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use reviewq_core::Error;
+use reviewq_core::providers::issue_trackers::provider::{BoardScope, IssueTrackerConnection};
 use reviewq_core::queue::{ArchiveMembership, SprintPair};
-use reviewq_core::settings::scope::BoardScope;
-use reviewq_core::sources::TicketSourceReader;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
 use serde::Deserialize;

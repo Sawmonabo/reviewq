@@ -20,8 +20,9 @@ use crate::decisions::{
 };
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::git_hosting::MrIdentity;
-use crate::queue::{ReviewSource, RunSummary};
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue::RunSummary;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, text};
 use crate::settings;

@@ -1,7 +1,6 @@
 //! Verified review observations and scoped selection reads.
 
 use futures_util::future::BoxFuture;
-use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{
     AgentSessionId, GitSha, ReceiptId, ReviewId, RunId, SessionKey, TicketKey,
@@ -11,11 +10,13 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::decisions::{Decision, Frontier};
 use crate::events::Snapshot;
-use crate::git_hosting::MrIdentity;
 use crate::hosts::HostPhase;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::identity::SessionTarget;
-use crate::sources::{MergeRequestAddress, SourceSync};
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::MergeRequestAddress;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::sources::SourceSync;
 
 mod archive;
 mod filters;
@@ -38,19 +39,6 @@ pub use workspace::{
     RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue,
 };
 
-/// Current provider evidence used to create the compact registered review.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReviewSource {
-    pub identity: MrIdentity,
-    pub project_path: String,
-    pub title: String,
-    pub head_sha: GitSha,
-    pub state: MergeRequestState,
-    pub updated_at_ms: i64,
-    pub author: Option<ReviewAuthor>,
-    pub draft: bool,
-}
-
 impl ReviewSource {
     pub fn web_url(&self) -> Result<String, Error> {
         let mut url =
@@ -61,12 +49,6 @@ impl ReviewSource {
             .extend(["-", "merge_requests", &self.identity.iid().to_string()]);
         Ok(url.into())
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReviewAuthor {
-    pub id: u64,
-    pub username: String,
 }
 
 /// One scoped review and its requested or default registered lead.

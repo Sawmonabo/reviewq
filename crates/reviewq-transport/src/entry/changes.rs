@@ -7,11 +7,13 @@ use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::changes::{
-    Discussion, DiscussionAnchor, DiscussionInvalidation, DiscussionLine, DiscussionPage,
-    DiscussionPageRequest, DiscussionPosition, DiscussionTarget, NoteAddress, PatchFile,
-    PatchFileSelection, PatchPagePreview,
+    DiscussionInvalidation, DiscussionPage, DiscussionPageRequest, PatchFile, PatchFileSelection,
+    PatchPagePreview,
 };
-use reviewq_core::queue::ReviewSource;
+use reviewq_core::providers::git_hosting::discussions::{
+    Discussion, DiscussionAnchor, DiscussionLine, DiscussionPosition, DiscussionTarget, NoteAddress,
+};
+use reviewq_core::providers::git_hosting::reviews::ReviewSource;
 use reviewq_core::settings::ActiveSource;
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::api::changes::DiscussionResolution;
@@ -156,7 +158,12 @@ pub(super) async fn revision(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     let source = read_source(&entry, &actor, &review_id).await?;
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let current = provider.revision(source.value.identity.clone()).await?;
     check_source(&entry, &actor, &review_id, &source).await?;
     Ok(Json(Success {
@@ -216,7 +223,12 @@ pub(super) async fn files(
         source.context.revision.get(),
         10,
     )?;
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let response = provider
         .files(
             source.value.identity.clone(),
@@ -387,7 +399,12 @@ async fn recover_visible_discussion(
     scope: &notes::Scope,
     id: String,
 ) -> Result<Option<Discussion>, Error> {
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let result = provider
         .discussion_target(
             source.value.identity.clone(),
@@ -410,7 +427,12 @@ async fn read_discussion_page(
     limit: u16,
     adaptive: bool,
 ) -> Result<(DiscussionPage, u16), Error> {
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let identity = &source.value.identity;
     let request = |page, limit| -> Result<DiscussionPageRequest, Error> {
         Ok(DiscussionPageRequest {

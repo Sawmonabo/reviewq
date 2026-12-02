@@ -11,8 +11,8 @@ use reviewq_core::error::ProblemKind;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{self as app, Blocked, Cause, NativeModels};
+use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
 use reviewq_core::settings::{NativeSkills, RuntimeSources};
-use reviewq_core::workspace::ConfiguredProject;
 use reviewq_protocol::ids::ReviewId;
 
 use crate::entry::{Entry, Store};
@@ -78,7 +78,8 @@ impl Preparer {
         let reader = active
             .reader
             .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::NotConnected, None)))
-            .on(Cause::GitLab)?;
+            .on(Cause::GitLab)?
+            .reviews;
         let stored = self
             .store
             .read_review(actor.clone(), review.clone(), None, 1)

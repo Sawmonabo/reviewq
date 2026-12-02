@@ -6,7 +6,7 @@ use reviewq_protocol::ids::{GitSha, ReportHash};
 
 use super::Action;
 use crate::events::Snapshot;
-use crate::sources::ReviewSourceReader;
+use crate::providers::git_hosting::provider::ReviewListing;
 use crate::workflow::{NativeCall, NativeWorkflowProof};
 use crate::{Core, Error};
 
@@ -45,7 +45,7 @@ impl ActionDeclaration {
 pub async fn declare_publication(
     core: &Core,
     proof: &dyn NativeWorkflowProof,
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     call: NativeCall,
     input: ActionDeclaration,
     digest: ReportHash,

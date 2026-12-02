@@ -4,17 +4,17 @@ use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use super::{
-    MAX_PUBLICATION_REVIEWS, RefreshAttempt, ReviewSourceReader, ScopedTicket, SourceRefreshStore,
-    TicketSourceReader,
-};
+use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceRefreshStore};
 use crate::Error;
 use crate::access::{GITLAB, JIRA};
-use crate::git_hosting::MrIdentity;
-use crate::queue::{LoadedSprint, ReviewSource};
-use crate::settings::scope::BoardScope;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::ReviewListing;
+use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
+use crate::providers::issue_trackers::provider::{
+    BoardScope, IssueTrackerConnection, ScopedSprint, ScopedTicket,
+};
+use crate::queue::LoadedSprint;
 use crate::settings::workspace::WorkspaceScope;
-use crate::workspace::ConfiguredProject;
 
 const MAX_PAGES: usize = 2_000;
 const MAX_ISSUES: usize = 8_192;
@@ -36,18 +36,6 @@ pub struct ScopedIssue {
 pub struct ScopedMatch {
     pub board: u64,
     pub key: TicketKey,
-}
-
-pub struct ScopedSprint {
-    pub board: u64,
-    pub id: u64,
-    pub label: String,
-    pub active: bool,
-}
-
-pub struct SprintPage {
-    pub items: Vec<ScopedSprint>,
-    pub next: Option<u32>,
 }
 
 #[derive(Default)]
@@ -75,8 +63,8 @@ impl SourceObservation {
 /// Produces a complete compact scope before publishing any discovered row.
 pub(super) async fn collect(
     store: &(impl SourceRefreshStore + ?Sized),
-    gitlab: &dyn ReviewSourceReader,
-    jira: &dyn TicketSourceReader,
+    gitlab: &dyn ReviewListing,
+    jira: &dyn IssueTrackerConnection,
     scope: &WorkspaceScope,
     projects: Vec<ConfiguredProject>,
     attempt: RefreshAttempt,
@@ -238,7 +226,7 @@ fn by_jira(error: Error) -> Error {
 }
 
 pub(crate) async fn issues(
-    jira: &dyn TicketSourceReader,
+    jira: &dyn IssueTrackerConnection,
     board: &BoardScope,
     sprint: Option<u64>,
 ) -> Result<HashMap<TicketKey, ScopedIssue>, Error> {
@@ -276,7 +264,7 @@ pub(crate) async fn issues(
 }
 
 async fn active_sprints(
-    jira: &dyn TicketSourceReader,
+    jira: &dyn IssueTrackerConnection,
     board: u64,
 ) -> Result<Vec<ScopedSprint>, Error> {
     let mut sprints = Vec::new();

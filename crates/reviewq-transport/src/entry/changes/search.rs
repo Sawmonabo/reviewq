@@ -91,7 +91,12 @@ pub(in crate::entry) async fn search(
     } else {
         None
     };
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let response = provider
         .search(
             source.value.identity.clone(),

@@ -86,7 +86,12 @@ pub(in crate::entry) async fn source(
         .and_then(|value| PatchETag::new(value).ok())
         .ok_or(Error::PreconditionFailed)?;
     let selected = read_source(&entry, &actor, &review_id).await?;
-    let provider = selected.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = selected
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let page = provider
         .patch_source(
             selected.value.identity.clone(),

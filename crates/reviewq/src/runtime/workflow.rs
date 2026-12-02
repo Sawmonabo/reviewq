@@ -92,7 +92,11 @@ async fn work(
             revision = Some(context.revision);
             cursor = None;
         }
-        let Some(source) = context.reader.filter(|_| context.collection_enabled) else {
+        let Some(source) = context
+            .reader
+            .filter(|_| context.collection_enabled)
+            .map(|connection| connection.reviews)
+        else {
             continue;
         };
         let observed = tokio::select! {

@@ -12,7 +12,9 @@ use crate::providers::connections::VerifiedAccount;
 
 pub mod agents;
 pub mod connections;
+pub mod git_hosting;
 pub mod http;
+pub mod issue_trackers;
 
 /// A provider's error sentences: one function that writes the sentence for each kind of
 /// problem, with the wait when the provider named one. A kind the provider never raises gives

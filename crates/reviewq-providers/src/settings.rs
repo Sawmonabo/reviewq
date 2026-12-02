@@ -6,11 +6,13 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::access::{GITLAB, JIRA};
+use reviewq_core::changes::discussions::observations::DiscussionCache;
 use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::{
     CatalogKind, CatalogPage, CatalogQuery, Connection, ConnectionAuthority, ProjectView,
     SavedConnection, SecretToken, VerifiedAccount,
 };
+use reviewq_core::providers::git_hosting::provider::GitHostingConnection;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::{check_account, origin};
 use reviewq_core::settings::ConnectionSources;
@@ -75,7 +77,8 @@ impl ConnectionSources for SourceAccounts {
         &self,
         saved: &SavedConnection,
         lease: reviewq_core::settings::SourceLease,
-    ) -> Result<Arc<dyn reviewq_core::sources::ReviewSourceReader>, Error> {
+        discussions: Arc<DiscussionCache>,
+    ) -> Result<GitHostingConnection, Error> {
         let Connection::GitLab { origin } = &saved.account.connection else {
             return Err(Error::InvalidRequest);
         };
@@ -88,18 +91,26 @@ impl ConnectionSources for SourceAccounts {
             .ok()
             .filter(|id| (1..=i64::MAX as u64).contains(id))
             .ok_or(Error::Conflict)?;
-        Ok(Arc::new(
+        let gitlab = Arc::new(
             self.gitlab(origin, token)?
                 .with_account(account)
-                .with_lease(lease),
-        ))
+                .with_lease(lease)
+                .with_discussions(discussions),
+        );
+        Ok(GitHostingConnection {
+            reviews: gitlab.clone(),
+            changes: gitlab,
+        })
     }
 
     fn ticket_source(
         &self,
         saved: &SavedConnection,
         lease: reviewq_core::settings::SourceLease,
-    ) -> Result<Arc<dyn reviewq_core::sources::TicketSourceReader>, Error> {
+    ) -> Result<
+        Arc<dyn reviewq_core::providers::issue_trackers::provider::IssueTrackerConnection>,
+        Error,
+    > {
         let token = saved.token.as_ref().ok_or(Error::Unauthorized)?;
         let cloud = saved.account.tenant.as_deref().ok_or(Error::Conflict)?;
         Ok(Arc::new(Jira::for_bound(

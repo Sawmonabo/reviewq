@@ -6,13 +6,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
 use crate::Error;
+use crate::providers::git_hosting::provider::{HistoryCandidate, ProjectHistoryRow};
+use crate::providers::git_hosting::reviews::ConfiguredProject;
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sources::{
-    HistoryCandidate, HistoryPage, HistoryStart, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow,
-    ProjectHistoryStore,
-};
-use crate::workspace::ConfiguredProject;
+use crate::sources::{HistoryPage, HistoryStart, MAX_PUBLICATION_REVIEWS, ProjectHistoryStore};
 
 const MAX_PAGE_SIZE: usize = 100;
 

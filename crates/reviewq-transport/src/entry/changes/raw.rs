@@ -38,7 +38,12 @@ pub(in crate::entry) async fn patch(
         return Err(Error::InvalidRequest.into());
     }
     let source = read_source(&entry, &actor, &review_id).await?;
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let read = if headers.contains_key(header::RANGE) {
         let mut ranges = headers.get_all(header::RANGE).iter();
         let range = ranges.next().and_then(|value| value.to_str().ok());

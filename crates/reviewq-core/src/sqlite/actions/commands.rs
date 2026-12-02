@@ -16,12 +16,12 @@ use crate::actions::{
 };
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::WorkflowSnapshot;
 use crate::rows::parse;
 use crate::settings;
-use crate::sources::WorkflowSnapshot;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::hosts::claude::watch;
 use crate::sqlite::notifications::insert_notification;

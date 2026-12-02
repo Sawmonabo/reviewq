@@ -19,11 +19,11 @@ use super::{
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{HostProof, ObservedInput};
 use crate::launch::{Blocked, Cause, Invocation, LaunchInput};
-use crate::queue::ReviewSource;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::settings::workspace::CheckoutBinding;
 
 /// A store that admits every launch, records how each ended, and keeps its saved line.
@@ -427,7 +427,7 @@ fn input() -> LaunchInput {
     let checkout = AbsolutePath::from_canonical("/checkout".into()).unwrap();
     let source = ReviewSource {
         identity: MrIdentity::new(
-            GitLabOrigin::from_canonical("https://gitlab.example.com").unwrap(),
+            GitHostingOrigin::from_canonical("https://gitlab.example.com").unwrap(),
             ProjectId::try_from(1_u64).unwrap(),
             MergeRequestIid::try_from(1_u64).unwrap(),
         ),

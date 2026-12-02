@@ -12,7 +12,7 @@ use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::git_hosting::MrIdentity;
+use crate::providers::git_hosting::MrIdentity;
 use crate::settings;
 use crate::sources::{
     MAX_PUBLICATION_REVIEWS, RefreshAdmission, RefreshAttempt, RefreshReceipt, RefreshState,
@@ -159,7 +159,8 @@ impl SourceRefreshStore for Core {
     fn loaded_sprint_catalog(
         &self,
         attempt: RefreshAttempt,
-    ) -> BoxFuture<'_, Result<Vec<crate::sources::ScopedSprint>, Error>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::providers::issue_trackers::provider::ScopedSprint>, Error>>
+    {
         Box::pin(async move {
             self.store().read(move |db|{
                 if settings::revision(db)?!=attempt.settings_revision { return Err(Error::StaleRevision); }
@@ -167,7 +168,7 @@ impl SourceRefreshStore for Core {
                 let mut rows=query.query([])?;
                 let mut sprints=Vec::new();
                 while let Some(row)=rows.next()? {
-                    sprints.push(crate::sources::ScopedSprint {
+                    sprints.push(crate::providers::issue_trackers::provider::ScopedSprint {
                         board:row.get::<_,i64>(0)?.try_into().map_err(|_|Error::Internal)?,
                         id:row.get::<_,i64>(1)?.try_into().map_err(|_|Error::Internal)?,
                         label:row.get(2)?,active:false,

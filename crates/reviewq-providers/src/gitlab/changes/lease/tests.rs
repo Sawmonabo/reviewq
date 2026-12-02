@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use reviewq_core::changes::{PatchRevision, SourcePage};
-use reviewq_core::git_hosting::GitLabOrigin;
+use reviewq_core::providers::git_hosting::GitHostingOrigin;
 use reviewq_protocol::ids::GitSha;
 use tokio::sync::watch;
 
@@ -10,7 +10,7 @@ use super::*;
 fn key(page: u32) -> IndexKey {
     IndexKey {
         source: MrIdentity::new(
-            GitLabOrigin::from_canonical("https://gitlab.example").unwrap(),
+            GitHostingOrigin::from_canonical("https://gitlab.example").unwrap(),
             "7".parse().unwrap(),
             "3".parse().unwrap(),
         ),

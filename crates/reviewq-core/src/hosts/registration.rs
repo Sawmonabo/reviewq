@@ -6,7 +6,8 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
-use crate::queue::{ReviewLookup, ReviewSource};
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue::ReviewLookup;
 use crate::workspace::WorkspaceStore;
 
 /// The stored review `actor` may register a lead on, in a configured project, with the

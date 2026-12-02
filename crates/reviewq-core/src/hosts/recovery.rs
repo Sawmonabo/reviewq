@@ -12,7 +12,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
-use crate::sources::ReviewSourceReader;
+use crate::providers::git_hosting::provider::ReviewListing;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow};
 
 labelled!(RecoveryKind { UsageLimit=>"usage_limit",ModelCapacity=>"model_capacity",Access=>"access" });
@@ -40,7 +40,7 @@ pub struct Episode {
 pub struct Candidate {
     pub episode: Episode,
     pub lead: LeadTarget,
-    pub identity: crate::git_hosting::MrIdentity,
+    pub identity: crate::providers::git_hosting::MrIdentity,
     pub head: GitSha,
     pub settings: Revision,
     pub account: Option<ReportHash>,
@@ -166,7 +166,7 @@ pub trait RecoveryStore: Send + Sync {
 
 pub async fn run_due_recoveries(
     store: &dyn RecoveryStore,
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     native: &dyn NativeWorkflowProof,
     active_settings: Revision,
 ) -> Result<(), crate::Error> {

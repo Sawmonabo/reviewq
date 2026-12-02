@@ -6,7 +6,7 @@ use reviewq_core::changes::{
     PatchBytes, PatchContent, PatchFile, PatchRange, PatchRead, PatchRevision, PatchSourcePage,
     PatchSourceRequest, PatchSourceTarget, PatchSourceWindow,
 };
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Mutex;
 

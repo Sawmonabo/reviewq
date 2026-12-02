@@ -16,8 +16,8 @@ use reviewq_protocol::labelled;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::queue::ReviewSource;
-use crate::sources::ReviewSourceReader;
+use crate::providers::git_hosting::provider::ReviewListing;
+use crate::providers::git_hosting::reviews::ReviewSource;
 
 labelled!(Disposition {
     Reviewed => "reviewed",
@@ -189,7 +189,7 @@ impl Checkpoints {
 
 pub async fn execute_decision(
     store: &(impl DecisionStore + ?Sized),
-    source: Option<&dyn ReviewSourceReader>,
+    source: Option<&dyn ReviewListing>,
     checkpoints: &Checkpoints,
     actor: Actor,
     input: DecisionRequest,

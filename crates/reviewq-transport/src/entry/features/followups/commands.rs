@@ -159,7 +159,10 @@ pub(in crate::entry) async fn execute(
     input: MonitorRequest,
 ) -> Result<Snapshot<MonitorReceipt>, Error> {
     let source = entry.source.current().await?.reader;
-    execute_monitor_command(entry.store.as_ref(), source.as_deref(), actor, input).await
+    let source = source
+        .as_ref()
+        .map(|connection| connection.reviews.as_ref());
+    execute_monitor_command(entry.store.as_ref(), source, actor, input).await
 }
 
 pub(in crate::entry) fn selection(thread: dto::Selection) -> Selection {

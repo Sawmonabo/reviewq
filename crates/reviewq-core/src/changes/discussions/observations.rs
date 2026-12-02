@@ -1,82 +1,35 @@
+//! The observation of one review's discussions: the pages and drafts read from the Git host
+//! under one discussion scope, kept for a short while so paging through them reads each page
+//! once.
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_core::Error;
-use reviewq_core::changes::{Discussion, DiscussionDraft, DiscussionScope};
-use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_utils::slot_cache::{SlotCache, claim};
 use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 use tokio::time::Instant as Deadline;
+
+use crate::Error;
+use crate::changes::DiscussionScope;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::discussions::{
+    Discussion, DiscussionAnchor, DiscussionDraft, DiscussionNote,
+};
 
 const OBSERVATIONS: usize = 5;
 const RETAINED_BYTES: usize = 8 * 1024 * 1024 / OBSERVATIONS;
 const RETAINED_PAGES: usize = 64;
 const LIFETIME: Duration = Duration::from_secs(45);
 
-pub(in crate::gitlab) struct DiscussionCache {
+/// The observations of up to `OBSERVATIONS` reviews, one each.
+pub struct DiscussionCache {
     entries: Mutex<VecDeque<Entry>>,
     /// One per observation in use, so a caller holding one always finds an observation to
     /// replace when it needs a new one.
     uses: Places,
-}
-
-impl Default for DiscussionCache {
-    fn default() -> Self {
-        Self {
-            entries: Mutex::default(),
-            uses: Places::new(OBSERVATIONS),
-        }
-    }
-}
-
-struct Entry {
-    source: MrIdentity,
-    mr_id: Option<u64>,
-    revision: String,
-    epoch: EventCursor,
-    journal_head: EventCursor,
-    observation: Arc<Observation>,
-    /// Held by every caller using the observation; it is in use while its place is held.
-    place: Weak<OwnedSemaphorePermit>,
-}
-
-pub(super) struct Observation {
-    pub(super) id: String,
-    opened: Instant,
-    expires: Instant,
-    pages: Mutex<VecDeque<PageSlot>>,
-    /// One per page being read from GitLab, so a reader holding one always finds a page to
-    /// replace.
-    page_uses: Places,
-    pub(super) drafts: OnceCell<Drafts>,
-}
-
-type PageCell = Arc<OnceCell<Option<Page>>>;
-
-struct PageSlot {
-    address: (u32, u16),
-    value: PageCell,
-    /// Held by the callers reading the page from GitLab or waiting for it. A page already
-    /// read needs no place: dropping it from the list never affects a caller holding it.
-    place: Weak<OwnedSemaphorePermit>,
-}
-
-pub(super) struct Page {
-    pub(super) items: Arc<[Discussion]>,
-    pub(super) next: Option<u32>,
-    pub(super) weight: usize,
-    pub(super) limited: bool,
-    pub(super) fingerprint: Vec<Option<[u8; 32]>>,
-    pub(super) started: Instant,
-}
-
-pub(super) struct Drafts {
-    pub(super) items: Arc<[DiscussionDraft]>,
-    pub(super) weight: usize,
-    pub(super) limited: bool,
-    pub(super) fingerprint: [u8; 32],
 }
 
 impl DiscussionCache {
@@ -85,7 +38,7 @@ impl DiscussionCache {
     /// an observation no one is using waits until `deadline` for a place when every place is
     /// in use, and joins the observation if another caller opens it meanwhile. Keep the
     /// place while using the observation.
-    pub(super) async fn observe(
+    pub async fn observe(
         &self,
         source: &MrIdentity,
         mr_id: Option<u64>,
@@ -161,7 +114,7 @@ impl DiscussionCache {
             id: uuid::Uuid::new_v4().to_string(),
             opened: now,
             expires: now + LIFETIME,
-            pages: Mutex::default(),
+            pages: Mutex::new(SlotCache::new(RETAINED_PAGES)),
             page_uses: Places::new(RETAINED_PAGES),
             drafts: OnceCell::const_new(),
         });
@@ -177,7 +130,7 @@ impl DiscussionCache {
         Ok(Some((place, observation)))
     }
 
-    pub(super) fn check(
+    pub fn check(
         &self,
         source: &MrIdentity,
         scope: &DiscussionScope,
@@ -197,7 +150,9 @@ impl DiscussionCache {
         }
     }
 
-    pub(super) fn invalidate_if_changed(
+    /// Drops the cached observation of `source` opened before `started` whose page rows differ
+    /// from `current`; true when it did.
+    pub fn invalidate_if_changed(
         &self,
         source: &MrIdentity,
         started: Instant,
@@ -225,7 +180,7 @@ impl DiscussionCache {
                 else {
                     return false;
                 };
-                let (page, limit) = slot.address;
+                let (page, limit) = slot.key;
                 let start = (page as usize - 1) * usize::from(limit);
                 let end = (start + usize::from(limit)).min(current.len());
                 current.get(start..end) != Some(read.fingerprint.as_slice())
@@ -238,13 +193,48 @@ impl DiscussionCache {
     }
 }
 
+impl Default for DiscussionCache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+            uses: Places::new(OBSERVATIONS),
+        }
+    }
+}
+
+struct Entry {
+    source: MrIdentity,
+    mr_id: Option<u64>,
+    revision: String,
+    epoch: EventCursor,
+    journal_head: EventCursor,
+    observation: Arc<Observation>,
+    /// Held by every caller using the observation; it is in use while its place is held.
+    place: Weak<OwnedSemaphorePermit>,
+}
+
+/// One review's discussions under one scope: its pages, keyed by page and size, and its drafts.
+pub struct Observation {
+    pub id: String,
+    opened: Instant,
+    expires: Instant,
+    /// A page's place is held by the callers reading it from the Git host or waiting for it. A
+    /// page already read needs no place: dropping it from the list never affects a caller
+    /// holding it.
+    pages: Mutex<SlotCache<(u32, u16), Option<Page>>>,
+    /// One per page being read from the Git host, so a reader holding one always finds a page
+    /// to replace.
+    page_uses: Places,
+    pub drafts: OnceCell<Drafts>,
+}
+
 impl Observation {
     /// The slot of one page. A page already read answers at once, and a reader of a page
     /// being read joins its readers' place; only a reader that starts a page waits until
     /// `deadline` for one of `RETAINED_PAGES` places when every place is reading a page, and
     /// joins the page if another reader starts it meanwhile. Keep the place while using the
     /// slot.
-    pub(super) async fn page(
+    pub async fn page(
         &self,
         page: u32,
         limit: u16,
@@ -266,65 +256,57 @@ impl Observation {
         turn: &mut Turn<'_>,
     ) -> Result<Option<(Option<Place>, PageCell)>, Error> {
         let mut pages = self.pages.lock().map_err(|_| Error::Internal)?;
-        pages.retain(|item| item.value.initialized() || item.place.strong_count() > 0);
-        if let Some(index) = pages.iter().position(|item| item.address == address) {
-            let mut item = pages.remove(index).ok_or(Error::Internal)?;
-            let place = if item.value.initialized() {
-                Some(None)
-            } else if let Some(place) = item.place.upgrade() {
-                Some(Some(place))
-            } else {
-                turn.take().map(|place| {
-                    item.place = Arc::downgrade(&place);
-                    Some(place)
-                })
-            };
-            let slot = item.value.clone();
-            pages.push_back(item);
-            return Ok(place.map(|place| (place, slot)));
+        pages.retain(|slot| slot.value.initialized() || slot.place.strong_count() > 0);
+        if let Some(slot) = pages.find(&address) {
+            let place = claim(slot, turn);
+            return Ok(place.map(|place| (place, slot.value.clone())));
         }
         let Some(place) = turn.take() else {
             return Ok(None);
         };
-        if pages.len() == RETAINED_PAGES {
-            // The caller's place leaves at most `RETAINED_PAGES - 1` pages being read.
-            let index = pages
-                .iter()
-                .position(|item| item.place.strong_count() == 0)
-                .ok_or(Error::Internal)?;
-            pages.remove(index);
+        // The caller's place leaves at most `RETAINED_PAGES - 1` pages being read.
+        if pages.is_full() && !pages.evict_first(|slot| slot.place.strong_count() == 0) {
+            return Err(Error::Internal);
         }
-        let slot = Arc::new(OnceCell::const_new());
-        pages.push_back(PageSlot {
-            address,
-            value: slot.clone(),
-            place: Arc::downgrade(&place),
-        });
+        let slot = pages.push(address, Arc::downgrade(&place), ());
         Ok(Some((Some(place), slot)))
     }
 
-    pub(super) fn trim(&self) -> Result<(), Error> {
+    /// Keeps the pages read that fit beside the drafts in `RETAINED_BYTES`, newest first.
+    pub fn trim(&self) -> Result<(), Error> {
         let mut pages = self.pages.lock().map_err(|_| Error::Internal)?;
         let drafts = self.drafts.get().map_or(0, |drafts| drafts.weight);
-        let mut remaining = RETAINED_BYTES.saturating_sub(drafts);
-        for index in (0..pages.len()).rev() {
-            if let Some(value) = pages[index].value.get().and_then(Option::as_ref) {
-                if value.weight <= remaining {
-                    remaining -= value.weight;
-                } else {
-                    pages.remove(index);
-                }
-            }
-        }
+        pages.trim(RETAINED_BYTES.saturating_sub(drafts), |page| {
+            page.as_ref().map(|page| page.weight)
+        });
         Ok(())
     }
 }
 
-pub(super) fn discussion_bytes(thread: &Discussion) -> usize {
+pub type PageCell = Arc<OnceCell<Option<Page>>>;
+
+pub struct Page {
+    pub items: Arc<[Discussion]>,
+    pub next: Option<u32>,
+    pub weight: usize,
+    pub limited: bool,
+    pub fingerprint: Vec<Option<[u8; 32]>>,
+    pub started: Instant,
+}
+
+pub struct Drafts {
+    pub items: Arc<[DiscussionDraft]>,
+    pub weight: usize,
+    pub limited: bool,
+    pub fingerprint: [u8; 32],
+}
+
+/// What a discussion holds in memory, counted against `RETAINED_BYTES`.
+pub fn discussion_bytes(thread: &Discussion) -> usize {
     size_of::<Discussion>()
         + thread.id.capacity()
         + anchor_bytes(thread.anchor.as_ref())
-        + thread.notes.capacity() * size_of::<reviewq_core::changes::DiscussionNote>()
+        + thread.notes.capacity() * size_of::<DiscussionNote>()
         + thread
             .notes
             .iter()
@@ -332,7 +314,8 @@ pub(super) fn discussion_bytes(thread: &Discussion) -> usize {
             .sum::<usize>()
 }
 
-pub(super) fn draft_bytes(note: &DiscussionDraft) -> usize {
+/// What a draft note holds in memory, counted against `RETAINED_BYTES`.
+pub fn draft_bytes(note: &DiscussionDraft) -> usize {
     size_of::<DiscussionDraft>()
         + note.body.capacity()
         + note.author.capacity()
@@ -340,7 +323,7 @@ pub(super) fn draft_bytes(note: &DiscussionDraft) -> usize {
         + anchor_bytes(note.anchor.as_ref())
 }
 
-fn anchor_bytes(anchor: Option<&reviewq_core::changes::DiscussionAnchor>) -> usize {
+fn anchor_bytes(anchor: Option<&DiscussionAnchor>) -> usize {
     anchor.map_or(0, |a| {
         a.old_path.capacity()
             + a.new_path.capacity()

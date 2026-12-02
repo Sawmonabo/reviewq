@@ -11,15 +11,17 @@ use reviewq_store::{Schema, WriteTransaction};
 use rusqlite::{Connection as Database, params};
 
 use crate::actor::Actor;
+use crate::changes::discussions::observations::DiscussionCache;
 use crate::events::{self, Snapshot, snapshot};
 use crate::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, DraftConnection, Identity,
     SavedConnection, SecretToken, VerifiedAccount,
 };
-use crate::queue::ReviewAuthor;
+use crate::providers::git_hosting::provider::GitHostingConnection;
+use crate::providers::git_hosting::reviews::ReviewAuthor;
+use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::settings::scope::Provider;
 use crate::settings::workspace::{CheckoutBinding, WorkspaceDraft, WorkspaceScope};
-use crate::sources::{ReviewSourceReader, TicketSourceReader};
 use crate::sqlite::queue::tracking::retain_current_tickets;
 use crate::sqlite::settings::scope::{discovery_changed, replace};
 use crate::sqlite::settings::{account, kind, pinned, save, view};
@@ -68,18 +70,20 @@ pub trait ConnectionSources: Send + Sync {
         query: CatalogQuery,
     ) -> BoxFuture<'_, Result<CatalogPage, Error>>;
 
-    /// Creates a runtime reader for a previously verified active GitLab connection.
+    /// Opens a previously verified active GitLab connection, which keeps `discussions` for its
+    /// workflow reads.
     fn review_source(
         &self,
         saved: &SavedConnection,
         lease: SourceLease,
-    ) -> Result<Arc<dyn ReviewSourceReader>, Error>;
+        discussions: Arc<DiscussionCache>,
+    ) -> Result<GitHostingConnection, Error>;
 
     fn ticket_source(
         &self,
         saved: &SavedConnection,
         lease: SourceLease,
-    ) -> Result<Arc<dyn TicketSourceReader>, Error>;
+    ) -> Result<Arc<dyn IssueTrackerConnection>, Error>;
 
     fn verify_scope<'a>(
         &'a self,

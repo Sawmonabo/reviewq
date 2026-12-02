@@ -5,8 +5,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
+use crate::providers::git_hosting::MrIdentity;
 use crate::reports::ReportAuthority;
 use crate::rows::parse;
 use crate::sqlite::queue::lead_for_run;

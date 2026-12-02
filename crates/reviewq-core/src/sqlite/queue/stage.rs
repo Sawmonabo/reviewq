@@ -8,8 +8,8 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 
 use crate::Error;
+use crate::providers::git_hosting::provider::{DiscussionNoteTime, WorkflowSnapshot};
 use crate::queue::stage::{WorkspaceEvidence, classify_review, queue_state};
-use crate::sources::{DiscussionNoteTime, WorkflowSnapshot};
 use crate::sqlite::workspace::advance_queue;
 
 pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {

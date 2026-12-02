@@ -4,18 +4,22 @@ use futures_util::future::BoxFuture;
 use reqwest::header;
 use reviewq_core::Error;
 use reviewq_core::access::GITLAB;
-use reviewq_core::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_core::changes::discussions::observations::DiscussionCache;
+use reviewq_core::providers::git_hosting::provider::{
+    AuthenticatedReviewHead, MergeRequestAddress, ReviewListing, ReviewTarget, UnverifiedTrack,
+    WorkflowSnapshot,
+};
+use reviewq_core::providers::git_hosting::reviews::{
+    ConfiguredProject, ReviewAuthor, ReviewSource,
+};
+use reviewq_core::providers::git_hosting::update_seek::UpdateSeek;
+use reviewq_core::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use reviewq_core::providers::http::{HttpClient, Request};
-use reviewq_core::queue::{ReviewAuthor, ReviewSource};
 use reviewq_core::settings::workspace::CheckoutBinding;
 use reviewq_core::settings::{SourceLease, read_checkout};
-use reviewq_core::sources::{
-    AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
-    UnverifiedTrack, UpdateSeek, WorkflowSnapshot,
-};
-use reviewq_core::workspace::ConfiguredProject;
+use reviewq_core::sources::MatchedReview;
 use reviewq_protocol::api::queue::MergeRequestState;
-use reviewq_protocol::ids::provider::ProjectId;
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_protocol::ids::{GitSha, TicketKey};
 use serde::Deserialize;
 use url::{Host, Url};
@@ -42,24 +46,16 @@ const PAGE_SIZES: [u32; 3] = [100, 20, 1];
 #[derive(Clone)]
 pub struct GitLab {
     origin: Url,
-    identity: GitLabOrigin,
+    identity: GitHostingOrigin,
     http: Arc<HttpClient>,
     headers: header::HeaderMap,
     patches: changes::Leases,
-    discussions: Arc<changes::DiscussionCache>,
+    discussions: Arc<DiscussionCache>,
     lease: Option<SourceLease>,
     account: Option<u64>,
 }
 
-impl ReviewSourceReader for GitLab {
-    fn verify_checkout(
-        &self,
-        project: ConfiguredProject,
-        remote: String,
-    ) -> BoxFuture<'_, Result<ConfiguredProject, Error>> {
-        Box::pin(self.verify_checkout_remote(project, remote))
-    }
-
+impl ReviewListing for GitLab {
     fn verify_launch_checkout(
         &self,
         project: ConfiguredProject,
@@ -111,7 +107,10 @@ impl ReviewSourceReader for GitLab {
     fn discovery_evidence(
         &self,
         identity: MrIdentity,
-    ) -> BoxFuture<'_, Result<reviewq_core::sources::DiscoveryEvidence, Error>> {
+    ) -> BoxFuture<
+        '_,
+        Result<reviewq_core::providers::git_hosting::provider::DiscoveryEvidence, Error>,
+    > {
         Box::pin(self.read_discovery_evidence(identity))
     }
 
@@ -135,11 +134,14 @@ impl ReviewSourceReader for GitLab {
         })
     }
 
+    /// GitLab lists a merge request it is merging apart from the others, so one that moves
+    /// between the two lists while they are read is in neither.
     fn ticket_reviews(
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> BoxFuture<'_, Result<reviewq_core::sources::OpenListing, Error>> {
+    ) -> BoxFuture<'_, Result<reviewq_core::providers::git_hosting::provider::OpenListing, Error>>
+    {
         Box::pin(self.match_open_reviews(project, keys))
     }
 
@@ -147,7 +149,10 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         seek: UpdateSeek,
-    ) -> BoxFuture<'_, Result<reviewq_core::sources::ProjectHistoryPage, Error>> {
+    ) -> BoxFuture<
+        '_,
+        Result<reviewq_core::providers::git_hosting::provider::ProjectHistoryPage, Error>,
+    > {
         Box::pin(self.history_page(project, seek))
     }
 
@@ -172,7 +177,7 @@ impl ReviewSourceReader for GitLab {
     fn verify_history_candidates(
         &self,
         project: ConfiguredProject,
-        candidates: Vec<reviewq_core::sources::HistoryCandidate>,
+        candidates: Vec<reviewq_core::providers::git_hosting::provider::HistoryCandidate>,
     ) -> BoxFuture<'_, Result<Vec<MatchedReview>, Error>> {
         Box::pin(self.history_candidates(project, candidates))
     }
@@ -200,7 +205,7 @@ enum Listing {
     /// GitLab's own, newest created first.
     Created,
     /// Oldest update first, from a time inclusive when given, read as
-    /// [`reviewq_core::sources::UpdateSeek`] says.
+    /// [`reviewq_core::providers::git_hosting::update_seek::UpdateSeek`] says.
     UpdatedFrom(Option<i64>),
     /// Newest update first.
     Updated,
@@ -337,7 +342,7 @@ impl GitLab {
         {
             return Err(Error::InvalidRequest);
         }
-        let identity = GitLabOrigin::from_canonical(&origin.origin().ascii_serialization())
+        let identity = GitHostingOrigin::from_canonical(&origin.origin().ascii_serialization())
             .map_err(|_| Error::InvalidRequest)?;
         let mut headers = header::HeaderMap::new();
         if let Some(token) = token {
@@ -372,6 +377,12 @@ impl GitLab {
 
     pub(crate) fn with_account(mut self, actor: u64) -> Self {
         self.account = Some(actor);
+        self
+    }
+
+    /// Keeps `discussions` as the observation of this connection's discussion reads.
+    pub(crate) fn with_discussions(mut self, discussions: Arc<DiscussionCache>) -> Self {
+        self.discussions = discussions;
         self
     }
 
@@ -420,13 +431,14 @@ impl GitLab {
                 .await?
                 .rows
                 .first()
-                .map(|row| row.iid),
+                .map(|row| merge_request_iid(row.iid))
+                .transpose()?,
             None => None,
         };
         let rows = page
             .rows
             .iter()
-            .map(|row| Ok((row.updated_at_ms()?, row.iid)))
+            .map(|row| Ok((row.updated_at_ms()?, merge_request_iid(row.iid)?)))
             .collect::<Result<Vec<_>, Error>>()?;
         let next = seek.next(rows, at_boundary, page.smaller)?;
         let more = page.more || seek.moved(at_boundary);
@@ -646,6 +658,11 @@ fn next_page(headers: &header::HeaderMap, page: u32) -> Result<Option<u32>, Erro
         return Err(Error::Unavailable);
     }
     Ok(Some(next))
+}
+
+/// A merge request's IID as GitLab sent it; `Unavailable` outside the IIDs ReviewQ keeps.
+fn merge_request_iid(iid: u64) -> Result<MergeRequestIid, Error> {
+    MergeRequestIid::try_from(iid).map_err(|_| Error::Unavailable)
 }
 
 fn merge_request_state(state: &str) -> Result<MergeRequestState, Error> {

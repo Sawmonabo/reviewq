@@ -4,7 +4,7 @@ use reviewq_core::changes::{
     PatchBytes, PatchFile, PatchMetrics, PatchSearchCursor, PatchSearchMatch, PatchSearchPage,
     PatchSearchRequest,
 };
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_protocol::api::changes::PatchAvailability;
 
 use super::lease::Key;

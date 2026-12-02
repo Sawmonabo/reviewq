@@ -8,15 +8,18 @@ use reviewq_protocol::api::changes::{PatchAvailability, PatchSide};
 use reviewq_protocol::ids::GitSha;
 
 use crate::Error;
-use crate::git_hosting::MrIdentity;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::discussions::{
+    ApprovalView, DiscussionDrafts, DiscussionTarget, NoteAddress,
+};
 
+pub mod discussions;
 mod notes;
 mod source;
 
 pub use notes::{
-    DiscussionDraft, DiscussionDrafts, DiscussionEpoch, DiscussionEpochStore,
-    DiscussionInvalidation, DiscussionPage, DiscussionPageRequest, DiscussionScope,
-    DiscussionTarget, NoteAddress, NoteOccurrence, discussion_page_at, note_occurrence,
+    DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation, DiscussionPage,
+    DiscussionPageRequest, DiscussionScope, NoteOccurrence, note_occurrence,
 };
 pub use source::{
     PATCH_SOURCE_BYTES, PATCH_SOURCE_ROWS, PatchSourceCursor, PatchSourcePage, PatchSourceRequest,
@@ -210,94 +213,6 @@ impl PatchRange {
         };
         (start < end).then_some(start..end)
     }
-}
-
-#[derive(Debug)]
-pub struct Discussion {
-    pub id: String,
-    pub fingerprint: [u8; 32],
-    pub limited: bool,
-    pub anchor: Option<DiscussionAnchor>,
-    pub outdated: bool,
-    pub notes: Vec<DiscussionNote>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DiscussionAnchor {
-    pub base_sha: GitSha,
-    pub start_sha: GitSha,
-    pub head_sha: GitSha,
-    pub position_type: DiscussionPosition,
-    pub old_path: String,
-    pub new_path: String,
-    pub old_line: Option<u32>,
-    pub new_line: Option<u32>,
-    pub range: Option<DiscussionRange>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DiscussionPosition {
-    Text,
-    File,
-    Other,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DiscussionRange {
-    pub start: DiscussionLine,
-    pub end: DiscussionLine,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DiscussionLine {
-    pub old_line: Option<u32>,
-    pub new_line: Option<u32>,
-}
-
-#[derive(Debug)]
-pub struct DiscussionNote {
-    pub id: u64,
-    pub author: String,
-    pub author_id: Option<u64>,
-    pub body: String,
-    pub created_at_ms: Option<i64>,
-    pub resolvable: Option<bool>,
-    pub resolved: Option<bool>,
-    pub resolved_by: Option<u64>,
-}
-
-#[derive(Debug)]
-pub struct ApprovalView {
-    pub head: GitSha,
-    pub observed_at_ms: i64,
-    pub personal_approval: Option<bool>,
-    pub approvals: Option<ApprovalFacts>,
-    pub rules: Option<Vec<ApprovalRule>>,
-}
-
-#[derive(Debug)]
-pub struct ApprovalFacts {
-    pub approved: Option<bool>,
-    pub required: Option<u32>,
-    pub left: Option<u32>,
-    pub approvers: Vec<Approver>,
-}
-
-#[derive(Debug)]
-pub struct Approver {
-    pub id: u64,
-    pub username: Option<String>,
-    pub name: Option<String>,
-    pub approved_at_ms: Option<i64>,
-}
-
-#[derive(Debug)]
-pub struct ApprovalRule {
-    pub id: u64,
-    pub name: String,
-    pub approved: bool,
-    pub required: u32,
-    pub approved_count: Option<usize>,
 }
 
 pub trait ChangeSource: Send + Sync {

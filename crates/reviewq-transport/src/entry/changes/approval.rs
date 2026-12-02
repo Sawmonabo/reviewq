@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::changes::ApprovalFacts;
+use reviewq_core::providers::git_hosting::discussions::ApprovalFacts;
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::ids::provider::UpstreamIdDto;
 use reviewq_protocol::ids::{GitSha, ReviewId};
@@ -29,7 +29,12 @@ pub(in crate::entry) async fn approvals(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     let source = read_source(&entry, &actor, &review_id).await?;
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let expected = query
         .source_sha
         .map(|value| parse(value.as_str()))

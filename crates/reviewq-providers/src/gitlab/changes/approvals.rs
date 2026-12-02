@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 
 use reviewq_core::Error;
-use reviewq_core::changes::{ApprovalFacts, ApprovalRule, ApprovalView, Approver};
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::discussions::{
+    ApprovalFacts, ApprovalRule, ApprovalView, Approver,
+};
 use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::GitSha;
 use serde::Deserialize;

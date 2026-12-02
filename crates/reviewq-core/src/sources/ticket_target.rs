@@ -11,12 +11,12 @@ use reviewq_protocol::ids::TicketKey;
 use tokio::time::timeout;
 
 use super::project_history::{HISTORY_PAGES, catch_up, open_matches};
-use super::{HistoryCandidate, ProjectHistoryStore, ReviewResolution, ReviewSourceReader};
+use super::{ProjectHistoryStore, ReviewResolution};
 use crate::Error;
 use crate::access::GITLAB;
 use crate::error::ProblemKind;
-use crate::queue::ReviewSource;
-use crate::workspace::ConfiguredProject;
+use crate::providers::git_hosting::provider::{HistoryCandidate, ReviewListing};
+use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
 /// lookup reads at a time to confirm them: a ticket that a hundred closed merge requests name
@@ -38,7 +38,7 @@ const AT_ONCE: usize = 4;
 /// none is open. Several matches come back as their URLs, most recently updated first.
 pub(super) async fn resolve(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
 ) -> Result<ReviewResolution, Error> {
@@ -79,7 +79,7 @@ pub(super) async fn resolve(
 /// order. `saved` is set once a project's history is saved with more still to read.
 async fn find(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     projects: Vec<ConfiguredProject>,
     key: &TicketKey,
     saved: &AtomicBool,
@@ -147,7 +147,7 @@ async fn find(
 /// read them open, and the stored closed ones naming it that the scan did not read open.
 async fn stored_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     project: &ConfiguredProject,
     key: &TicketKey,
     saved: &AtomicBool,

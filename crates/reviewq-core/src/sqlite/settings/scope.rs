@@ -9,9 +9,9 @@ use serde::de::DeserializeOwned;
 
 use crate::Error;
 use crate::hosts::identity::HostProvider;
+use crate::providers::issue_trackers::provider::BoardScope;
 use crate::rows::path;
 use crate::settings::NativeSkill;
-use crate::settings::scope::BoardScope;
 use crate::settings::workspace::{
     BoardSelectionDraft, CheckoutBinding, DefaultSkills, RepositoryBinding, WorkspaceScope,
 };

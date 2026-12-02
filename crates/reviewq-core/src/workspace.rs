@@ -2,18 +2,11 @@
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::ProjectId;
 
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::git_hosting::GitLabOrigin;
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct ConfiguredProject {
-    pub origin: GitLabOrigin,
-    pub project_id: ProjectId,
-}
+use crate::providers::git_hosting::reviews::ConfiguredProject;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceConfig {

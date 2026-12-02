@@ -5,15 +5,17 @@ use tokio::sync::Mutex;
 
 use super::{ConnectionSources, SettingsStore};
 use crate::actor::Actor;
+use crate::changes::discussions::observations::DiscussionCache;
+use crate::providers::git_hosting::provider::{GitHostingConnection, ReviewListing};
+use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::settings::workspace::WorkspaceScope;
-use crate::sources::{ReviewSourceReader, TicketSourceReader};
 use crate::{Core, Error};
 
 #[derive(Clone)]
 pub struct ActiveSource {
     pub revision: Revision,
-    pub reader: Option<Arc<dyn ReviewSourceReader>>,
-    pub tickets: Option<Arc<dyn TicketSourceReader>>,
+    pub reader: Option<GitHostingConnection>,
+    pub tickets: Option<Arc<dyn IssueTrackerConnection>>,
     pub scope: Arc<WorkspaceScope>,
     pub collection_enabled: bool,
     pub configured: bool,
@@ -39,7 +41,7 @@ impl SourceLease {
 pub struct RuntimeSources {
     core: Core,
     sources: Arc<dyn ConnectionSources>,
-    validation: Option<Arc<dyn ReviewSourceReader>>,
+    validation: Option<GitHostingConnection>,
     active: Mutex<Option<ActiveSource>>,
 }
 
@@ -47,7 +49,7 @@ impl RuntimeSources {
     pub fn new(
         core: Core,
         sources: Arc<dyn ConnectionSources>,
-        validation: Option<Arc<dyn ReviewSourceReader>>,
+        validation: Option<GitHostingConnection>,
     ) -> Self {
         Self {
             core,
@@ -89,7 +91,11 @@ impl RuntimeSources {
         };
         let (reader, collection_enabled) = match saved.gitlab {
             Some(gitlab) if gitlab.token.is_some() => (
-                Some(self.sources.review_source(&gitlab, lease)?),
+                Some(self.sources.review_source(
+                    &gitlab,
+                    lease,
+                    Arc::new(DiscussionCache::default()),
+                )?),
                 tickets.is_some(),
             ),
             Some(_) => (None, false),
@@ -109,7 +115,11 @@ impl RuntimeSources {
     }
 
     /// The current GitLab reader, or `Unavailable` when none is connected.
-    pub async fn reader(&self) -> Result<Arc<dyn ReviewSourceReader>, Error> {
-        self.current().await?.reader.ok_or(Error::Unavailable)
+    pub async fn reader(&self) -> Result<Arc<dyn ReviewListing>, Error> {
+        self.current()
+            .await?
+            .reader
+            .map(|connection| connection.reviews)
+            .ok_or(Error::Unavailable)
     }
 }

@@ -5,7 +5,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::Connection;
 
 use crate::Error;
-use crate::git_hosting::MrIdentity;
+use crate::providers::git_hosting::MrIdentity;
 use crate::sources::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceObservation};
 use crate::sqlite::queue::{identity, save_observations};
 use crate::sqlite::workspace::advance_queue;

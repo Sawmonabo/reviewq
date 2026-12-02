@@ -15,10 +15,11 @@ use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::providers::agents::identity::AgentIdentity;
+use crate::providers::git_hosting::reviews::ConfiguredProject;
+use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::settings;
-use crate::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceContext, WorkspaceStore};
+use crate::workspace::{WorkspaceConfig, WorkspaceContext, WorkspaceStore};
 
 pub(crate) enum ReadScope {
     Local,
@@ -174,9 +175,10 @@ fn context(connection: &Connection) -> Result<WorkspaceContext, Error> {
     let mut rows = statement.query([])?;
     let mut projects = Vec::new();
     while let Some(row) = rows.next()? {
-        let origin =
-            GitLabOrigin::from_canonical(row.get_ref(0)?.as_str().map_err(|_| Error::Internal)?)
-                .map_err(|_| Error::Internal)?;
+        let origin = GitHostingOrigin::from_canonical(
+            row.get_ref(0)?.as_str().map_err(|_| Error::Internal)?,
+        )
+        .map_err(|_| Error::Internal)?;
         let project_id = ProjectId::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?;
         projects.push(ConfiguredProject { origin, project_id });
     }

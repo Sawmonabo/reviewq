@@ -80,7 +80,7 @@ fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, Error> {
 }
 
 pub(super) fn board(
-    value: reviewq_core::settings::scope::BoardScope,
+    value: reviewq_core::providers::issue_trackers::provider::BoardScope,
 ) -> Result<dto::BoardScope, Error> {
     let selection = value.selection;
     Ok(dto::BoardScope {

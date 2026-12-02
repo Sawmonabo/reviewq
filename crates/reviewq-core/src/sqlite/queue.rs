@@ -16,13 +16,14 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use crate::providers::git_hosting::reviews::{ReviewAuthor, ReviewSource};
+use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::queue::{
     CompactTicket, MAX_QUEUE_PAGE, PageContext, QueueFilter, QueueItem, QueuePage, QueuePosition,
-    QueueStore, ReviewAuthor, ReviewOverview, ReviewSignals, ReviewSource, RunDetail, RunPosition,
-    RunSummary, SessionPosition, SessionSummary,
+    QueueStore, ReviewOverview, ReviewSignals, RunDetail, RunPosition, RunSummary, SessionPosition,
+    SessionSummary,
 };
 use crate::rows::{parse, parsed, parsed_optional, path, text};
 use crate::settings;
@@ -588,7 +589,8 @@ pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, Error>
 }
 
 pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, Error> {
-    let origin = GitLabOrigin::from_canonical(text(row, offset)?).map_err(|_| Error::Internal)?;
+    let origin =
+        GitHostingOrigin::from_canonical(text(row, offset)?).map_err(|_| Error::Internal)?;
     let project =
         ProjectId::try_from(row.get::<_, i64>(offset + 1)?).map_err(|_| Error::Internal)?;
     let iid =

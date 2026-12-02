@@ -11,8 +11,8 @@ use crate::Error;
 use crate::hosts::MessageBody;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::readback::{PRIVATE_WORK, append_rule};
+use crate::providers::git_hosting::provider::ReviewListing;
 use crate::reports::ReportReference;
-use crate::sources::ReviewSourceReader;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, SelectedNote, WorkflowReadiness};
 
 pub const MAX_FROZEN_OBSERVATIONS: u16 = 10;
@@ -65,7 +65,7 @@ pub trait FollowupWorkerStore: Send + Sync {
 
 pub async fn run_due_followups(
     store: &dyn FollowupWorkerStore,
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     native: &dyn NativeWorkflowProof,
 ) -> Result<(), Error> {
     for check in store.checks_awaiting_idle().await? {
@@ -111,7 +111,7 @@ pub async fn run_due_followups(
 
 async fn prepare(
     check: &PendingCheck,
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     native: &dyn NativeWorkflowProof,
 ) -> Result<(GitSha, ReadyWorkflow, MessageBody), &'static str> {
     let source = source

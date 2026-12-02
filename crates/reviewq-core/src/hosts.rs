@@ -17,8 +17,10 @@ use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::identity::{AgentBinding, SessionTarget};
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::providers::agents::transcript::LiveTranscript;
-use crate::queue::{ReviewLookup, ReviewSource};
-use crate::sources::{ProjectHistoryStore, ReviewResolution, ReviewSourceReader, resolve_review};
+use crate::providers::git_hosting::provider::ReviewListing;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue::ReviewLookup;
+use crate::sources::{ProjectHistoryStore, ReviewResolution, resolve_review};
 use crate::workspace::WorkspaceStore;
 
 mod claude;
@@ -243,7 +245,7 @@ pub enum NativeLink {
 /// Registers a verified Codex conversation in the current configured review scope.
 pub async fn link_codex(
     store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     host: &dyn NativeHost,
     native_id: AgentSessionId,
     target: String,
@@ -260,7 +262,7 @@ pub async fn link_codex(
 /// resolves.
 pub async fn link_proven(
     store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     proof: HostProof,
     target: String,
 ) -> Result<NativeLink, Error> {

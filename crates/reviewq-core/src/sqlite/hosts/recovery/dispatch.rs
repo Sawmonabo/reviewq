@@ -8,11 +8,11 @@ use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
 use crate::Error;
-use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
 use crate::ledger::readback::{PRIVATE_WORK, append_rule};
+use crate::providers::git_hosting::MrIdentity;
 use crate::rows::parse;
 use crate::settings;
 use crate::sqlite::hosts::admit_workflow;

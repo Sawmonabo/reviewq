@@ -4,8 +4,8 @@ use reviewq_protocol::api::settings::BoardSelection;
 use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_utils::fs::AbsolutePath;
 
+use crate::providers::issue_trackers::provider::BoardScope;
 use crate::settings::NativeSkill;
-use crate::settings::scope::BoardScope;
 
 pub const MAX_CONFIGURED_BOARDS: usize = 128;
 pub const MAX_CONFIGURED_REPOSITORIES: usize = 256;

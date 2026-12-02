@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use reviewq_core::Error;
-use reviewq_core::sources::{
+use reviewq_core::providers::issue_trackers::provider::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
 use reviewq_protocol::ids::TicketKey;
@@ -235,6 +235,10 @@ impl Jira {
         {
             return Err(Error::CursorExpired);
         }
+        let url = self
+            .site
+            .join(&format!("browse/{key}"))
+            .map_err(|_| Error::Internal)?;
         let mut comments = Vec::with_capacity(page.comments.len());
         let mut ids = HashSet::with_capacity(page.comments.len());
         for item in page.comments {
@@ -255,6 +259,7 @@ impl Jira {
             }
             comments.push(TicketComment {
                 id,
+                url: format!("{url}?focusedCommentId={id}#comment-{id}"),
                 author_id: item.author.as_ref().map(account_id).transpose()?.flatten(),
                 author: item
                     .author
@@ -267,10 +272,6 @@ impl Jira {
                 updated_at_ms: item.updated.as_deref().map(time).transpose()?,
             });
         }
-        let url = self
-            .site
-            .join(&format!("browse/{key}"))
-            .map_err(|_| Error::Internal)?;
         Ok(TicketCommentPage {
             issue,
             url: url.into(),

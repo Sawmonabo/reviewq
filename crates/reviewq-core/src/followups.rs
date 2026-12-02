@@ -170,7 +170,7 @@ pub trait FollowupStore: Send + Sync {
 pub struct MonitoredReview {
     pub review: ReviewId,
     pub run: RunId,
-    pub identity: crate::git_hosting::MrIdentity,
+    pub identity: crate::providers::git_hosting::MrIdentity,
     pub generation: Revision,
     pub settings: Revision,
 }
@@ -178,7 +178,7 @@ pub struct MonitoredReview {
 /// One tracked provider review and its current optional automatic monitor.
 pub struct TrackedReview {
     pub review: ReviewId,
-    pub identity: crate::git_hosting::MrIdentity,
+    pub identity: crate::providers::git_hosting::MrIdentity,
     pub settings: Revision,
     pub observed_before: EventCursor,
     pub monitor: Option<MonitoredReview>,
@@ -198,18 +198,18 @@ pub trait FollowupObservationStore: Send + Sync {
     fn record_workflow_observation(
         &self,
         target: TrackedReview,
-        observation: crate::sources::WorkflowSnapshot,
+        observation: crate::providers::git_hosting::provider::WorkflowSnapshot,
     ) -> BoxFuture<'_, Result<(), Error>>;
     fn record_discovery_evidence(
         &self,
         target: TrackedReview,
-        observation: Option<crate::sources::DiscoveryEvidence>,
+        observation: Option<crate::providers::git_hosting::provider::DiscoveryEvidence>,
     ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub async fn poll_monitored_reviews(
     store: &dyn FollowupObservationStore,
-    source: &dyn crate::sources::ReviewSourceReader,
+    source: &dyn crate::providers::git_hosting::provider::ReviewListing,
     after: Option<ReviewId>,
 ) -> Result<Option<ReviewId>, crate::Error> {
     const LIMIT: u16 = 8;

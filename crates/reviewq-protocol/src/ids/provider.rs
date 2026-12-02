@@ -73,6 +73,22 @@ impl<'de> Deserialize<'de> for NoteId {
     }
 }
 
+/// How an agent types a note ID of a Git host, which the agent's tools check. Patterns have no
+/// anchors.
+#[derive(Clone, Copy, Debug)]
+pub struct IdForm {
+    /// The pattern of a single note ID, as a reply names it.
+    pub pattern: &'static str,
+    /// One note ID, shown in a description and a hint.
+    pub example: &'static str,
+    /// The words a refused note ID is answered with.
+    pub hint: &'static str,
+    /// Exactly the texts the Git host keeps as note IDs.
+    pub exact: &'static str,
+    /// What a list of original note IDs is described as.
+    pub description: &'static str,
+}
+
 /// One to `MAX_NOTE_ID_DIGITS` ASCII digits without a leading zero, the strings
 /// `REPLY_TO_NOTE_PATTERN` accepts apart from the empty one.
 pub(crate) fn valid_note_id(value: &str) -> bool {

@@ -8,8 +8,8 @@ use super::{MAX_SELECTED_NOTES, MonitorState, Preferences};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::git_hosting::MrIdentity;
-use crate::sources::{ReviewSourceReader, WorkflowSnapshot};
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::{ReviewListing, WorkflowSnapshot};
 
 #[derive(Clone)]
 pub struct Selection {
@@ -95,7 +95,7 @@ pub trait FollowupCommands: Send + Sync {
 
 pub async fn execute_monitor_command(
     store: &(impl FollowupCommands + ?Sized),
-    sources: Option<&dyn ReviewSourceReader>,
+    sources: Option<&dyn ReviewListing>,
     actor: Actor,
     input: MonitorRequest,
 ) -> Result<Snapshot<MonitorReceipt>, Error> {

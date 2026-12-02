@@ -6,9 +6,10 @@ use reviewq_utils::fs::AbsolutePath;
 
 use crate::Core;
 use crate::Error;
-use crate::git_hosting::GitLabOrigin;
-use crate::sources::{HistoryPage, ProjectHistoryRow, ProjectHistoryStore};
-use crate::workspace::ConfiguredProject;
+use crate::providers::git_hosting::GitHostingOrigin;
+use crate::providers::git_hosting::provider::ProjectHistoryRow;
+use crate::providers::git_hosting::reviews::ConfiguredProject;
+use crate::sources::{HistoryPage, ProjectHistoryStore};
 
 fn key(text: &str) -> TicketKey {
     text.parse().unwrap()
@@ -57,7 +58,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
             .await
             .unwrap();
         let project = ConfiguredProject {
-            origin: GitLabOrigin::from_canonical("https://git.example").unwrap(),
+            origin: GitHostingOrigin::from_canonical("https://git.example").unwrap(),
             project_id: ProjectId::try_from(1_u64).unwrap(),
         };
         let start = store.project_history_start(project.clone()).await.unwrap();

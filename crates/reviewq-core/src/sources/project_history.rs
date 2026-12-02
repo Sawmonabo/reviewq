@@ -9,11 +9,15 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_utils::text::with_full_stop;
 
-use super::{MatchedReview, ReviewSourceReader};
+use super::MatchedReview;
 use crate::Error;
 use crate::access::GITLAB;
 use crate::error::ProblemKind;
-use crate::workspace::ConfiguredProject;
+use crate::providers::git_hosting::provider::{
+    HistoryCandidate, ProjectHistoryPage, ProjectHistoryRow, ReviewListing,
+};
+use crate::providers::git_hosting::reviews::ConfiguredProject;
+use crate::providers::git_hosting::update_seek::UpdateSeek;
 
 /// As many pages as one read of what changed takes. Each page of a saved scan is saved as it
 /// is read, so a project with more changes than this is brought up to date by the scans after.
@@ -30,153 +34,6 @@ const OVERLAP_MS: i64 = 60_000;
 /// The overlap of the open pass's read of what changed when GitLab's answer had no `Date`, and
 /// ReviewQ's own clock, which may be off from GitLab's, stands in for it.
 const LOCAL_OVERLAP_MS: i64 = 10 * 60_000;
-
-/// Where the next read of a merge request list starts, when GitLab lists it oldest update
-/// first from a time and newest ID first within one moment. Each read asks for the rows from
-/// just before the newest update the last read held, not for the next page number: a merge
-/// request updated or closed mid-read leaves its place in the list, and with page numbers the
-/// row after it would slide onto a page already read and be skipped.
-///
-/// Rows of one moment that more than a page holds are passed over by count. A row of the
-/// counted ones that leaves the moment, or one that joins it, moves the rows after it, so each
-/// read in counted mode also reads the one row before where it started: when that row is not
-/// the last one read, the count no longer holds and the moment is read again from its start.
-/// Each such repeat needs a row to leave the moment, which a row does once as its update time
-/// only grows, or to join it, which only an update GitLab stamped then and is still saving
-/// does, so the repeats end.
-#[derive(Clone, Copy, Debug)]
-pub struct UpdateSeek {
-    since: Option<i64>,
-    skip: u32,
-    /// The IID of the last row read in counted mode.
-    last: Option<u64>,
-    /// After a page past the body limit: the size of that page, and how many more rows the
-    /// read passes in smaller pages before it asks for that size again.
-    smaller: Option<(u32, u32)>,
-}
-
-impl UpdateSeek {
-    /// A read from `since`, or from the oldest update.
-    pub fn new(since: Option<i64>) -> Self {
-        Self {
-            since,
-            skip: 0,
-            last: None,
-            smaller: None,
-        }
-    }
-
-    /// The time the next read starts from, inclusive.
-    pub fn since(&self) -> Option<i64> {
-        self.since
-    }
-
-    /// How many rows of the list from [`Self::since`] are already read.
-    pub fn skip(&self) -> u32 {
-        self.skip
-    }
-
-    /// The size of the page that was past the body limit, and how many more rows the read
-    /// passes in smaller pages before it asks for that size again.
-    pub fn smaller(&self) -> Option<(u32, u32)> {
-        self.smaller
-    }
-
-    /// The offset of the row the reader reads after its page in counted mode, and the IID that
-    /// row must have.
-    pub fn boundary(&self) -> Option<(u32, u64)> {
-        let last = self.last?;
-        Some((self.skip.checked_sub(1)?, last))
-    }
-
-    /// Whether `at_boundary`, the IID read at [`Self::boundary`] after the page, shows the rows
-    /// counted have moved: the moment is then read again, so the read is not at its end yet.
-    pub fn moved(&self, at_boundary: Option<u64>) -> bool {
-        self.boundary()
-            .is_some_and(|(_, iid)| at_boundary != Some(iid))
-    }
-
-    /// Where the read after one from here starts, given its rows' update times and IIDs in list
-    /// order, the IID found at [`Self::boundary`] after them, and [`Self::smaller`] as the reader
-    /// left it for this page. Rows out of order, or with one from before where they were asked
-    /// to start, are not the list that was asked for: `Conflict`.
-    pub fn next(
-        self,
-        rows: impl IntoIterator<Item = (i64, u64)>,
-        at_boundary: Option<u64>,
-        smaller: Option<(u32, u32)>,
-    ) -> Result<Self, Error> {
-        let mut newest = None;
-        let mut last = None;
-        let mut read = 0_u32;
-        // Rows not read before: a page from just before the last read's newest update holds
-        // that update's rows again.
-        let mut fresh = 0_u32;
-        for (at, iid) in rows {
-            if at < newest.or(self.since).unwrap_or(i64::MIN) {
-                return Err(Error::Conflict);
-            }
-            newest = Some(at);
-            last = Some(iid);
-            read = read.saturating_add(1);
-            if self.skip > 0 || self.since.is_none_or(|since| at > since.saturating_add(1)) {
-                fresh = fresh.saturating_add(1);
-            }
-        }
-        let smaller = smaller.map(|(size, left)| (size, left.saturating_sub(fresh)));
-        if self.moved(at_boundary) {
-            return Ok(Self {
-                smaller,
-                ..Self::new(self.since)
-            });
-        }
-        // A millisecond before, so a row GitLab shows rounded up is read again, not skipped.
-        Ok(match newest.map(|at| at.saturating_sub(1)) {
-            Some(next) if self.since.is_none_or(|since| next > since) => Self {
-                smaller,
-                ..Self::new(Some(next))
-            },
-            _ => Self {
-                since: self.since,
-                skip: self.skip.saturating_add(read),
-                last: last.or(self.last),
-                smaller,
-            },
-        })
-    }
-}
-
-pub struct ProjectHistoryRow {
-    pub iid: MergeRequestIid,
-    pub title: String,
-    pub branch: String,
-    pub updated_at_ms: i64,
-    pub closed: bool,
-    /// The tickets the title or source branch names, for an open merge request too.
-    pub keys: Vec<TicketKey>,
-}
-
-pub struct ProjectHistoryPage {
-    pub rows: Vec<ProjectHistoryRow>,
-    pub more: bool,
-    /// Where the read after this one starts.
-    pub next: UpdateSeek,
-}
-
-/// What a ticket's open pass read: the open merge requests that name one of its tickets, and
-/// GitLab's clock when it answered the first read of its lists, when it sent a `Date`.
-pub struct OpenListing {
-    pub reviews: Vec<MatchedReview>,
-    pub listed_at_ms: Option<i64>,
-}
-
-#[derive(Clone)]
-pub struct HistoryCandidate {
-    pub iid: MergeRequestIid,
-    pub keys: Vec<TicketKey>,
-    /// Its update as last read, which orders a lookup's reads newest first.
-    pub updated_at_ms: i64,
-}
 
 /// Where the stored history of one project stood when a scan of it began.
 #[derive(Clone, Copy, Debug)]
@@ -244,7 +101,7 @@ pub trait ProjectHistoryStore: Send + Sync {
 /// request among them that names a key but was not listed is read again and included. More
 /// changes than [`HISTORY_PAGES`] hold in that time are `PayloadTooLarge`.
 pub(super) async fn open_matches(
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     project: &ConfiguredProject,
     keys: Vec<TicketKey>,
 ) -> Result<Vec<MatchedReview>, Error> {
@@ -301,7 +158,7 @@ fn local_now_ms() -> Result<i64, Error> {
 /// there is written to the service log.
 pub(super) async fn closed_matches(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     project: &ConfiguredProject,
     keys: Vec<TicketKey>,
     settings: Revision,
@@ -385,7 +242,7 @@ pub(super) async fn closed_matches(
 /// where a scan cut short there goes on.
 pub(super) async fn catch_up(
     store: &(impl ProjectHistoryStore + ?Sized),
-    source: &dyn ReviewSourceReader,
+    source: &dyn ReviewListing,
     project: &ConfiguredProject,
     settings: Option<Revision>,
     keys: &[TicketKey],
@@ -415,10 +272,7 @@ pub(super) async fn catch_up(
         // while the watermark stays behind it, should this scan stop before its next save.
         if bound.is_none() && observed.more {
             bound = Some(own.max(source.project_latest_update(project.clone()).await?));
-            seek = UpdateSeek {
-                smaller: seek.smaller,
-                ..UpdateSeek::new(from)
-            };
+            seek = seek.restart(from);
             continue;
         }
         let watermark = match bound.unwrap_or(own) {
@@ -470,7 +324,7 @@ impl<'a> Changes<'a> {
     /// Reads the page `seek` points at, moves it on, and notes the watched open rows.
     async fn read(
         &mut self,
-        source: &dyn ReviewSourceReader,
+        source: &dyn ReviewListing,
         project: &ConfiguredProject,
         seek: &mut UpdateSeek,
     ) -> Result<ProjectHistoryPage, Error> {
@@ -503,7 +357,7 @@ impl<'a> Changes<'a> {
     /// The noted merge requests in their current state that still name a watched ticket.
     async fn verify(
         self,
-        source: &dyn ReviewSourceReader,
+        source: &dyn ReviewListing,
         project: &ConfiguredProject,
     ) -> Result<Vec<MatchedReview>, Error> {
         if self.open.is_empty() {
@@ -514,6 +368,3 @@ impl<'a> Changes<'a> {
             .await
     }
 }
-
-#[cfg(test)]
-mod tests;

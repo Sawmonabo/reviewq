@@ -11,9 +11,11 @@ use reviewq_protocol::ids::numbers::Revision;
 use super::{Action, Actions, CommentTarget, project};
 use crate::Error;
 use crate::events::Snapshot;
-use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
-use crate::sources::{ReviewSourceReader, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::{
+    ReviewListing, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot,
+};
 use crate::workflow::{NativeCall, NativeWorkflowProof};
 
 pub struct ActionWork {
@@ -45,7 +47,7 @@ impl Actions<'_> {
     pub async fn reconcile(
         &self,
         proof: &dyn NativeWorkflowProof,
-        source: &dyn ReviewSourceReader,
+        source: &dyn ReviewListing,
         call: NativeCall,
     ) -> Result<Option<Snapshot<PublicationAction>>, Error> {
         let Some(work) = self.current_action_work(call.lead.clone()).await? else {

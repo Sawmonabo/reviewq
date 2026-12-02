@@ -9,8 +9,8 @@ use super::SprintPair;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::issue_trackers::provider::{IssueTrackerConnection, ScopedSprint};
 use crate::settings::workspace::WorkspaceScope;
-use crate::sources::{ScopedSprint, TicketSourceReader};
 
 pub struct LoadedSprint {
     pub sprint: ScopedSprint,
@@ -33,7 +33,7 @@ pub trait SprintStore: Send + Sync {
 }
 
 pub async fn collect_sprint_pairs(
-    source: &dyn TicketSourceReader,
+    source: &dyn IssueTrackerConnection,
     scope: &WorkspaceScope,
     pairs: Vec<SprintPair>,
 ) -> Result<Vec<LoadedSprint>, Error> {

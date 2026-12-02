@@ -1,7 +1,7 @@
 use rusqlite::{Connection, params};
 
 use crate::Error;
-use crate::queue::ReviewSource;
+use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::sources::SourceObservation;
 use crate::sqlite::queue::author_number;
 

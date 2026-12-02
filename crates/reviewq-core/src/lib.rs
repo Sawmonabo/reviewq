@@ -23,7 +23,6 @@ pub mod decisions;
 pub mod error;
 pub mod events;
 pub mod followups;
-pub mod git_hosting;
 pub mod history;
 pub mod hosts;
 pub mod launch;

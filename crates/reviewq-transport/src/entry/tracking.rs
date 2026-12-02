@@ -83,7 +83,7 @@ pub(super) async fn track(
     if expected != active.revision || expected != scope.value.revision {
         return Err(Error::StaleRevision.into());
     }
-    let source = active.reader.ok_or(Error::Unavailable)?;
+    let source = active.reader.ok_or(Error::Unavailable)?.reviews;
     let prospective = source
         .trackable_review(scope.value.projects, request.url)
         .await?;
@@ -183,8 +183,12 @@ pub(super) async fn ticket(
         .as_ref()
         .map_or((0, limit), |item| (item.offset - 1, limit + 1));
     let order = match query.order {
-        CommentOrder::Newest => reviewq_core::sources::CommentOrder::Newest,
-        CommentOrder::Oldest => reviewq_core::sources::CommentOrder::Oldest,
+        CommentOrder::Newest => {
+            reviewq_core::providers::issue_trackers::provider::CommentOrder::Newest
+        }
+        CommentOrder::Oldest => {
+            reviewq_core::providers::issue_trackers::provider::CommentOrder::Oldest
+        }
     };
     let (detail, mut page) = if let Some(scope) = scope {
         let page = provider
@@ -246,10 +250,7 @@ pub(super) async fn ticket(
         .map(|comment| {
             Ok(TicketComment {
                 id: UpstreamIdDto::try_from(comment.id).map_err(|_| Error::Unavailable)?,
-                url: format!(
-                    "{}?focusedCommentId={}#comment-{}",
-                    page.url, comment.id, comment.id
-                ),
+                url: comment.url,
                 author: comment.author,
                 author_id: comment.author_id,
                 body: comment.body,

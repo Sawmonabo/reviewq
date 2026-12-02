@@ -2,10 +2,9 @@ use std::collections::HashSet;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::settings::scope::BoardScope;
-use reviewq_core::sources::{
-    CommentOrder, ScopedSprint, ScopedTicket, SprintPage, TicketCommentPage, TicketIdentity,
-    TicketOpening, TicketPage, TicketSourceReader,
+use reviewq_core::providers::issue_trackers::provider::{
+    BoardScope, CommentOrder, IssueTrackerConnection, ScopedSprint, ScopedTicket, SprintPage,
+    TicketCommentPage, TicketIdentity, TicketOpening, TicketPage,
 };
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
@@ -28,7 +27,7 @@ struct Issue {
     fields: Value,
 }
 
-impl TicketSourceReader for Jira {
+impl IssueTrackerConnection for Jira {
     fn archive_memberships(
         &self,
         board: BoardScope,

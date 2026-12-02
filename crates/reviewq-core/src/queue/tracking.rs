@@ -6,7 +6,7 @@ use super::ReviewSource;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::sources::TicketIdentity;
+use crate::providers::issue_trackers::provider::TicketIdentity;
 
 pub struct TrackReview {
     pub settings: Revision,

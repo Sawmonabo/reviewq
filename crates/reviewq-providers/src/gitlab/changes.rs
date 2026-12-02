@@ -4,12 +4,14 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::changes::{
-    ApprovalView, ChangeSource, DiscussionDrafts, DiscussionPage, DiscussionPageRequest,
-    DiscussionScope, DiscussionTarget, NoteAddress, PatchBytes, PatchFile, PatchFileSelection,
-    PatchPagePreview, PatchPathCursor, PatchPathPage, PatchRead, PatchRevision, PatchSearchPage,
-    PatchSearchRequest, PatchSourcePage, PatchSourceRequest, SourcePage,
+    ChangeSource, DiscussionPage, DiscussionPageRequest, DiscussionScope, PatchBytes, PatchFile,
+    PatchFileSelection, PatchPagePreview, PatchPathCursor, PatchPathPage, PatchRead, PatchRevision,
+    PatchSearchPage, PatchSearchRequest, PatchSourcePage, PatchSourceRequest, SourcePage,
 };
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::discussions::{
+    ApprovalView, DiscussionDrafts, DiscussionTarget, NoteAddress,
+};
 use reviewq_core::providers::http::Response;
 use reviewq_protocol::ids::GitSha;
 use serde::de::DeserializeOwned;
@@ -29,7 +31,6 @@ mod selection;
 mod source;
 mod wire;
 
-pub(super) use discussions::DiscussionCache;
 pub(super) use lease::Leases;
 use lease::{INLINE_LIMIT, IndexKey, IndexedPage, Key};
 

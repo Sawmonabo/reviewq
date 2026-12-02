@@ -40,7 +40,12 @@ pub(in crate::entry) async fn selected(
     let settings = source.context.revision.get();
     let (_, ordinal, revision) =
         query.position(&entry.core, SELECTION_CURSOR, &review_id, settings, 1)?;
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let result = provider
         .selected(
             source.value.identity.clone(),

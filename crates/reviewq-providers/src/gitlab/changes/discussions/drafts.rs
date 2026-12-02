@@ -2,19 +2,20 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use reviewq_core::Error;
-use reviewq_core::changes::{
-    DiscussionDraft, DiscussionDrafts, DiscussionScope, DiscussionTarget, NoteAddress,
-    PatchRevision,
-};
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::changes::{DiscussionScope, PatchRevision};
 use reviewq_core::providers::connections::Identity;
+use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::discussions::{
+    DiscussionDraft, DiscussionDrafts, DiscussionTarget, NoteAddress,
+};
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    GitLab, MAX_DISCUSSION_BYTES, Position, UpstreamDiscussion, cache, content_fingerprint, project,
+    GitLab, MAX_DISCUSSION_BYTES, Position, UpstreamDiscussion, content_fingerprint, observations,
+    project,
 };
 
 const MAX_DRAFTS: usize = 250;
@@ -95,8 +96,8 @@ impl GitLab {
                 }
                 self.confirm_discussion_context(&source, &revision.id, mr_id)
                     .await?;
-                let weight = items.iter().map(cache::draft_bytes).sum();
-                Ok::<_, Error>(cache::Drafts {
+                let weight = items.iter().map(observations::draft_bytes).sum();
+                Ok::<_, Error>(observations::Drafts {
                     items: Arc::from(items),
                     weight,
                     limited,

@@ -42,7 +42,7 @@ pub async fn resolve(
         ));
     }
     let active = sources.current().await?;
-    let source = active.reader.ok_or(Error::NotFound)?;
+    let source = active.reader.ok_or(Error::NotFound)?.reviews;
     let workspace = store.workspace_context(actor.clone()).await?.value;
     if active.revision != workspace.revision {
         return Err(Error::StaleRevision);

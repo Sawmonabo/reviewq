@@ -69,6 +69,8 @@ macro_rules! text_id {
 const MAX_ID_BYTES: usize = 512;
 /// Longest Git hosting discussion ID a batch or an assessment names.
 pub(crate) const MAX_DISCUSSION_ID_BYTES: usize = 256;
+/// Longest provider ID, in bytes.
+const MAX_PROVIDER_ID_BYTES: usize = 32;
 /// Longest cursor token, in bytes.
 const MAX_CURSOR_BYTES: usize = 8192;
 /// The largest finding number, the most nine digits hold: `F-999999999`.
@@ -225,6 +227,13 @@ text_id!(
     PatchETag,
     valid_etag,
     "etag_schema"
+);
+text_id!(
+    /// The ID a provider declares, unique across agents, Git hosts and issue trackers, such as
+    /// `gitlab`: 1 to 32 bytes of lowercase letters, digits and `-`.
+    ProviderId,
+    provider_id,
+    "provider_id_schema"
 );
 
 /// An ID or counter is outside its supported representation.
@@ -421,6 +430,13 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
+fn provider_id(value: &str) -> bool {
+    (1..=MAX_PROVIDER_ID_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
 fn valid_etag(value: &str) -> bool {
     value
         .strip_prefix('"')
@@ -474,6 +490,10 @@ pub(crate) fn nullable_git_sha_schema(
     let mut schema = git_sha_schema(generator);
     schema.insert("type".into(), serde_json::json!(["string", "null"]));
     schema
+}
+
+fn provider_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "pattern": "^[a-z0-9-]{1,32}$" })
 }
 
 fn etag_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {

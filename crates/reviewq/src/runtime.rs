@@ -15,10 +15,11 @@ use reviewq_core::launch::{
     LaunchStore, NativeLauncher, NativeLaunchers, NativeModelReader, NativeModels,
 };
 use reviewq_core::notifications::DesktopStore;
+use reviewq_core::providers::git_hosting::provider::GitHostingConnection;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::reports::DrawingRenderer;
 use reviewq_core::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
-use reviewq_core::sources::{ReviewSourceReader, SourceRefreshStore};
+use reviewq_core::sources::SourceRefreshStore;
 use reviewq_core::workspace::{WorkspaceConfig, WorkspaceStore};
 use reviewq_core::{Core, Options};
 use reviewq_platform::{folders, process, wsl};
@@ -187,7 +188,13 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 .await?;
         }
     }
-    let validation_source = source.map(|source| Arc::new(source) as Arc<dyn ReviewSourceReader>);
+    let validation_source = source.map(|source| {
+        let gitlab = Arc::new(source);
+        GitHostingConnection {
+            reviews: gitlab.clone(),
+            changes: gitlab,
+        }
+    });
     let source = Arc::new(RuntimeSources::new(
         Core::clone(&store),
         settings_sources.clone(),

@@ -11,14 +11,15 @@ use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::git_hosting::MrIdentity;
 use crate::providers::agents::identity::SessionTarget;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::MergeRequestAddress;
+use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue::{
-    ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, ReviewSource, SelectedLead,
+    ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, SelectedLead,
 };
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sources::MergeRequestAddress;
 use crate::sqlite::refresh::read_sync;
 
 impl ReviewLookup for Core {
@@ -213,9 +214,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use crate::Error;
-    use crate::git_hosting::GitLabOrigin;
+    use crate::providers::git_hosting::GitHostingOrigin;
+    use crate::providers::git_hosting::provider::MergeRequestAddress;
     use crate::queue::ReviewLookup;
-    use crate::sources::MergeRequestAddress;
     use reviewq_utils::fs::AbsolutePath;
 
     use crate::Core;
@@ -260,7 +261,7 @@ mod tests {
                 .unwrap();
             let known = async |path: &str, iid: &str| {
                 let address = MergeRequestAddress {
-                    origin: GitLabOrigin::from_canonical("https://git.example").unwrap(),
+                    origin: GitHostingOrigin::from_canonical("https://git.example").unwrap(),
                     project_path: path.into(),
                     iid: iid.parse().unwrap(),
                 };

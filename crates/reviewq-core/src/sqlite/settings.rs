@@ -14,7 +14,7 @@ use crate::events::snapshot;
 use crate::providers::connections::{
     Connection, Identity, SavedConnection, SecretToken, VerifiedAccount,
 };
-use crate::queue::ReviewAuthor;
+use crate::providers::git_hosting::reviews::ReviewAuthor;
 use crate::settings::scope::{JiraTokenType, Provider};
 use crate::settings::{self, ConnectionSummary, Connections, SavedCredentials, SettingsStore};
 

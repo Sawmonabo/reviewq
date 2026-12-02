@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use reviewq_core::Error;
-use reviewq_core::sources::{CommentOrder, TicketComment, TicketCommentPage, TicketOpening};
+use reviewq_core::providers::issue_trackers::provider::{
+    CommentOrder, TicketComment, TicketCommentPage, TicketOpening,
+};
 use reviewq_protocol::ids::TicketKey;
 use tokio::sync::OnceCell;
 

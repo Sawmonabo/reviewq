@@ -1,6 +1,6 @@
 use reviewq_core::Error;
 use reviewq_core::changes::{PatchFile, PatchPath, PatchPathCursor, PatchPathPage};
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use serde::Deserialize;
 use serde::de::IgnoredAny;

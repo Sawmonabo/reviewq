@@ -1,12 +1,14 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
+use reviewq_protocol::ids::provider::MergeRequestIid;
+
 use super::UpdateSeek;
 
 /// Three rows a page, so a short list spans several.
 const PAGE: usize = 3;
 
-/// The rows GitLab lists of `(iid, updated at)`, oldest update first and newest ID first within
+/// The rows the Git host lists of `(iid, updated at)`, oldest update first and newest ID first within
 /// one moment, from `since` inclusive.
 fn listed(list: &[(u64, i64)], since: Option<i64>) -> Vec<(u64, i64)> {
     let mut rows: Vec<_> = list
@@ -18,7 +20,7 @@ fn listed(list: &[(u64, i64)], since: Option<i64>) -> Vec<(u64, i64)> {
     rows
 }
 
-/// One read as GitLab's reader makes it: the page after `skip` rows, whether more follow, and
+/// One read as the Git host's reader makes it: the page after `skip` rows, whether more follow, and
 /// then the row before the page when `seek` counts.
 fn read(list: &[(u64, i64)], seek: UpdateSeek) -> (Vec<(u64, i64)>, bool, UpdateSeek) {
     let rows = listed(list, seek.since());
@@ -27,9 +29,13 @@ fn read(list: &[(u64, i64)], seek: UpdateSeek) -> (Vec<(u64, i64)>, bool, Update
     let page = rows[start..end].to_vec();
     let at_boundary = seek
         .boundary()
-        .and_then(|(offset, _)| rows.get(offset as usize).map(|(iid, _)| *iid));
+        .and_then(|(offset, _)| rows.get(offset as usize).map(|(iid, _)| number(*iid)));
     let next = seek
-        .next(page.iter().map(|(iid, at)| (*at, *iid)), at_boundary, None)
+        .next(
+            page.iter().map(|(iid, at)| (*at, number(*iid))),
+            at_boundary,
+            None,
+        )
         .unwrap();
     (page, end < rows.len() || seek.moved(at_boundary), next)
 }
@@ -69,4 +75,8 @@ fn a_scan_reads_every_row_while_the_list_moves() {
     }
     assert_eq!(seen, (1..=9).collect());
     assert!(again, "the moment was read again from its start");
+}
+
+fn number(iid: u64) -> MergeRequestIid {
+    MergeRequestIid::try_from(iid).unwrap()
 }

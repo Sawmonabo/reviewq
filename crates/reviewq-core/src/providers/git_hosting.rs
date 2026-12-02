@@ -1,19 +1,30 @@
-//! The verified Git hosting origin and the merge request identity under it.
+//! The Git hosting kind of provider: the verified origin and the merge request identity under
+//! it, and the contract a Git hosting provider implements.
 
 use reviewq_protocol::ids::InvalidId;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 
+pub mod descriptor;
+pub mod diffs;
+pub mod discussions;
+pub mod links;
+pub mod provider;
+pub mod registry;
+pub mod reviews;
+pub mod services;
+pub mod update_seek;
+
 /// Longest origin text, as long as the longest ID.
 const MAX_ID_BYTES: usize = 512;
 
-/// An HTTP(S) origin canonicalized and verified by the GitLab adapter.
+/// An HTTP(S) origin canonicalized and verified by the Git hosting provider.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct GitLabOrigin(Box<str>);
+pub struct GitHostingOrigin(Box<str>);
 
-impl GitLabOrigin {
+impl GitHostingOrigin {
     /// Accepts the serialization of a verified canonical URL origin.
     ///
-    /// The adapter proves the URL grammar, hostname normalization, port and
+    /// The provider proves the URL grammar, hostname normalization, port and
     /// authority before calling this constructor. This checks the boundary
     /// representation without an independent URL parser.
     pub fn from_canonical(value: &str) -> Result<Self, InvalidId> {
@@ -36,16 +47,16 @@ impl GitLabOrigin {
     }
 }
 
-/// The verified GitLab identity independent of titles, paths and ReviewQ IDs.
+/// The verified merge request identity, independent of titles, paths and ReviewQ IDs.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct MrIdentity {
-    origin: GitLabOrigin,
+    origin: GitHostingOrigin,
     project_id: ProjectId,
     iid: MergeRequestIid,
 }
 
 impl MrIdentity {
-    pub fn new(origin: GitLabOrigin, project_id: ProjectId, iid: MergeRequestIid) -> Self {
+    pub fn new(origin: GitHostingOrigin, project_id: ProjectId, iid: MergeRequestIid) -> Self {
         Self {
             origin,
             project_id,
@@ -53,7 +64,7 @@ impl MrIdentity {
         }
     }
 
-    pub fn origin(&self) -> &GitLabOrigin {
+    pub fn origin(&self) -> &GitHostingOrigin {
         &self.origin
     }
 

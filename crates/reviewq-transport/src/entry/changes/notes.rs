@@ -4,10 +4,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::changes::{
-    DiscussionDraft, DiscussionInvalidation, DiscussionScope, DiscussionTarget, NoteAddress,
-};
+use reviewq_core::changes::{DiscussionInvalidation, DiscussionScope};
 use reviewq_core::markdown::displayed_markdown;
+use reviewq_core::providers::git_hosting::discussions::{
+    DiscussionDraft, DiscussionTarget, NoteAddress,
+};
 use reviewq_protocol::api::changes::notes::{DiscussionDestination, DiscussionDestinationResponse};
 use reviewq_protocol::api::changes::{
     DiscussionResolution, NoteKind, PatchDiscussion, PatchDiscussionNote,
@@ -148,7 +149,12 @@ pub(in crate::entry) async fn note_destination(
         Address::Published { thread, .. } => NoteAddress::Published(thread.clone()),
         Address::Draft { note } => NoteAddress::Draft(*note),
     };
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     let target = provider
         .discussion_target(source.value.identity.clone(), scope.provider()?, address)
         .await;

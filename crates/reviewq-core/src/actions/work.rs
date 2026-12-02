@@ -2,7 +2,7 @@ use futures_util::future::BoxFuture;
 use reviewq_protocol::api::actions::{Approval, Evidence};
 
 use crate::hosts::MessageBody;
-use crate::sources::ReviewSourceReader;
+use crate::providers::git_hosting::provider::ReviewListing;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
 use crate::{Core, Error};
 
@@ -31,7 +31,7 @@ pub trait PublicationWorkerStore: Send + Sync {
 
 pub async fn run_due_publications(
     store: &Core,
-    sources: &dyn ReviewSourceReader,
+    sources: &dyn ReviewListing,
     native: &dyn NativeWorkflowProof,
 ) -> Result<(), Error> {
     for work in store.due_publications(4).await? {
@@ -47,7 +47,7 @@ pub async fn run_due_publications(
 
 async fn check(
     store: &Core,
-    sources: &dyn ReviewSourceReader,
+    sources: &dyn ReviewListing,
     native: &dyn NativeWorkflowProof,
     work: ActionWork,
 ) -> Result<(), Error> {

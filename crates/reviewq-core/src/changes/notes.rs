@@ -4,8 +4,9 @@ use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 
-use super::{Discussion, DiscussionAnchor, PatchRevision};
+use super::PatchRevision;
 use crate::Error;
+use crate::providers::git_hosting::discussions::Discussion;
 use crate::search::TextMatch;
 
 pub struct DiscussionScope {
@@ -28,34 +29,6 @@ pub struct DiscussionPage {
     pub items: Arc<[Discussion]>,
     pub next_page: Option<u32>,
     pub limited: bool,
-}
-
-#[derive(Eq, PartialEq)]
-pub struct DiscussionDraft {
-    pub id: u64,
-    pub fingerprint: [u8; 32],
-    pub account: u64,
-    pub author: String,
-    pub body: String,
-    pub parent: Option<String>,
-    pub anchor: Option<DiscussionAnchor>,
-    pub outdated: bool,
-}
-
-pub struct DiscussionDrafts {
-    pub observation: String,
-    pub items: Arc<[DiscussionDraft]>,
-    pub limited: bool,
-}
-
-pub enum NoteAddress {
-    Published(String),
-    Draft(u64),
-}
-
-pub enum DiscussionTarget {
-    Published(Discussion),
-    Draft(DiscussionDraft),
 }
 
 /// Only normalized observation metadata is retained in the event journal and store.
@@ -94,15 +67,6 @@ pub struct NoteOccurrence {
     pub snippet: String,
     pub highlight_start: usize,
     pub highlight_end: usize,
-}
-
-/// Pick the largest bounded page whose first row is this exact provider offset.
-pub fn discussion_page_at(offset: u32, maximum: u16) -> (u32, u16) {
-    let limit = [40, 20, 10, 5, 1]
-        .into_iter()
-        .find(|size| *size <= maximum && offset.is_multiple_of(u32::from(*size)))
-        .unwrap_or(1);
-    (offset / u32::from(limit) + 1, limit)
 }
 
 pub fn note_occurrence(text: &str, span: TextMatch) -> NoteOccurrence {

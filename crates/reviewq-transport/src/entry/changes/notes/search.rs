@@ -6,10 +6,10 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::changes::{
-    DiscussionAnchor, DiscussionInvalidation, DiscussionPage, DiscussionPageRequest,
-    NoteOccurrence, discussion_page_at, note_occurrence,
+    DiscussionInvalidation, DiscussionPage, DiscussionPageRequest, NoteOccurrence, note_occurrence,
 };
 use reviewq_core::markdown::displayed_markdown;
+use reviewq_core::providers::git_hosting::discussions::{DiscussionAnchor, discussion_page_at};
 use reviewq_core::search::{FoldedText, Literal};
 use reviewq_protocol::api::changes::notes::{
     DiscussionSearch, DiscussionSearchMatch, DiscussionSearchResponse,
@@ -208,7 +208,12 @@ pub(in crate::entry) async fn search_notes(
             (page, next)
         }
         After::Drafts { point } => {
-            let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+            let provider = source
+                .context
+                .reader
+                .as_ref()
+                .map(|connection| &connection.changes)
+                .ok_or(Error::Unavailable)?;
             let read = provider
                 .discussion_drafts(source.value.identity.clone(), scope.provider()?)
                 .await;
@@ -336,7 +341,12 @@ async fn read_search_page(
     mut limit: u16,
     point: Point,
 ) -> Result<(DiscussionPage, u32, u16), Error> {
-    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
+    let provider = source
+        .context
+        .reader
+        .as_ref()
+        .map(|connection| &connection.changes)
+        .ok_or(Error::Unavailable)?;
     loop {
         let request = DiscussionPageRequest {
             scope: scope.provider()?,

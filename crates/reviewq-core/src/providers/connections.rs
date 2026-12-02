@@ -7,6 +7,35 @@ use crate::Error;
 use crate::settings::TokenChange;
 use crate::settings::scope::{JiraTokenType, Provider};
 
+/// One field of a connection a provider declares, in the order the settings page draws it.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingsField {
+    /// The field's key, as the connection's values hold it.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub input: FieldInput,
+    pub placeholder: Option<&'static str>,
+    /// The values a `Choice` field takes, in the order offered.
+    pub choices: &'static [FieldChoice],
+    pub default: Option<&'static str>,
+}
+
+/// How a settings field is entered. The token is the `Password` field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldInput {
+    Url,
+    Email,
+    Password,
+    Choice,
+}
+
+/// One value a `Choice` field offers, and its label.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldChoice {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Connection {
     GitLab {

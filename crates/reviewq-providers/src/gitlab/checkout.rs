@@ -1,12 +1,12 @@
 use percent_encoding::percent_decode_str;
 use reviewq_core::Error;
-use reviewq_core::workspace::ConfiguredProject;
+use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
 use url::Url;
 
 use super::GitLab;
 
 impl GitLab {
-    pub(super) async fn verify_checkout_remote(
+    pub(crate) async fn verify_checkout_remote(
         &self,
         project: ConfiguredProject,
         remote: String,

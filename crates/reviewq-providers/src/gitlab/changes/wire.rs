@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use reviewq_core::Error;
 use reviewq_core::changes::{PatchFile, PatchMetrics, PatchRead};
-use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::http::ResponseReader;
 use reviewq_protocol::api::changes::PatchAvailability;
 use sha2::{Digest, Sha256};

@@ -87,7 +87,9 @@ pub(in crate::entry) async fn execute(
     let source = entry.source.current().await?.reader;
     execute_decision(
         entry.store.as_ref(),
-        source.as_deref(),
+        source
+            .as_ref()
+            .map(|connection| connection.reviews.as_ref()),
         &entry.checkpoints,
         actor,
         request,
