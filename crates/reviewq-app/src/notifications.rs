@@ -2,7 +2,7 @@
 
 mod desktop;
 mod native;
-pub use desktop::{DesktopClaim, DesktopNotifier, DesktopOutcome, DesktopStore, dispatch_desktop};
+pub use desktop::{DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop};
 pub use native::{
     DiscoveredChildren, NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence,
     TrackedNative, poll_native_attention,

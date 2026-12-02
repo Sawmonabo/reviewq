@@ -1,10 +1,10 @@
 //! The process hosting a Claude session, and the one proof that it died. The heartbeat helper
 //! names its own parent, the `claude` process that runs the session, and the service reads
-//! that process back through `hosts::process`. The service keeps a host only when it ran on the
-//! service's own boot and pid namespace when it was reported (`is_local`), so a later boot
-//! proves that host's kernel, and the host with it, has stopped.
+//! that process back through `reviewq_platform::process`. The service keeps a host only when it
+//! ran on the service's own boot and pid namespace when it was reported (`is_local`), so a
+//! later boot proves that host's kernel, and the host with it, has stopped.
 
-use crate::hosts::process;
+use reviewq_platform::process;
 
 /// Longest boot ID or pid namespace accepted, in bytes. A boot ID is a 36-byte UUID and a
 /// namespace reads `pid:[<inode>]`.

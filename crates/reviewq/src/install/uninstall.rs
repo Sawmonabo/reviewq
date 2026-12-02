@@ -4,18 +4,19 @@
 //! else is gone; then the Windows notification identity; and, last of a data deletion that
 //! removed the record, the installation lock's file.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use data_encoding::HEXLOWER;
-use reviewq_app::notifications::DesktopOutcome;
+use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
+use reviewq_platform::folders::find_executable;
+use reviewq_platform::systemd;
 use reviewq_providers::HookRevocation;
 use reviewq_store::SqliteStore;
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::text::{clip, with_full_stop};
 use sha2::Digest;
-use tokio::process::Command;
 
 use super::{
     Failure, Inventory, claude, codex_hook, codex_plugin, data, files, journal, load,
@@ -47,7 +48,7 @@ async fn preflight(paths: &mut Paths) -> Result<Inventory, Failure> {
         ));
     }
     if let Some(active) = &inventory.active {
-        service::manager().await?;
+        systemd::manager_version().await?;
         service::unit_location(paths).await?;
         if let Some(unit) = files::read_unit(&paths.unit)? {
             if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) != active.unit {
@@ -73,60 +74,46 @@ pub(crate) async fn start_job(paths: &Paths, delete_data: bool) -> Result<(), Fa
         .filter(|_| inventory.active.is_some())
         .ok_or_else(|| refused("ReviewQ is not installed for this profile."))?;
     let job = format!("{}.service", service::UNINSTALL_JOB);
-    if service::unit_state(&job).await?.1 {
+    if systemd::unit_state(&job).await?.1 {
         return Err(refused("An uninstall is already running."));
     }
     let data_home = paths::parent(&paths.profile)?;
-    let mut command = Command::new("systemd-run");
-    command.args([
-        "--user",
-        "--unit",
-        service::UNINSTALL_JOB,
-        "--collect",
-        "--quiet",
-        "--service-type=exec",
-        "--property=UMask=0077",
-    ]);
     // Exactly the variables the installed unit sets.
-    for (key, value) in [
-        ("HOME", paths.home.as_path()),
-        ("XDG_DATA_HOME", data_home),
-        ("XDG_CONFIG_HOME", &paths.config_home),
-        ("XDG_STATE_HOME", &paths.state_home),
-        ("CODEX_HOME", &paths.codex_home),
-    ] {
-        command.arg(setenv(key, value));
-    }
+    let mut environment = vec![
+        ("HOME", paths.home.as_os_str()),
+        ("XDG_DATA_HOME", data_home.as_os_str()),
+        ("XDG_CONFIG_HOME", paths.config_home.as_os_str()),
+        ("XDG_STATE_HOME", paths.state_home.as_os_str()),
+        ("CODEX_HOME", paths.codex_home.as_os_str()),
+    ];
+    let mut unset = Vec::new();
     if paths.claude_home_is_explicit {
-        command.arg(setenv("CLAUDE_CONFIG_DIR", &paths.claude_home));
+        environment.push(("CLAUDE_CONFIG_DIR", paths.claude_home.as_os_str()));
     } else {
-        command.arg("--property=UnsetEnvironment=CLAUDE_CONFIG_DIR");
+        unset.push("CLAUDE_CONFIG_DIR");
     }
     // The release's own binary: uninstall removes the `current` link, and Linux keeps a
     // running binary usable after its file is deleted.
-    command
-        .arg("--")
-        .arg(std::env::current_exe()?)
-        .args(["uninstall", "--expect-store", &store]);
+    let executable = std::env::current_exe()?;
+    let mut argv = vec![
+        executable.as_os_str(),
+        OsStr::new("uninstall"),
+        OsStr::new("--expect-store"),
+        OsStr::new(&store),
+    ];
     if delete_data {
-        command.arg("--delete-data");
+        argv.push(OsStr::new("--delete-data"));
     }
-    if service::output(command, true).await?.0 {
+    if systemd::run_transient(service::UNINSTALL_JOB, &environment, &unset, &argv).await? {
         return Ok(());
     }
-    if service::unit_state(&job).await?.1 {
+    if systemd::unit_state(&job).await?.1 {
         return Err(refused("An uninstall is already running."));
     }
     Err(refused(format!(
         "ReviewQ couldn't start its uninstall. Run {} in a terminal.",
         finishing(delete_data)
     )))
-}
-
-fn setenv(key: &str, value: &Path) -> OsString {
-    let mut argument = OsString::from(format!("--setenv={key}="));
-    argument.push(value);
-    argument
 }
 
 /// Something an uninstall left in place, already reported with the reason.
@@ -267,7 +254,7 @@ async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failu
     if conflicts.is_empty() {
         start_door::remove(paths)?;
     }
-    service::reload().await?;
+    systemd::daemon_reload().await?;
     if !conflicts.is_empty() {
         conflicts.extend(kept_hooks);
         let mut message = preserved_entries(&conflicts).to_string();
@@ -633,10 +620,10 @@ async fn notify(paths: &Paths, body: &str) {
             return;
         }
     }
-    if let Some(binary) = runtime_settings::executable("notify-send")
+    if let Some(binary) = find_executable("notify-send")
         && let Some(binary) = binary.to_str()
     {
-        let _ =
-            service::capture(binary, &["--app-name=ReviewQ", "--", "ReviewQ", body], true).await;
+        let arguments = notify_send_arguments(None, "ReviewQ", body);
+        let _ = service::capture(binary, &arguments, true).await;
     }
 }

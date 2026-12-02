@@ -14,6 +14,7 @@ use axum::response::Response;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use reviewq_platform::systemd;
 
 use crate::{runtime_settings, service};
 
@@ -59,7 +60,7 @@ pub(crate) async fn run() -> Result<(), Failure> {
         builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(router));
     let _ = tokio::time::timeout(CONNECTION, connection).await;
     if started.load(Ordering::Acquire)
-        && let Err(error) = service::start_without_waiting().await
+        && let Err(error) = systemd::start_without_waiting(service::UNIT).await
     {
         eprintln!("The start door could not start ReviewQ: {error}");
     }

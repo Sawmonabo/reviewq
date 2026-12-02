@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_platform::desktop::windows::WindowsDesktop;
 use tokio::sync::watch;
 
 use super::{Failure, Release, files, load, paths::Paths, probe};
@@ -18,9 +19,7 @@ pub(crate) enum StartupPermission {
 }
 
 impl Managed {
-    pub(crate) fn windows_sender(
-        &self,
-    ) -> Result<Option<reviewq_providers::WindowsDesktop>, Failure> {
+    pub(crate) fn windows_sender(&self) -> Result<Option<WindowsDesktop>, Failure> {
         self.release.windows_sender()
     }
 

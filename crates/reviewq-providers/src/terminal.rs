@@ -1,14 +1,12 @@
 //! Argument-vector launch and exact shell-quoted commands for native conversations.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::history::HistorySession;
 use reviewq_app::hosts::{NativeTerminal, TerminalHandoff, TerminalInstruction};
 use reviewq_domain::session::HostProvider;
-use tokio::process::Command;
+use reviewq_platform::terminal::open_in_windows_terminal;
 
 use crate::claude::jobs::{Job, JobKind, claude_job, native_command};
 
@@ -113,46 +111,13 @@ impl NativeTerminal for Terminal {
                 shlex::try_join(argv.iter().copied()).map_err(|_| AppError::Unavailable)?
             );
             let opened = if open && let Some(distro) = &self.wsl_distribution {
-                open_wsl(distro, cwd, &argv).await
+                open_in_windows_terminal(distro, cwd, &argv).await
             } else {
                 false
             };
             Ok(TerminalHandoff::Command { command, opened })
         })
     }
-}
-
-async fn open_wsl(distro: &str, cwd: &str, argv: &[&str]) -> bool {
-    if distro.starts_with('-')
-        || distro.is_empty()
-        || [distro, cwd]
-            .into_iter()
-            .chain(argv.iter().copied())
-            .any(|value| value.contains(';') || value.chars().any(char::is_control))
-    {
-        return false;
-    }
-    let mut command = Command::new("wt.exe");
-    command
-        .args([
-            "new-tab",
-            "--title",
-            "ReviewQ",
-            "wsl.exe",
-            "--distribution",
-            distro,
-            "--cd",
-            cwd,
-            "--exec",
-        ])
-        .args(argv)
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    tokio::time::timeout(Duration::from_secs(3), command.status())
-        .await
-        .is_ok_and(|status| status.is_ok_and(|status| status.success()))
 }
 
 fn utf8(path: &Path) -> Result<&str, AppError> {

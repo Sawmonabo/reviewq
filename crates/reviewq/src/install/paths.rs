@@ -5,6 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use reviewq_platform::folders;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -30,20 +31,16 @@ pub(crate) struct Paths {
 
 impl Paths {
     pub(crate) fn resolve() -> Result<Self, Failure> {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or("HOME is not set.")?;
+        let home = folders::home().ok_or("HOME is not set.")?;
         absolute(&home)?;
-        let xdg = |name: &str, fallback: &str| {
-            env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .unwrap_or_else(|| home.join(fallback))
-        };
         let profile = crate::runtime::profile(None)?;
-        let config_home = xdg("XDG_CONFIG_HOME", ".config");
-        let state_home = xdg("XDG_STATE_HOME", ".local/state");
-        let codex_home = xdg("CODEX_HOME", ".codex");
+        // `HOME` is absolute here, so each folder has its fallback under it.
+        let config_home = folders::config_home().ok_or("HOME is not set.")?;
+        let state_home = folders::state_home().ok_or("HOME is not set.")?;
+        let codex_home = env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".codex"));
         let claude_config_dir = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
         let claude_home_is_explicit = claude_config_dir.is_some();
         let claude_home = claude_config_dir.unwrap_or_else(|| home.join(".claude"));

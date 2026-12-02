@@ -1,6 +1,7 @@
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::events::ResourceKey;
-use reviewq_app::notifications::{DesktopClaim, DesktopOutcome, DesktopStore};
+use reviewq_app::notifications::{DesktopClaim, DesktopStore};
+use reviewq_platform::desktop::DesktopOutcome;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -8,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use data_encoding::HEXLOWER;
 use reviewq_app::access::Actor;
 use reviewq_app::hosts::{ClaudeCompanion, LeadStore, NativeHost, recover_delivery};
 use reviewq_app::launch::{
@@ -19,6 +19,7 @@ use reviewq_app::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
 use reviewq_app::sources::{ReviewSourceReader, SourceRefreshStore};
 use reviewq_app::workspace::{WorkspaceConfig, WorkspaceStore};
 use reviewq_domain::session::HostProvider;
+use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
     Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, SourceNetwork,
     Terminal, TerminalProvider, Workflows,
@@ -28,7 +29,7 @@ use reviewq_transport::{
     BrowserDesktop, ServiceEndpoint, ServiceIdentity, StartupState, WorkflowIntegration,
 };
 use reviewq_utils::fs::AbsolutePath;
-use sha2::{Digest, Sha256};
+use reviewq_utils::hash::sha256;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -57,14 +58,7 @@ pub(crate) fn profile(override_path: Option<PathBuf>) -> Result<PathBuf, Failure
     if let Some(path) = override_path {
         return Ok(path);
     }
-    let xdg = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    Ok(xdg
-        .or_else(|| home.map(|path| path.join(".local/share")))
+    Ok(folders::data_home()
         .ok_or("cannot resolve a private profile")?
         .join("reviewq"))
 }
@@ -95,7 +89,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     }
     create_profile(&profile)?;
     let agent_verifier = agent_key::verifier(&profile)?;
-    let build_digest = executable_digest()?;
+    let build_digest = HEXLOWER.encode(&process::executable_digest()?);
     let managed = if options.managed {
         Some(install::Managed::verify(&profile, &build_digest).await?)
     } else {
@@ -296,7 +290,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .wsl_distribution
             .or(settings.wsl_distribution)
             .filter(|value| !value.is_empty())
-            .or_else(|| std::env::var("WSL_DISTRO_NAME").ok())
+            .or_else(wsl::distribution)
     };
     let terminal = Arc::new(Terminal::new(
         terminal_provider(codex_executable, codex_home, true),
@@ -315,7 +309,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let chromium = settings
         .chromium_command
         .as_deref()
-        .and_then(runtime_settings::executable);
+        .and_then(folders::find_executable);
     let drawing_renderer = {
         let (web, profile) = (web.clone(), profile.clone());
         tokio::task::spawn_blocking(move || diagram::Chromium::open(chromium, web, profile))
@@ -481,7 +475,7 @@ fn default_executable(name: &str, configured: Option<&str>, validation: bool) ->
         return None;
     }
     if let Some(configured) = configured {
-        return runtime_settings::executable(configured);
+        return folders::find_executable(configured);
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -645,7 +639,7 @@ pub(crate) fn read_endpoint(profile: &Path) -> Result<ServiceEndpoint, Failure> 
     let endpoint = read_descriptor(profile)?;
     let identity = endpoint.identity();
     if executable_file().ok().as_ref() != Some(&identity.executable_file)
-        && executable_digest()? != identity.build_digest
+        && HEXLOWER.encode(&process::executable_digest()?) != identity.build_digest
     {
         return Err(MISMATCH.into());
     }
@@ -689,7 +683,7 @@ fn read_descriptor(profile: &Path) -> Result<ServiceEndpoint, Failure> {
 }
 
 pub(crate) fn profile_id(path: &Path) -> String {
-    hex(&Sha256::digest(path.as_os_str().as_bytes()))
+    HEXLOWER.encode(&sha256(path.as_os_str().as_bytes()))
 }
 
 /// The running executable's file: device, inode, size, and modification and change times.
@@ -705,27 +699,6 @@ fn executable_file() -> Result<String, Failure> {
         file.ctime(),
         file.ctime_nsec()
     ))
-}
-
-fn executable_digest() -> Result<String, Failure> {
-    let mut file = File::open("/proc/self/exe")?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 32 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(hex(&digest.finalize()));
-        }
-        digest.update(&buffer[..read]);
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut result = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(&mut result, "{byte:02x}").expect("writing to a String");
-    }
-    result
 }
 
 /// The owner-only regular file at `path`, opened for reading without following a symlink.

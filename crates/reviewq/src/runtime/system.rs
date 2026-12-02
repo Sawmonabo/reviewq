@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::system::{SystemControl, SystemFacts, SystemMode, SystemRefusal};
+use reviewq_platform::systemd;
 use tokio::sync::watch;
 
 use crate::install::{self, data::Folders, paths::Paths};
@@ -151,7 +152,7 @@ impl SystemControl for System {
 async fn stop(shutdown: watch::Sender<bool>, lock: File) {
     let mut stopping = shutdown.subscribe();
     let asked = tokio::select! {
-        asked = service::stop_without_waiting() => asked,
+        asked = systemd::stop_without_waiting(service::UNIT) => asked,
         () = signalled(&mut stopping) => Ok(()),
     };
     if tokio::time::timeout(STOP_SIGNAL, signalled(&mut stopping))

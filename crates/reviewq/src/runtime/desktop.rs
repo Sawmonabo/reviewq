@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reviewq_app::access::AppFuture;
-use reviewq_app::notifications::{
-    DesktopClaim, DesktopNotifier, DesktopOutcome, DesktopStore, dispatch_desktop,
-};
-use reviewq_providers::{LinuxDesktopNotifier, WindowsDesktop, WindowsDesktopNotifier};
+use reviewq_app::notifications::{DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop};
+use reviewq_platform::desktop::{DesktopOutcome, windows::WindowsDesktop};
+use reviewq_platform::folders::find_executable;
+use reviewq_providers::{LinuxDesktopNotifier, WindowsDesktopNotifier};
 use reviewq_store::SqliteStore;
 use reviewq_transport::{BrowserDesktop, BrowserOffer};
 use tokio::task::JoinHandle;
@@ -28,7 +28,7 @@ pub(super) fn start(
         Ok(Some(windows)) => WindowsDesktopNotifier::new(address, windows)
             .map(|sender| Box::new(sender) as Box<dyn DesktopNotifier>),
         Ok(None) => {
-            let executable = crate::runtime_settings::executable("notify-send")
+            let executable = find_executable("notify-send")
                 .unwrap_or_else(|| PathBuf::from("/usr/bin/notify-send"));
             LinuxDesktopNotifier::new(address, executable)
                 .map(|sender| Box::new(sender) as Box<dyn DesktopNotifier>)

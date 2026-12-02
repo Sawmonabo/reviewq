@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/reviewq-utils",
+    "crates/reviewq-platform",
     "crates/reviewq-domain",
     "crates/reviewq-protocol",
     "crates/reviewq-app",
@@ -18,12 +19,17 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+reviewq-platform = { path = "crates/reviewq-platform" }
 reviewq-utils = { path = "crates/reviewq-utils" }
+base64 = "0.22"
+data-encoding = "2.11.1"
 rustix = "1"
+serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11.1"
 tempfile = "3.27"
 thiserror = "2"
 tokio = "1.54.1"
+url = "2.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

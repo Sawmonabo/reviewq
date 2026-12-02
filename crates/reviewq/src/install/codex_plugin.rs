@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
+use reviewq_platform::process::run_command;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use reviewq_utils::process::TextOutput;
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,6 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use super::{Failure, bundle, codex_hook, own, paths, paths::Paths};
-use crate::service;
 
 /// The assembled marketplace's folder in the profile.
 pub(super) const FOLDER: &str = "codex-marketplace";
@@ -304,7 +304,7 @@ impl Codex<'_> {
             .args(args)
             .current_dir(&self.paths.state)
             .env("CODEX_HOME", self.home);
-        service::run(command, true).await
+        Ok(run_command(command, true).await?)
     }
 
     /// Runs `args` and returns its output, or fails with Codex's own reason.

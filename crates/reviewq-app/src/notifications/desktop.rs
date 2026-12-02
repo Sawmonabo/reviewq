@@ -1,4 +1,5 @@
 use reviewq_domain::identity::{NotificationId, ReviewId, RunId, SessionKey};
+use reviewq_platform::desktop::DesktopOutcome;
 
 use crate::access::{AppError, AppFuture};
 
@@ -31,12 +32,6 @@ impl DesktopClaim {
             label
         }
     }
-}
-
-pub enum DesktopOutcome {
-    Delivered,
-    NotStarted(&'static str),
-    Uncertain(&'static str),
 }
 
 pub trait DesktopStore: Send + Sync {

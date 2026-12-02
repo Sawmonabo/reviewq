@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use reviewq_app::access::AppError;
 use reviewq_app::hosts::recovery::{NativeFailure, RecoveryKind};
-use reviewq_app::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus, process};
+use reviewq_app::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
 use reviewq_app::notifications::{Kind, NativeAttention, NativeOccurrence, TrackedNative};
+use reviewq_platform::process;
 use serde::Deserialize;
 use tokio::net::UnixStream;
 use tokio::time::timeout;

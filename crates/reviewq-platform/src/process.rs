@@ -1,9 +1,28 @@
-//! What `/proc` says about a process, for the hosts that must prove one ended: the one reader
-//! of that format. Only absence proves anything: a process that exists says nothing about
-//! whether the work it hosted is still there.
+//! Running a lifecycle command within `systemd::LIMITS`, and what `/proc` says about a process:
+//! the one reader of that format, for the hosts that must prove one ended. Only absence proves
+//! anything: a process that exists says nothing about whether the work it hosted is still
+//! there.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
+
+use reviewq_utils::hash::sha256_reader;
+use reviewq_utils::process::{self, Limits, Output, TextOutput};
+use tokio::process::Command;
+
+use crate::{Error, systemd::LIMITS};
+
+/// Runs `command` without input within `LIMITS`, keeping the first 64 KiB of its error output
+/// when `errors`, and reads what it printed as text.
+pub async fn run_command(command: Command, errors: bool) -> Result<TextOutput, Error> {
+    let limits = Limits {
+        errors: errors.then_some(64 * 1024),
+        ..LIMITS
+    };
+    Ok(process::run(command, limits)
+        .await
+        .and_then(Output::into_text)?)
+}
 
 /// `/proc/sys/kernel/random/boot_id`, which names this boot of the machine, or `None` when it
 /// cannot be read.
@@ -42,9 +61,14 @@ pub fn ended(pid: u32, start_time: Option<u64>) -> bool {
     }
 }
 
+/// The SHA-256 digest of the running program's file.
+pub fn executable_digest() -> io::Result<[u8; 32]> {
+    sha256_reader(&mut File::open("/proc/self/exe")?)
+}
+
 /// The state and start time in `/proc/<pid>/stat`, read after the last `)` because the command
 /// name before it may hold spaces and parentheses; `None` when the text does not parse.
-fn stat(pid: u32) -> std::io::Result<Option<(char, u64)>> {
+fn stat(pid: u32) -> io::Result<Option<(char, u64)>> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let Some((_, rest)) = text.rsplit_once(')') else {
         return Ok(None);

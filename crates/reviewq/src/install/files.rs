@@ -4,6 +4,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
+use reviewq_platform::wsl;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use sha2::{Digest, Sha256};
 
@@ -216,8 +217,7 @@ pub(super) fn set(
     ensure_link(&paths.launcher, &launcher_target(paths))?;
     let config = crate::runtime_settings::config_path(&paths.profile, false);
     if !paths::exists(&config)? {
-        let body = std::env::var("WSL_DISTRO_NAME")
-            .ok()
+        let body = wsl::distribution()
             .filter(|value| !value.is_empty())
             .map_or_else(
                 || serde_json::json!({}),

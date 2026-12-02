@@ -5,8 +5,8 @@ use std::time::Duration;
 use reqwest::Client;
 use reviewq_domain::identity::{NativeSessionId, ReviewId, RunId, SessionKey};
 use reviewq_domain::session::HostProvider;
+use reviewq_platform::browser;
 use reviewq_protocol::EventCursorDto;
-use reviewq_providers::open_windows_browser;
 use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
 use serde::Deserialize;
 
@@ -406,13 +406,7 @@ pub(crate) async fn open(profile: &Path, options: Open) -> Result<(), Failure> {
         println!("{url}");
         return Ok(());
     }
-    let opened = match open_windows_browser(&url).await {
-        Some(opened) => opened,
-        None => crate::service::capture("xdg-open", &[url.as_str()], true)
-            .await
-            .is_ok_and(|(opened, _)| opened),
-    };
-    if !opened {
+    if !browser::open(&url).await {
         println!("Open ReviewQ at {url}");
     }
     Ok(())

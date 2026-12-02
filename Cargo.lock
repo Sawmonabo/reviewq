@@ -1951,6 +1951,7 @@ dependencies = [
  "reqwest",
  "reviewq-app",
  "reviewq-domain",
+ "reviewq-platform",
  "reviewq-protocol",
  "reviewq-providers",
  "reviewq-store",
@@ -1977,6 +1978,7 @@ dependencies = [
  "icu_casemap",
  "markdown",
  "reviewq-domain",
+ "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
  "satteri-pulldown-cmark",
@@ -1994,6 +1996,19 @@ name = "reviewq-domain"
 version = "0.1.0"
 dependencies = [
  "reviewq-utils",
+]
+
+[[package]]
+name = "reviewq-platform"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "data-encoding",
+ "reviewq-utils",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2022,6 +2037,7 @@ dependencies = [
  "reqwest",
  "reviewq-app",
  "reviewq-domain",
+ "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
  "rustix",
@@ -2043,6 +2059,7 @@ version = "0.1.0"
 dependencies = [
  "reviewq-app",
  "reviewq-domain",
+ "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
  "rusqlite",
@@ -2069,6 +2086,7 @@ dependencies = [
  "hyper-util",
  "reviewq-app",
  "reviewq-domain",
+ "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
  "rmcp",

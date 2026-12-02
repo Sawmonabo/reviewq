@@ -1,9 +1,10 @@
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use reviewq_platform::folders;
 use serde::Deserialize;
 
 const MAX_BYTES: u64 = 8192;
@@ -41,15 +42,7 @@ pub(crate) fn config_path(profile: &Path, validation: bool) -> PathBuf {
     if validation || crate::runtime::profile(None).as_deref().ok() != Some(profile) {
         return profile.join("runtime.json");
     }
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".config"))
-        })
+    folders::config_home()
         .map(|root| root.join("reviewq/runtime.json"))
         .unwrap_or_else(|| profile.join("runtime.json"))
 }
@@ -161,20 +154,4 @@ fn valid_command(value: &str) -> bool {
         && value.len() <= 4096
         && !value.chars().any(char::is_control)
         && (path.is_absolute() || !value.contains('/'))
-}
-
-pub(crate) fn executable(value: &str) -> Option<PathBuf> {
-    let path = Path::new(value);
-    let valid = |path: &Path| {
-        path.metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    };
-    if path.is_absolute() {
-        return valid(path).then(|| path.to_path_buf());
-    }
-    let search = std::env::var_os("PATH")?;
-    std::env::split_paths(&search)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(path))
-        .find(|path| valid(path))
 }

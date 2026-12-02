@@ -1,15 +1,16 @@
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
+use reviewq_platform::folders::find_executable;
+use reviewq_platform::{process::run_command, systemd};
 use reviewq_transport::ServiceIdentity;
-use reviewq_utils::Error;
-use reviewq_utils::process::{self, Limits, TextOutput};
 use tokio::process::Command;
 
 use crate::install::{self, Failure, paths::Paths};
 use crate::{cli::Open, native_client, runtime, runtime_settings};
 
-const UNIT: &str = "reviewq.service";
+pub(crate) const UNIT: &str = "reviewq.service";
 /// The start door's socket unit. Each connection to it starts one `reviewq start-door`.
 pub(crate) const START_SOCKET: &str = "reviewq-start.socket";
 /// An instance of the start door's per-connection template, named only to ask the user
@@ -87,13 +88,6 @@ fn replace_once(text: &mut String, placeholder: &str, value: &str) -> Result<(),
     Ok(())
 }
 
-/// The user manager's version as it reports it, or the failure when it does not answer.
-pub(crate) async fn manager() -> Result<String, Failure> {
-    Ok(systemctl(&["show", "--property=Version", "--value"], false)
-        .await?
-        .1)
-}
-
 /// The oldest systemd that loads ReviewQ's units: the `:` their `ExecStart` begins with
 /// arrived in 242, after every other setting they use.
 const OLDEST_SYSTEMD: u32 = 242;
@@ -101,7 +95,7 @@ const OLDEST_SYSTEMD: u32 = 242;
 /// Fails when the user manager does not answer or is too old to load ReviewQ's units, so an
 /// install there stops before it writes one. A version ReviewQ cannot read passes.
 pub(crate) async fn loads_unit() -> Result<(), Failure> {
-    let digits: String = manager()
+    let digits: String = systemd::manager_version()
         .await?
         .trim()
         .chars()
@@ -124,11 +118,12 @@ pub(crate) async fn unit_location(paths: &Paths) -> Result<(), Failure> {
         (START_SOCKET, &paths.start_socket),
         (START_DOOR_INSTANCE, &paths.start_door),
     ] {
-        let (success, location) =
-            systemctl(&["show", unit, "--property=FragmentPath", "--value"], true).await?;
-        if success && !location.is_empty() && Path::new(&location) != path {
+        if let Some(location) = systemd::fragment_path(unit).await?
+            && location != *path
+        {
             return Err(install::refused(format!(
-                "Preserved the unrelated unit at {location}"
+                "Preserved the unrelated unit at {}",
+                location.display()
             )));
         }
     }
@@ -137,50 +132,11 @@ pub(crate) async fn unit_location(paths: &Paths) -> Result<(), Failure> {
 
 /// Whether `reviewq.service` starts at login, and whether it is running now.
 pub(crate) async fn state() -> Result<(bool, bool), Failure> {
-    unit_state(UNIT).await
-}
-
-/// Whether `unit` is enabled, and whether it is active or on its way there.
-pub(crate) async fn unit_state(unit: &str) -> Result<(bool, bool), Failure> {
-    let (_, enabled) = systemctl(&["is-enabled", unit], true).await?;
-    let (_, active) = systemctl(&["is-active", unit], true).await?;
-    Ok((
-        enabled == "enabled",
-        matches!(active.as_str(), "active" | "activating" | "reloading"),
-    ))
-}
-
-/// Whether `unit` is in the failed state, as after its start limit was hit.
-pub(crate) async fn failed(unit: &str) -> Result<bool, Failure> {
-    Ok(systemctl(&["is-failed", unit], true).await?.1 == "failed")
-}
-
-pub(crate) async fn reload() -> Result<(), Failure> {
-    systemctl(&["daemon-reload"], false).await?;
-    Ok(())
+    Ok(systemd::unit_state(UNIT).await?)
 }
 
 pub(crate) async fn switch(verb: &str) -> Result<(), Failure> {
-    control(verb, UNIT).await
-}
-
-/// Runs `systemctl --user <verb> <unit>` and fails when it does.
-pub(crate) async fn control(verb: &str, unit: &str) -> Result<(), Failure> {
-    systemctl(&[verb, unit], false).await?;
-    Ok(())
-}
-
-/// Asks the user manager to start `reviewq.service` and returns without waiting. A start
-/// asked for while a stop runs is queued after it.
-pub(crate) async fn start_without_waiting() -> Result<(), Failure> {
-    systemctl(&["--no-block", "start", UNIT], false).await?;
-    Ok(())
-}
-
-/// Asks the user manager to stop `reviewq.service` and returns without waiting for the stop.
-pub(crate) async fn stop_without_waiting() -> Result<(), Failure> {
-    systemctl(&["--no-block", "stop", UNIT], false).await?;
-    Ok(())
+    Ok(systemd::control(verb, UNIT).await?)
 }
 
 pub(crate) enum StartupCheck {
@@ -200,7 +156,7 @@ pub(crate) async fn ready(
     let client = native_client::client()?;
     loop {
         let (found, pid) =
-            systemctl(&["show", UNIT, "--property=MainPID", "--value"], true).await?;
+            systemd::systemctl(&["show", UNIT, "--property=MainPID", "--value"], true).await?;
         if found
             && let Ok(pid) = pid.parse::<u32>()
             && pid != 0
@@ -238,7 +194,7 @@ pub(crate) async fn operate(start: bool) -> Result<(), Failure> {
     let paths = Paths::resolve()?;
     let _lock = paths.lock()?;
     let record = install::active(&paths)?;
-    manager().await?;
+    systemd::manager_version().await?;
     unit_location(&paths).await?;
     if start {
         ensure_running(&paths, &record).await?;
@@ -285,7 +241,7 @@ pub(crate) async fn open(
             if current != record {
                 return Err("The active installation changed. Retry opening ReviewQ.".into());
             }
-            manager().await?;
+            systemd::manager_version().await?;
             unit_location(&paths).await?;
             ensure_running(&paths, &current).await?;
         }
@@ -297,27 +253,8 @@ pub(crate) async fn logs() -> Result<(), Failure> {
     let paths = Paths::resolve()?;
     install::verify_unit(&paths)?;
     unit_location(&paths).await?;
-    let (_, text) = capture(
-        "journalctl",
-        // Without `--user`, every journal this user can read is searched, so the units'
-        // entries are found where the user manager logs to the system journal as well. The
-        // start door's connections are included, so a failed start from the stopped page shows.
-        &[
-            "--user-unit",
-            UNIT,
-            "--user-unit",
-            "reviewq-start@*",
-            "--lines",
-            "100",
-            "--no-pager",
-            // Each line carries its time, so earlier stops and starts do not read as one loop.
-            "--no-hostname",
-            "--output",
-            "short",
-        ],
-        false,
-    )
-    .await?;
+    // The start door's connections are included, so a failed start from the stopped page shows.
+    let text = systemd::journal(&[UNIT, "reviewq-start@*"], 100).await?;
     println!("{text}");
     Ok(())
 }
@@ -336,30 +273,29 @@ pub(crate) async fn notify() -> Result<(), Failure> {
         .await?;
         let endpoint = runtime::read_endpoint_with_build(&paths.profile, &identity.build_digest)?;
         match windows.test(endpoint.browser()).await {
-            reviewq_app::notifications::DesktopOutcome::Delivered => {
+            DesktopOutcome::Delivered => {
                 println!("The Windows desktop notification service accepted the test.");
                 return Ok(());
             }
-            reviewq_app::notifications::DesktopOutcome::NotStarted(_) => {
+            DesktopOutcome::NotStarted(_) => {
                 return Err("The Windows desktop notification service is unavailable.".into());
             }
-            reviewq_app::notifications::DesktopOutcome::Uncertain(_) => {
+            DesktopOutcome::Uncertain(_) => {
                 return Err("Windows could not confirm the desktop test notification.".into());
             }
         }
     }
-    let binary = runtime_settings::executable("notify-send")
+    let binary = find_executable("notify-send")
         .ok_or("The Linux desktop notification client is unavailable.")?;
     capture(
         binary
             .to_str()
             .ok_or("The notification client path is not UTF-8.")?,
-        &[
-            "--app-name=ReviewQ",
-            "--",
+        &notify_send_arguments(
+            None,
             "ReviewQ test notification",
             "ReviewQ can reach your desktop.",
-        ],
+        ),
         false,
     )
     .await?;
@@ -367,49 +303,12 @@ pub(crate) async fn notify() -> Result<(), Failure> {
     Ok(())
 }
 
-async fn systemctl(args: &[&str], allow_failure: bool) -> Result<(bool, String), Failure> {
-    let mut flags = vec!["--user", "--no-pager"];
-    flags.extend_from_slice(args);
-    capture("systemctl", &flags, allow_failure).await
-}
-
 pub(crate) async fn capture(
     program: &str,
-    args: &[&str],
+    args: &[String],
     allow_failure: bool,
 ) -> Result<(bool, String), Failure> {
     let mut command = Command::new(program);
     command.args(args);
-    output(command, allow_failure).await
-}
-
-pub(crate) async fn output(
-    command: Command,
-    allow_failure: bool,
-) -> Result<(bool, String), Failure> {
-    Ok(run(command, false).await?.checked(allow_failure)?)
-}
-
-/// The bounds of every command the CLI runs: 25 seconds and 512 KiB of output.
-const LIMITS: Limits = Limits {
-    time: Some(Duration::from_secs(25)),
-    output: 512 * 1024,
-    errors: None,
-};
-
-/// Runs `command` without input within `LIMITS`, keeping the first 64 KiB of its error output
-/// when `errors`, and reads what it printed as text.
-pub(crate) async fn run(command: Command, errors: bool) -> Result<TextOutput, Failure> {
-    let limits = Limits {
-        errors: errors.then_some(64 * 1024),
-        ..LIMITS
-    };
-    process::run(command, limits)
-        .await
-        .and_then(process::Output::into_text)
-        .map_err(|error| match error {
-            Error::TooLarge => "Command output exceeded the 512 KiB limit.".into(),
-            Error::Deadline => "A local lifecycle command timed out.".into(),
-            error => error.into(),
-        })
+    Ok(run_command(command, false).await?.checked(allow_failure)?)
 }

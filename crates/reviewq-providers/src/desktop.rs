@@ -1,17 +1,13 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::process::Stdio;
-use std::time::Duration;
 
 use reviewq_app::access::AppFuture;
-use reviewq_app::notifications::{DesktopClaim, DesktopNotifier, DesktopOutcome};
-use tokio::process::Command;
+use reviewq_app::notifications::{DesktopClaim, DesktopNotifier};
+use reviewq_platform::desktop::{DesktopOutcome, notify_send};
 use url::Url;
 
 mod windows;
-pub use windows::{
-    WindowsDesktop, WindowsDesktopNotifier, WindowsRegistration, open_windows_browser,
-};
+pub use windows::WindowsDesktopNotifier;
 
 /// Linux desktop delivery via the installed notification client.
 pub struct LinuxDesktopNotifier {
@@ -35,37 +31,7 @@ impl DesktopNotifier for LinuxDesktopNotifier {
     fn notify<'a>(&'a self, claim: &'a DesktopClaim) -> AppFuture<'a, DesktopOutcome> {
         Box::pin(async move {
             let message = Message::new(self.browser, claim);
-            let body = format!(
-                "{}\n<a href=\"{}\">Open ReviewQ</a>",
-                escape(&message.body),
-                escape(message.url.as_str())
-            );
-            let spawned = Command::new(&self.executable)
-                .args([
-                    "--app-name=ReviewQ",
-                    "--urgency=normal",
-                    "--",
-                    "ReviewQ",
-                    &body,
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn();
-            let mut child = match spawned {
-                Ok(child) => child,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(DesktopOutcome::NotStarted("desktop_client_unavailable"));
-                }
-                Err(_) => return Ok(DesktopOutcome::NotStarted("desktop_client_failed_to_start")),
-            };
-            match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-                Ok(Ok(status)) if status.success() => Ok(DesktopOutcome::Delivered),
-                _ => Ok(DesktopOutcome::Uncertain(
-                    "desktop_acknowledgement_unavailable",
-                )),
-            }
+            Ok(notify_send(&self.executable, &message.body, &message.url).await)
         })
     }
 }
@@ -89,13 +55,4 @@ impl Message {
             body: claim.body(),
         }
     }
-}
-
-fn escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }

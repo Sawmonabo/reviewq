@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_platform::systemd;
 use reviewq_utils::fs::write_atomic;
 
 use super::{
@@ -89,15 +90,15 @@ pub(super) fn write(paths: &Paths) -> Result<bool, Failure> {
 pub(super) async fn stop() -> Result<(), Failure> {
     stop_socket().await?;
     // Tolerated: with no door running there may be nothing to stop.
-    let _ = service::control("stop", service::START_DOOR_INSTANCES).await;
+    let _ = systemd::control("stop", service::START_DOOR_INSTANCES).await;
     Ok(())
 }
 
 /// Stops the start socket when it is listening. A unit the user manager does not know is
 /// not listening.
 async fn stop_socket() -> Result<(), Failure> {
-    if service::unit_state(service::START_SOCKET).await?.1 {
-        service::control("stop", service::START_SOCKET).await?;
+    if systemd::unit_state(service::START_SOCKET).await?.1 {
+        systemd::control("stop", service::START_SOCKET).await?;
     }
     Ok(())
 }
@@ -107,11 +108,11 @@ async fn stop_socket() -> Result<(), Failure> {
 /// repair at the next start tries again.
 pub(super) async fn open() {
     let opened = async {
-        service::control("enable", service::START_SOCKET).await?;
-        service::control("start", service::START_SOCKET).await
+        systemd::control("enable", service::START_SOCKET).await?;
+        systemd::control("start", service::START_SOCKET).await
     };
     if let Err(error) = opened.await {
-        report_shut(&error);
+        report_shut(&error.into());
     }
 }
 
@@ -123,8 +124,8 @@ pub(super) fn report_shut(error: &Failure) {
 /// Stops and disables the start door before its files are removed.
 pub(super) async fn retire() -> Result<(), Failure> {
     stop().await?;
-    if service::unit_state(service::START_SOCKET).await?.0 {
-        service::control("disable", service::START_SOCKET).await?;
+    if systemd::unit_state(service::START_SOCKET).await?.0 {
+        systemd::control("disable", service::START_SOCKET).await?;
     }
     Ok(())
 }
@@ -177,23 +178,23 @@ pub(crate) async fn repair(paths: &Paths) -> Result<(), Failure> {
     let repaired = async {
         if rewrite {
             write(paths)?;
-            service::reload().await?;
+            systemd::daemon_reload().await?;
         }
-        let (enabled, active) = service::unit_state(service::START_SOCKET).await?;
+        let (enabled, active) = systemd::unit_state(service::START_SOCKET).await?;
         if !enabled {
-            service::control("enable", service::START_SOCKET).await?;
+            systemd::control("enable", service::START_SOCKET).await?;
         }
-        if service::failed(service::START_SOCKET).await? {
-            service::control("reset-failed", service::START_SOCKET).await?;
+        if systemd::failed(service::START_SOCKET).await? {
+            systemd::control("reset-failed", service::START_SOCKET).await?;
         }
         if !active {
-            service::control("start", service::START_SOCKET).await?;
+            systemd::control("start", service::START_SOCKET).await?;
         }
         Ok(())
     }
     .await;
     if repaired.is_err() && rewrite {
-        let _ = service::control("start", service::START_SOCKET).await;
+        let _ = systemd::control("start", service::START_SOCKET).await;
     }
     repaired
 }
@@ -204,7 +205,7 @@ pub(crate) async fn repair(paths: &Paths) -> Result<(), Failure> {
 /// for up to two minutes; after that the next start repairs.
 pub(crate) async fn repair_after_start(paths: Paths) {
     let repaired = async {
-        let (enabled, active) = service::unit_state(service::START_SOCKET).await?;
+        let (enabled, active) = systemd::unit_state(service::START_SOCKET).await?;
         if enabled && active && !differs(&paths)? {
             return Ok(());
         }

@@ -2,7 +2,7 @@ use std::io::Read;
 use std::path::Path;
 
 use data_encoding::HEXLOWER;
-use reviewq_providers::{WindowsDesktop, WindowsRegistration};
+use reviewq_platform::desktop::windows::{WindowsDesktop, WindowsRegistration};
 use reviewq_utils::fs::open_regular;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

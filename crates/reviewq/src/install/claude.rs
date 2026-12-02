@@ -2,6 +2,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use reviewq_platform::process::run_command;
 use reviewq_utils::fs::open_regular;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::process::Command;
@@ -226,9 +227,7 @@ impl Registration {
             command.env_remove("CLAUDE_CONFIG_DIR");
         }
         // Claude's error output carries its reason for a failed command.
-        Ok(crate::service::run(command, true)
-            .await?
-            .checked(allow_failure)?)
+        Ok(run_command(command, true).await?.checked(allow_failure)?)
     }
 
     async fn json<T: DeserializeOwned>(&self, paths: &Paths, args: &[&str]) -> Result<T, Failure> {

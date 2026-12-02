@@ -2,6 +2,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use reviewq_app::hosts::HookApproval;
+use reviewq_platform::desktop::windows::WindowsDesktop;
+use reviewq_platform::folders::find_executable;
+use reviewq_platform::systemd;
 use reviewq_store::SqliteStore;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -84,9 +87,7 @@ pub(crate) struct Release {
 }
 
 impl Release {
-    pub(crate) fn windows_sender(
-        &self,
-    ) -> Result<Option<reviewq_providers::WindowsDesktop>, Failure> {
+    pub(crate) fn windows_sender(&self) -> Result<Option<WindowsDesktop>, Failure> {
         self.windows
             .as_ref()
             .map(windows::Registration::sender)
@@ -256,7 +257,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                 .or(inventory
                     .windows_left
                     .as_ref()
-                    .filter(|_| reviewq_providers::WindowsDesktop::available())),
+                    .filter(|_| WindowsDesktop::available())),
         )?,
     };
     if let Some(host) = &next.claude {
@@ -499,7 +500,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             }
         }
     }
-    if next.windows.is_none() && reviewq_providers::WindowsDesktop::unreachable() {
+    if next.windows.is_none() && WindowsDesktop::unreachable() {
         println!(
             "Windows unreachable from WSL, so ReviewQ set up no Windows desktop notifications. Retry install once /mnt/c is available."
         );
@@ -593,7 +594,7 @@ async fn activate(
         let release = paths.profile.join("releases").join(&next.id);
         windows.set(&release, previous_windows).await?;
     }
-    service::reload().await?;
+    systemd::daemon_reload().await?;
     service::unit_location(paths).await?;
     start_door::open().await;
     // Only a first install turns on starting at login; an update keeps the user's choice.
@@ -681,7 +682,7 @@ async fn rollback(
     } else if let Some(windows) = &pending.next.windows {
         windows.remove().await?;
     }
-    service::reload().await?;
+    systemd::daemon_reload().await?;
     if reopen {
         start_door::open().await;
     }
@@ -776,5 +777,5 @@ async fn stored(paths: &Paths, expected: i64, supported: bool) -> Result<Option<
 
 fn native_command(paths: &Paths, provider: &str, configured: Option<&str>) -> Option<PathBuf> {
     let default = paths.home.join(".local/bin").join(provider);
-    runtime_settings::executable(configured.or_else(|| default.to_str())?)
+    find_executable(configured.or_else(|| default.to_str())?)
 }

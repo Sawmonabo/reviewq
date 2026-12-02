@@ -260,8 +260,8 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
 
     // A daemon a command launched but gave up waiting for may still resume the saved threads,
     // so its live process keeps the session unknown. A record from an earlier boot does not.
-    let ticks = reviewq_app::hosts::process::start_time(std::process::id()).unwrap();
-    let boot = reviewq_app::hosts::process::boot_id().unwrap();
+    let ticks = reviewq_platform::process::start_time(std::process::id()).unwrap();
+    let boot = reviewq_platform::process::boot_id().unwrap();
     let record = |boot: &str| {
         json!({"pid":std::process::id(),"processStartTime":"",
             "processIdentity":{"bootId":boot,"startTicks":ticks}})
