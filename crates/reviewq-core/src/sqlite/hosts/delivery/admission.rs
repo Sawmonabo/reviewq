@@ -18,6 +18,7 @@ use crate::hosts::identity::{LeadTarget, SessionTarget};
 use crate::hosts::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
+use crate::receipts::record_receipt;
 use crate::rows::parse;
 use crate::sqlite::hosts::allow_target;
 use crate::sqlite::queue::lead_for_run;
@@ -96,17 +97,7 @@ pub(in crate::sqlite::hosts) fn insert_intent(
     batch_id: Option<&str>,
 ) -> Result<(DeliveryId, i64), Error> {
     let delivery_id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
-    let key = actor.key();
-    tx.execute(
-        "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
-         VALUES(?1, ?2, ?3, ?4)",
-        params![
-            key.as_slice(),
-            operation,
-            input.submission_id.as_str(),
-            digest.as_slice()
-        ],
-    )?;
+    let key = record_receipt(tx, actor, operation, &input.submission_id, digest)?;
     let quote = input
         .report_ref
         .as_ref()

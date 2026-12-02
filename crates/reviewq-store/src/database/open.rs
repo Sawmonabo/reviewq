@@ -306,7 +306,7 @@ fn verify(
     if matches!(depth, Depth::Identity) {
         return Ok(StoreIdentity {
             application_id,
-            store_id: read_store_id(connection, path)?,
+            store_id: read_any_store_id(connection, path)?,
         });
     }
     schema::check(connection, schemas, path)?;
@@ -331,8 +331,28 @@ fn verify(
 }
 
 fn read_store_id(connection: &Connection, path: &Path) -> Result<Uuid, Error> {
+    store_id_in(connection, path, "store_meta")
+}
+
+/// Whose store it is, for a database another build made: a build from before the store had its
+/// own table kept the ID in `service_state`. Only the identity check reads that table, so an
+/// installation can hand such a store back to the build that made it.
+fn read_any_store_id(connection: &Connection, path: &Path) -> Result<Uuid, Error> {
+    let own: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_meta')",
+        [],
+        |row| row.get(0),
+    )?;
+    store_id_in(
+        connection,
+        path,
+        if own { "store_meta" } else { "service_state" },
+    )
+}
+
+fn store_id_in(connection: &Connection, path: &Path, table: &str) -> Result<Uuid, Error> {
     let id = connection.query_row(
-        "SELECT store_id FROM store_meta WHERE singleton = 1",
+        &format!("SELECT store_id FROM {table} WHERE singleton = 1"),
         [],
         |row| row.get::<_, String>(0),
     )?;
