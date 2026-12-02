@@ -1,30 +1,35 @@
-use std::collections::VecDeque;
+//! The patch bodies a connection keeps between reads: the selected file of each recent page in
+//! a lease, each file-index page with the small bodies it read, and private scratch files for
+//! bodies too large for memory. Each list is short, expires after a while unused, and keeps
+//! what a reader still holds.
+
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
-use reviewq_core::Error;
-use reviewq_core::changes::{
-    PatchBytes, PatchContent, PatchFile, PatchFileSelection, PatchPagePreview, PatchSourceTarget,
-    PatchSourceWindow, SourcePage,
-};
-use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_protocol::tools::deadlines::LONG;
+use reviewq_utils::slot_cache::{Slot, SlotCache, claim};
 use reviewq_utils::wait::{Place, Places, Turn};
-use tokio::sync::{Mutex, OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OnceCell, Semaphore};
 
-use super::source::{SourceIndex, SourceRead};
+pub(super) use scratch::{ScratchFile, ScratchKey};
+
+use super::content::{PatchBytes, PatchContent};
+use super::files::{PatchFile, PatchFileSelection, PatchPagePreview, previewable};
+use super::flights::Flights;
+use super::revision::{SourcePage, ordinal};
+use super::source::{PatchSourceTarget, PatchSourceWindow, SourceIndex, SourceRead};
+use crate::Error;
+use crate::providers::git_hosting::MrIdentity;
 
 mod scratch;
-pub(super) use scratch::{ScratchFile, ScratchKey};
 
 const MAX_LEASES: usize = 4;
 const MAX_SOURCE_READS: usize = 12;
 const INACTIVITY: Duration = Duration::from_secs(30);
 pub(super) const MEMORY_LIMIT: usize = 2 * 1024 * 1024;
-pub(super) const INLINE_LIMIT: usize = 128 * 1024;
 
 #[derive(Eq, PartialEq)]
 pub(super) struct Key {
@@ -41,7 +46,10 @@ pub(super) struct IndexKey {
     pub preferred: Option<PatchFileSelection>,
 }
 
-type Slot = Arc<OnceCell<PatchBytes>>;
+type PatchCell = Arc<OnceCell<PatchBytes>>;
+/// A leased patch: its body, built once, and when it was last used.
+type Lease = Slot<Key, PatchBytes, Instant>;
+
 pub(super) struct IndexedPage {
     pub page: SourcePage<PatchFile>,
     pub small: Vec<(usize, Arc<Body>)>,
@@ -80,12 +88,7 @@ impl IndexedPage {
                 PatchPagePreview::End => len - 1 - index,
             };
             let file = &mut page.items[*index];
-            if distance >= 3
-                || !file
-                    .metrics
-                    .as_ref()
-                    .is_some_and(|m| m.max_line_bytes <= 16 * 1024 && m.line_count <= 20_000)
-            {
+            if distance >= 3 || !file.metrics.as_ref().is_some_and(previewable) {
                 continue;
             }
             if let Some(bytes) = body.memory()
@@ -102,29 +105,21 @@ impl IndexedPage {
 }
 
 type IndexSlot = OnceCell<IndexedPage>;
+/// The file-index pages, each with when it was last used.
+type Indexed = SlotCache<IndexKey, IndexedPage, Instant>;
+/// The patch leases.
+type Leased = SlotCache<Key, PatchBytes, Instant>;
 
-struct IndexLease {
-    key: IndexKey,
-    slot: Arc<IndexSlot>,
-    /// Held by the callers building the page or waiting for it; an index page is in use
-    /// while its place is held. A built page needs no place: dropping it from the list never
-    /// affects a caller already reading it.
-    place: Weak<OwnedSemaphorePermit>,
-    used_at: Instant,
-}
-
-struct Lease {
-    key: Key,
-    slot: Slot,
-    used_at: Instant,
-}
-
+/// The patch leases and file-index pages of one connection. An index page's place is held by
+/// the callers building it or waiting for it, so it is in use while its place is held; a built
+/// page needs no place, and dropping it from the list never affects a caller already reading
+/// it.
 #[derive(Clone)]
-pub(in crate::gitlab) struct Leases {
-    pub(in crate::gitlab) profile: PathBuf,
-    entries: Arc<Mutex<VecDeque<Lease>>>,
-    scans: Arc<Mutex<VecDeque<IndexLease>>>,
-    pub(super) flights: super::flights::Flights,
+pub(super) struct Leases {
+    pub(super) data_dir: PathBuf,
+    entries: Arc<Mutex<Leased>>,
+    scans: Arc<Mutex<Indexed>>,
+    pub(super) flights: Flights,
     pub(super) source_reads: Arc<Semaphore>,
     /// One per file-index page being built, so a caller holding one always finds a page to
     /// reuse.
@@ -167,9 +162,9 @@ impl Body {
 }
 
 impl Leases {
-    pub(in crate::gitlab) fn new(profile: PathBuf) -> Self {
-        let entries = Arc::new(Mutex::new(VecDeque::<Lease>::new()));
-        let scans = Arc::new(Mutex::new(VecDeque::<IndexLease>::new()));
+    pub(super) fn new(data_dir: PathBuf) -> Self {
+        let entries: Arc<Mutex<Leased>> = Arc::new(Mutex::new(SlotCache::new(MAX_LEASES)));
+        let scans: Arc<Mutex<Indexed>> = Arc::new(Mutex::new(SlotCache::new(MAX_LEASES)));
         let expiry = Arc::downgrade(&entries);
         let scan_expiry = Arc::downgrade(&scans);
         tokio::spawn(async move {
@@ -181,19 +176,19 @@ impl Leases {
                 entries
                     .lock()
                     .await
-                    .retain(|entry| entry.used_at.elapsed() < INACTIVITY || entry.in_use());
+                    .retain(|entry| entry.extra.elapsed() < INACTIVITY || in_use(entry));
                 if let Some(scans) = scan_expiry.upgrade() {
                     scans.lock().await.retain(|scan| {
-                        scan.used_at.elapsed() < INACTIVITY || scan.place.strong_count() > 0
+                        scan.extra.elapsed() < INACTIVITY || scan.place.strong_count() > 0
                     });
                 }
             }
         });
         Self {
-            profile,
+            data_dir,
             entries,
             scans,
-            flights: super::flights::Flights::default(),
+            flights: Flights::default(),
             source_reads: Arc::new(Semaphore::new(MAX_SOURCE_READS)),
             scan_uses: Arc::new(Places::new(MAX_LEASES)),
         }
@@ -203,9 +198,9 @@ impl Leases {
         // A leased fallback shares in-flight provider reads but has no strong
         // reference back to the entries that own it.
         Self {
-            profile: self.profile.clone(),
-            entries: Arc::default(),
-            scans: Arc::default(),
+            data_dir: self.data_dir.clone(),
+            entries: Arc::new(Mutex::new(SlotCache::new(MAX_LEASES))),
+            scans: Arc::new(Mutex::new(SlotCache::new(MAX_LEASES))),
             flights: self.flights.clone(),
             source_reads: self.source_reads.clone(),
             scan_uses: Arc::new(Places::new(MAX_LEASES)),
@@ -216,16 +211,16 @@ impl Leases {
         let stale = |file: &PatchFile| {
             file.id == key.file && file.metrics.as_ref().is_some_and(|data| data.etag == etag)
         };
-        self.entries.lock().await.retain(|entry| {
-            &entry.key != key || entry.slot.get().is_none_or(|patch| !stale(&patch.file))
+        self.entries.lock().await.remove_where(|entry| {
+            entry.key == *key && entry.value.get().is_some_and(|patch| stale(&patch.file))
         });
-        self.scans.lock().await.retain(|scan| {
-            scan.key.source != key.source
-                || scan.key.revision != key.revision
-                || scan
-                    .slot
+        self.scans.lock().await.remove_where(|scan| {
+            scan.key.source == key.source
+                && scan.key.revision == key.revision
+                && scan
+                    .value
                     .get()
-                    .is_none_or(|indexed| !indexed.page.items.iter().any(stale))
+                    .is_some_and(|indexed| indexed.page.items.iter().any(stale))
         });
     }
 
@@ -253,47 +248,28 @@ impl Leases {
         turn: &mut Turn<'_>,
     ) -> Result<Option<(Option<Place>, Arc<IndexSlot>)>, Error> {
         let mut scans = self.scans.lock().await;
-        // The caller checks the current GitLab refs before every lookup. Retain only
-        // bounded, fully verified REST pages under their original request identity.
+        // The caller checks the current Git host refs before every lookup. Retain only
+        // bounded, fully verified pages under their original request identity.
         scans.retain(|scan| {
             scan.place.strong_count() > 0
-                || (scan.slot.initialized()
-                    && scan.used_at.elapsed() < INACTIVITY
+                || (scan.value.initialized()
+                    && scan.extra.elapsed() < INACTIVITY
                     && (scan.key.source != key.source || scan.key.revision == key.revision))
         });
-        if let Some(position) = scans.iter().position(|scan| scan.key == *key) {
-            let mut scan = scans.remove(position).ok_or(Error::Internal)?;
-            scan.used_at = Instant::now();
-            let place = if scan.slot.initialized() {
-                Some(None)
-            } else if let Some(place) = scan.place.upgrade() {
-                Some(Some(place))
-            } else {
-                // Its builders left before it was built; this caller builds it again.
-                turn.take().map(|place| {
-                    scan.place = Arc::downgrade(&place);
-                    Some(place)
-                })
-            };
-            let slot = scan.slot.clone();
-            scans.push_back(scan);
-            return Ok(place.map(|place| (place, slot)));
+        if let Some(scan) = scans.find(key) {
+            scan.extra = Instant::now();
+            // A page its builders left before it was built is built again by this caller.
+            let place = claim(scan, turn);
+            return Ok(place.map(|place| (place, scan.value.clone())));
         }
         let Some(place) = turn.take() else {
             return Ok(None);
         };
-        if scans.len() == MAX_LEASES {
-            // The caller's place leaves at most `MAX_LEASES - 1` pages being built by others.
-            let unused = scans.iter().position(|scan| scan.place.strong_count() == 0);
-            scans.remove(unused.ok_or(Error::Internal)?);
+        // The caller's place leaves at most `MAX_LEASES - 1` pages being built by others.
+        if scans.is_full() && !scans.evict_first(|scan| scan.place.strong_count() == 0) {
+            return Err(Error::Internal);
         }
-        let slot = Arc::new(OnceCell::new());
-        scans.push_back(IndexLease {
-            key: key.clone(),
-            slot: slot.clone(),
-            place: Arc::downgrade(&place),
-            used_at: Instant::now(),
-        });
+        let slot = scans.push(key.clone(), Arc::downgrade(&place), Instant::now());
         Ok(Some((Some(place), slot)))
     }
 
@@ -303,9 +279,9 @@ impl Leases {
         for scan in scans.iter().rev().filter(|scan| {
             scan.key.source == key.source
                 && scan.key.revision == key.revision
-                && scan.used_at.elapsed() < INACTIVITY
+                && scan.extra.elapsed() < INACTIVITY
         }) {
-            let Some(index) = scan.slot.get() else {
+            let Some(index) = scan.value.get() else {
                 continue;
             };
             for (ordinal, body) in &index.small {
@@ -325,41 +301,31 @@ impl Leases {
     pub(super) async fn leased_patch(&self, key: &Key) -> Option<PatchBytes> {
         let mut entries = self.entries.lock().await;
         let lease = entries.iter_mut().find(|entry| {
-            &entry.key == key && (entry.used_at.elapsed() < INACTIVITY || entry.in_use())
+            entry.key == *key && (entry.extra.elapsed() < INACTIVITY || in_use(entry))
         })?;
-        let patch = lease.slot.get()?;
+        let patch = lease.value.get()?.clone();
         if !patch.body.retained() {
             return None;
         }
-        lease.used_at = Instant::now();
-        Some(patch.clone())
+        lease.extra = Instant::now();
+        Some(patch)
     }
 
-    pub(super) async fn slot(&self, key: Key) -> Result<Slot, Error> {
+    pub(super) async fn slot(&self, key: Key) -> Result<PatchCell, Error> {
         let mut entries = self.entries.lock().await;
         entries.retain(|entry| {
-            entry.in_use()
-                || (entry.used_at.elapsed() < INACTIVITY
+            in_use(entry)
+                || (entry.extra.elapsed() < INACTIVITY
                     && (entry.key.source != key.source || entry.key.revision == key.revision))
         });
-        if let Some(position) = entries.iter().position(|entry| entry.key == key) {
-            let mut entry = entries.remove(position).ok_or(Error::Internal)?;
-            let slot = entry.slot.clone();
-            entry.used_at = Instant::now();
-            entries.push_back(entry);
-            return Ok(slot);
+        if let Some(entry) = entries.find(&key) {
+            entry.extra = Instant::now();
+            return Ok(entry.value.clone());
         }
-        if entries.len() == MAX_LEASES {
-            let unused = entries.iter().position(|entry| !entry.in_use());
-            entries.remove(unused.ok_or(Error::Busy)?);
+        if entries.is_full() && !entries.evict_first(|entry| !in_use(entry)) {
+            return Err(Error::Busy);
         }
-        let slot = Arc::new(OnceCell::new());
-        entries.push_back(Lease {
-            key,
-            slot: slot.clone(),
-            used_at: Instant::now(),
-        });
-        Ok(slot)
+        Ok(entries.push(key, Weak::new(), Instant::now()))
     }
 
     pub(super) async fn prepare(
@@ -370,30 +336,19 @@ impl Leases {
     ) {
         let mut entries = self.entries.lock().await;
         entries.retain(|entry| {
-            entry.in_use()
-                || (entry.used_at.elapsed() < INACTIVITY
+            in_use(entry)
+                || (entry.extra.elapsed() < INACTIVITY
                     && (entry.key.source != *source || entry.key.revision == revision))
         });
-        if entries.len() == MAX_LEASES
+        if entries.is_full()
             && entries.iter().all(|entry| {
                 entry.key.source != *source
                     || entry.key.revision != revision
-                    || super::ordinal(&entry.key.file) != preferred
+                    || ordinal(&entry.key.file) != preferred
             })
-            && let Some(unused) = entries.iter().position(|entry| !entry.in_use())
         {
-            entries.remove(unused);
+            entries.evict_first(|entry| !in_use(entry));
         }
-    }
-}
-
-impl Lease {
-    fn in_use(&self) -> bool {
-        Arc::strong_count(&self.slot) > 1
-            || self
-                .slot
-                .get()
-                .is_some_and(|lease| Arc::strong_count(&lease.body) > 1)
     }
 }
 
@@ -467,6 +422,15 @@ impl SourceRead for &Body {
     fn read(&mut self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         PatchContent::read(*self, offset, length)
     }
+}
+
+/// Whether a reader still holds the lease's cell or its body.
+fn in_use(lease: &Lease) -> bool {
+    Arc::strong_count(&lease.value) > 1
+        || lease
+            .value
+            .get()
+            .is_some_and(|patch| Arc::strong_count(&patch.body) > 1)
 }
 
 #[cfg(test)]

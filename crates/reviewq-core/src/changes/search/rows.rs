@@ -1,13 +1,13 @@
 use regex::bytes::Regex;
 use reviewq_protocol::api::changes::PatchSide;
 
-use super::super::wire::hunk_ranges;
+use super::super::body::{HUNK_HEADER_BYTES, hunk_ranges};
+use super::super::source::is_continuation;
 
 const WINDOW_BYTES: usize = 8 * 1024;
 const CONTEXT_BYTES: usize = 96;
-const HUNK_HEADER_BYTES: usize = 96;
 
-pub(in crate::gitlab::changes) struct Occurrence {
+pub(in crate::changes) struct Occurrence {
     pub side: PatchSide,
     pub line: u32,
     pub hunk: usize,
@@ -18,12 +18,12 @@ pub(in crate::gitlab::changes) struct Occurrence {
     pub highlight_end: usize,
 }
 
-pub(in crate::gitlab::changes) struct Matches {
+pub(in crate::changes) struct Matches {
     pub hits: Vec<Occurrence>,
     pub next_offset: Option<usize>,
 }
 
-pub(in crate::gitlab::changes) struct Rows<'a> {
+pub(in crate::changes) struct Rows<'a> {
     query: &'a Regex,
     after: usize,
     limit: usize,
@@ -38,10 +38,11 @@ pub(in crate::gitlab::changes) struct Rows<'a> {
     window: Vec<u8>,
 }
 
-#[derive(Default)]
-struct SideRows {
+/// The next line number of one side of a hunk, and how many of its rows remain.
+#[derive(Clone, Copy, Default)]
+pub(in crate::changes) struct SideRows {
     next: u32,
-    remaining: usize,
+    pub(in crate::changes) remaining: usize,
 }
 
 enum Line {
@@ -77,7 +78,7 @@ impl<'a> Rows<'a> {
         }
     }
 
-    pub(in crate::gitlab::changes) fn part(&mut self, chunk: &[u8]) {
+    pub(in crate::changes) fn part(&mut self, chunk: &[u8]) {
         if self.matches.next_offset.is_some() {
             return;
         }
@@ -105,7 +106,7 @@ impl<'a> Rows<'a> {
         }
     }
 
-    pub(in crate::gitlab::changes) fn finish(mut self) -> Matches {
+    pub(in crate::changes) fn finish(mut self) -> Matches {
         self.end(false);
         self.matches
     }
@@ -250,20 +251,17 @@ impl<'a> Rows<'a> {
 }
 
 impl SideRows {
-    fn from((next, remaining): (u32, usize)) -> Self {
+    pub(in crate::changes) fn from((next, remaining): (u32, usize)) -> Self {
         Self { next, remaining }
     }
 
-    fn take(&mut self) -> u32 {
+    /// The next row's line number, counting the row.
+    pub(in crate::changes) fn take(&mut self) -> u32 {
         self.remaining -= 1;
         let current = self.next;
         self.next += 1;
         current
     }
-}
-
-fn is_continuation(byte: u8) -> bool {
-    byte & 0xc0 == 0x80
 }
 
 #[cfg(test)]

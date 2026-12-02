@@ -12,8 +12,8 @@ use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 use tokio::time::Instant as Deadline;
 
+use super::DiscussionScope;
 use crate::Error;
-use crate::changes::DiscussionScope;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::discussions::{
     Discussion, DiscussionAnchor, DiscussionDraft, DiscussionNote,

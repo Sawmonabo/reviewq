@@ -1,28 +1,30 @@
+//! One file's patch body as a diff page hands it over: read once as a stream, measured,
+//! counted and indexed, and kept whole, as a window, or not at all, as the reader asked; and
+//! the loop that reads a page of files.
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use reviewq_core::Error;
-use reviewq_core::changes::{PatchFile, PatchMetrics, PatchRead};
-use reviewq_core::providers::git_hosting::MrIdentity;
-use reviewq_core::providers::git_hosting::diffs::DiffFileFacts;
-use reviewq_core::providers::http::ResponseReader;
+use data_encoding::HEXLOWER;
 use reviewq_protocol::api::changes::PatchAvailability;
 use sha2::{Digest, Sha256};
 
-use super::super::diffs::{self, invalid};
-pub(super) use search::find_matches;
+use capture::Capture;
 use stats::DiffStats;
-pub(super) use stats::{HUNK_HEADER_PREFIX, hunk_ranges};
-use window::Capture;
+pub(super) use stats::{HUNK_HEADER_BYTES, hunk_ranges};
 
-use super::lease::{Body, MEMORY_LIMIT, ScratchFile, ScratchKey, Storage};
+use super::content::PatchRead;
+use super::files::PatchFile;
+use super::leases::{Body, MEMORY_LIMIT, ScratchFile, ScratchKey, Storage};
+use super::revision::{file_lookup_key, ordinal};
 use super::source::{IndexBuilder, SourceIndex};
-use super::{file_lookup_key, hex};
+use crate::Error;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::diffs::{DiffFileFacts, DiffReader};
 
-mod search;
+mod capture;
 mod stats;
-mod window;
 
 const SMALL_PATCH_BYTES: usize = 32 * 1024;
 const SMALL_PATCHES_PER_PAGE_BYTES: usize = 128 * 1024;
@@ -49,14 +51,31 @@ pub(super) enum BodyPolicy {
     ReadAhead,
 }
 
+/// The files of one decoded diff page, with the selected file's body and the small bodies
+/// kept for inline previews.
 pub(super) struct DiffPage {
     pub files: Vec<PatchFile>,
     pub selected: Option<(PatchFile, Body)>,
     pub small: Vec<(usize, Arc<Body>)>,
 }
 
-struct BodyScan {
-    length: usize,
+#[derive(Clone, Debug)]
+pub struct PatchMetrics {
+    pub byte_length: usize,
+    pub line_count: usize,
+    pub max_line_bytes: usize,
+    pub line_changes: Option<LineChanges>,
+    pub etag: String,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LineChanges {
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+pub(super) struct BodyScan {
+    pub(super) length: usize,
     lines: usize,
     max_line: usize,
     line_length: usize,
@@ -67,7 +86,7 @@ struct BodyScan {
 }
 
 impl BodyScan {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             length: 0,
             lines: 0,
@@ -80,7 +99,7 @@ impl BodyScan {
         }
     }
 
-    fn inspect(&mut self, chunk: &[u8]) {
+    pub(super) fn inspect(&mut self, chunk: &[u8]) {
         let mut end = self.length;
         self.length += chunk.len();
         self.digest.update(chunk);
@@ -112,7 +131,10 @@ impl BodyScan {
         self.stats.end_line();
     }
 
-    fn finish(mut self, prefix: &[u8]) -> (PatchMetrics, Option<SourceIndex>, PatchAvailability) {
+    pub(super) fn finish(
+        mut self,
+        prefix: &[u8],
+    ) -> (PatchMetrics, Option<SourceIndex>, PatchAvailability) {
         if self.line_length != 0 {
             self.end_line(self.length);
         }
@@ -129,7 +151,7 @@ impl BodyScan {
                 line_count: self.lines + usize::from(self.line_length != 0),
                 max_line_bytes: self.max_line.max(self.line_length),
                 line_changes: self.stats.finish(self.length == 0),
-                etag: format!("\"{}\"", hex(&self.digest.finalize())),
+                etag: format!("\"{}\"", HEXLOWER.encode(&self.digest.finalize())),
             },
             self.source_index.map(IndexBuilder::finish),
             coverage,
@@ -137,16 +159,17 @@ impl BodyScan {
     }
 }
 
-pub(super) fn decode(
-    wire: ResponseReader,
-    profile: &Path,
+/// Reads up to `limit` files of one page, numbered from `first`, keeping the bodies
+/// `selection` asks for, with scratch files in `data_dir`.
+pub(super) fn read_page(
+    mut reader: Box<dyn DiffReader>,
+    data_dir: &Path,
     first: u32,
     limit: u16,
     selection: &Selection,
 ) -> Result<DiffPage, Error> {
-    let mut reader = diffs::reader(wire);
     let preferred = selection.preferred.as_deref();
-    let preferred_index = preferred.and_then(super::ordinal);
+    let preferred_index = preferred.and_then(ordinal);
     let mut files = Vec::new();
     let mut selected = None;
     let mut small = Vec::new();
@@ -163,7 +186,7 @@ pub(super) fn decode(
         };
         let mut scanned = None;
         let Some(facts) = reader.next_file(&mut |string| {
-            scanned = Some(body(string, profile, &retain)?);
+            scanned = Some(body(string, data_dir, &retain)?);
             Ok(())
         })?
         else {
@@ -193,39 +216,9 @@ pub(super) fn decode(
     })
 }
 
-pub(super) fn find_file(
-    wire: ResponseReader,
-    first: u32,
-    limit: u16,
-    digest: &str,
-) -> Result<Option<String>, Error> {
-    let mut reader = diffs::reader(wire);
-    let mut ordinal = first;
-    let mut found = None;
-    while ordinal - first < u32::from(limit) {
-        let Some((old, new)) = reader.next_paths()? else {
-            break;
-        };
-        let id = file_lookup_key(ordinal, &old, &new);
-        if matches_digest(&id, digest) {
-            if found.is_some() {
-                return Err(Error::Unavailable);
-            }
-            found = Some(id);
-        }
-        ordinal += 1;
-    }
-    reader.finish()?;
-    Ok(found)
-}
-
-pub(super) fn matches_digest(id: &str, digest: &str) -> bool {
-    id.split_once('-').is_some_and(|(_, value)| value == digest)
-}
-
-/// The file the reader read at `ordinal`, with what its patch text showed. GitLab's word that
-/// the patch is binary, too large or collapsed stands; otherwise the text decides.
-fn patch_file(
+/// The file the reader read at `ordinal`, with what its patch text showed. The provider's word
+/// that the patch is binary, too large or collapsed stands; otherwise the text decides.
+pub(super) fn patch_file(
     ordinal: u32,
     facts: DiffFileFacts,
     metrics: &PatchMetrics,
@@ -251,7 +244,7 @@ fn patch_file(
 
 fn body(
     mut reader: impl Read,
-    profile: &Path,
+    data_dir: &Path,
     retain: &Retain<'_>,
 ) -> Result<(PatchMetrics, Option<Body>, PatchAvailability), Error> {
     let mut scan = BodyScan::new();
@@ -288,7 +281,7 @@ fn body(
     };
     let mut identification = Vec::new();
     loop {
-        let length = reader.read(&mut buffer).map_err(invalid)?;
+        let length = reader.read(&mut buffer).map_err(|_| Error::Unavailable)?;
         if length == 0 {
             break;
         }
@@ -306,7 +299,7 @@ fn body(
             {
                 if matches!(selection.policy, BodyPolicy::Lease) {
                     file = ScratchFile::create(
-                        profile,
+                        data_dir,
                         ScratchKey {
                             source: selection.source.clone(),
                             revision: selection.revision.clone(),
@@ -364,17 +357,134 @@ fn binary_prefix(prefix: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::Read;
 
-    use reviewq_core::Error;
-    use reviewq_core::changes::PatchRead;
-    use reviewq_core::providers::git_hosting::{GitHostingOrigin, MrIdentity};
     use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 
-    use super::{BodyPolicy, BodyScan, PatchAvailability, Selection, decode, find_file};
+    use super::super::content::PatchRead;
+    use super::super::files::find_file;
+    use super::{
+        BodyPolicy, BodyScan, DiffFileFacts, DiffReader, PatchAvailability, Selection, read_page,
+    };
+    use crate::Error;
+    use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 
-    const TEXT: &str = r#"{"old_path":"a.rs","new_path":"b.rs","renamed_file":true,"new_file":false,"deleted_file":false,"diff":"@@ -1 +1 @@\n-old\n+new\n"}"#;
-    const IMAGE: &str = r#"{"new_path":"c.png","old_path":"c.png","binary":true,"renamed_file":false,"new_file":true,"deleted_file":false,"diff":""}"#;
+    /// A page of files as a provider's reader hands them over.
+    struct Files(std::vec::IntoIter<(DiffFileFacts, &'static str)>);
+
+    impl DiffReader for Files {
+        fn next_file(
+            &mut self,
+            body: &mut dyn FnMut(&mut dyn Read) -> Result<(), Error>,
+        ) -> Result<Option<DiffFileFacts>, Error> {
+            let Some((facts, mut text)) =
+                self.0.next().map(|(facts, text)| (facts, text.as_bytes()))
+            else {
+                return Ok(None);
+            };
+            body(&mut text)?;
+            Ok(Some(facts))
+        }
+
+        fn next_paths(&mut self) -> Result<Option<(String, String)>, Error> {
+            Ok(self
+                .0
+                .next()
+                .map(|(facts, _)| (facts.old_path, facts.new_path)))
+        }
+
+        fn skip(&mut self) -> Result<bool, Error> {
+            Ok(self.0.next().is_some())
+        }
+
+        fn finish(self: Box<Self>) -> Result<(), Error> {
+            if self.0.len() == 0 {
+                Ok(())
+            } else {
+                Err(Error::Unavailable)
+            }
+        }
+    }
+
+    fn page(count: usize) -> Box<dyn DiffReader> {
+        let text = || DiffFileFacts {
+            old_path: "a.rs".into(),
+            new_path: "b.rs".into(),
+            renamed: true,
+            created: false,
+            deleted: false,
+            reported: None,
+        };
+        let image = DiffFileFacts {
+            old_path: "c.png".into(),
+            new_path: "c.png".into(),
+            renamed: false,
+            created: true,
+            deleted: false,
+            reported: Some(PatchAvailability::Binary),
+        };
+        let files = [
+            (text(), "@@ -1 +1 @@\n-old\n+new\n"),
+            (image, ""),
+            (text(), ""),
+        ];
+        Box::new(Files(
+            files
+                .into_iter()
+                .take(count)
+                .collect::<Vec<_>>()
+                .into_iter(),
+        ))
+    }
+
+    #[test]
+    fn reads_a_page_of_file_diffs_and_refuses_a_longer_one() {
+        let scratch = tempfile::tempdir().unwrap();
+        let selection = Selection {
+            source: MrIdentity::new(
+                GitHostingOrigin::from_canonical("https://git.example.com").unwrap(),
+                ProjectId::try_from(7_u64).unwrap(),
+                MergeRequestIid::try_from(3_u64).unwrap(),
+            ),
+            revision: "r".into(),
+            preferred: None,
+            default: false,
+            read: PatchRead::Range(None),
+            policy: BodyPolicy::Lease,
+        };
+        let read = |count| read_page(page(count), scratch.path(), 4, 2, &selection);
+
+        let full = read(2).unwrap();
+        let [text, image] = full.files.as_slice() else {
+            panic!("two files");
+        };
+        assert_eq!(
+            (text.old_path.as_str(), text.new_path.as_str()),
+            ("a.rs", "b.rs")
+        );
+        assert!(text.renamed && !text.created && !text.deleted);
+        assert_eq!(text.availability, PatchAvailability::Complete);
+        assert_eq!(text.metrics.as_ref().unwrap().line_count, 3);
+        assert!(text.id.starts_with("4-"));
+        assert!(image.created && image.id.starts_with("5-"));
+        assert_eq!(image.availability, PatchAvailability::Binary);
+        let [(0, body)] = full.small.as_slice() else {
+            panic!("the text file's body alone");
+        };
+        assert_eq!(body.memory().unwrap(), b"@@ -1 +1 @@\n-old\n+new\n");
+        assert!(matches!(read(3), Err(Error::Unavailable)));
+        assert!(read(0).unwrap().files.is_empty());
+
+        let digest = image.id.split_once('-').unwrap().1;
+        assert_eq!(
+            find_file(page(2), 4, 2, digest).unwrap(),
+            Some(image.id.clone())
+        );
+        assert!(matches!(
+            find_file(page(3), 4, 2, digest),
+            Err(Error::Unavailable)
+        ));
+    }
 
     #[test]
     fn counts_hunk_lines_across_chunks_and_withholds_partial_counts() {
@@ -394,62 +504,5 @@ mod tests {
         let (metrics, _, coverage) = partial.finish(b"");
         assert_eq!(coverage, PatchAvailability::Incomplete);
         assert!(metrics.line_changes.is_none());
-    }
-
-    /// GitLab's diff page read one file at a time: a full page, one file too many, a file
-    /// without its `diff` or with it twice, an empty page, and a lookup by path digest.
-    #[test]
-    fn reads_a_page_of_file_diffs_and_refuses_a_malformed_one() {
-        let scratch = tempfile::tempdir().unwrap();
-        let selection = Selection {
-            source: MrIdentity::new(
-                GitHostingOrigin::from_canonical("https://git.example.com").unwrap(),
-                ProjectId::try_from(7_u64).unwrap(),
-                MergeRequestIid::try_from(3_u64).unwrap(),
-            ),
-            revision: "r".into(),
-            preferred: None,
-            default: false,
-            read: PatchRead::Range(None),
-            policy: BodyPolicy::Lease,
-        };
-        let page = |items: &[&str]| Box::new(Cursor::new(format!("[{}]", items.join(",")))) as _;
-        let read = |items: &[&str]| decode(page(items), scratch.path(), 4, 2, &selection);
-
-        let full = read(&[TEXT, IMAGE]).unwrap();
-        let [text, image] = full.files.as_slice() else {
-            panic!("two files");
-        };
-        assert_eq!(
-            (text.old_path.as_str(), text.new_path.as_str()),
-            ("a.rs", "b.rs")
-        );
-        assert!(text.renamed && !text.created && !text.deleted);
-        assert_eq!(text.availability, PatchAvailability::Complete);
-        assert_eq!(text.metrics.as_ref().unwrap().line_count, 3);
-        assert!(text.id.starts_with("4-"));
-        assert!(image.created && image.id.starts_with("5-"));
-        assert_eq!(image.availability, PatchAvailability::Binary);
-        let [(0, body)] = full.small.as_slice() else {
-            panic!("the text file's body alone");
-        };
-        assert_eq!(body.memory().unwrap(), b"@@ -1 +1 @@\n-old\n+new\n");
-
-        let without_diff = TEXT.replace(r#","diff":"@@ -1 +1 @@\n-old\n+new\n""#, "");
-        let twice = TEXT.replace(r#""diff":"#, r#""diff":"","diff":"#);
-        for malformed in [&[TEXT, IMAGE, TEXT][..], &[&without_diff], &[&twice]] {
-            assert!(matches!(read(malformed), Err(Error::Unavailable)));
-        }
-        assert!(read(&[]).unwrap().files.is_empty());
-
-        let digest = image.id.split_once('-').unwrap().1;
-        assert_eq!(
-            find_file(page(&[TEXT, IMAGE]), 4, 2, digest).unwrap(),
-            Some(image.id.clone())
-        );
-        assert!(matches!(
-            find_file(page(&[TEXT, IMAGE, TEXT]), 4, 2, digest),
-            Err(Error::Unavailable)
-        ));
     }
 }

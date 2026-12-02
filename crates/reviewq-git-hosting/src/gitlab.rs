@@ -33,7 +33,6 @@ use client::{GitLab, canonical_number, valid_id};
 
 mod approvals;
 mod change_reads;
-mod changes;
 mod client;
 mod diffs;
 mod discussions;

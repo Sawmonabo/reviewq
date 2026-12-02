@@ -2,24 +2,25 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 
-use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_utils::fs::scratch_file_in;
+
+use crate::providers::git_hosting::MrIdentity;
 
 // A decoded selected patch is smaller than its bounded 32 MiB JSON response.
 // Reserve the entire possible file before creating it. The counter survives
-// GitLab adapter replacement and includes detached responses and decoders.
+// Git hosting connection replacement and includes detached responses and decoders.
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 static RESERVED: Mutex<Vec<ScratchKey>> = Mutex::new(Vec::new());
 
 #[derive(PartialEq, Eq)]
-pub(in crate::gitlab::changes) struct ScratchKey {
+pub(in crate::changes) struct ScratchKey {
     pub source: MrIdentity,
     pub revision: String,
     pub ordinal: u32,
 }
 
-pub(in crate::gitlab::changes) struct ScratchFile {
+pub(in crate::changes) struct ScratchFile {
     pub file: File,
     _reservation: Reservation,
 }
@@ -27,9 +28,9 @@ pub(in crate::gitlab::changes) struct ScratchFile {
 struct Reservation(ScratchKey);
 
 impl ScratchFile {
-    pub(in crate::gitlab::changes) fn create(profile: &Path, key: ScratchKey) -> Option<Self> {
+    pub(in crate::changes) fn create(data_dir: &Path, key: ScratchKey) -> Option<Self> {
         let reservation = Reservation::acquire(key)?;
-        let file = scratch_file_in(profile).ok()??;
+        let file = scratch_file_in(data_dir).ok()??;
         Some(Self {
             file,
             _reservation: reservation,

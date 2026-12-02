@@ -7,6 +7,7 @@ use reviewq_protocol::api::changes::PatchAvailability;
 use reviewq_protocol::ids::GitSha;
 
 use crate::Result;
+use crate::changes::{PatchPath, PatchRevision};
 use crate::providers::http::Response;
 
 /// The raw facts of a revision. Reading the provider's own reply into them is the provider's.
@@ -42,6 +43,23 @@ pub struct DiffFileFacts {
     pub deleted: bool,
     /// What the provider says about the patch: binary, too large or collapsed.
     pub reported: Option<PatchAvailability>,
+}
+
+/// Where the next page of changed paths starts.
+#[derive(Debug)]
+pub struct PatchPathCursor {
+    pub page: u32,
+    pub after: String,
+    pub partial: bool,
+}
+
+/// One page of a revision's changed paths.
+#[derive(Debug)]
+pub struct PatchPathPage {
+    pub revision: PatchRevision,
+    pub items: Vec<PatchPath>,
+    pub next: Option<PatchPathCursor>,
+    pub partial: bool,
 }
 
 /// A provider's decoder for one page of file diffs, in its own format.

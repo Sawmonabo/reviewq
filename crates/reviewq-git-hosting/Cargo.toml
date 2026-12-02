@@ -11,7 +11,6 @@ futures-util = { version = "0.3.32", default-features = false, features = ["std"
 httpdate = "1.0.3"
 jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 percent-encoding = "2.3"
-regex = { version = "1.13.2", default-features = false, features = ["std", "perf-literal", "perf-dfa", "unicode-case"] }
 reviewq-core.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true

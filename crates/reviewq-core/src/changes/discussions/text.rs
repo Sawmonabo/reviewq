@@ -1,7 +1,10 @@
-use reviewq_core::changes::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
+//! The plain text of a discussion page's open notes, for the reader's search.
+
 use reviewq_protocol::api::changes::{DiscussionResolution, PatchDiscussion, PatchDiscussionText};
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Semaphore;
+
+use crate::markdown::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;
 const MAX_WIRE_BYTES: usize = 64 * 1024;

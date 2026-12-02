@@ -1,16 +1,16 @@
 use std::time::Duration;
 
-use reviewq_core::changes::{PatchRevision, SourcePage};
-use reviewq_core::providers::git_hosting::GitHostingOrigin;
 use reviewq_protocol::ids::GitSha;
 use tokio::sync::watch;
 
+use super::super::revision::{PatchRevision, SourcePage};
 use super::*;
+use crate::providers::git_hosting::GitHostingOrigin;
 
 fn key(page: u32) -> IndexKey {
     IndexKey {
         source: MrIdentity::new(
-            GitHostingOrigin::from_canonical("https://gitlab.example").unwrap(),
+            GitHostingOrigin::from_canonical("https://git.example.com").unwrap(),
             "7".parse().unwrap(),
             "3".parse().unwrap(),
         ),
@@ -39,7 +39,7 @@ fn indexed() -> IndexedPage {
     }
 }
 
-// More callers than places, all building pages from GitLab, must neither delay a page
+// More callers than places, all building pages from the Git host, must neither delay a page
 // already built nor keep a later caller of a page being built, or started while it waited in
 // line, from joining it.
 #[tokio::test]

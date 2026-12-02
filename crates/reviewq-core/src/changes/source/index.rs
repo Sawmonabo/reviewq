@@ -1,31 +1,28 @@
-use reviewq_core::Error;
-use reviewq_core::changes::{PatchSourceCursor, PatchSourceTarget};
 use reviewq_protocol::api::changes::PatchSide;
 
-use super::super::wire::{HUNK_HEADER_PREFIX, hunk_ranges};
-use super::SourceRead;
+use super::super::body::{HUNK_HEADER_BYTES, hunk_ranges};
+use super::super::search::SideRows;
+use super::{PatchSourceCursor, PatchSourceTarget, SourceRead};
+use crate::Error;
 
-pub(in crate::gitlab::changes) const CHECKPOINT_BYTES: usize = 64 * 1024;
+pub(in crate::changes) const CHECKPOINT_BYTES: usize = 64 * 1024;
 const MIN_CHECKPOINT_BYTES: usize = 4 * 1024;
 const CHECKPOINT_ROWS: usize = 128;
 
+/// One side of a hunk as the index counts it, with the highest line it has seen.
 #[derive(Clone, Copy, Default)]
 struct Side {
-    next: u32,
-    remaining: usize,
+    rows: SideRows,
     seen: u32,
 }
 
 impl Side {
-    fn set(&mut self, (start, count): (u32, usize)) {
-        self.next = start;
-        self.remaining = count;
+    fn set(&mut self, range: (u32, usize)) {
+        self.rows = SideRows::from(range);
     }
 
     fn advance(&mut self) -> u32 {
-        let line = self.next;
-        self.next += 1;
-        self.remaining -= 1;
+        let line = self.rows.take();
         self.seen = self.seen.max(line);
         line
     }
@@ -60,12 +57,12 @@ impl Checkpoint {
                     self.new.set(new);
                 }
             }
-            Some(b' ') if self.old.remaining > 0 && self.new.remaining > 0 => {
+            Some(b' ') if self.old.rows.remaining > 0 && self.new.rows.remaining > 0 => {
                 old_line = Some(self.old.advance());
                 new_line = Some(self.new.advance());
             }
-            Some(b'-') if self.old.remaining > 0 => old_line = Some(self.old.advance()),
-            Some(b'+') if self.new.remaining > 0 => new_line = Some(self.new.advance()),
+            Some(b'-') if self.old.rows.remaining > 0 => old_line = Some(self.old.advance()),
+            Some(b'+') if self.new.rows.remaining > 0 => new_line = Some(self.new.advance()),
             _ => {}
         }
         self.at = PatchSourceCursor {
@@ -91,7 +88,7 @@ impl Row {
         self.after.row(
             self.after.at.byte + bytes.len(),
             bytes.first().copied(),
-            &bytes[..bytes.len().min(HUNK_HEADER_PREFIX)],
+            &bytes[..bytes.len().min(HUNK_HEADER_BYTES)],
         )
     }
 
@@ -108,7 +105,7 @@ impl Row {
     }
 }
 
-pub(in crate::gitlab::changes) struct SourceIndex {
+pub(in crate::changes) struct SourceIndex {
     pub(super) total: PatchSourceCursor,
     checkpoints: Vec<Checkpoint>,
     long_rows: Vec<Row>,
@@ -117,7 +114,7 @@ pub(in crate::gitlab::changes) struct SourceIndex {
 }
 
 #[derive(Default)]
-pub(in crate::gitlab::changes) struct IndexBuilder {
+pub(in crate::changes) struct IndexBuilder {
     at: Checkpoint,
     checkpoints: Vec<Checkpoint>,
     long_rows: Vec<Row>,
@@ -126,12 +123,7 @@ pub(in crate::gitlab::changes) struct IndexBuilder {
 }
 
 impl IndexBuilder {
-    pub(in crate::gitlab::changes) fn push(
-        &mut self,
-        end: usize,
-        first: Option<u8>,
-        header: &[u8],
-    ) {
+    pub(in crate::changes) fn push(&mut self, end: usize, first: Option<u8>, header: &[u8]) {
         let at = self.at;
         if self.checkpoints.last().is_none_or(|previous| {
             // Small physical rows still yield a bounded lookup by bytes and
@@ -152,7 +144,7 @@ impl IndexBuilder {
         self.at = row.after;
     }
 
-    pub(in crate::gitlab::changes) fn finish(self) -> SourceIndex {
+    pub(in crate::changes) fn finish(self) -> SourceIndex {
         SourceIndex {
             total: self.at.at,
             checkpoints: self.checkpoints,
@@ -164,7 +156,7 @@ impl IndexBuilder {
 }
 
 impl SourceIndex {
-    pub(in crate::gitlab::changes) fn memory(bytes: &[u8]) -> Self {
+    pub(in crate::changes) fn memory(bytes: &[u8]) -> Self {
         let mut builder = IndexBuilder::default();
         let mut end = 0;
         for row in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -172,7 +164,7 @@ impl SourceIndex {
             builder.push(
                 end,
                 row.first().copied(),
-                &row[..row.len().min(HUNK_HEADER_PREFIX)],
+                &row[..row.len().min(HUNK_HEADER_BYTES)],
             );
         }
         builder.finish()
@@ -218,7 +210,7 @@ impl SourceIndex {
             let row = mark.row(
                 mark.at.byte + line.len(),
                 line.first().copied(),
-                &line[..line.len().min(HUNK_HEADER_PREFIX)],
+                &line[..line.len().min(HUNK_HEADER_BYTES)],
             );
             if row.matches(target) {
                 return Ok(row);

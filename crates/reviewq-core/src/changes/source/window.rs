@@ -1,11 +1,9 @@
-use reviewq_core::Error;
-use reviewq_core::changes::{
-    PATCH_SOURCE_BYTES, PATCH_SOURCE_ROWS, PatchSourceCursor, PatchSourceRow, PatchSourceTarget,
-    PatchSourceWindow,
-};
-
-use super::SourceRead;
 use super::index::{Row, SourceIndex};
+use super::{
+    PATCH_SOURCE_BYTES, PATCH_SOURCE_ROWS, PatchSourceCursor, PatchSourceRow, PatchSourceTarget,
+    PatchSourceWindow, SourceRead,
+};
+use crate::Error;
 
 // Reserve wire space for the response identity, counters and row metadata.
 // The text uses the remaining budget according to its JSON escaped size.
@@ -13,7 +11,7 @@ const ENVELOPE_BYTES: usize = 1024;
 const ROW_BYTES: usize = 192;
 
 impl SourceIndex {
-    pub(in crate::gitlab::changes) async fn window(
+    pub(in crate::changes) async fn window(
         &self,
         body: &mut impl SourceRead,
         target: PatchSourceTarget,
@@ -91,7 +89,7 @@ impl SourceIndex {
         let read_end = (end + 1).min(self.total.byte);
         let bytes = body.read(lower, read_end - lower).await?;
         let end = end - lower;
-        if continuation(bytes.get(end)) || crlf(&bytes, end) {
+        if bytes.get(end).is_some_and(|byte| is_continuation(*byte)) || crlf(&bytes, end) {
             return Err(Error::RangeNotSatisfiable);
         }
         let text = exact_text(&bytes[..end])?;
@@ -184,7 +182,7 @@ impl SourceIndex {
         let from = byte.saturating_sub(3);
         let bytes = body.read(from, byte + 1 - from).await?;
         let mut cut = byte - from;
-        while cut > 0 && continuation(bytes.get(cut)) {
+        while cut > 0 && bytes.get(cut).is_some_and(|byte| is_continuation(*byte)) {
             cut -= 1;
         }
         if crlf(&bytes, cut) {
@@ -206,8 +204,9 @@ fn exact_text(bytes: &[u8]) -> Result<&str, Error> {
     std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)
 }
 
-fn continuation(byte: Option<&u8>) -> bool {
-    byte.is_some_and(|byte| byte & 0xc0 == 0x80)
+/// Whether `byte` continues a UTF-8 character rather than starting one.
+pub(in crate::changes) fn is_continuation(byte: u8) -> bool {
+    byte & 0xc0 == 0x80
 }
 
 fn crlf(bytes: &[u8], at: usize) -> bool {

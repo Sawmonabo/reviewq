@@ -4,6 +4,7 @@
 use std::io::Read;
 
 use reviewq_core::Error;
+use reviewq_core::changes::{MAX_PATH_BYTES, safe_path};
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::diffs::{
     DiffFileFacts, DiffPageResponse, DiffReader, DiffRefs as RevisionRefs, DiffRevision,
@@ -11,16 +12,12 @@ use reviewq_core::providers::git_hosting::diffs::{
 use reviewq_core::providers::http::ResponseReader;
 use reviewq_protocol::api::changes::PatchAvailability;
 use reviewq_protocol::ids::GitSha;
-use reviewq_utils::text::bounded_line;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use struson::reader::{JsonReader, JsonStreamReader};
 use url::Url;
 
 use super::client::{GitLab, next_page};
-
-/// The longest file path ReviewQ keeps.
-const MAX_PATH_BYTES: usize = 4096;
 
 /// The three SHAs of a merge request's diff, as GitLab's replies write them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -210,11 +207,6 @@ pub(super) fn reader(body: ResponseReader) -> Box<dyn DiffReader> {
     })
 }
 
-/// Whether `path` is a file path ReviewQ keeps.
-pub(super) fn safe_path(path: &str) -> bool {
-    bounded_line(path, MAX_PATH_BYTES)
-}
-
 pub(super) fn git_sha(raw: &str) -> Result<GitSha, Error> {
     raw.parse().map_err(|_| Error::Unavailable)
 }
@@ -298,4 +290,67 @@ fn path(reader: &mut JsonStreamReader<ResponseReader>) -> Result<String, Error> 
         return Err(Error::Unavailable);
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use reviewq_core::Error;
+    use reviewq_core::providers::git_hosting::diffs::DiffReader;
+    use reviewq_protocol::api::changes::PatchAvailability;
+
+    use super::reader;
+
+    const TEXT: &str = r#"{"old_path":"a.rs","new_path":"b.rs","renamed_file":true,"new_file":false,"deleted_file":false,"diff":"@@ -1 +1 @@\n-old\n+new\n"}"#;
+    const IMAGE: &str = r#"{"new_path":"c.png","old_path":"c.png","binary":true,"renamed_file":false,"new_file":true,"deleted_file":false,"diff":""}"#;
+
+    fn page(items: &[&str]) -> Box<dyn DiffReader> {
+        reader(Box::new(Cursor::new(format!("[{}]", items.join(",")))))
+    }
+
+    fn next(reader: &mut dyn DiffReader) -> Result<Option<(String, bool)>, Error> {
+        let mut text = String::new();
+        let facts = reader.next_file(&mut |body| {
+            body.read_to_string(&mut text)
+                .map_err(|_| Error::Unavailable)?;
+            Ok(())
+        })?;
+        Ok(facts.map(|facts| {
+            let binary = facts.reported == Some(PatchAvailability::Binary);
+            (
+                format!("{}>{}:{text}", facts.old_path, facts.new_path),
+                binary,
+            )
+        }))
+    }
+
+    #[test]
+    fn reads_a_page_of_file_diffs_and_refuses_a_malformed_one() {
+        let mut full = page(&[TEXT, IMAGE]);
+        assert_eq!(
+            next(full.as_mut()).unwrap(),
+            Some(("a.rs>b.rs:@@ -1 +1 @@\n-old\n+new\n".into(), false))
+        );
+        assert_eq!(
+            next(full.as_mut()).unwrap(),
+            Some(("c.png>c.png:".into(), true))
+        );
+        assert_eq!(next(full.as_mut()).unwrap(), None);
+        full.finish().unwrap();
+
+        let mut longer = page(&[TEXT, IMAGE, TEXT]);
+        assert!(longer.skip().unwrap() && longer.next_paths().unwrap().is_some());
+        assert!(matches!(longer.finish(), Err(Error::Unavailable)));
+
+        let without_diff = TEXT.replace(r#","diff":"@@ -1 +1 @@\n-old\n+new\n""#, "");
+        let twice = TEXT.replace(r#""diff":"#, r#""diff":"","diff":"#);
+        for malformed in [without_diff, twice] {
+            assert!(matches!(
+                next(page(&[&malformed]).as_mut()),
+                Err(Error::Unavailable)
+            ));
+        }
+        assert!(next(page(&[]).as_mut()).unwrap().is_none());
+    }
 }

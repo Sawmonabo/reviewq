@@ -13,7 +13,7 @@ use reviewq_protocol::ids::{GitSha, ReportHash, TicketKey};
 use reviewq_utils::fs::AbsolutePath;
 
 use super::descriptor::GitHostingDescriptor;
-use super::diffs::{DiffPageResponse, DiffReader, DiffRevision};
+use super::diffs::{DiffPageResponse, DiffReader, DiffRevision, PatchPathCursor, PatchPathPage};
 use super::discussions::{
     ApprovalView, DiscussionDraft, DiscussionRows, DiscussionTarget, DraftRows, NoteAddress,
 };
@@ -23,7 +23,6 @@ use super::update_seek::UpdateSeek;
 use super::{GitHostingOrigin, MrIdentity};
 use crate::Result;
 use crate::changes::discussions::observations::DiscussionCache;
-use crate::changes::{ChangeSource, PatchPathCursor, PatchPathPage};
 use crate::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, SavedConnection, VerifiedAccount,
 };
@@ -90,7 +89,7 @@ pub trait GitHostingProvider: Send + Sync {
 #[derive(Clone)]
 pub struct GitHostingConnection {
     pub reviews: Arc<dyn ReviewListing>,
-    pub changes: Arc<dyn ChangeSource>,
+    pub changes: Arc<dyn ChangeReads>,
 }
 
 /// Finds, lists and checks the merge requests of one saved connection, outside the store
@@ -212,6 +211,13 @@ pub trait ChangeReads: Send + Sync {
         account: u64,
         author: String,
     ) -> BoxFuture<'_, Result<DiscussionDraft>>;
+
+    /// The fingerprint `discussion_drafts` gives the merge request's draft notes, read without
+    /// the account, for core to check an empty list it kept.
+    fn discussion_drafts_fingerprint(
+        &self,
+        identity: MrIdentity,
+    ) -> BoxFuture<'_, Result<[u8; 32]>>;
 
     fn discussion_target(
         &self,

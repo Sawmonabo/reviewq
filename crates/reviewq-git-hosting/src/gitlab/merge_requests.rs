@@ -243,11 +243,7 @@ impl GitLab {
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|since| i64::try_from(since.as_millis()).ok());
         let body = response
-            .bounded_reader(
-                &self.patches.profile,
-                METADATA_LIMIT,
-                MERGE_REQUEST_PAGE_BYTES,
-            )
+            .bounded_reader(&self.scratch_dir, METADATA_LIMIT, MERGE_REQUEST_PAGE_BYTES)
             .await?;
         let rows: Vec<MergeRequest> =
             tokio::task::spawn_blocking(move || serde_json::from_reader(body))

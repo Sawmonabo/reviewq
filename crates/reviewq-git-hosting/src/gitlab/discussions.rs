@@ -2,6 +2,7 @@
 //! page of them read as core's rows.
 
 use reviewq_core::Error;
+use reviewq_core::changes::safe_path;
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::diffs::DiffRevision;
 use reviewq_core::providers::git_hosting::discussions::{
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::client::GitLab;
-use super::diffs::{DiffRefs, git_sha, safe_path};
+use super::diffs::{DiffRefs, git_sha};
 use super::workflow::ConnectedUser;
 
 pub(super) mod drafts;

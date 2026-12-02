@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use reviewq_core::Error;
+use reviewq_core::changes::discussions::lost_observation;
 use reviewq_core::providers::connections::Identity;
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_core::providers::git_hosting::diffs::DiffRevision;
@@ -172,16 +173,6 @@ impl GitLab {
             None => self.mr_url(&project, identity.iid(), &[collection])?,
         };
         self.get_json(url, MAX_DISCUSSION_BYTES).await
-    }
-}
-
-/// A draft or a read of one that no longer matches what the observation saw: the observation
-/// is gone.
-pub(in crate::gitlab) fn lost_observation(error: Error) -> Error {
-    if error.refuses_access() || matches!(error, Error::NotFound | Error::PayloadTooLarge) {
-        Error::CursorExpired
-    } else {
-        error
     }
 }
 

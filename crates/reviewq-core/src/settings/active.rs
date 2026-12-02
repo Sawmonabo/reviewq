@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 
 use crate::access::{GITLAB, JIRA};
 use crate::actor::Actor;
+use crate::changes::State as ChangeState;
 use crate::changes::discussions::observations::DiscussionCache;
 use crate::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, SavedConnection, VerifiedAccount,
@@ -28,6 +29,8 @@ use crate::{Core, Error};
 pub struct ActiveSource {
     pub revision: Revision,
     pub reader: Option<GitHostingConnection>,
+    /// The memory the changes pages keep for `reader`'s change reads under this revision.
+    pub changes: Option<Arc<ChangeState>>,
     pub tickets: Option<Arc<dyn IssueTrackerConnection>>,
     pub scope: Arc<WorkspaceScope>,
     pub collection_enabled: bool,
@@ -108,21 +111,28 @@ impl RuntimeSources {
             }
             _ => None,
         };
+        let discussions = Arc::new(DiscussionCache::default());
         let (reader, collection_enabled) = match git_hosting {
             Some(saved) if saved.token.is_some() => (
-                Some(self.git_hosting()?.connect(
-                    &saved,
-                    lease,
-                    Arc::new(DiscussionCache::default()),
-                )?),
+                Some(
+                    self.git_hosting()?
+                        .connect(&saved, lease, discussions.clone())?,
+                ),
                 tickets.is_some(),
             ),
             Some(_) => (None, false),
             None => (self.validation.clone(), self.validation.is_some()),
         };
+        let changes = reader
+            .as_ref()
+            .map(|connection| {
+                ChangeState::new(&self.core, connection.changes.clone(), discussions).map(Arc::new)
+            })
+            .transpose()?;
         let active = ActiveSource {
             revision: saved.revision,
             reader,
+            changes,
             tickets,
             scope: Arc::new(saved.scope),
             collection_enabled,

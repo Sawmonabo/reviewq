@@ -6,13 +6,10 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::changes::{PatchContent, PatchRange, PatchRead};
-use reviewq_protocol::api::changes::PatchAvailability;
+use reviewq_core::changes::{PatchContent, PatchRange, PatchRead, valid_revision};
 use serde::Deserialize;
 
-use super::{
-    ApiError, Entry, Path, Query, check_source, parse_review, read_source, valid_revision,
-};
+use super::{ApiError, Entry, Path, Query};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -29,7 +26,6 @@ pub(in crate::entry) async fn patch(
     Query(query): Query<RawQuery>,
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let review_id = parse_review(&review)?;
     if query.file_id.is_empty()
         || query.file_id.len() > 80
         || !valid_revision(&query.revision)
@@ -37,13 +33,6 @@ pub(in crate::entry) async fn patch(
     {
         return Err(Error::InvalidRequest.into());
     }
-    let source = read_source(&entry, &actor, &review_id).await?;
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .map(|connection| &connection.changes)
-        .ok_or(Error::Unavailable)?;
     let read = if headers.contains_key(header::RANGE) {
         let mut ranges = headers.get_all(header::RANGE).iter();
         let range = ranges.next().and_then(|value| value.to_str().ok());
@@ -55,18 +44,18 @@ pub(in crate::entry) async fn patch(
     } else {
         PatchRead::Full
     };
-    let patch = provider
+    let patch = entry
+        .core
+        .changes()
         .patch(
-            source.value.identity.clone(),
+            &entry.source,
+            actor,
+            &review,
             query.revision,
             query.file_id,
             read,
         )
         .await?;
-    check_source(&entry, &actor, &review_id, &source).await?;
-    if patch.file.availability != PatchAvailability::Complete {
-        return Err(Error::Unavailable.into());
-    }
     let metrics = patch.file.metrics.ok_or(Error::Internal)?;
     let etag = metrics.etag.as_str();
     if headers.contains_key(header::IF_MATCH)

@@ -3,9 +3,10 @@
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::changes::{PatchPathCursor, PatchPathPage};
 use reviewq_core::providers::git_hosting::MrIdentity;
-use reviewq_core::providers::git_hosting::diffs::{DiffPageResponse, DiffReader, DiffRevision};
+use reviewq_core::providers::git_hosting::diffs::{
+    DiffPageResponse, DiffReader, DiffRevision, PatchPathCursor, PatchPathPage,
+};
 use reviewq_core::providers::git_hosting::discussions::{
     ApprovalView, DiscussionDraft, DiscussionRows, DiscussionTarget, DraftRows, NoteAddress,
 };
@@ -63,6 +64,13 @@ impl ChangeReads for GitLab {
             self.draft_row(&identity, &revision, id, account, &author)
                 .await
         })
+    }
+
+    fn discussion_drafts_fingerprint(
+        &self,
+        identity: MrIdentity,
+    ) -> BoxFuture<'_, Result<[u8; 32], Error>> {
+        Box::pin(async move { self.drafts_fingerprint(&identity).await })
     }
 
     fn discussion_target(

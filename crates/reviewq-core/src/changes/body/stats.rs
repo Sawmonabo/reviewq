@@ -1,6 +1,7 @@
-use reviewq_core::changes::LineChanges;
+use super::LineChanges;
 
-pub(in crate::gitlab::changes) const HUNK_HEADER_PREFIX: usize = 96;
+/// The bytes of a hunk header read for its ranges; a longer section heading is cut.
+pub(in crate::changes) const HUNK_HEADER_BYTES: usize = 96;
 
 /// Counts complete unified-diff hunks without buffering code or long section headings.
 pub(super) struct DiffStats {
@@ -9,7 +10,7 @@ pub(super) struct DiffStats {
     saw_hunk: bool,
     invalid: bool,
     first: Option<u8>,
-    header: [u8; HUNK_HEADER_PREFIX],
+    header: [u8; HUNK_HEADER_BYTES],
     header_len: usize,
 }
 
@@ -21,7 +22,7 @@ impl DiffStats {
             saw_hunk: false,
             invalid: false,
             first: None,
-            header: [0; HUNK_HEADER_PREFIX],
+            header: [0; HUNK_HEADER_BYTES],
             header_len: 0,
         }
     }
@@ -78,9 +79,7 @@ impl DiffStats {
     }
 }
 
-pub(in crate::gitlab::changes) fn hunk_ranges(
-    header: &[u8],
-) -> Option<((u32, usize), (u32, usize))> {
+pub(in crate::changes) fn hunk_ranges(header: &[u8]) -> Option<((u32, usize), (u32, usize))> {
     let mut fields = header.splitn(5, |byte| byte.is_ascii_whitespace());
     if fields.next()? != b"@@" {
         return None;

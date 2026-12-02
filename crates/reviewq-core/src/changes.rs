@@ -1,292 +1,246 @@
-//! Revision-bound source reads for a selected merge request.
+//! The changes of one merge request: its revision, files, patches, source windows and search,
+//! its discussions, note search and approvals. Every read goes through the Git hosting
+//! connection's change reads, and keeps its bodies and observations in that connection's
+//! `State` for the settings revision it was opened under.
 
-use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
-use reviewq_protocol::api::changes::{PatchAvailability, PatchSide};
-use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::ids::{PageCursor, PatchRevision as RevisionId, ReviewId};
+use serde::{Deserialize, Serialize};
 
-use crate::Error;
-use crate::providers::git_hosting::MrIdentity;
-use crate::providers::git_hosting::discussions::{
-    ApprovalView, DiscussionDrafts, DiscussionTarget, NoteAddress,
+use crate::actor::Actor;
+use crate::providers::git_hosting::provider::ChangeReads;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue::ReviewLookup;
+use crate::settings::{ActiveSource, RuntimeSources};
+use crate::{Core, Error};
+use discussions::observations::DiscussionCache;
+use leases::Leases;
+
+pub use approvals::ApprovalQuery;
+pub use content::{PatchContent, PatchRange, PatchRead};
+pub use discussions::DiscussionQuery;
+pub use files::MAX_PATCH_FILES;
+pub use notes::{
+    DestinationQuery, DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation,
+    NoteSearchQuery,
 };
+pub use paths::{PatchPath, PathQuery};
+pub use revision::{MAX_PATH_BYTES, PatchRevision, file_lookup_key, revision_from_refs, safe_path};
+pub use search::SearchQuery;
+pub use source::SourceQuery;
 
+mod approvals;
+mod body;
+mod content;
 pub mod discussions;
+mod files;
+mod flights;
+mod leases;
 mod notes;
+mod paths;
+mod revision;
+mod search;
 mod source;
 
-pub use notes::{
-    DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation, DiscussionPage,
-    DiscussionPageRequest, DiscussionScope, NoteOccurrence, note_occurrence,
-};
-pub use source::{
-    PATCH_SOURCE_BYTES, PATCH_SOURCE_ROWS, PatchSourceCursor, PatchSourcePage, PatchSourceRequest,
-    PatchSourceRow, PatchSourceTarget, PatchSourceWindow,
-};
+const FILE_CURSOR: &[u8] = b"reviewq-changes-files-v1";
+const DISCUSSION_CURSOR: &[u8] = b"reviewq-changes-discussions-v3";
 
-pub use crate::markdown::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PatchRevision {
-    pub id: String,
-    pub base: GitSha,
-    pub start: GitSha,
-    pub head: GitSha,
+/// What the changes pages do for a caller: the routes' bodies, over the running core and the
+/// connection of the current settings.
+pub struct Changes<'a> {
+    core: &'a Core,
 }
 
-#[derive(Clone, Debug)]
-pub struct SourcePage<T> {
-    pub revision: PatchRevision,
-    pub items: Vec<T>,
-    pub page: u32,
-    pub next_page: Option<u32>,
+impl Core {
+    pub fn changes(&self) -> Changes<'_> {
+        Changes { core: self }
+    }
 }
 
-/// One REST-verified selection, with an optional small whole-file projection.
-pub struct SelectedPatch {
-    pub revision: PatchRevision,
-    pub file: PatchFile,
-    pub ordinal: u32,
-    pub next: Option<u32>,
-    pub text: Option<String>,
-}
-
-#[derive(Debug)]
-pub struct PatchPath {
-    pub old_path: String,
-    pub new_path: String,
-    pub lookup_key: String,
-}
-
-#[derive(Debug)]
-pub struct PatchPathCursor {
-    pub page: u32,
-    pub after: String,
-    pub partial: bool,
-}
-
-#[derive(Debug)]
-pub struct PatchPathPage {
-    pub revision: PatchRevision,
-    pub items: Vec<PatchPath>,
-    pub next: Option<PatchPathCursor>,
-    pub partial: bool,
-}
-
-pub struct PatchSearchRequest {
-    pub revision: String,
-    pub query: String,
-    pub visible_file: Option<String>,
-    pub cursor: Option<PatchSearchCursor>,
-}
-
+/// One Git hosting connection's change reads, with the memory the changes pages keep for it
+/// under one settings revision: leased patch bodies, diff pages in flight, and the discussion
+/// observations its workflow reads share.
 #[derive(Clone)]
-pub struct PatchSearchCursor {
-    /// Zero denotes the optional visible file pass.
-    pub page: u32,
-    pub ordinal: u32,
-    pub offset: usize,
-    pub file_id: Option<String>,
-    pub etag: Option<String>,
-    pub checked_visible: bool,
-    pub partial: bool,
-    pub narrow: bool,
+pub struct State {
+    reads: Arc<dyn ChangeReads>,
+    leases: Leases,
+    discussions: Arc<DiscussionCache>,
 }
 
-pub struct PatchSearchPage {
-    pub revision: PatchRevision,
-    pub items: Vec<PatchSearchMatch>,
-    pub next: Option<PatchSearchCursor>,
-    pub partial: bool,
-}
+impl State {
+    /// The memory for `reads`, with scratch files in the data directory beside the database.
+    /// `discussions` is the cache the connection was opened with.
+    pub fn new(
+        core: &Core,
+        reads: Arc<dyn ChangeReads>,
+        discussions: Arc<DiscussionCache>,
+    ) -> Result<Self, Error> {
+        let data_dir = core
+            .store()
+            .folder()
+            .path()
+            .parent()
+            .map(Path::to_owned)
+            .ok_or(Error::Internal)?;
+        Ok(Self {
+            reads,
+            leases: Leases::new(data_dir),
+            discussions,
+        })
+    }
 
-pub struct PatchSearchMatch {
-    pub file_id: String,
-    pub patch_etag: String,
-    pub old_path: String,
-    pub new_path: String,
-    pub side: PatchSide,
-    pub line: u32,
-    pub hunk: usize,
-    pub source_start: usize,
-    pub source_end: usize,
-    pub snippet: String,
-    pub highlight_start: usize,
-    pub highlight_end: usize,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PatchFileSelection {
-    Exact(String),
-    PathHint(String),
-}
-
-impl PatchFileSelection {
-    pub fn key(&self) -> &str {
-        match self {
-            Self::Exact(key) | Self::PathHint(key) => key,
+    /// The same reads with lease lists of their own: a re-read body shares the reads in flight
+    /// and the source-read places, but holds no reference back to the leases that own it.
+    fn refetch_only(&self) -> Self {
+        Self {
+            reads: self.reads.clone(),
+            leases: self.leases.refetch_only(),
+            discussions: self.discussions.clone(),
         }
     }
 }
 
-/// Optional original bytes from this verified file page.
-#[derive(Clone, Copy, Debug)]
-pub enum PatchPagePreview {
-    Selected,
-    Start,
-    End,
+/// The query of the file index and selected-file routes.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangeQuery {
+    revision: Option<String>,
+    limit: Option<u16>,
+    cursor: Option<String>,
+    preferred_file_id: Option<String>,
+    file_path_hint: Option<String>,
+    preview_edge: Option<String>,
+    include_selected_preview: Option<u8>,
 }
 
-#[derive(Clone, Debug)]
-pub struct PatchFile {
-    pub id: String,
-    pub old_path: String,
-    pub new_path: String,
-    pub renamed: bool,
-    pub created: bool,
-    pub deleted: bool,
-    pub availability: PatchAvailability,
-    pub metrics: Option<PatchMetrics>,
-    /// Original UTF-8 projected only for an explicitly requested page edge.
-    pub preview: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct PatchMetrics {
-    pub byte_length: usize,
-    pub line_count: usize,
-    pub max_line_bytes: usize,
-    pub line_changes: Option<LineChanges>,
-    pub etag: String,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LineChanges {
-    pub additions: usize,
-    pub deletions: usize,
-}
-
-#[derive(Clone)]
-pub struct PatchBytes {
-    pub revision: PatchRevision,
-    pub file: PatchFile,
-    pub body: Arc<dyn PatchContent>,
-}
-
-pub trait PatchContent: Send + Sync {
-    /// Whether sequential consumers can read the complete body without upstream I/O.
-    fn retained(&self) -> bool;
-
-    fn covers(&self, offset: usize, length: usize) -> bool;
-
-    fn read(&self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>>;
-
-    fn source_window(
-        &self,
-        target: PatchSourceTarget,
-    ) -> BoxFuture<'_, Result<PatchSourceWindow, Error>>;
-}
-
-#[derive(Clone, Copy)]
-pub enum PatchRead {
-    Full,
-    Range(Option<PatchRange>),
-    Source(PatchSourceTarget),
-}
-
-#[derive(Clone, Copy)]
-pub enum PatchRange {
-    From { start: usize, last: Option<usize> },
-    Suffix(usize),
-}
-
-impl PatchRange {
-    pub fn resolve(self, length: usize) -> Option<Range<usize>> {
-        let (start, end) = match self {
-            Self::From { start, last } => (
-                start,
-                last.map_or(length, |last| last.saturating_add(1).min(length)),
-            ),
-            Self::Suffix(suffix) => (length.saturating_sub(suffix), length),
+impl ChangeQuery {
+    fn position(
+        self,
+        core: &Core,
+        scope: &[u8],
+        review: &ReviewId,
+        settings: u64,
+        max_limit: u16,
+    ) -> Result<(u16, u32, Option<String>), Error> {
+        let limit = self.limit.unwrap_or(max_limit);
+        if !(1..=max_limit).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        if self
+            .revision
+            .as_deref()
+            .is_some_and(|value| !valid_revision(value))
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let Some(cursor) = self.cursor.as_deref() else {
+            return Ok((limit, 1, self.revision));
         };
-        (start < end).then_some(start..end)
+        let position: Position = core.decode_cursor(scope, cursor)?;
+        if position.review != review.as_str()
+            || position.settings != settings
+            || !(1..=max_limit).contains(&position.limit)
+            || position.limit != limit
+            || self.revision.as_deref() != Some(&position.revision)
+        {
+            return Err(Error::CursorExpired);
+        }
+        Ok((position.limit, position.page, Some(position.revision)))
     }
 }
 
-pub trait ChangeSource: Send + Sync {
-    fn revision(&self, source: MrIdentity) -> BoxFuture<'_, Result<PatchRevision, Error>>;
+#[derive(Deserialize, Serialize)]
+struct Position {
+    review: String,
+    settings: u64,
+    revision: String,
+    page: u32,
+    limit: u16,
+}
 
-    fn approvals(
-        &self,
-        source: MrIdentity,
-        expected_head: Option<GitSha>,
-        additional_reviewers: Vec<u64>,
-    ) -> BoxFuture<'_, Result<ApprovalView, Error>>;
+/// The authorized review a change read is for, with the settings it was read under.
+struct SelectedSource {
+    value: ReviewSource,
+    cursor: EventCursor,
+    context: ActiveSource,
+}
 
-    fn files(
-        &self,
-        source: MrIdentity,
-        revision: Option<String>,
-        page: u32,
-        limit: u16,
-        selected_file: Option<PatchFileSelection>,
-        preview: Option<PatchPagePreview>,
-    ) -> BoxFuture<'_, Result<SourcePage<PatchFile>, Error>>;
+impl SelectedSource {
+    /// The open connection's change reads; `Unavailable` when no Git hosting connection is
+    /// open.
+    fn state(&self) -> Result<&State, Error> {
+        self.context.changes.as_deref().ok_or(Error::Unavailable)
+    }
+}
 
-    fn selected(
-        &self,
-        source: MrIdentity,
-        revision: String,
-        ordinal: u32,
-        hint: Option<String>,
-    ) -> BoxFuture<'_, Result<SelectedPatch, Error>>;
+/// Whether `value` names a patch revision: 64 lowercase hexadecimal digits.
+pub fn valid_revision(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
 
-    fn paths(
-        &self,
-        source: MrIdentity,
-        project_path: String,
-        revision: String,
-        cursor: Option<PatchPathCursor>,
-    ) -> BoxFuture<'_, Result<PatchPathPage, Error>>;
+fn encode(
+    core: &Core,
+    scope: &[u8],
+    position: Option<impl Serialize>,
+) -> Result<Option<PageCursor>, Error> {
+    position
+        .map(|position| {
+            PageCursor::new(&core.encode_cursor(scope, &position)?).map_err(|_| Error::Internal)
+        })
+        .transpose()
+}
 
-    fn patch(
-        &self,
-        source: MrIdentity,
-        revision: String,
-        file: String,
-        read: PatchRead,
-    ) -> BoxFuture<'_, Result<PatchBytes, Error>>;
+async fn read_source(
+    core: &Core,
+    sources: &RuntimeSources,
+    actor: &Actor,
+    review: &ReviewId,
+) -> Result<SelectedSource, Error> {
+    let context = sources.current().await?;
+    let snapshot = core
+        .authorized_source(actor.clone(), review.clone())
+        .await?;
+    let (settings, identity) = snapshot.value;
+    if context.revision != settings {
+        return Err(Error::StaleRevision);
+    }
+    Ok(SelectedSource {
+        value: identity,
+        cursor: snapshot.cursor,
+        context,
+    })
+}
 
-    fn patch_source(
-        &self,
-        source: MrIdentity,
-        request: PatchSourceRequest,
-    ) -> BoxFuture<'_, Result<PatchSourcePage, Error>>;
+async fn check_source(
+    core: &Core,
+    sources: &RuntimeSources,
+    actor: &Actor,
+    review: &ReviewId,
+    source: &SelectedSource,
+) -> Result<(), Error> {
+    let current = read_source(core, sources, actor, review).await?;
+    if current.context.revision != source.context.revision {
+        return Err(Error::StaleRevision);
+    }
+    if current.value.identity != source.value.identity {
+        return Err(Error::NotFound);
+    }
+    if current.value.project_path != source.value.project_path {
+        return Err(Error::StaleRevision);
+    }
+    Ok(())
+}
 
-    fn search(
-        &self,
-        source: MrIdentity,
-        request: PatchSearchRequest,
-    ) -> BoxFuture<'_, Result<PatchSearchPage, Error>>;
+fn parse_review(value: &str) -> Result<ReviewId, Error> {
+    value.parse().map_err(|_| Error::InvalidRequest)
+}
 
-    fn discussions(
-        &self,
-        source: MrIdentity,
-        request: DiscussionPageRequest,
-    ) -> BoxFuture<'_, Result<DiscussionPage, Error>>;
-
-    fn discussion_drafts(
-        &self,
-        source: MrIdentity,
-        scope: DiscussionScope,
-    ) -> BoxFuture<'_, Result<DiscussionDrafts, Error>>;
-
-    fn discussion_target(
-        &self,
-        source: MrIdentity,
-        scope: DiscussionScope,
-        address: NoteAddress,
-    ) -> BoxFuture<'_, Result<DiscussionTarget, Error>>;
+fn patch_revision(value: &str) -> Result<RevisionId, Error> {
+    RevisionId::new(value).map_err(|_| Error::Internal)
 }

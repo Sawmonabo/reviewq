@@ -1,6 +1,7 @@
 //! One open GitLab connection: its origin, token, lease and account, and the reads every part of
 //! the GitLab folder shares.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use reviewq_core::Error;
@@ -19,8 +20,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::changes::Leases;
-
 pub(super) const METADATA_LIMIT: usize = 1024 * 1024;
 /// The longest project path ReviewQ keeps.
 const MAX_PROJECT_PATH_BYTES: usize = 512;
@@ -32,7 +31,8 @@ pub(super) struct GitLab {
     pub(super) identity: GitHostingOrigin,
     pub(super) http: Arc<HttpClient>,
     headers: HeaderMap,
-    pub(super) patches: Leases,
+    /// Where a large reply waits on disk while it is decoded.
+    pub(super) scratch_dir: PathBuf,
     pub(super) discussions: Arc<DiscussionCache>,
     pub(super) lease: Option<ConnectionLease>,
     pub(super) account: Option<u64>,
@@ -60,7 +60,7 @@ impl GitLab {
             identity,
             http: services.http.clone(),
             headers,
-            patches: Leases::new(services.scratch_dir.clone()),
+            scratch_dir: services.scratch_dir.clone(),
             discussions: Arc::default(),
             lease: None,
             account: None,

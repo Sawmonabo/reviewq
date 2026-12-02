@@ -1985,6 +1985,7 @@ name = "reviewq-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "data-encoding",
  "futures-util",
  "getrandom 0.4.3",
  "hmac",
@@ -1993,6 +1994,7 @@ dependencies = [
  "icu_casemap",
  "jiff",
  "markdown",
+ "regex",
  "reqwest",
  "reviewq-platform",
  "reviewq-protocol",
@@ -2022,7 +2024,6 @@ dependencies = [
  "httpdate",
  "jiff",
  "percent-encoding",
- "regex",
  "reviewq-core",
  "reviewq-protocol",
  "reviewq-utils",

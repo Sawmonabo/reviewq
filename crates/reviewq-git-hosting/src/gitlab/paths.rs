@@ -1,16 +1,18 @@
 //! A merge request's changed paths, read a hundred at a time from GitLab's GraphQL API.
 
 use reviewq_core::Error;
-use reviewq_core::changes::{PatchPath, PatchPathCursor, PatchPathPage};
+use reviewq_core::changes::{
+    MAX_PATCH_FILES, PatchPath, file_lookup_key, revision_from_refs, safe_path,
+};
 use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::diffs::{PatchPathCursor, PatchPathPage};
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
 
-use super::changes::{MAX_PATCH_FILES, file_lookup_key, revision_from_refs};
 use super::client::GitLab;
-use super::diffs::{DiffRefs, git_sha, safe_path};
+use super::diffs::{DiffRefs, git_sha};
 
 const PATHS_PER_PAGE: u32 = 100;
 const MAX_PATH_PAGE_BYTES: usize = 1024 * 1024;

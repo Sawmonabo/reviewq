@@ -1,13 +1,12 @@
 use std::collections::VecDeque;
 
-use reviewq_core::changes::{PATCH_SOURCE_BYTES, PatchRange, PatchRead, PatchSourceTarget};
-
-use super::super::source::SEEK_BEHIND_BYTES;
-use super::{BodyPolicy, Storage};
+use super::super::content::{PatchRange, PatchRead, READ_AHEAD_BYTES};
+use super::super::leases::Storage;
+use super::super::source::{PATCH_SOURCE_BYTES, PatchSourceTarget, SEEK_BEHIND_BYTES};
+use super::BodyPolicy;
 
 // The browser includes up to four overlap bytes for UTF-8 window boundaries.
 const MAX_BYTES: usize = 64 * 1024 + 8;
-const READ_AHEAD_BYTES: usize = 1024 * 1024;
 const SOURCE_CAPTURE_BYTES: usize = PATCH_SOURCE_BYTES + 2 * SEEK_BEHIND_BYTES;
 
 pub(super) enum Capture {

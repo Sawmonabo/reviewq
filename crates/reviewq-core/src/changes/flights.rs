@@ -1,14 +1,19 @@
+//! One read of a diff page shared by the callers asking for it at once: the first opens it,
+//! and up to four read the same bytes as they arrive, each decoding on its own thread.
+
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 use std::sync::{Arc, Mutex, Weak};
 
-use reviewq_core::Error;
-use reviewq_core::providers::git_hosting::MrIdentity;
-use reviewq_core::providers::git_hosting::diffs::DiffPageResponse;
-use reviewq_core::providers::http::{Response, ResponseReader};
 use tokio::sync::{Notify, mpsc, watch};
 
-use super::GitLab;
+use super::State;
+use super::body::{self, DiffPage, Selection};
+use super::revision::first_ordinal;
+use crate::Error;
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::diffs::DiffPageResponse;
+use crate::providers::http::{Response, ResponseReader};
 
 const MAX_FLIGHTS: usize = 4;
 const MAX_SUBSCRIBERS: usize = 4;
@@ -17,89 +22,6 @@ const REPLAY_CHUNKS: usize = 4;
 
 #[derive(Clone, Default)]
 pub(super) struct Flights(Arc<Mutex<Vec<FlightEntry>>>);
-
-struct FlightEntry {
-    key: PageKey,
-    flight: Weak<Flight>,
-}
-
-#[derive(PartialEq, Eq)]
-struct PageKey {
-    source: MrIdentity,
-    revision: String,
-    page: u32,
-    limit: u16,
-}
-
-type Chunk = Arc<[u8]>;
-type End = Result<(Result<(), Error>, Option<u32>), Error>;
-
-struct Flight {
-    state: Mutex<FlightState>,
-    idle: Notify,
-    ended: watch::Sender<Option<End>>,
-}
-
-struct FlightState {
-    next_id: u64,
-    readers: Vec<(u64, mpsc::Sender<Chunk>)>,
-    replay: Option<VecDeque<Chunk>>,
-}
-
-struct Listener {
-    _interest: Interest,
-    input: Input,
-    ended: watch::Receiver<Option<End>>,
-}
-
-struct Joined {
-    listener: Listener,
-    new_flight: Option<Arc<Flight>>,
-}
-
-struct Interest {
-    flight: Arc<Flight>,
-    id: u64,
-}
-
-struct Input {
-    current: Cursor<Chunk>,
-    replay: VecDeque<Chunk>,
-    incoming: mpsc::Receiver<Chunk>,
-}
-
-impl GitLab {
-    pub(super) async fn decode_diff_page<T: Send + 'static>(
-        &self,
-        source: &MrIdentity,
-        revision: &str,
-        page: u32,
-        limit: u16,
-        decode: impl FnOnce(ResponseReader) -> Result<T, Error> + Send + 'static,
-    ) -> Result<(Result<T, Error>, Option<u32>), Error> {
-        let key = PageKey {
-            source: source.clone(),
-            revision: revision.to_owned(),
-            page,
-            limit,
-        };
-        if let Some(joined) = self.patches.flights.join(key)? {
-            if let Some(flight) = joined.new_flight {
-                let provider = self.clone();
-                let source = source.clone();
-                tokio::spawn(async move {
-                    flight
-                        .run(async { provider.open_diff_page(&source, page, limit).await })
-                        .await;
-                });
-            }
-            return joined.listener.decode(decode).await;
-        }
-        // A late subscriber outside the replay prefix makes a fresh bounded read.
-        let DiffPageResponse { response, next } = self.open_diff_page(source, page, limit).await?;
-        Ok((response.decode(decode).await, next))
-    }
-}
 
 impl Flights {
     fn join(&self, key: PageKey) -> Result<Option<Joined>, Error> {
@@ -137,6 +59,28 @@ impl Flights {
             new_flight: Some(flight),
         }))
     }
+}
+
+struct FlightEntry {
+    key: PageKey,
+    flight: Weak<Flight>,
+}
+
+#[derive(PartialEq, Eq)]
+struct PageKey {
+    source: MrIdentity,
+    revision: String,
+    page: u32,
+    limit: u16,
+}
+
+type Chunk = Arc<[u8]>;
+type End = Result<(Result<(), Error>, Option<u32>), Error>;
+
+struct Flight {
+    state: Mutex<FlightState>,
+    idle: Notify,
+    ended: watch::Sender<Option<End>>,
 }
 
 impl Flight {
@@ -213,6 +157,18 @@ impl Flight {
     }
 }
 
+struct FlightState {
+    next_id: u64,
+    readers: Vec<(u64, mpsc::Sender<Chunk>)>,
+    replay: Option<VecDeque<Chunk>>,
+}
+
+struct Listener {
+    _interest: Interest,
+    input: Input,
+    ended: watch::Receiver<Option<End>>,
+}
+
 impl Listener {
     async fn decode<T: Send + 'static>(
         self,
@@ -239,6 +195,16 @@ impl Listener {
     }
 }
 
+struct Joined {
+    listener: Listener,
+    new_flight: Option<Arc<Flight>>,
+}
+
+struct Interest {
+    flight: Arc<Flight>,
+    id: u64,
+}
+
 impl Drop for Interest {
     fn drop(&mut self) {
         if let Ok(mut state) = self.flight.state.lock() {
@@ -249,6 +215,12 @@ impl Drop for Interest {
             }
         }
     }
+}
+
+struct Input {
+    current: Cursor<Chunk>,
+    replay: VecDeque<Chunk>,
+    incoming: mpsc::Receiver<Chunk>,
 }
 
 impl Read for Input {
@@ -266,6 +238,66 @@ impl Read for Input {
         };
         self.current = Cursor::new(next);
         self.current.read(bytes)
+    }
+}
+
+impl State {
+    /// One page of files decoded as `selection` asks, read once with any caller reading it at
+    /// the same time, and the page after it.
+    pub(super) async fn scan_diffs(
+        &self,
+        page: u32,
+        limit: u16,
+        selection: &Selection,
+    ) -> Result<(DiffPage, Option<u32>), Error> {
+        let first = first_ordinal(page, limit)?;
+        let data_dir = self.leases.data_dir.clone();
+        let source = &selection.source;
+        let revision = &selection.revision;
+        let selection = selection.clone();
+        let reads = self.reads.clone();
+        let (scanned, next) = self
+            .read_page(source, revision, page, limit, move |body| {
+                body::read_page(reads.diff_reader(body), &data_dir, first, limit, &selection)
+            })
+            .await?;
+        let scanned = scanned?;
+        if next.is_some() && scanned.files.len() != usize::from(limit) {
+            return Err(Error::Unavailable);
+        }
+        Ok((scanned, next))
+    }
+
+    /// Decodes one diff page with `decode`, joining a read of the same page in flight when its
+    /// first bytes are still kept, and the page after it.
+    pub(super) async fn read_page<T: Send + 'static>(
+        &self,
+        source: &MrIdentity,
+        revision: &str,
+        page: u32,
+        limit: u16,
+        decode: impl FnOnce(ResponseReader) -> Result<T, Error> + Send + 'static,
+    ) -> Result<(Result<T, Error>, Option<u32>), Error> {
+        let key = PageKey {
+            source: source.clone(),
+            revision: revision.to_owned(),
+            page,
+            limit,
+        };
+        if let Some(joined) = self.leases.flights.join(key)? {
+            if let Some(flight) = joined.new_flight {
+                let reads = self.reads.clone();
+                let source = source.clone();
+                tokio::spawn(async move {
+                    flight.run(reads.diff_page(source, page, limit)).await;
+                });
+            }
+            return joined.listener.decode(decode).await;
+        }
+        // A late subscriber outside the replay prefix makes a fresh bounded read.
+        let DiffPageResponse { response, next } =
+            self.reads.diff_page(source.clone(), page, limit).await?;
+        Ok((response.decode(decode).await, next))
     }
 }
 

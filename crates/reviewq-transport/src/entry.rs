@@ -9,7 +9,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::actor::Actor;
-use reviewq_core::changes::DiscussionEpochStore;
 use reviewq_core::events::EventLog;
 use reviewq_core::history::{HistoryStore, NativeHistoryReader};
 use reviewq_core::hosts::{
@@ -78,7 +77,6 @@ pub trait Store:
     + TrackingStore
     + ReviewLookup
     + EventLog
-    + DiscussionEpochStore
     + LeadStore
     + SessionCallbacks
     + Presence
@@ -103,7 +101,6 @@ impl<
         + TrackingStore
         + ReviewLookup
         + EventLog
-        + DiscussionEpochStore
         + LeadStore
         + SessionCallbacks
         + Presence
