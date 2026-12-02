@@ -42,17 +42,17 @@ export default function Tickets({ keys }: { readonly keys: readonly string[] }) 
 }
 
 function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
-  const { ticket, order, trail, switching, error, unavailable, select, retry } =
-    useTicket(ticketKey);
+  const { ticket, order, trail, state, select, retry } = useTicket(ticketKey);
   if (!ticket)
-    return error ? (
-      <Notice retry={retry}>{error}</Notice>
-    ) : unavailable ? (
+    return state.kind === "failed" ? (
+      <Notice retry={retry}>{state.message}</Notice>
+    ) : state.kind === "unavailable" ? (
       <p className="meta">Ticket information is unavailable.</p>
     ) : (
       <Loading label={`Loading ${ticketKey}…`} />
     );
   const url = safeUrl(ticket.url);
+  const switching = state.kind === "loading";
   return (
     <>
       <header className="ticket-heading">
@@ -60,7 +60,7 @@ function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
           {ticket.status && <span className="badge ticket-status green">{ticket.status}</span>}
           <span>{ticket.issueType || "Ticket"}</span>
           {url && (
-            <a className="ticket-jira-link" href={url} target="_blank" rel="noreferrer">
+            <a className="ticket-link" href={url} target="_blank" rel="noreferrer">
               Open in Jira ↗
             </a>
           )}
@@ -149,14 +149,14 @@ function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
             </select>
           </label>
         </header>
-        {error && <Notice retry={retry}>{error}</Notice>}
-        {switching && !error && (
+        {state.kind === "failed" && <Notice retry={retry}>{state.message}</Notice>}
+        {switching && (
           <p role="status" className="sr-only">
             Loading comments.
           </p>
         )}
         {!ticket.items.length && <p className="meta">No comments yet.</p>}
-        <div className="ticket-comment-list" aria-busy={switching && !error}>
+        <div className="ticket-comment-list" aria-busy={switching}>
           {ticket.items.map((comment) => (
             <CommentCard key={comment.id} comment={comment} base={url} />
           ))}

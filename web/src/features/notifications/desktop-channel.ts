@@ -1,6 +1,8 @@
 import { readBrowserProof } from "../../api/client";
+import type { BrowserFrame, DesktopFrame } from "../../api/generated";
 
-type Offer = { notificationId: string; title: string; body: string };
+/** The offer the service may ask this tab to display next. */
+type Offer = Pick<Extract<DesktopFrame, { type: "offer" }>, "notificationId" | "title" | "body">;
 
 export async function holdDesktopChannel(
   registration: ServiceWorkerRegistration,
@@ -43,9 +45,9 @@ function receive(
     function close() {
       socket.close();
     }
-    function send(type: string, notificationId: string) {
+    function send(frame: BrowserFrame) {
       if (socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type, notificationId }));
+        socket.send(JSON.stringify(frame));
       }
     }
     async function message(raw: unknown) {
@@ -64,11 +66,11 @@ function receive(
           !("title" in data) ||
           typeof data.title !== "string"
         ) {
-          send("decline", id);
+          send({ type: "decline", notificationId: id });
           return;
         }
         offer = { notificationId: id, body: data.body, title: data.title };
-        send("accept", id);
+        send({ type: "accept", notificationId: id });
       } else if (data.type === "cancel" && offer?.notificationId === id) {
         offer = undefined;
       } else if (data.type === "display" && offer?.notificationId === id) {
@@ -81,16 +83,16 @@ function receive(
             icon: "/icon.svg",
             data: { notificationId: id },
           });
-          send("displayed", id);
+          send({ type: "displayed", notificationId: id });
         } catch {
-          send("failed", id);
+          send({ type: "failed", notificationId: id });
         }
       }
     }
     signal.addEventListener("abort", close, { once: true });
     socket.onopen = () => {
       if (signal.aborted) return close();
-      socket.send(JSON.stringify({ type: "hello", csrfToken: proof }));
+      socket.send(JSON.stringify({ type: "hello", csrfToken: proof } satisfies BrowserFrame));
     };
     socket.onmessage = (event: MessageEvent<unknown>) => void message(event.data).catch(close);
     socket.onclose = (event) => {

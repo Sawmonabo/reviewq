@@ -16,6 +16,12 @@ type Result = {
   readonly request: Request;
   readonly ticket: TicketDetail;
 };
+/** What the last request left: a lost connection keeps a ticket already shown as it is. */
+type TicketState =
+  | { readonly kind: "ready" }
+  | { readonly kind: "loading" }
+  | { readonly kind: "failed"; readonly message: string }
+  | { readonly kind: "unavailable" };
 
 export function useTicket(ticketKey: string) {
   const [request, setRequest] = useState<Request>({ order: "newest", trail: [] });
@@ -139,14 +145,19 @@ export function useTicket(ticketKey: string) {
       : undefined,
   );
   const selection = failed && result ? result.request : request;
+  const state: TicketState = !failed
+    ? { kind: result?.request === request ? "ready" : "loading" }
+    : failed.connection
+      ? { kind: result ? "ready" : "unavailable" }
+      : failed.message
+        ? { kind: "failed", message: failed.message }
+        : { kind: result ? "ready" : "loading" };
 
   return {
     ticket: result?.ticket,
     order: selection.order,
     trail: selection.trail,
-    switching: !failed && result?.request !== request,
-    error: failed?.connection ? undefined : failed?.message,
-    unavailable: Boolean(failed?.connection && !result),
+    state,
     select: (order: TicketCommentOrder, trail: readonly string[]) => {
       active.current?.abort();
       const scope = result?.ticket.commentScope;

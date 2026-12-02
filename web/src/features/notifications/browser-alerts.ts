@@ -1,5 +1,11 @@
 import { holdDesktopChannel } from "./desktop-channel";
 
+/** Whether this tab may hold the desktop channel, and the channel it holds. */
+type AlertChannelState =
+  | { readonly kind: "suspended" }
+  | { readonly kind: "idle" }
+  | { readonly kind: "leading"; readonly leader: AbortController };
+
 const permissionChanged = new EventTarget();
 
 export function browserAlertPermission(): NotificationPermission | "unsupported" {
@@ -31,11 +37,10 @@ export function startBrowserAlerts(openNotification: (id: string) => void) {
   if (browserAlertPermission() === "unsupported") return () => {};
   const life = new AbortController();
   const { signal } = life;
-  let paused = false;
-  let leader: AbortController | undefined;
-  function stopChannel() {
-    leader?.abort();
-    leader = undefined;
+  let state: AlertChannelState = { kind: "idle" };
+  function stopChannel(next: AlertChannelState) {
+    if (state.kind === "leading") state.leader.abort();
+    state = next;
   }
   async function connect(channel: AbortSignal) {
     const registration = await navigator.serviceWorker.ready;
@@ -50,26 +55,26 @@ export function startBrowserAlerts(openNotification: (id: string) => void) {
     }
   }
   function sync() {
-    if (paused || browserAlertPermission() !== "granted") return stopChannel();
-    if (leader) return;
+    if (state.kind === "suspended") return;
+    if (browserAlertPermission() !== "granted") return stopChannel({ kind: "idle" });
+    if (state.kind === "leading") return;
     const channel = new AbortController();
-    leader = channel;
+    state = { kind: "leading", leader: channel };
     void connect(channel.signal)
       .catch(() => {})
       .finally(() => {
-        if (leader === channel) leader = undefined;
+        if (state.kind === "leading" && state.leader === channel) state = { kind: "idle" };
       });
   }
   function changed() {
     permissionChanged.dispatchEvent(new Event("change"));
   }
   function resume() {
-    paused = false;
+    if (state.kind === "suspended") state = { kind: "idle" };
     changed();
   }
   function suspend() {
-    paused = true;
-    stopChannel();
+    stopChannel({ kind: "suspended" });
   }
   // The app registers the worker at start. Accept messages only from the registration's active
   // worker, read at message time: the browser updates `active` when a new worker takes over.
@@ -120,6 +125,6 @@ export function startBrowserAlerts(openNotification: (id: string) => void) {
   sync();
   return () => {
     life.abort();
-    stopChannel();
+    stopChannel({ kind: "idle" });
   };
 }

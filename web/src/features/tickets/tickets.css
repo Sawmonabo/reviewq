@@ -24,12 +24,12 @@
   color: var(--muted);
   font-size: 11px;
 }
-.ticket-jira-link {
+.ticket-link {
   margin-left: auto;
   color: light-dark(var(--link), #9faacc);
   white-space: nowrap;
 }
-.ticket-jira-link:is(:hover, :active) {
+.ticket-link:is(:hover, :active) {
   color: var(--quiet-hover-text);
 }
 .ticket-status-line .ticket-status {
