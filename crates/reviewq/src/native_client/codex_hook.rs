@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
+use reviewq_agents::commands::{Answer, INPUT_LIMIT, read_input};
 use reviewq_protocol::ids::{ResourceId, TurnId};
 use reviewq_protocol::tools::calls::{CompactionRequest, StopCheckRequest};
 use serde::Deserialize;
 
-use super::hook::{Answer, GateHost, INPUT_LIMIT, forward};
-use super::{Failure, read_input};
+use super::Failure;
+use super::hook::{GateHost, forward};
 
 /// The fields ReviewQ reads from a Codex hook input; Codex sends more.
 #[derive(Deserialize)]
@@ -35,7 +36,7 @@ pub(crate) async fn codex_hook(profile: &Path) -> Result<(), Failure> {
                 turn_id: input.turn_id.and_then(|id| TurnId::new(&id).ok()),
                 stop_hook_active: input.stop_hook_active,
             })?,
-            Answer::Gate(GateHost::Codex),
+            Answer::Gate,
         ),
         ("SessionStart", Some("compact")) => (
             "/api/v1/native/ledger/readback",
@@ -44,5 +45,5 @@ pub(crate) async fn codex_hook(profile: &Path) -> Result<(), Failure> {
         ),
         _ => return Ok(()),
     };
-    forward(profile, path, body, Some(answer)).await
+    forward(profile, path, body, Some(answer), GateHost::Codex).await
 }

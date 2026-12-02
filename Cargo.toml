@@ -4,6 +4,7 @@ members = [
     "crates/reviewq-platform",
     "crates/reviewq-protocol",
     "crates/reviewq-core",
+    "crates/reviewq-agents",
     "crates/reviewq-store",
     "crates/reviewq-providers",
     "crates/reviewq-transport",
@@ -18,6 +19,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+reviewq-agents = { path = "crates/reviewq-agents" }
 reviewq-core = { path = "crates/reviewq-core" }
 reviewq-platform = { path = "crates/reviewq-platform" }
 reviewq-store = { path = "crates/reviewq-store" }

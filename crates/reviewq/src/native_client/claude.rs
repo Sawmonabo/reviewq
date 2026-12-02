@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_agents::commands::{Answer, INPUT_LIMIT, read_input, read_within};
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
@@ -18,8 +19,8 @@ use reviewq_transport::{ServiceEndpoint, field_error_text, refusal_text, tool_re
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 
-use super::hook::{Answer, GateHost, INPUT_LIMIT, forward};
-use super::{Failure, bounded, bridge_as, client, client_with_timeout, read_input, read_within};
+use super::hook::{GateHost, forward};
+use super::{Failure, bounded, bridge_as, client, client_with_timeout};
 use crate::runtime;
 
 /// Room for the call's other fields, each ID at most 512 bytes, around a tool input of the
@@ -476,7 +477,7 @@ pub(crate) async fn claude_hook(profile: &Path) -> Result<(), Failure> {
                 "kind": "stopping",
                 "stopHookActive": hook.stop_hook_active.unwrap_or(false),
             }),
-            Some(Answer::Gate(GateHost::Claude)),
+            Some(Answer::Gate),
         ),
         "SessionStart" if hook.source.as_deref() == Some("compact") => (
             serde_json::json!({"kind": "compacted"}),
@@ -495,5 +496,12 @@ pub(crate) async fn claude_hook(profile: &Path) -> Result<(), Failure> {
         },
         "classic": event,
     }))?;
-    forward(profile, "/api/v1/native/claude/hook", body, answer).await
+    forward(
+        profile,
+        "/api/v1/native/claude/hook",
+        body,
+        answer,
+        GateHost::Claude,
+    )
+    .await
 }

@@ -1950,6 +1950,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
+ "reviewq-agents",
  "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
@@ -1967,6 +1968,14 @@ dependencies = [
  "tokio",
  "tower-http",
  "uuid",
+]
+
+[[package]]
+name = "reviewq-agents"
+version = "0.1.0"
+dependencies = [
+ "reviewq-protocol",
+ "serde_json",
 ]
 
 [[package]]
