@@ -12,8 +12,8 @@ use reviewq_protocol::tools::{self, MAX_TOOL_RESULT_BYTES, TOOLS, ToolGroup};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestMetaObject, Tool};
 use serde_json::Value;
 
+use crate::entry::Entry;
 use crate::entry::features::ledger;
-use crate::entry::{ApiError, Entry};
 
 /// `_meta` key of the calling Codex thread.
 const THREAD_ID: &str = "threadId";
@@ -53,12 +53,12 @@ pub(super) async fn call(
     tool: tools::Tool,
     meta: &RequestMetaObject,
     input: JsonObject,
-) -> Result<CallToolResult, ApiError> {
+) -> Result<CallToolResult, Error> {
     let binding = binding(meta)?;
     let result = ledger::call(entry, binding, tool, &Value::Object(input)).await?;
     let text = serde_json::to_string(&result).map_err(|_| Error::Internal)?;
     if text.len() > MAX_TOOL_RESULT_BYTES {
-        return Err(Error::PayloadTooLarge.into());
+        return Err(Error::PayloadTooLarge);
     }
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }

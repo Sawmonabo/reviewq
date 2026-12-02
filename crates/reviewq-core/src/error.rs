@@ -53,6 +53,11 @@ pub enum Error {
     RangeNotSatisfiable,
     #[error("Service is busy.")]
     Busy,
+    /// A tool call that got no running place, or passed its deadline. The reply is `busy`
+    /// with the sentence as its message and its `toolText`, and the model reads the sentence
+    /// alone as the tool's text.
+    #[error("{0}")]
+    Unanswered(&'static str),
     /// Also stands for what lasts, such as no GitLab connection, no browser to draw with, or
     /// a host that lacks the feature, so it promises nothing about later.
     #[error("ReviewQ could not complete this request.")]
@@ -93,7 +98,7 @@ impl Error {
             Self::OutdatedTool => ErrorCode::OutdatedTool,
             Self::PayloadTooLarge => ErrorCode::PayloadTooLarge,
             Self::RangeNotSatisfiable => ErrorCode::RangeNotSatisfiable,
-            Self::Busy => ErrorCode::Busy,
+            Self::Busy | Self::Unanswered(_) => ErrorCode::Busy,
             Self::Unavailable | Self::GitUnusable | Self::GitUnanswered => ErrorCode::Unavailable,
             Self::NotStartedInTime => ErrorCode::Expired,
             Self::Internal => ErrorCode::Internal,
@@ -108,7 +113,7 @@ impl Error {
     /// same way each time.
     pub fn retryable(&self) -> bool {
         match self {
-            Self::Busy | Self::Unavailable | Self::GitUnanswered => true,
+            Self::Busy | Self::Unanswered(_) | Self::Unavailable | Self::GitUnanswered => true,
             Self::Provider(problem) => problem.kind.retryable(),
             _ => false,
         }

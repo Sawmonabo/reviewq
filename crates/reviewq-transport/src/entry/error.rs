@@ -75,6 +75,7 @@ impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         match error {
             Error::InvalidFields(errors) => Self::InvalidFields(errors),
+            Error::Unanswered(sentence) => Self::Unanswered(sentence),
             error => Self::Application(error),
         }
     }

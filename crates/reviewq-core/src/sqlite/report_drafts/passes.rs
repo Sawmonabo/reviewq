@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{active_findings, caller, sequence, unpublished};
 use crate::Error;
-use crate::followups::frozen;
+use crate::followups::{frozen, hold_executing_batch};
 use crate::notifications::Observation;
 use crate::notifications::{publish, record_notification};
 use crate::queue;
@@ -300,19 +300,6 @@ pub(crate) fn reopen(
     Ok(())
 }
 
-/// Lets an executing batch's slot go once the lead is idle, so a successor batch can take
-/// over its records.
-pub(crate) fn release_batch(db: &Connection, row: &PassRow) -> Result<(), Error> {
-    if let Some(batch) = &row.batch {
-        db.prepare_cached(
-            "UPDATE followup_batches SET hold_reason=?2 WHERE batch_id=?1 AND state='executing'
-               AND authority_verified=1 AND hold_reason IS NULL",
-        )?
-        .execute(params![batch, INPUT_REQUIRED])?;
-    }
-    Ok(())
-}
-
 /// `wait_for_user`: holds the open pass until the lead's next turn and raises the question once
 /// per hold. The call proves its turn is running, so the lead is stored as working unless it
 /// already is or is blocked; the host's later sight of the same turn is then no change and
@@ -356,7 +343,9 @@ pub(crate) fn hold(
                     ],
                     |row| row.get(0),
                 )?;
-            release_batch(db, &row)?;
+            if let Some(batch) = &row.batch {
+                hold_executing_batch(db, batch)?;
+            }
             Some((
                 HoldReceipt {
                     pass: row.kind,

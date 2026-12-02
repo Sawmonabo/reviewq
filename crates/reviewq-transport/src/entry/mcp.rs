@@ -8,11 +8,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use reviewq_agents::Dispatcher;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_protocol::tools::deadlines::{
-    ADMISSION_LIMIT, NOT_STARTED, ToolDeadline, unknown_tool_deadline,
-};
+use reviewq_protocol::tools::deadlines::ADMISSION_LIMIT;
 use reviewq_protocol::tools::managing::{
     MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, UNKNOWN_TOOL_CODEX,
 };
@@ -34,13 +33,11 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{ApiError, Entry};
 
-mod gates;
 mod ledger;
 mod lookups;
 pub(super) mod manage;
 mod operations;
 mod workflow;
-pub(super) use gates::Gates;
 pub(super) use workflow::agent_command;
 
 /// Largest MCP request body. It is set well above the largest ledger tool input, so a call whose
@@ -244,51 +241,20 @@ impl ServerHandler for Server {
         let meta = context.meta;
         let cancelled = context.ct;
         let name = request.name.clone();
-        let answered = in_turn(
-            &self.entry,
+        let answered = self.entry.dispatcher.in_turn(
             &name,
             arrived,
-            self.call(request, &meta, actor, cut(&name, arrived)),
+            self.call(request, &meta, actor, Dispatcher::cut(&name, arrived)),
         );
         let text = tokio::select! {
             _ = cancelled.cancelled() => return Err(ErrorData::internal_error("request cancelled", None)),
             result = answered => match result {
                 Ok(output) => return Ok(output.into()),
-                Err(error) => super::error::tool_error_text(error),
+                Err(error) => super::error::tool_error_text(error.into()),
             },
         };
         Ok(CallToolResult::error(vec![ContentBlock::text(text)]).into())
     }
-}
-
-/// Runs `call` in its turn of the tool calls both doors share, within the deadline of the tool
-/// `name` from `arrived`, so the wait for a turn counts toward it. A turn that comes as the
-/// deadline passes is not taken: the call never started.
-async fn in_turn<T>(
-    entry: &Entry,
-    name: &str,
-    arrived: Instant,
-    call: impl Future<Output = Result<T, ApiError>>,
-) -> Result<T, ApiError> {
-    let deadline = deadline_of(name);
-    let until = cut(name, arrived);
-    let _turn = match timeout_at(until, entry.tool_gates.enter()).await {
-        Ok(turn) if Instant::now() < until => turn?,
-        _ => return Err(ApiError::Unanswered(NOT_STARTED)),
-    };
-    timeout_at(until, call)
-        .await
-        .map_err(|_| ApiError::Unanswered(deadline.timed_out))?
-}
-
-/// When the tool call `name` that arrived at `arrived` is cut off unanswered.
-fn cut(name: &str, arrived: Instant) -> Instant {
-    arrived + deadline_of(name).limit
-}
-
-/// The time limit of the tool `name`, or the short one for a name no tool has.
-fn deadline_of(name: &str) -> ToolDeadline {
-    tools::Tool::from_name(name).map_or_else(unknown_tool_deadline, tools::Tool::deadline)
 }
 
 fn bounded_result(value: &Value) -> Result<CallToolResult, Error> {
@@ -311,7 +277,7 @@ impl Server {
         meta: &RequestMetaObject,
         actor: Actor,
         until: Instant,
-    ) -> Result<CallToolResult, ApiError> {
+    ) -> Result<CallToolResult, Error> {
         let input = request.arguments.unwrap_or_default();
         let tool = tools::Tool::from_name(&request.name);
         if let Some(tool) = tool.filter(|tool| tool.group() == ToolGroup::Reviewing) {
@@ -323,6 +289,6 @@ impl Server {
             )]));
         };
         let result = manage::call(&self.entry, actor, tool, input, until).await?;
-        Ok(bounded_result(&result)?)
+        bounded_result(&result)
     }
 }

@@ -8,8 +8,8 @@ use reviewq_protocol::reply::Page;
 use reviewq_store::Schema;
 
 pub(crate) use batches::{
-    adopt_resumed_turn, apply_batch_delivery, complete_batch, hold_batch, reserve_batch,
-    settle_idle_batch,
+    adopt_resumed_turn, apply_batch_delivery, complete_batch, hold_batch, hold_executing_batch,
+    reserve_batch, settle_idle_batch,
 };
 pub use commands::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,

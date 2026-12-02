@@ -1,36 +1,29 @@
 //! Publishing: `submit_review`'s closing checks, composing outside any transaction, the
 //! conditional commit with at most three recomposes on a stale snapshot and the display index
-//! after it; and settling, which publishes an update or records `unfinished_review` or
-//! `update_failed` from `rules::settle`'s decision.
+//! after it.
 
 use std::cmp::Reverse;
-use std::fmt::{self, Display, Formatter, Write as _};
+use std::fmt::{self, Display, Formatter};
 
-use reviewq_protocol::api::reports::{
-    Coverage, FailureKind, NoteSection, Verdict, VersionKind, VersionState,
-};
-use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::api::reports::{Coverage, FailureKind, Verdict, VersionKind, VersionState};
 use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
-use super::passes::findings_saved;
 use super::refusals::{for_agent, root};
 use super::{
     CallBinding, Caller, ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, DraftSnapshot,
-    FailureRecord, NewVersion, PublishCommit, PublishOutcome, Reports, SettleCandidate,
-    SnapshotGuard, VersionFacts, capitalized, required, sections,
+    FailureRecord, NewVersion, PublishCommit, PublishOutcome, Reports, SnapshotGuard, VersionFacts,
+    required,
 };
 use crate::Error;
-use crate::reports::rules::{
-    ClosingError, ClosingFacts, Settlement, closing_kind, settle as settlement,
-};
+use crate::reports::rules::{ClosingError, ClosingFacts, closing_kind};
 use crate::reports::{Assessment, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence};
 use reviewq_protocol::api::followups::ResultKind;
 
 /// Recomposes after a stale snapshot before a publish gives up.
-const MAX_RECOMPOSES: usize = 3;
+pub(super) const MAX_RECOMPOSES: usize = 3;
 /// Largest composed report text, in UTF-8 bytes.
 const MAX_COMPOSED_BYTES: usize = 4 * 1024 * 1024;
 /// Records a refusal for size names, largest first.
@@ -77,8 +70,6 @@ fn closing_refused() -> String {
         Tool::SubmitReview.as_str()
     )
 }
-const UPDATE_REFUSED: &str = "ReviewQ could not publish an update because this run's workspace or settings changed. Every saved finding and section is kept, and ReviewQ tries again the next time the run settles.";
-const UPDATE_KEPT_CHANGING: &str = "ReviewQ could not publish an update because the findings kept changing while it was composed. They are kept, and ReviewQ tries again the next time the run settles.";
 /// What the lead reads when its closing call is refused; the user reads `closing_refused`.
 fn closing_refused_for_agent() -> String {
     format!(
@@ -189,161 +180,6 @@ async fn close(
         }
     }
     Err(root(&kept_changing_for_agent()))
-}
-
-/// Settles every run that may need it from its stored state: publishes the update a run owes,
-/// or records `unfinished_review` for an open pass its idle lead left, or does nothing. Runs at
-/// startup and on the periodic tick. A run already handled costs one read and no write, so
-/// calls may overlap. One run's error does not stop the others; the first is returned after
-/// all were tried.
-pub async fn settle_due(reports: &Reports<'_>) -> Result<(), Error> {
-    let mut first = None;
-    for candidate in reports.runs_to_settle().await? {
-        if let Err(error) = settle_run(reports, candidate).await {
-            first.get_or_insert(error);
-        }
-    }
-    first.map_or(Ok(()), Err)
-}
-
-async fn settle_run(reports: &Reports<'_>, candidate: SettleCandidate) -> Result<(), Error> {
-    match settlement(candidate.facts) {
-        Settlement::Nothing => Ok(()),
-        Settlement::Unfinished => {
-            // A missing comment refuses every closing call, so the reason names how many lack
-            // one. Settling records this once per draft sequence, so the extra read is rare; a
-            // run whose snapshot cannot be read gives the reason without that count.
-            let uncommented = reports
-                .update_snapshot(candidate.run.clone())
-                .await
-                .map_or(0, |snapshot| {
-                    required::uncommented(&snapshot.findings).len()
-                });
-            reports
-                .record_failure(FailureRecord {
-                    reason: unfinished_reason(
-                        candidate.active_findings,
-                        candidate.full_review_notes,
-                        uncommented,
-                    ),
-                    run: candidate.run,
-                    pass: candidate.pass,
-                    kind: FailureKind::UnfinishedReview,
-                    sequence: candidate.sequence,
-                    turn: None,
-                })
-                .await
-        }
-        Settlement::PublishUpdate => {
-            publish_update(reports, candidate.run, candidate.sequence).await
-        }
-    }
-}
-
-/// Publishes the update a settled run owes. A snapshot that shows an open pass, no version or
-/// nothing unpublished means another trigger or the lead got there first, and nothing is
-/// written. An update that cannot publish records `update_failed`.
-async fn publish_update(
-    reports: &Reports<'_>,
-    run: RunId,
-    mut sequence: Revision,
-) -> Result<(), Error> {
-    for _ in 0..=MAX_RECOMPOSES {
-        let snapshot = match reports.update_snapshot(run.clone()).await {
-            Ok(snapshot) => snapshot,
-            Err(Error::Conflict) => {
-                return update_failed(reports, run, sequence, UPDATE_REFUSED.to_owned()).await;
-            }
-            Err(error) => return Err(error),
-        };
-        sequence = snapshot.guard.sequence;
-        if snapshot.pass.is_some()
-            || snapshot
-                .parent
-                .as_ref()
-                .is_none_or(|parent| parent.sequence == sequence)
-        {
-            return Ok(());
-        }
-        let facts = update_facts(&snapshot, None, None)?;
-        let version = match new_version(&snapshot, facts) {
-            Ok(version) => version,
-            Err(too_large) => {
-                return update_failed(reports, run, sequence, too_large.to_string()).await;
-            }
-        };
-        let commit = PublishCommit {
-            guard: snapshot.guard,
-            kind: CommitKind::Update(Box::new(version)),
-        };
-        match reports.commit_publish(commit).await {
-            Ok(PublishOutcome::Published(receipt)) => {
-                // The version is readable without its index, so a failure here is ignored.
-                let _ = reports.index_version(run, receipt).await;
-                return Ok(());
-            }
-            Ok(PublishOutcome::Stale) => {}
-            Ok(PublishOutcome::Unchanged | PublishOutcome::Invalid(_)) => {
-                return Err(Error::Internal);
-            }
-            Err(Error::Conflict) => {
-                return update_failed(reports, run, sequence, UPDATE_REFUSED.to_owned()).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    update_failed(reports, run, sequence, UPDATE_KEPT_CHANGING.to_owned()).await
-}
-
-async fn update_failed(
-    reports: &Reports<'_>,
-    run: RunId,
-    sequence: Revision,
-    reason: String,
-) -> Result<(), Error> {
-    reports
-        .record_failure(FailureRecord {
-            run,
-            pass: None,
-            kind: FailureKind::UpdateFailed,
-            reason,
-            sequence,
-            turn: None,
-        })
-        .await
-}
-
-/// Why the open pass is unfinished. A refused closing call leaves the pass open too, so the
-/// reason says no closing call was accepted, and names the usual causes of such a refusal: the
-/// required notes a full review still lacks and the `uncommented` findings still open with no
-/// proposed comment.
-fn unfinished_reason(
-    findings: u32,
-    full_review_notes: Option<Vec<NoteSection>>,
-    uncommented: usize,
-) -> String {
-    let mut reason = format!(
-        "The lead's last turn ended without closing the review: no {} or {} call in that turn was accepted. {}.",
-        Tool::SubmitReview.as_str(),
-        Tool::WaitForUser.as_str(),
-        capitalized(&findings_saved(findings))
-    );
-    let notes = full_review_notes.and_then(|notes| sections::named(&sections::missing(notes)));
-    let comments = match uncommented {
-        0 => None,
-        1 => Some("a proposed comment on 1 finding still open".to_owned()),
-        count => Some(format!("proposed comments on {count} findings still open")),
-    };
-    let owed: Vec<_> = notes.into_iter().chain(comments).collect();
-    if !owed.is_empty() {
-        let _ = write!(
-            reason,
-            " The review still needs {} before it can publish.",
-            owed.join(" and ")
-        );
-    }
-    reason.push_str(" What is saved stays unpublished until the lead submits the review.");
-    reason
 }
 
 /// A closing call ready to commit, with what its acknowledgement and a refusal need.
@@ -638,7 +474,7 @@ fn selected_threads_facts(
 /// except a verdict or revision the closing call states. It takes a new attention identity
 /// only when its active findings, their blocking values or its verdict differ from the
 /// parent's.
-fn update_facts(
+pub(super) fn update_facts(
     snapshot: &DraftSnapshot,
     verdict: Option<Verdict>,
     revision: Option<RevisionEvidence>,
@@ -685,7 +521,10 @@ fn exact_sha(revision: &RevisionEvidence) -> Option<GitSha> {
 }
 
 /// Composes the version and its changes, or refuses text over `MAX_COMPOSED_BYTES`.
-fn new_version(snapshot: &DraftSnapshot, facts: VersionFacts) -> Result<NewVersion, TooLarge> {
+pub(super) fn new_version(
+    snapshot: &DraftSnapshot,
+    facts: VersionFacts,
+) -> Result<NewVersion, TooLarge> {
     let composed = compose::compose(&snapshot.cover, &facts, &snapshot.findings, &snapshot.notes);
     if composed.text.len() > MAX_COMPOSED_BYTES {
         return Err(TooLarge::of(snapshot, composed.text.len()));
@@ -741,7 +580,7 @@ fn closing_summary(snapshot: &DraftSnapshot, result: ResultKind) -> ClosingSumma
 }
 
 /// Composed text over `MAX_COMPOSED_BYTES`, with the largest records to shorten.
-struct TooLarge {
+pub(super) struct TooLarge {
     bytes: usize,
     /// The largest records' names and sizes in bytes, largest first.
     largest: Vec<(String, usize)>,

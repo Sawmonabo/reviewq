@@ -332,6 +332,18 @@ pub(crate) fn hold_batch(
     Ok(current.as_deref() != Some(reason.as_str()))
 }
 
+/// Holds the executing batch `batch` for the user's input once its pass waits on the user or
+/// its lead left the pass unfinished, so its slot can later be let go and a successor batch
+/// take over its records. A batch already held, or not executing, is left as it is, silently.
+pub(crate) fn hold_executing_batch(db: &Connection, batch: &str) -> Result<(), Error> {
+    db.prepare_cached(
+        "UPDATE followup_batches SET hold_reason=?2 WHERE batch_id=?1 AND state='executing'
+           AND authority_verified=1 AND hold_reason IS NULL",
+    )?
+    .execute(params![batch, HoldReason::FollowupInputRequired.as_str()])?;
+    Ok(())
+}
+
 /// Reserves the checked pending batch for the lead: freezes its manifest, opens the successor
 /// for the members the manifest leaves out, admits the prompt and announces the batch. The
 /// batch, its eligibility, the settings, the lead, the report baseline and the members must

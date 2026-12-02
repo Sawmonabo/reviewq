@@ -14,7 +14,7 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
 use reviewq_store::{CacheSpec, Schema};
 
-pub use closing::{ClosingSummary, SubmitReceipt, SubmitReview, settle_due, submit_review};
+pub use closing::{ClosingSummary, SubmitReceipt, SubmitReview, submit_review};
 pub use compose::links::{MAX_TICKET_LINKS, ReportLinks};
 pub use compose::{CardSpan, Composed, SectionSpan, Span};
 pub(crate) use delivery_failures::unresolved_alerts;
@@ -31,8 +31,8 @@ pub use findings::{
     set_finding_outcome,
 };
 pub use passes::{
-    FrozenBatch, GateAnswer, GateRequest, HoldReceipt, OpenPass, PassId, ReadBack, SettleCandidate,
-    gate, wait_for_user,
+    FrozenBatch, GateAnswer, GateRequest, HoldReceipt, OpenPass, PassId, ReadBack, gate,
+    wait_for_user,
 };
 pub use publishing::{
     ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, VersionFacts,
@@ -45,6 +45,7 @@ pub use records::{
 };
 pub use revision::{FindingEdit, ReportEdits};
 pub use sections::{MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, save_section};
+pub use settling::{SettleCandidate, settle_due};
 pub use snapshot::{
     ClosingRead, ClosingSnapshot, CoverFacts, DraftSnapshot, LastClosing, ParentFinding,
     ParentVersion, RefusedClosing, SnapshotFinding, SnapshotGuard,
@@ -76,6 +77,7 @@ mod required;
 mod revision;
 pub mod rules;
 mod sections;
+mod settling;
 pub(crate) mod snapshot;
 #[cfg(test)]
 mod tests;

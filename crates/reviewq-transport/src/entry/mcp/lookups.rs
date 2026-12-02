@@ -3,6 +3,9 @@
 //! `read_agent_transcript`. Each reads through the store or history read the browser uses, so
 //! the actor's scope and the session's history checks are the browser's.
 
+use reviewq_agents::tools::managing::{
+    DEFAULT_FINDINGS, DEFAULT_VERSIONS, alternatives, page_limit,
+};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
@@ -17,16 +20,10 @@ use reviewq_protocol::tools::managing::{FindingState, GetFindings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::operations::{alternatives, fit, select};
+use super::operations::{fit, select};
 use crate::entry::features::reports::{project_basis, project_location, summary};
 use crate::entry::pages::parse;
 use crate::entry::{Entry, history};
-
-/// Findings per page when the call names no limit; a finding with its full text can run to
-/// about 40 KiB, so a default page stays near the size of a transcript page.
-const DEFAULT_FINDINGS: u16 = 10;
-const DEFAULT_VERSIONS: u16 = 10;
-const MAX_PAGE: u16 = 25;
 
 /// Where the next page of findings starts: the version the first page read, so a newer
 /// version published meanwhile does not shift the list, and the last finding returned.
@@ -269,14 +266,6 @@ pub(super) async fn search(
         "hits": hits,
         "nextCursor": page.next_cursor,
     }))
-}
-
-fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, Error> {
-    let limit = limit.unwrap_or(default);
-    (1..=MAX_PAGE)
-        .contains(&limit)
-        .then_some(limit)
-        .ok_or(Error::InvalidRequest)
 }
 
 /// A cursor page through `fit`: a shortened page continues after its last item, so the

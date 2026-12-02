@@ -2,6 +2,7 @@
 //! has already refused every shape it states, so a field it guarantees maps to
 //! `InvalidRequest` only if the two ever disagree.
 
+use reviewq_agents::tools::draft_cursor;
 use reviewq_core::Error;
 use reviewq_core::reports::FindingInput;
 use reviewq_core::reports::{
@@ -17,7 +18,6 @@ use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::tools::reviewing::{ReadDraft, SaveFinding, SaveSection, SetFindingOutcome};
 
-use super::cursor;
 use crate::entry::pages::parse;
 use reviewq_core::Core;
 
@@ -119,7 +119,7 @@ pub(super) fn read(core: &Core, input: ReadDraft) -> Result<DraftRead, Error> {
         selection,
         after: input
             .cursor
-            .map(|value| cursor::decode(core, &value))
+            .map(|value| draft_cursor::decode(core, &value))
             .transpose()?,
     })
 }

@@ -3,7 +3,6 @@
 //! `readback`, and the MCP server calls the same handler for Codex's tool calls, so a call is
 //! checked, bound and answered the same way on every path.
 
-mod cursor;
 mod inputs;
 mod results;
 
@@ -90,8 +89,8 @@ pub(in crate::entry) async fn call(
     binding: CallBinding,
     tool: Tool,
     input: &Value,
-) -> Result<LedgerResult, ApiError> {
-    let input = validate_reviewing_input(tool, input).map_err(ApiError::InvalidFields)?;
+) -> Result<LedgerResult, Error> {
+    let input = validate_reviewing_input(tool, input).map_err(Error::InvalidFields)?;
     let reports = entry.core.reports();
     let core = &entry.core;
     Ok(match input {

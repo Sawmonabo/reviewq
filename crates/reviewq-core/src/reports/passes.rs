@@ -3,13 +3,12 @@
 
 use std::fmt::Write as _;
 
-use reviewq_protocol::api::reports::{NoteSection, PassKind, PassState};
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{GitSha, InvalidId, RunId, TurnId};
+use reviewq_protocol::api::reports::{PassKind, PassState};
+use reviewq_protocol::ids::{GitSha, InvalidId, TurnId};
 use reviewq_protocol::tools::Tool;
 
 use super::refusals::{for_agent, root};
-use super::rules::{GateDecision, SettleFacts};
+use super::rules::GateDecision;
 use super::{CallBinding, FindingLine, HookSession, Reports, capitalized, push_quoted, sections};
 use crate::Error;
 
@@ -93,25 +92,6 @@ pub struct ReadBack {
     pub pass: Option<OpenPass>,
     /// Every active finding, newest change first.
     pub findings: Vec<FindingLine>,
-}
-
-/// A run that may need settling, with the facts `settle` decides from and what a failure it
-/// finds records.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SettleCandidate {
-    pub run: RunId,
-    /// The run's draft sequence when read. A failure found by settling is recorded at it.
-    pub sequence: Revision,
-    /// The pass `facts.pass` describes: the pass an `unfinished_review` names. `None` with no
-    /// pass, when an `update_failed` names only the run.
-    pub pass: Option<PassId>,
-    /// Findings saved, for an `unfinished_review` reason.
-    pub active_findings: u32,
-    /// The sections of the notes saved when the open pass is a full review, so an
-    /// `unfinished_review` reason can name the notes its closing call still needs. `None`
-    /// for a selected-thread pass or no pass.
-    pub full_review_notes: Option<Vec<NoteSection>>,
-    pub facts: SettleFacts,
 }
 
 /// Holds the run's open pass with `question`, the question the user must answer, until the

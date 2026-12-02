@@ -5,13 +5,12 @@ pub(crate) mod caller;
 mod pages;
 pub(crate) mod passes;
 mod records;
-mod settle;
 
 use crate::Error;
 use crate::reports::{
-    CallBinding, ClosingRead, DraftPage, DraftRead, DraftSnapshot, FailureRecord, GateAnswer,
-    GateRequest, HoldReceipt, HookSession, HostSession, PublishCommit, PublishOutcome, ReadBack,
-    RecordWrite, Recorded, Reports, SettleCandidate, WriteRefusal,
+    CallBinding, ClosingRead, DraftPage, DraftRead, DraftSnapshot, GateAnswer, GateRequest,
+    HoldReceipt, HookSession, HostSession, PublishCommit, PublishOutcome, ReadBack, RecordWrite,
+    Recorded, Reports, WriteRefusal,
 };
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReceiptId, RunId};
@@ -144,26 +143,6 @@ impl Reports<'_> {
     /// leaves the version readable, so callers may ignore it.
     pub(crate) async fn index_version(self, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
         publishing::index(self.core, run, receipt).await
-    }
-
-    /// The runs with an open pass or unpublished records, with their settle facts from
-    /// stored session state, in one indexed read. Leaves out a run whose unresolved failure of
-    /// the kind settling would record (`unfinished_review` for its open pass, `update_failed`
-    /// when it has none) was recorded at its current draft sequence, so it is not reworked
-    /// until a record write or closing call changes it. A Claude lead counts as idle only when
-    /// its companion is gone, or live and not busy; while it is unknown the run waits.
-    pub(crate) async fn runs_to_settle(self) -> Result<Vec<SettleCandidate>, Error> {
-        self.core.store().read(|db| settle::candidates(db)).await
-    }
-
-    /// Records a failure with one notification when first seen for its run, pass and kind.
-    /// A repeat updates the reason and sequence in place and raises nothing. A failure for a
-    /// pass that is already closed is stored resolved.
-    pub(crate) async fn record_failure(self, failure: FailureRecord) -> Result<(), Error> {
-        self.core
-            .store()
-            .write(move |tx| settle::record_failure(tx, &failure))
-            .await
     }
 
     /// What the read-back shows, or `None` unless `session` is a run's lead session.

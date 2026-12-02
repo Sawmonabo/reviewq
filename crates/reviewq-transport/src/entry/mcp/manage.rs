@@ -7,17 +7,18 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::post;
 use axum::{Json, Router};
+use reviewq_agents::Dispatcher;
+use reviewq_agents::tools::arguments;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::managing::{MAX_MANAGEMENT_REQUEST_BYTES, ManageRequest};
 use reviewq_protocol::tools::{Tool, ToolGroup};
 use rmcp::model::JsonObject;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::{bounded_result, cut, in_turn, lookups, operations, workflow};
+use super::{bounded_result, lookups, operations, workflow};
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::pages::success;
@@ -79,16 +80,14 @@ async fn route(
         .filter(|tool| tool.group() == ToolGroup::Managing)
         .ok_or(Error::InvalidRequest)?;
     // The deadline runs from the request's arrival, before its body was read.
-    let result = in_turn(&entry, tool.name(), bridge.arrived, async {
-        let until = cut(tool.name(), bridge.arrived);
-        let result = call(&entry, Actor::agent(), tool, request.input, until).await?;
-        bounded_result(&result)?;
-        Ok(result)
-    })
-    .await?;
+    let result = entry
+        .dispatcher
+        .in_turn(tool.name(), bridge.arrived, async {
+            let until = Dispatcher::cut(tool.name(), bridge.arrived);
+            let result = call(&entry, Actor::agent(), tool, request.input, until).await?;
+            bounded_result(&result)?;
+            Ok(result)
+        })
+        .await?;
     Ok(Json(success(result, entry.committed()?)?))
-}
-
-fn arguments<T: DeserializeOwned>(object: JsonObject) -> Result<T, Error> {
-    serde_json::from_value(Value::Object(object)).map_err(|_| Error::InvalidRequest)
 }

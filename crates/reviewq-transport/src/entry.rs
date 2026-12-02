@@ -8,6 +8,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use reviewq_agents::Dispatcher;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
 use reviewq_core::history::{HistoryStore, NativeHistoryReader};
@@ -152,8 +153,8 @@ pub(super) struct Entry {
     event_slots: Arc<Semaphore>,
     auth: Auth,
     codex_hook_reports: hosts::CodexHookReports,
-    /// The turns of agent tool calls, shared by `/mcp` and the bridge's management route.
-    tool_gates: mcp::Gates,
+    /// The places of agent tool calls, shared by `/mcp` and the bridge's management route.
+    dispatcher: Dispatcher,
 }
 
 #[derive(Serialize)]
@@ -254,7 +255,7 @@ pub fn router(
         event_slots: Arc::new(Semaphore::new(32)),
         auth: Auth::new(runtime.endpoint)?,
         codex_hook_reports: hosts::CodexHookReports::default(),
-        tool_gates: mcp::Gates::default(),
+        dispatcher: Dispatcher::default(),
     });
     let web = runtime.web;
     tokio::spawn(launch::queue::resume_saved(

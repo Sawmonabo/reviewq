@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use reviewq_agents::tools::managing::alternatives;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::followups::{
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-use super::operations::{alternatives, dashboard, run_summary};
+use super::operations::{dashboard, run_summary};
 use crate::entry::error::refusal_text;
 use crate::entry::launch::queue::Unsaved;
 use crate::entry::pages::parse;

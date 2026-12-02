@@ -1,3 +1,4 @@
+use reviewq_agents::tools::managing::{alternatives, list_limit};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
@@ -283,10 +284,6 @@ pub(super) fn run_summary(entry: &Entry, review: &ReviewId, run: &RunSummary) ->
     })
 }
 
-pub(super) fn alternatives(urls: Vec<String>) -> Value {
-    json!({"state":"ambiguous", "choices": urls})
-}
-
 /// The longest page of at most `len` items whose result fits a tool result: `page(count)`
 /// projects the first `count`, which is halved until the result fits.
 pub(super) fn fit(
@@ -552,12 +549,4 @@ fn dashboard_session(
         query.append_pair("sessionKey", session.as_str());
     }
     format!("http://{root}/?{}", query.finish())
-}
-
-fn list_limit(value: Option<u16>) -> Result<u16, Error> {
-    let value = value.unwrap_or(25);
-    (1..=25)
-        .contains(&value)
-        .then_some(value)
-        .ok_or(Error::InvalidRequest)
 }

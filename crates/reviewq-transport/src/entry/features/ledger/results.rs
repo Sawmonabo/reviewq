@@ -1,5 +1,6 @@
 //! The app's ledger results mapped field by field to the tools' result DTOs.
 
+use reviewq_agents::tools::draft_cursor;
 use reviewq_core::Error;
 use reviewq_core::reports::passes::owed;
 use reviewq_core::reports::{
@@ -14,7 +15,7 @@ use reviewq_protocol::tools::reviewing::results::{
     RecordedOutcome,
 };
 
-use super::{LedgerResult, cursor};
+use super::LedgerResult;
 use crate::entry::features::reports::{project_basis, project_location};
 use reviewq_core::Core;
 
@@ -54,7 +55,7 @@ pub(super) fn page(
 ) -> Result<reviewq_protocol::tools::reviewing::results::ReadDraftReply, Error> {
     let cursor = page
         .next
-        .map(|next| cursor::encode(core, next))
+        .map(|next| draft_cursor::encode(core, next))
         .transpose()?;
     Ok(match page.entries {
         DraftEntries::Short { findings, notes } => {
