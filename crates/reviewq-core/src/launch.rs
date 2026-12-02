@@ -10,9 +10,9 @@ use reviewq_utils::fs::AbsolutePath;
 
 use crate::Error;
 use crate::hosts::identity::HostProvider;
-use crate::ledger::readback::append_rule;
 use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::reports::reminder::append_rule;
 use crate::settings::NativeSkill;
 use crate::settings::workspace::CheckoutBinding;
 

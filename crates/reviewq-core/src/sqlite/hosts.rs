@@ -444,13 +444,13 @@ pub(crate) fn record_activity(
     if lead {
         let in_turn = |phase: Option<&str>| matches!(phase, Some("working" | "blocked"));
         if in_turn(phase) && !in_turn(previous.as_deref()) {
-            crate::sqlite::ledger::passes::lead_started(
+            crate::sqlite::report_drafts::passes::lead_started(
                 db,
                 &run,
                 unix_millis().ok_or(Error::Internal)?,
             )?;
         } else if phase == Some("failed") {
-            crate::sqlite::ledger::passes::mark_started(
+            crate::sqlite::report_drafts::passes::mark_started(
                 db,
                 &run,
                 unix_millis().ok_or(Error::Internal)?,

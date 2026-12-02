@@ -217,7 +217,7 @@ pub struct WaitForUser {
     pub question: String,
 }
 
-/// One validated tool input, as `validate_ledger_input` returns it.
+/// One validated tool input, as `validate_reviewing_input` returns it.
 #[derive(Debug)]
 pub enum ReviewingInput {
     SaveFinding(SaveFinding),

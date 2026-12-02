@@ -7,7 +7,7 @@ use std::ops::Range;
 use satteri_pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The parser options for report text, shared by the display index, the drawing finder and
-/// the ledger's field checks, so a field is judged as the reader parses the report.
+/// the report's field checks, so a field is judged as the reader parses the report.
 pub(crate) const REPORT_MARKDOWN: Options = Options::ENABLE_GFM
     .union(Options::ENABLE_TABLES)
     .union(Options::ENABLE_STRIKETHROUGH)

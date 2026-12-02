@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "vite";
 
-// The composed report the Rust tests also read, kept at its path beside the ledger fixtures.
+// The composed report the Rust tests also read, kept at its path beside the other report fixtures.
 const worked = new URL("../../crates/reviewq-core/tests/fixtures/worked.md", import.meta.url);
 
 test("the report reader recognises every part of the composed layout", async (t) => {

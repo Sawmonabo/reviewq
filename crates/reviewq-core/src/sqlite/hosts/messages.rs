@@ -11,8 +11,8 @@ use crate::hosts::{
     DeliveryState, MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageHistory,
     MessageHistoryStore, MessagePosition, RecordedMessage, RecordedPurpose,
 };
+use crate::reports::authorize_run;
 use crate::rows::{parse, text};
-use crate::sqlite::reports::authorize_run;
 
 impl MessageHistoryStore for Core {
     fn read_messages(

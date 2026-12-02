@@ -10,9 +10,9 @@ use super::MonitoredReview;
 use crate::Error;
 use crate::hosts::MessageBody;
 use crate::hosts::identity::LeadTarget;
-use crate::ledger::readback::{PRIVATE_WORK, append_rule};
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::reports::ReportReference;
+use crate::reports::reminder::{PRIVATE_WORK, append_rule};
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, SelectedNote, WorkflowReadiness};
 
 pub const MAX_FROZEN_OBSERVATIONS: u16 = 10;

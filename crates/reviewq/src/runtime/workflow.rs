@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use reviewq_core::followups::run_due_followups;
 use reviewq_core::hosts::recovery::run_due_recoveries;
-use reviewq_core::ledger::publish::settle_due;
 use reviewq_core::notifications::poll_native_attention;
+use reviewq_core::reports::settle_due;
 use reviewq_core::settings::RuntimeSources;
 use reviewq_core::{Core, WATCH_TICK};
 use reviewq_providers::Workflows;
@@ -15,7 +15,7 @@ use tokio::time::MissedTickBehavior;
 /// slow or blocking step of the other tick never delays it, the store reads its companion
 /// watch and stores each Claude companion that went silent, or whose host process is proven
 /// dead, as ended; so a session that died while ReviewQ was stopped is gone before the first
-/// settle. Every 10 seconds: reads native attention, settles the ledger runs that are due,
+/// settle. Every 10 seconds: reads native attention, settles the runs whose report is due,
 /// which it also does once on start, then polls the configured sources and runs the due
 /// follow-ups, recoveries and publications. With `settle_only`, as in validation, the second
 /// tick only settles, which reads stored state alone and asks no provider. A step's error
@@ -56,12 +56,13 @@ async fn work(
     let mut cursor = None;
     let mut revision = None;
     let mut native_cursor = None;
+    let reports = store.reports();
     if *shutdown.borrow_and_update() {
         return;
     }
     tokio::select! {
         _ = shutdown.changed() => return,
-        _ = settle_due(store.as_ref()) => {},
+        _ = settle_due(&reports) => {},
     }
     while !*shutdown.borrow_and_update() {
         tokio::select! {
@@ -79,7 +80,7 @@ async fn work(
         }
         tokio::select! {
             _ = shutdown.changed() => break,
-            _ = settle_due(store.as_ref()) => {},
+            _ = settle_due(&reports) => {},
         }
         if settle_only {
             continue;

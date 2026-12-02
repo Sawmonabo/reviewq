@@ -237,7 +237,7 @@ export function indexedDocument(
         prepared.set(index, value);
       }
     }
-    // Retain neighboring source from a previous batch, within the same byte ledger.
+    // Retain neighboring source from a previous batch, within the same byte budget.
     let adjacentBytes = 0;
     for (const [index] of raw) {
       if (admitted.has(owners[index]!)) continue;

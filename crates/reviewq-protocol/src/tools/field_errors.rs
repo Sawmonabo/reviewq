@@ -11,7 +11,7 @@ use crate::ids::{FINDING_ID_PATTERN, GIT_SHA_PATTERN};
 use crate::tools::REPLY_TO_NOTE_PATTERN;
 
 /// Field errors one reply lists before a single summary of the rest, which keeps a refusal
-/// short enough to read and far below the ledger result limit.
+/// short enough to read and far below the tool result limit.
 pub const MAX_FIELD_ERRORS: usize = 50;
 /// Longest unexpected field name an error repeats. Every schema field name is shorter.
 const MAX_ECHOED_NAME_BYTES: usize = 64;

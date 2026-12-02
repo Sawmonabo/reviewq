@@ -29,7 +29,7 @@ use crate::sqlite::followups::work::{
     free_slots, members,
 };
 use crate::sqlite::hosts::admit_workflow;
-use crate::sqlite::ledger::passes::open_for_batch;
+use crate::sqlite::report_drafts::passes::open_for_batch;
 use crate::workflow::{WorkflowAdmission, WorkflowBinding};
 
 /// How long an automatic batch waits for more replies after its first one.

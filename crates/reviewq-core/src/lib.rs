@@ -11,7 +11,7 @@ use reviewq_utils::fs::AbsolutePath;
 pub use error::{Error, Result};
 pub use sqlite::WATCH_TICK;
 
-use crate::sqlite::connection::{Builds, DISPLAY_CACHE};
+use crate::reports::{Builds, DISPLAY_CACHE};
 use crate::sqlite::hosts::claude::watch::{self, CompanionWatch};
 
 pub mod access;
@@ -26,7 +26,6 @@ pub mod followups;
 pub mod history;
 pub mod hosts;
 pub mod launch;
-pub mod ledger;
 pub mod markdown;
 pub mod notifications;
 mod page_fit;
@@ -47,8 +46,6 @@ pub mod workflow;
 const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/reviews.sql"),
     "\n",
-    include_str!("sqlite/schema/reports.sql"),
-    "\n",
     include_str!("sqlite/schema/notifications.sql"),
     "\n\n",
     include_str!("sqlite/schema/workflow_receipts.sql"),
@@ -60,8 +57,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/launches.sql"),
     "\n",
     include_str!("sqlite/schema/claude.sql"),
-    "\n",
-    include_str!("sqlite/schema/ledger.sql"),
     "\n",
     include_str!("sqlite/schema/projection_evidence.sql"),
     "\n",
@@ -152,9 +147,9 @@ pub struct Options {
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `queue`, `followups`, `actions`, `decisions` and `notifications` run before `sqlite`: none
-/// of them makes an index or trigger on another's tables, and a view or a foreign key may name
-/// a table a later step makes.
+/// `queue`, `reports`, `followups`, `actions`, `decisions` and `notifications` run before
+/// `sqlite`: none of them makes an index or trigger on another's tables, and a view or a
+/// foreign key may name a table a later step makes.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let queue = queue::SCHEMA;
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
@@ -173,6 +168,7 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     vec![
         settings::SCHEMA,
         queue,
+        reports::SCHEMA,
         followups::SCHEMA,
         actions::SCHEMA,
         decisions::SCHEMA,
@@ -190,12 +186,18 @@ mod tests {
     use reviewq_protocol::api::followups::{BatchState, MonitorState, NextAction, ResultKind};
     use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
     use reviewq_protocol::api::queue::RefreshState;
+    use reviewq_protocol::api::reports::{
+        Coverage, FailureKind, FindingConclusion, PassKind, PassState, Publication, Severity,
+        Verdict,
+    };
+    use reviewq_protocol::tools::Tool;
     use reviewq_utils::fs::AbsolutePath;
 
     use super::{Core, Error, Options};
     use crate::decisions::DecisionOperation;
     use crate::followups::ObservationKind;
     use crate::notifications::{DesktopReason, DesktopReceiptState};
+    use crate::reports::{DraftFindingState, ReportFailureState};
 
     /// A schema step's text is fixed, so each value list it repeats in a check or a partial index
     /// is compared with the one list the code reads and writes: the object, its column, and the
@@ -298,6 +300,65 @@ mod tests {
                 "queue_refresh_attempts",
                 "state",
                 texts(RefreshState::ALL, RefreshState::as_str),
+            ),
+            (
+                "report_versions",
+                "verdict",
+                texts(Verdict::ALL, Verdict::as_str),
+            ),
+            (
+                "report_versions",
+                "coverage",
+                texts(Coverage::ALL, Coverage::as_str),
+            ),
+            (
+                "report_draft_changes",
+                "severity",
+                texts(Severity::ALL, Severity::as_str),
+            ),
+            (
+                "report_draft_changes",
+                "conclusion",
+                texts(FindingConclusion::ALL, FindingConclusion::as_str),
+            ),
+            (
+                "finding_dispositions",
+                "publication",
+                texts(Publication::ALL, Publication::as_str),
+            ),
+            (
+                "review_passes",
+                "kind",
+                texts(PassKind::ALL, PassKind::as_str),
+            ),
+            (
+                "review_passes",
+                "state",
+                texts(PassState::ALL, PassState::as_str),
+            ),
+            (
+                "report_tool_calls",
+                "tool",
+                Tool::ALL
+                    .iter()
+                    .filter(|tool| tool.is_recorded())
+                    .map(|tool| tool.as_str())
+                    .collect(),
+            ),
+            (
+                "report_delivery_failures",
+                "kind",
+                texts(FailureKind::ALL, FailureKind::as_str),
+            ),
+            (
+                "report_delivery_failures",
+                "state",
+                texts(ReportFailureState::ALL, ReportFailureState::as_str),
+            ),
+            (
+                "report_draft_findings",
+                "state",
+                texts(DraftFindingState::ALL, DraftFindingState::as_str),
             ),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()

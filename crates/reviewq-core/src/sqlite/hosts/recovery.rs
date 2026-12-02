@@ -392,11 +392,11 @@ pub(crate) fn observe_failure(
     )?;
     let wait = 30_000_i64.saturating_mul(1 << attempts.min(4)).min(300_000);
     // A closing call accepted in the failed turn ended its recovery eligibility.
-    // The name is written into the SQL, not bound, so SQLite uses `ledger_call_closing`.
+    // The name is written into the SQL, not bound, so SQLite uses `report_tool_call_closing`.
     let closed: bool = db.query_row(
         &format!(
-            "SELECT EXISTS(SELECT 1 FROM ledger_calls WHERE run_id=?1 AND tool='{}'
-               AND native_turn_id=?2)",
+            "SELECT EXISTS(SELECT 1 FROM report_tool_calls WHERE run_id=?1 AND tool='{}'
+               AND agent_turn_id=?2)",
             Tool::SubmitReview.as_str()
         ),
         params![lead.run_id().as_str(), failure.turn.as_str()],

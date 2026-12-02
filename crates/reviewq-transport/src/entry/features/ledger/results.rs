@@ -1,16 +1,16 @@
 //! The app's ledger results mapped field by field to the tools' result DTOs.
 
 use reviewq_core::Error;
-use reviewq_core::ledger::passes::owed;
-use reviewq_core::ledger::{
-    Author, FindingLine, FindingRecord, HoldReceipt, LedgerEntries, LedgerPage, NoteKey, NoteLine,
+use reviewq_core::reports::passes::owed;
+use reviewq_core::reports::{
+    Author, DraftEntries, DraftPage, FindingLine, FindingRecord, HoldReceipt, NoteKey, NoteLine,
     NoteRecord, OpenPass, RecordReceipt, SubmitReceipt, default_category,
 };
 use reviewq_protocol::api::reports::{NoteSection, PassState};
 use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{DiscussionId, ResourceId};
 use reviewq_protocol::tools::reviewing::results::{
-    FindingReceipt, HeldReceipt, LedgerPass, LedgerRecords, LedgerSummary, NoteReceipt,
+    DraftPass, DraftRecords, DraftSummary, FindingReceipt, HeldReceipt, NoteReceipt,
     RecordedOutcome,
 };
 
@@ -50,15 +50,15 @@ pub(super) fn receipt(receipt: RecordReceipt) -> Result<LedgerResult, Error> {
 /// whole records. A further page carries a signed cursor.
 pub(super) fn page(
     core: &Core,
-    page: LedgerPage,
-) -> Result<reviewq_protocol::tools::reviewing::results::LedgerPage, Error> {
+    page: DraftPage,
+) -> Result<reviewq_protocol::tools::reviewing::results::ReadDraftReply, Error> {
     let cursor = page
         .next
         .map(|next| cursor::encode(core, next))
         .transpose()?;
     Ok(match page.entries {
-        LedgerEntries::Short { findings, notes } => {
-            reviewq_protocol::tools::reviewing::results::LedgerPage::Summary(LedgerSummary {
+        DraftEntries::Short { findings, notes } => {
+            reviewq_protocol::tools::reviewing::results::ReadDraftReply::Summary(DraftSummary {
                 receipt_id: page
                     .receipt
                     .map(|receipt| resource(receipt.as_str()))
@@ -72,8 +72,8 @@ pub(super) fn page(
                 cursor,
             })
         }
-        LedgerEntries::Full { findings, notes } => {
-            reviewq_protocol::tools::reviewing::results::LedgerPage::Records(LedgerRecords {
+        DraftEntries::Full { findings, notes } => {
+            reviewq_protocol::tools::reviewing::results::ReadDraftReply::Records(DraftRecords {
                 findings: findings
                     .into_iter()
                     .map(finding_record)
@@ -110,8 +110,8 @@ pub(super) fn held(receipt: HoldReceipt) -> HeldReceipt {
     }
 }
 
-fn pass(pass: OpenPass) -> Result<LedgerPass, Error> {
-    Ok(LedgerPass {
+fn pass(pass: OpenPass) -> Result<DraftPass, Error> {
+    Ok(DraftPass {
         kind: pass.kind,
         waiting: pass.state == PassState::Waiting,
         owes: owed(&pass),

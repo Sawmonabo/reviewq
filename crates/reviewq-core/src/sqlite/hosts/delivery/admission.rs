@@ -21,9 +21,9 @@ use crate::hosts::{
 use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::receipts::record_receipt;
+use crate::reports::authorize_feedback;
 use crate::rows::parse;
 use crate::sqlite::hosts::allow_target;
-use crate::sqlite::reports::authorize_feedback;
 
 const OPERATION: &str = "message";
 

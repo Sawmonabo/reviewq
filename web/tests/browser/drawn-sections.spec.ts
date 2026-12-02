@@ -25,7 +25,7 @@ type Fixture = {
 };
 
 // The cases ReviewQ's save-time checks read too (drawn_sections_agree_with_the_page in
-// crates/reviewq-core/src/ledger/markdown/tests.rs), judged here by the page's own code.
+// crates/reviewq-core/src/reports/field_checks/tests.rs), judged here by the page's own code.
 const fixture = JSON.parse(
   readFileSync(
     new URL("../../../crates/reviewq-core/tests/fixtures/drawn-sections.json", import.meta.url),

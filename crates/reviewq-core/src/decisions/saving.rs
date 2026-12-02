@@ -23,9 +23,9 @@ use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue;
 use crate::receipts::{record_receipt, verify_replay};
+use crate::reports::unresolved_alerts;
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sqlite::reports::failures::unresolved_alerts;
 use crate::{Core, Error};
 
 /// The stored result of a terminal decision sent again with the same submission and content;

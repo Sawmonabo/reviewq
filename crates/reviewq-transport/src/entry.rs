@@ -15,7 +15,6 @@ use reviewq_core::hosts::{
     ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
 };
 use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
-use reviewq_core::ledger::LedgerStore;
 use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
@@ -89,7 +88,6 @@ pub trait Store:
     + ReportMutationStore
     + MessageHistoryStore
     + LaunchStore
-    + LedgerStore
     + reviewq_core::hosts::recovery::RecoveryStore
 {
 }
@@ -113,7 +111,6 @@ impl<
         + ReportMutationStore
         + MessageHistoryStore
         + LaunchStore
-        + LedgerStore
         + reviewq_core::hosts::recovery::RecoveryStore,
 > Store for S
 {

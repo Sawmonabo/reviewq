@@ -38,19 +38,19 @@ pub struct NoteReceipt {
 /// Serialize only: the two shapes differ by fields, not by a tag.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub enum LedgerPage {
-    Summary(LedgerSummary),
-    Records(LedgerRecords),
+pub enum ReadDraftReply {
+    Summary(DraftSummary),
+    Records(DraftRecords),
 }
 
 /// The short list: the current version, the open pass, one line per active finding and saved section.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LedgerSummary {
+pub struct DraftSummary {
     /// The current version's receipt, or null before the first version.
     pub receipt_id: Option<ResourceId>,
     /// The open pass, or null when none is open.
-    pub pass: Option<LedgerPass>,
+    pub pass: Option<DraftPass>,
     pub findings: Vec<FindingLine>,
     pub sections: Vec<NoteLine>,
     /// Pass it back with the same input for the rest, or null when this page is the last.
@@ -60,7 +60,7 @@ pub struct LedgerSummary {
 /// Whole records, as many as fit one page.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LedgerRecords {
+pub struct DraftRecords {
     pub findings: Vec<FindingRecord>,
     pub sections: Vec<NoteRecord>,
     /// Pass it back with the same input for the rest, or null when this page is the last.
@@ -70,7 +70,7 @@ pub struct LedgerRecords {
 /// The open pass and what its closing call owes.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LedgerPass {
+pub struct DraftPass {
     pub kind: PassKind,
     /// True while `wait_for_user` paused the pass and it waits on the user's reply.
     pub waiting: bool,

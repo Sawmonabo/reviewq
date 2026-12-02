@@ -3,13 +3,13 @@
 //! `InvalidRequest` only if the two ever disagree.
 
 use reviewq_core::Error;
-use reviewq_core::ledger::record::FindingInput;
-use reviewq_core::ledger::{
-    FindingAssessment, FindingFields, FindingOutcome, FindingPatch, LedgerRead, LedgerSelection,
-    NoteKey, NoteWrite, SubmitReview,
-};
+use reviewq_core::reports::FindingInput;
 use reviewq_core::reports::{
     Assessment, FindingBasis, FindingDetails, FindingLocation, RevisionEvidence,
+};
+use reviewq_core::reports::{
+    DraftRead, DraftSelection, FindingAssessment, FindingFields, FindingOutcome, FindingPatch,
+    NoteKey, NoteWrite, SubmitReview,
 };
 use reviewq_protocol::api::reports as report_dto;
 use reviewq_protocol::api::reports::{NoteSection, Verdict};
@@ -107,15 +107,15 @@ pub(super) fn note(input: SaveSection) -> Result<NoteWrite, Error> {
 
 /// `read_draft`: the findings named by `ids`, the notes named by `sections`, or the short
 /// list when neither is given, continued after `cursor`.
-pub(super) fn read(core: &Core, input: ReadDraft) -> Result<LedgerRead, Error> {
+pub(super) fn read(core: &Core, input: ReadDraft) -> Result<DraftRead, Error> {
     let selection = if !input.ids.is_empty() {
-        LedgerSelection::Findings(input.ids.to_vec())
+        DraftSelection::Findings(input.ids.to_vec())
     } else if !input.sections.is_empty() {
-        LedgerSelection::Notes(input.sections)
+        DraftSelection::Notes(input.sections)
     } else {
-        LedgerSelection::Short
+        DraftSelection::Short
     };
-    Ok(LedgerRead {
+    Ok(DraftRead {
         selection,
         after: input
             .cursor

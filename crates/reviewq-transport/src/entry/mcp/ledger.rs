@@ -6,9 +6,9 @@
 use std::str::FromStr;
 
 use reviewq_core::Error;
-use reviewq_core::ledger::{CallBinding, HostSession};
+use reviewq_core::reports::{CallBinding, HostSession};
 use reviewq_protocol::ids::ResourceId;
-use reviewq_protocol::tools::{self, MAX_LEDGER_RESULT_BYTES, TOOLS, ToolGroup};
+use reviewq_protocol::tools::{self, MAX_TOOL_RESULT_BYTES, TOOLS, ToolGroup};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestMetaObject, Tool};
 use serde_json::Value;
 
@@ -46,7 +46,7 @@ pub(super) fn tools() -> impl Iterator<Item = Tool> {
 ///
 /// Fails with `Forbidden` when `_meta` names no thread or no call, because such a call cannot
 /// be attributed, with `InvalidRequest` for a malformed thread or turn ID, and with
-/// `PayloadTooLarge` for a result text above `MAX_LEDGER_RESULT_BYTES`, the limit the Claude
+/// `PayloadTooLarge` for a result text above `MAX_TOOL_RESULT_BYTES`, the limit the Claude
 /// bridge applies too. Otherwise fails as the handler does.
 pub(super) async fn call(
     entry: &Entry,
@@ -57,7 +57,7 @@ pub(super) async fn call(
     let binding = binding(meta)?;
     let result = ledger::call(entry, binding, tool, &Value::Object(input)).await?;
     let text = serde_json::to_string(&result).map_err(|_| Error::Internal)?;
-    if text.len() > MAX_LEDGER_RESULT_BYTES {
+    if text.len() > MAX_TOOL_RESULT_BYTES {
         return Err(Error::PayloadTooLarge.into());
     }
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))

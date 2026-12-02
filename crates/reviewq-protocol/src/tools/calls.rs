@@ -1,4 +1,4 @@
-//! Bodies of the native ledger routes under `/api/v1/native/ledger/`. The tool routes serve the
+//! Bodies of the native reviewing-tool routes under `/api/v1/native/ledger/`. The tool routes serve the
 //! Claude plugin's bridge, and the gate and read-back routes serve the Codex hooks.
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ pub struct CallerBinding {
 }
 
 /// A tool route's body: `{binding,input}`. `input` stays raw JSON so that
-/// `validate_ledger_input` reports every refused field instead of one decode error.
+/// `validate_reviewing_input` reports every refused field instead of one decode error.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCallRequest {
@@ -83,7 +83,7 @@ pub struct CompactionRequest {
     pub thread_id: ResourceId,
 }
 
-/// The `readback` reply: the rule and the short ledger list, as text for the model. Claude's
+/// The `readback` reply: the rule and the draft's short list, as text for the model. Claude's
 /// existing hook route answers its `SessionStart` hook with the same reply.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

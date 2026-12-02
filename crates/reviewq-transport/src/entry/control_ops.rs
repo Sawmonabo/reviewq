@@ -137,7 +137,7 @@ pub(super) async fn codex_hooks(
     let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
     let proof = entry.auth.control("GET", target, &headers, b"")?;
     let result = async {
-        let stop_hook_reported = entry.store.codex_stop_hook_reported().await?;
+        let stop_hook_reported = entry.core.reports().codex_stop_hook_reported().await?;
         super::pages::success(CodexHooks { stop_hook_reported }, entry.committed()?)
     }
     .await;

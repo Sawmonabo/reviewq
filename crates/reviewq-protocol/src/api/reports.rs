@@ -95,7 +95,7 @@ labelled!(
 
 labelled!(
     /// A section of the report, which `save_section` writes.
-    // A note is the stored text of one section: `NoteSection` names it and `ledger_notes` keeps it.
+    // A note is the stored text of one section: `NoteSection` names it and `report_draft_sections` keeps it.
     NoteSection {
         Title => "title",
         Summary => "summary",
@@ -195,7 +195,7 @@ labelled!(
 );
 
 labelled!(
-    /// Who made a ledger call, as the store attributed it.
+    /// Who made a reviewing tool call, as the store attributed it.
     CallerRole {
         /// The run's registered lead itself: a Claude call without a subagent ID, or a Codex
         /// call from the lead's own thread.

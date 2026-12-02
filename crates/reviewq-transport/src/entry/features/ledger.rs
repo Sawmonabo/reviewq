@@ -15,9 +15,7 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::ledger::{
-    CallBinding, GateRequest, HookSession, HostSession, passes, publish, readback, record,
-};
+use reviewq_core::reports::{self, CallBinding, GateRequest, HookSession, HostSession};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::{
     CallerBinding, CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest,
@@ -25,9 +23,9 @@ use reviewq_protocol::tools::calls::{
 };
 use reviewq_protocol::tools::reviewing::ReviewingInput;
 use reviewq_protocol::tools::reviewing::results::{
-    FindingReceipt, HeldReceipt, LedgerPage, NoteReceipt, SubmitReceipt,
+    FindingReceipt, HeldReceipt, NoteReceipt, ReadDraftReply, SubmitReceipt,
 };
-use reviewq_protocol::tools::validate::validate_ledger_input;
+use reviewq_protocol::tools::validate::validate_reviewing_input;
 use reviewq_protocol::tools::{TOOLS, Tool};
 use serde::Serialize;
 use serde_json::Value;
@@ -50,7 +48,7 @@ const MAX_HOOK_BODY_BYTES: usize = 4 * 1024;
 pub(in crate::entry) enum LedgerResult {
     Finding(FindingReceipt),
     Note(NoteReceipt),
-    Page(LedgerPage),
+    Page(ReadDraftReply),
     Submitted(SubmitReceipt),
     Held(HeldReceipt),
 }
@@ -93,34 +91,35 @@ pub(in crate::entry) async fn call(
     tool: Tool,
     input: &Value,
 ) -> Result<LedgerResult, ApiError> {
-    let input = validate_ledger_input(tool, input).map_err(ApiError::InvalidFields)?;
-    let store = entry.store.as_ref();
+    let input = validate_reviewing_input(tool, input).map_err(ApiError::InvalidFields)?;
+    let reports = entry.core.reports();
     let core = &entry.core;
     Ok(match input {
         ReviewingInput::SaveFinding(input) => {
-            let recorded = record::save_finding(store, binding, inputs::finding(input)?).await?;
+            let recorded =
+                reports::save_finding(&reports, binding, inputs::finding(input)?).await?;
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::SetFindingOutcome(input) => {
             let recorded =
-                record::set_finding_outcome(store, binding, inputs::assessment(input)?).await?;
+                reports::set_finding_outcome(&reports, binding, inputs::assessment(input)?).await?;
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::SaveSection(input) => {
-            let recorded = record::save_section(store, binding, inputs::note(input)?).await?;
+            let recorded = reports::save_section(&reports, binding, inputs::note(input)?).await?;
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::ReadDraft(input) => {
             let read = inputs::read(core, input)?;
-            let page = record::read_draft(store, binding, read).await?;
+            let page = reports::read_draft(&reports, binding, read).await?;
             LedgerResult::Page(results::page(core, page)?)
         }
         ReviewingInput::SubmitReview(input) => {
-            let receipt = publish::submit_review(store, binding, inputs::submit(input)?).await?;
+            let receipt = reports::submit_review(&reports, binding, inputs::submit(input)?).await?;
             LedgerResult::Submitted(results::submit(receipt)?)
         }
         ReviewingInput::WaitForUser(input) => {
-            let held = passes::wait_for_user(store, binding, input.question).await?;
+            let held = reports::wait_for_user(&reports, binding, input.question).await?;
             LedgerResult::Held(results::held(held))
         }
     })
@@ -132,7 +131,7 @@ pub(in crate::entry) async fn answer_gate(
     entry: &Entry,
     request: GateRequest,
 ) -> Result<StopCheckReply, Error> {
-    let reason = passes::gate(entry.store.as_ref(), request).await?;
+    let reason = reports::gate(&entry.core.reports(), request).await?;
     Ok(reason.map_or_else(StopCheckReply::allow, StopCheckReply::block))
 }
 
@@ -143,7 +142,7 @@ pub(in crate::entry) async fn read_back(
     session: Option<HookSession>,
 ) -> Result<CompactionReply, Error> {
     let text = match session {
-        Some(session) => readback::read_back(entry.store.as_ref(), session).await?,
+        Some(session) => reports::reminder::read_back(&entry.core.reports(), session).await?,
         None => None,
     };
     Ok(CompactionReply {

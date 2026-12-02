@@ -9,7 +9,7 @@ use reviewq_core::hosts::{
     ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeTurnResult,
     DeliveryWork, ObservedInput,
 };
-use reviewq_core::ledger::{GateRequest, HookSession};
+use reviewq_core::reports::{GateRequest, HookSession};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::StopCheckReply;
 use reviewq_utils::fs::AbsolutePath;

@@ -279,7 +279,10 @@ impl<'i> Keyword<'i> for MaxUtf8Bytes {
 /// rule, at its JSON Pointer within `input`, in field order and uncapped: the transport caps
 /// the reply with `bounded_field_errors`. It reads no stored state, so a valid input can still
 /// be refused later.
-pub fn validate_ledger_input(tool: Tool, input: &Value) -> Result<ReviewingInput, Vec<FieldError>> {
+pub fn validate_reviewing_input(
+    tool: Tool,
+    input: &Value,
+) -> Result<ReviewingInput, Vec<FieldError>> {
     let Some((_, validator)) = VALIDATORS.iter().find(|(compiled, _)| *compiled == tool) else {
         return Err(vec![FieldError::new("", NOT_A_REVIEWING_TOOL)]);
     };

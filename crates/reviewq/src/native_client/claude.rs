@@ -14,7 +14,7 @@ use reviewq_protocol::tools::managing::{
 };
 use reviewq_protocol::tools::reviewing::MAX_TOOL_INPUT_BYTES;
 use reviewq_protocol::tools::validate::oversized_input;
-use reviewq_protocol::tools::{MAX_LEDGER_RESULT_BYTES, Tool, ToolGroup};
+use reviewq_protocol::tools::{MAX_TOOL_RESULT_BYTES, Tool, ToolGroup};
 use reviewq_transport::{ServiceEndpoint, field_error_text, refusal_text, tool_refusal_text};
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
@@ -26,9 +26,9 @@ use crate::runtime;
 /// Room for the call's other fields, each ID at most 512 bytes, around a tool input of the
 /// largest size. A call above it carries an input above `MAX_TOOL_INPUT_BYTES` as compact JSON.
 const LEDGER_CALL_LIMIT: usize = MAX_TOOL_INPUT_BYTES + 4096;
-/// Largest ledger reply: a result of at most `MAX_LEDGER_RESULT_BYTES` in the reply envelope,
+/// Largest ledger reply: a result of at most `MAX_TOOL_RESULT_BYTES` in the reply envelope,
 /// or a refusal, which is smaller.
-const LEDGER_REPLY_LIMIT: usize = MAX_LEDGER_RESULT_BYTES + 1024;
+const LEDGER_REPLY_LIMIT: usize = MAX_TOOL_RESULT_BYTES + 1024;
 /// Room for the call's ID and the tool's name around a management input of the largest size.
 /// Its input travels on compact, so the route's body is never larger.
 const MANAGE_CALL_LIMIT: usize = MAX_MANAGEMENT_REQUEST_BYTES + 4096;

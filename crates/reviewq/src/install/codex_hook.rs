@@ -25,7 +25,7 @@ const MIXED: &str = "A hook group there runs ReviewQ's command beside other hook
 enum Event {
     /// The turn is about to end: ReviewQ's gate may keep it open.
     Stop,
-    /// Codex compacted the conversation: ReviewQ adds the rule and the ledger list back.
+    /// Codex compacted the conversation: ReviewQ adds the rule and the draft's short list back.
     SessionStart,
 }
 

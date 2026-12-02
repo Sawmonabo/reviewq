@@ -23,7 +23,7 @@ use reviewq_protocol::ids::{
 };
 use reviewq_protocol::message_text::MessageText;
 use reviewq_protocol::timestamp::Timestamp;
-use reviewq_protocol::tools::validate::validate_ledger_input;
+use reviewq_protocol::tools::validate::validate_reviewing_input;
 use reviewq_protocol::tools::{TOOLS, Tool, ToolGroup};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -113,7 +113,7 @@ fn every_schema_override_accepts_its_own_json() {
 
     let samples = tool_inputs();
     for (tool, input) in &samples {
-        if let Err(errors) = validate_ledger_input(*tool, input) {
+        if let Err(errors) = validate_reviewing_input(*tool, input) {
             panic!("the {} sample is refused: {errors:?}", tool.name());
         }
     }

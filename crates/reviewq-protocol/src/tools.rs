@@ -24,7 +24,7 @@ pub mod validate;
 /// rest of a page is not budgeted but is bounded: at most 200 finding lines and 21 note lines,
 /// or 10 findings and 21 notes, each with an ID and author of at most 512 bytes, under 300 KiB
 /// escaped. So a full page always fits, and a refusal, at most 51 short field errors, does too.
-pub const MAX_LEDGER_RESULT_BYTES: usize = 1024 * 1024;
+pub const MAX_TOOL_RESULT_BYTES: usize = 1024 * 1024;
 
 /// The schema pattern of `save_finding`'s `replyToNote`, which field errors name in plain
 /// words: a note ID as `NoteId` accepts it, or an empty string, which removes it.
@@ -55,7 +55,7 @@ static INPUT_SCHEMAS: LazyLock<[Option<Map<String, Value>>; 15]> =
     LazyLock::new(|| TOOLS.map(|tool| tool.input_schema_in(SchemaSettings::draft2020_12())));
 
 labelled!(
-    /// Every tool an agent can call. The text is the tool name, which a ledger call stores.
+    /// Every tool an agent can call. The text is the tool name, which a stored tool call keeps.
     Tool {
         SaveFinding => "save_finding",
         SetFindingOutcome => "set_finding_outcome",
@@ -114,7 +114,7 @@ impl Tool {
         )
     }
 
-    /// Whether an accepted call of this tool is stored with its result as a ledger call, so a
+    /// Whether an accepted call of this tool is stored with its result as a tool call, so a
     /// repeat of the call returns it unchanged. Only the reviewing tools that save are.
     pub const fn is_recorded(self) -> bool {
         matches!(self.group(), ToolGroup::Reviewing) && self.changes()

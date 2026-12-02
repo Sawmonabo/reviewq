@@ -25,7 +25,7 @@ const FINDING_SEARCH: &str = "r.review_id IN (SELECT value FROM json_each(?4))";
 /// Every review one of whose runs published a finding titled with `?1`, in any version, so a
 /// finding a later version retired or retitled is found by the title a version showed. Only
 /// `report_findings` rows count: they are what a submitted version shows, while an agent's
-/// unsubmitted records stay in the ledger tables. Each review's titles are read until the
+/// unsubmitted records stay in the draft tables. Each review's titles are read until the
 /// first match, once per search: the count and the page both reuse the result.
 const FINDING_REVIEWS: &str = "SELECT r.review_id FROM reviews r WHERE EXISTS (SELECT 1
       FROM runs u JOIN report_findings p ON p.run_id=u.run_id

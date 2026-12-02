@@ -1,34 +1,119 @@
-//! Review reports, immutable source reads and finding projections.
+//! Review reports: what the reviewing tools save to a run's draft, the versions publishing
+//! composes from it, and the reads, dispositions and display index of published versions.
+//!
+//! The protocol checks field shapes, sizes, one-line fields and titles. This module owns the
+//! Markdown rules (`field_checks`), the per-run limits, caller binding, revisions, duplicates
+//! and replay. Composing happens outside every transaction.
 
-mod display;
-mod drawings;
-mod revision;
-
-pub use display::{
-    DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
-    build_report_display_index,
-};
-pub use drawings::{DrawingOutput, DrawingRenderer, MAX_DRAWING_BYTES};
 use futures_util::future::BoxFuture;
-
-pub use revision::{FindingEdit, ReportEdits};
-
 use reviewq_protocol::api::reports::{
     Coverage, FindingBasisKind, FindingConclusion, FindingKind, Publication, ReportDeliveryState,
     Severity, Verdict,
 };
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
+use reviewq_store::{CacheSpec, Schema};
 
-use crate::Error;
+pub use closing::{ClosingSummary, SubmitReceipt, SubmitReview, settle_due, submit_review};
+pub use compose::links::{MAX_TICKET_LINKS, ReportLinks};
+pub use compose::{CardSpan, Composed, SectionSpan, Span};
+pub(crate) use delivery_failures::unresolved_alerts;
+pub use delivery_failures::{FailureRecord, ReportFailureState};
+pub(crate) use display_index::Builds;
+pub use display_index::{
+    DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
+    build_report_display_index,
+};
+pub use drawings::{DrawingOutput, DrawingRenderer, MAX_DRAWING_BYTES};
+pub use findings::{
+    DraftFindingState, FindingAssessment, FindingFields, FindingInput, FindingOutcome,
+    FindingPatch, FindingRecord, MAX_ACTIVE_FINDINGS, default_category, save_finding,
+    set_finding_outcome,
+};
+pub use passes::{
+    FrozenBatch, GateAnswer, GateRequest, HoldReceipt, OpenPass, PassId, ReadBack, SettleCandidate,
+    gate, wait_for_user,
+};
+pub use publishing::{
+    ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, VersionFacts,
+};
+pub use record_rows::RecordField;
+pub use records::{
+    Author, CallBinding, Caller, CallingAgent, DraftCursor, DraftEntries, DraftPage, DraftRead,
+    DraftSelection, FindingLine, HookSession, HostSession, MAX_DRAFT_PAGE_BYTES, NoteLine,
+    RecordReceipt, RecordWrite, Recorded, WriteRefusal, read_draft,
+};
+pub use revision::{FindingEdit, ReportEdits};
+pub use sections::{MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, save_section};
+pub use snapshot::{
+    ClosingRead, ClosingSnapshot, CoverFacts, DraftSnapshot, LastClosing, ParentFinding,
+    ParentVersion, RefusedClosing, SnapshotFinding, SnapshotGuard,
+};
+pub(crate) use versions::{authorize_feedback, authorize_run};
+
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
+use crate::{Core, Error};
+
+mod artifacts;
+mod closing;
+mod compose;
+pub(crate) mod delivery_failures;
+mod display_index;
+mod dispositions;
+mod drawings;
+mod field_checks;
+mod findings;
+pub mod passes;
+pub(crate) mod publishing;
+mod quotes;
+pub(crate) mod record_rows;
+mod records;
+mod refusals;
+pub mod reminder;
+mod required;
+mod revision;
+pub mod rules;
+mod sections;
+pub(crate) mod snapshot;
+#[cfg(test)]
+mod tests;
+pub(crate) mod tool_calls;
+mod version_context;
+pub(crate) mod versions;
+
+/// The draft and published report tables, the passes and the tool calls. Read by other
+/// features: see the opening comment of `tables.sql`.
+pub(crate) const SCHEMA: Schema = Schema::new("reports", &[include_str!("reports/tables.sql")]);
+
+/// The display index's side file.
+pub(crate) const DISPLAY_CACHE: CacheSpec = CacheSpec {
+    suffix: ".findings-display",
+    application_id: 0x5256_4644,
+    steps: &[include_str!("reports/display_tables.sql")],
+    page_bytes: 4096,
+    // Keep the database at or below 16 MiB.
+    max_pages: 4096,
+};
 
 pub const MAX_REPORT_PAGE: u16 = 50;
 pub const MAX_SECTION_SCALARS: u32 = 12_000;
 /// Largest stored chunk of a report's text.
 pub const CHUNK_BYTES: usize = 64 * 1024;
+
+/// What reports does for a caller: the reviewing tools' and the routes' bodies, over the
+/// running core.
+#[derive(Clone, Copy)]
+pub struct Reports<'a> {
+    pub(crate) core: &'a Core,
+}
+
+impl Core {
+    pub fn reports(&self) -> Reports<'_> {
+        Reports { core: self }
+    }
+}
 
 /// The reviewed revision a version or a closing call names.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -455,4 +540,35 @@ pub async fn send_feedback(
             SubmitMessage::user_input(target, submission_id, text, Some(reference)),
         )
         .await
+}
+
+/// `name` with its first letter in upper case, to start a sentence.
+pub(crate) fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// Appends authored `value` as one quoted value on one line, so it reads as data: cut to
+/// `max_chars` with an ellipsis, each line break or control character written as a space, and
+/// each `"` and `\` escaped.
+pub(crate) fn push_quoted(text: &mut String, value: &str, max_chars: usize) {
+    let cut = value.chars().count() > max_chars;
+    let kept = if cut { max_chars - 1 } else { max_chars };
+    text.push('"');
+    for character in value.chars().take(kept) {
+        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            text.push(' ');
+            continue;
+        }
+        if matches!(character, '"' | '\\') {
+            text.push('\\');
+        }
+        text.push(character);
+    }
+    if cut {
+        text.push('…');
+    }
+    text.push('"');
 }
