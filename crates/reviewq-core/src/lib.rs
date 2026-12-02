@@ -16,7 +16,9 @@ use crate::sqlite::hosts::claude::watch::{self, CompanionWatch};
 
 pub mod access;
 pub mod actions;
+pub mod actor;
 pub mod changes;
+mod cursor;
 pub mod decisions;
 pub mod error;
 pub mod events;
@@ -30,8 +32,10 @@ pub mod notifications;
 pub mod providers;
 pub mod queue;
 pub mod reading;
-pub mod record;
+mod receipts;
 pub mod reports;
+pub mod retry;
+mod rows;
 pub mod settings;
 pub mod sources;
 mod sqlite;
@@ -93,6 +97,7 @@ impl Core {
         let display_builds = Arc::new(Builds::new(store.cache(DISPLAY_CACHE)));
         Ok(Self(Arc::new(Inner {
             store,
+            cursor_key: options.cursor_key,
             companions,
             display_builds,
         })))
@@ -130,6 +135,8 @@ impl Core {
 /// The store and the memory features keep between calls.
 struct Inner {
     store: Store,
+    /// Seals page cursors.
+    cursor_key: [u8; 32],
     /// The Claude companion watch behind `reviewq_companion_live` and `reviewq_companion_gone`.
     companions: Arc<CompanionWatch>,
     /// The report display index's build slots and its one side database.
@@ -139,6 +146,8 @@ struct Inner {
 /// What the program passes in: what is not in the database.
 pub struct Options {
     pub database: AbsolutePath,
+    /// Random per process, so a page cursor never outlives a restart.
+    pub cursor_key: [u8; 32],
 }
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners

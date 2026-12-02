@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::history::HistorySession;
@@ -19,7 +19,8 @@ use crate::hosts::recovery::{
     Candidate, Episode, InterruptClaim, InterruptState, NativeFailure, Preferences,
     PreparedRecovery, RecoveryStore,
 };
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse};
+use crate::rows::parse;
+use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, settings_revision};
 
 mod dispatch;
@@ -39,7 +40,7 @@ impl RecoveryStore for Core {
         actor: Actor,
     ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().read(|db| snapshot(db, preferences(db)?)).await
         })
     }
@@ -51,7 +52,7 @@ impl RecoveryStore for Core {
         automatic: bool,
     ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .write(move |tx| set_preferences(tx, expected, automatic))
                 .await
@@ -86,7 +87,7 @@ impl RecoveryStore for Core {
         expected: Revision,
     ) -> BoxFuture<'_, Result<Snapshot<Episode>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().write(move |tx| {
                 let lead=target(tx,&actor,&run,&session)?;
                 let current=latest(tx,&lead)?.ok_or(Error::NotFound)?;
@@ -164,7 +165,7 @@ impl RecoveryStore for Core {
         Result<Snapshot<Option<crate::hosts::recovery::ManagedInterruptTarget>>, Error>,
     > {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .read(move |db| snapshot(db, managed::target(db, &actor, &run, &session)?))
                 .await
@@ -179,7 +180,7 @@ impl RecoveryStore for Core {
         turn: TurnId,
     ) -> BoxFuture<'_, Result<InterruptClaim, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .write(move |tx| managed::claim(tx, actor, run, session, turn))
                 .await
@@ -231,13 +232,6 @@ impl RecoveryStore for Core {
             .await
         })
     }
-}
-
-fn operator(actor: &Actor) -> Result<(), Error> {
-    if !matches!(actor.scope(), ActorScope::LocalOperator) {
-        return Err(Error::Forbidden);
-    }
-    Ok(())
 }
 
 /// The Codex lead `session` of `run` whose recovery the actor may change.

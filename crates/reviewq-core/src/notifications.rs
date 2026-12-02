@@ -16,7 +16,7 @@ use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey, TicketK
 use reviewq_store::events::Topic;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 
 pub const MAX_INBOX_PAGE: u16 = 100;

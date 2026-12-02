@@ -5,7 +5,7 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::ProjectId;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::GitLabOrigin;
 

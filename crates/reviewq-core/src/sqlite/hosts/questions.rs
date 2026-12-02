@@ -7,16 +7,15 @@ use rusqlite::{Connection, Row, params};
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
 use crate::hosts::{
     MessageBody, ObservedAsyncQuestion, QuestionAdmission, QuestionAnchor, QuestionKey,
     QuestionReceipt, QuestionStatus, QuestionStore,
 };
+use crate::rows::{parse, text};
 use crate::sqlite::history::history_session;
-use crate::sqlite::queue::{parse, text};
-use crate::sqlite::workspace::actor_key;
 
 pub(super) mod async_answers;
 pub(crate) use async_answers::remember as remember_async;
@@ -256,7 +255,7 @@ fn reserve(
          ON CONFLICT DO NOTHING",
         params![session.target.session_key().as_str(),key.request,key.turn.as_str(),
             key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,receipt.blocking,
-            actor_key(&actor).as_slice(),submission.as_str(),receipt.digest.as_ref().map(|digest| digest.as_slice()),
+            actor.key().as_slice(),submission.as_str(),receipt.digest.as_ref().map(|digest| digest.as_slice()),
             unix_millis().ok_or(Error::Internal)?,receipt.attempt_id.as_str()],
     )?;
     if inserted != 1 {
@@ -286,7 +285,7 @@ fn replay(
     let mut query = db.prepare_cached(&format!(
         "SELECT {FIELDS},session_key FROM question_attempts WHERE actor_key=?1 AND submission_id=?2"
     ))?;
-    let mut rows = query.query(params![actor_key(actor).as_slice(), submission.as_str()])?;
+    let mut rows = query.query(params![actor.key().as_slice(), submission.as_str()])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };

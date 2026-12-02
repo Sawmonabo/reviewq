@@ -28,7 +28,7 @@ pub(in crate::entry) async fn load(
         tokio::time::timeout(std::time::Duration::from_secs(30), entry.sprint_load.lock())
             .await
             .map_err(|_| Error::Busy)?;
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     if active.revision != expected {
         return Err(Error::StaleRevision.into());
     }

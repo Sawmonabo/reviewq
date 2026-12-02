@@ -5,6 +5,7 @@ use std::sync::Arc;
 use reviewq_core::Error;
 use reviewq_core::changes::{PatchFile, PatchMetrics, PatchRead};
 use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::http::ResponseReader;
 use reviewq_protocol::api::changes::PatchAvailability;
 use sha2::{Digest, Sha256};
 use struson::reader::{JsonReader, JsonStreamReader};
@@ -13,7 +14,6 @@ use super::lease::{Body, MEMORY_LIMIT, ScratchFile, ScratchKey, Storage};
 use super::paths::matches_digest;
 use super::source::{IndexBuilder, SourceIndex};
 use super::{file_lookup_key, hex, safe_path};
-use crate::http::ResponseReader;
 
 mod search;
 mod stats;

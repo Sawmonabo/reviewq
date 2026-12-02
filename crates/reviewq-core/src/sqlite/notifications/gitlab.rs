@@ -7,8 +7,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::insert_notification;
 use crate::Error;
 use crate::notifications::Observation;
+use crate::rows::parse;
 use crate::sources::{WorkflowDiscussion, WorkflowSnapshot};
-use crate::sqlite::queue::parse;
 
 pub(crate) fn observe_head(
     db: &Connection,

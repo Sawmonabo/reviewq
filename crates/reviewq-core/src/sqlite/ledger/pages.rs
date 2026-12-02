@@ -15,7 +15,7 @@ use crate::ledger::{
     FindingRecord, HostSession, LedgerCursor, LedgerEntries, LedgerPage, LedgerRead,
     LedgerSelection, MAX_LEDGER_PAGE_BYTES, NoteKey, NoteLine, NoteRecord,
 };
-use crate::sqlite::queue::{parse, text};
+use crate::rows::{parse, stored, text};
 
 pub(super) fn read(
     db: &Connection,
@@ -221,7 +221,7 @@ fn note_index(
         notes.push(NoteIndex {
             order: (section_order(key.section()), count(4)?),
             title_bytes: key.title().map_or(0, str::len),
-            revision: rows::revision(count(2)?)?,
+            revision: stored(count(2)?)?,
             sequence: count(3)?,
             body_bytes: usize::try_from(count(5)?).map_err(|_| Error::Internal)?,
             characters: u32::try_from(count(6)?).map_err(|_| Error::Internal)?,

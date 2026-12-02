@@ -15,7 +15,7 @@ use reviewq_protocol::ids::{ActionId, GitSha, InputId, ReportHash, RunId, Submis
 use reviewq_protocol::labelled;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 
 labelled!(Intent {

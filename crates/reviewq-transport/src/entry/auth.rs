@@ -7,7 +7,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Uri, header};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
 
@@ -233,6 +233,7 @@ mod tests {
                 store_application_id: 0,
                 store_schema: 0,
             },
+            [0; 32],
         )
         .unwrap();
         let before = Auth::new(endpoint.clone()).unwrap();

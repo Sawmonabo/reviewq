@@ -3,8 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::changes::{
     Discussion, DiscussionAnchor, DiscussionInvalidation, DiscussionLine, DiscussionPage,
     DiscussionPageRequest, DiscussionPosition, DiscussionTarget, NoteAddress, PatchFile,
@@ -22,7 +23,7 @@ use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiPath as Path, ApiQuery as Query};
-use super::{ApiError, Entry, ServiceEndpoint};
+use super::{ApiError, Entry};
 
 mod approval;
 mod discussion_text;
@@ -209,7 +210,7 @@ pub(super) async fn files(
         _ => return Err(Error::InvalidRequest.into()),
     };
     let (limit, page, revision) = query.position(
-        &entry.auth.endpoint,
+        &entry.core,
         FILE_CURSOR,
         &review_id,
         source.context.revision.get(),
@@ -234,13 +235,9 @@ pub(super) async fn files(
         page,
         limit,
     };
-    let next = encode(
-        &entry.auth.endpoint,
-        FILE_CURSOR,
-        response.next_page.map(position),
-    )?;
+    let next = encode(&entry.core, FILE_CURSOR, response.next_page.map(position))?;
     let previous = (response.page > 1).then(|| position(response.page - 1));
-    let previous_cursor = encode(&entry.auth.endpoint, FILE_CURSOR, previous)?;
+    let previous_cursor = encode(&entry.core, FILE_CURSOR, previous)?;
     let revision = patch_revision(&response.revision.id)?;
     let items = response
         .items
@@ -294,10 +291,7 @@ pub(super) async fn discussions(
     }
     let mut scope = notes::Scope::new(&review_id, &source, query.revision, epoch);
     let position = if let Some(cursor) = query.cursor {
-        let saved: DiscussionCursor = entry
-            .auth
-            .endpoint
-            .decode_cursor(DISCUSSION_CURSOR, &cursor)?;
+        let saved: DiscussionCursor = entry.core.decode_cursor(DISCUSSION_CURSOR, &cursor)?;
         if query.recheck {
             // Open the same signed coordinate with today's authorized observation.
             scope.check_authority(&saved.scope)?;
@@ -353,7 +347,7 @@ pub(super) async fn discussions(
     let position = position.resized(limit);
     let cursor = |position: Option<DiscussionPagePosition>| {
         encode(
-            &entry.auth.endpoint,
+            &entry.core,
             DISCUSSION_CURSOR,
             position.map(|position| DiscussionCursor {
                 scope: scope.clone(),
@@ -482,13 +476,13 @@ fn loses_access(error: &Error) -> bool {
 }
 
 fn encode(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     scope: &[u8],
     position: Option<impl Serialize>,
 ) -> Result<Option<PageCursor>, Error> {
     position
         .map(|position| {
-            PageCursor::new(&endpoint.encode_cursor(scope, &position)?).map_err(|_| Error::Internal)
+            PageCursor::new(&core.encode_cursor(scope, &position)?).map_err(|_| Error::Internal)
         })
         .transpose()
 }
@@ -496,7 +490,7 @@ fn encode(
 impl ChangeQuery {
     fn position(
         self,
-        endpoint: &ServiceEndpoint,
+        core: &Core,
         scope: &[u8],
         review: &ReviewId,
         settings: u64,
@@ -516,7 +510,7 @@ impl ChangeQuery {
         let Some(cursor) = self.cursor.as_deref() else {
             return Ok((limit, 1, self.revision));
         };
-        let position: Position = endpoint.decode_cursor(scope, cursor)?;
+        let position: Position = core.decode_cursor(scope, cursor)?;
         if position.review != review.as_str()
             || position.settings != settings
             || !(1..=max_limit).contains(&position.limit)
@@ -540,7 +534,7 @@ async fn read_source(
     actor: &Actor,
     review: &ReviewId,
 ) -> Result<SelectedSource, Error> {
-    let context = entry.active_source().await?;
+    let context = entry.source.current().await?;
     let snapshot = entry
         .store
         .authorized_source(actor.clone(), review.clone())

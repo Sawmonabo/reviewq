@@ -4,9 +4,10 @@ use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::decisions::{DecisionRequest, TerminalDecision};
 use reviewq_core::notifications::NotificationAction;
+use reviewq_core::queue::resolve::{self as targets, ResolvedReview};
 use reviewq_protocol::api::decisions as decision_dto;
 use reviewq_protocol::ids::{GitSha, ResourceId, SubmissionId};
 use reviewq_protocol::reply::Success;
@@ -16,7 +17,6 @@ use super::control::ControlRequest;
 use super::error::ApiBytes;
 use super::features::{decisions, notifications};
 use super::pages::parse;
-use super::targets::{self, ResolvedReview};
 use super::{ApiError, Entry};
 
 #[derive(Deserialize)]
@@ -67,10 +67,11 @@ async fn decide(
     {
         return decisions::project_result(previous);
     }
-    let review = match targets::resolve(entry, &actor, &body.target).await? {
-        ResolvedReview::Review(id, _) => id,
-        ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
-    };
+    let review =
+        match targets::resolve(entry.store.as_ref(), &entry.source, &actor, &body.target).await? {
+            ResolvedReview::Review(id, _) => id,
+            ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
+        };
     let snapshot = entry
         .store
         .read_review(actor.clone(), review.clone(), None, 1)

@@ -2,11 +2,13 @@
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use reviewq_core::Error;
-use reviewq_core::settings::{CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer};
+use reviewq_core::providers::connections::{
+    CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer,
+};
+use reviewq_core::providers::safe_label;
 use serde::Deserialize;
 
 use super::{GitLab, METADATA_LIMIT, next_page};
-use crate::settings::safe_label;
 
 const PAGE_SIZE: usize = 20;
 const MAX_PAGES: u32 = 100;

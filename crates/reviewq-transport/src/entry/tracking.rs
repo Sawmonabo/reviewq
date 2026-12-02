@@ -78,7 +78,7 @@ pub(super) async fn track(
     let request: dto::tracking::TrackReviewRequest =
         serde_json::from_slice(&body).map_err(|_| Error::InvalidRequest)?;
     let expected = request.expected_revision;
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     let scope = entry.store.workspace_context(actor.clone()).await?;
     if expected != active.revision || expected != scope.value.revision {
         return Err(Error::StaleRevision.into());
@@ -140,7 +140,7 @@ pub(super) async fn ticket(
     {
         return Err(Error::InvalidRequest.into());
     }
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     let allowed = entry
         .store
         .ticket_authority(actor.clone(), key.clone())
@@ -148,16 +148,16 @@ pub(super) async fn ticket(
     if active.revision != allowed.value.settings {
         return Err(Error::StaleRevision.into());
     }
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let position = query
         .cursor
         .as_deref()
-        .map(|token| endpoint.decode_cursor::<CommentPosition>(COMMENTS, token))
+        .map(|token| core.decode_cursor::<CommentPosition>(COMMENTS, token))
         .transpose()?;
     let scope = query
         .scope
         .as_deref()
-        .map(|token| endpoint.decode_cursor::<TicketScope>(TICKET_SCOPE, token))
+        .map(|token| core.decode_cursor::<TicketScope>(TICKET_SCOPE, token))
         .transpose()?;
     let settings = active.revision.get();
     if scope
@@ -221,7 +221,7 @@ pub(super) async fn ticket(
         .next_offset
         .map(|offset| {
             let previous = page.items.last().ok_or(Error::CursorExpired)?;
-            let cursor = endpoint.encode_cursor(
+            let cursor = core.encode_cursor(
                 COMMENTS,
                 &CommentPosition {
                     settings,
@@ -259,7 +259,7 @@ pub(super) async fn ticket(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     // The service signs an issue scope independently of any particular sort or page boundary.
-    let comment_scope = endpoint.encode_cursor(
+    let comment_scope = core.encode_cursor(
         TICKET_SCOPE,
         &TicketScope {
             settings,

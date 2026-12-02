@@ -1,15 +1,15 @@
 use std::io::{self, Cursor, Read};
 
-use reviewq_core::Error;
 use tokio::sync::mpsc;
 
 use super::{Response, ResponseReader};
+use crate::Error;
 
 const DECODE_CHUNK_BYTES: usize = 32 * 1024;
 
 impl Response {
     /// Feeds a synchronous decoder directly, with one queued chunk and no response spool.
-    pub(crate) async fn decode<T: Send + 'static>(
+    pub async fn decode<T: Send + 'static>(
         mut self,
         decode: impl FnOnce(ResponseReader) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {

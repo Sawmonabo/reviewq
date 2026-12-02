@@ -1,30 +1,29 @@
-//! Reads the retry and rate-limit headers GitLab and Jira Cloud send, for every caller.
+//! Reads the retry and rate-limit headers a provider's service sends, for every caller.
 //!
-//! GitLab sends `RateLimit-Remaining` and `RateLimit-Reset` (Unix seconds) on every answer,
-//! and `Retry-After` (seconds) on a 429. Jira Cloud sends `X-RateLimit-Remaining`, and on a
-//! 429 `Retry-After` (seconds) and `X-RateLimit-Reset` (an ISO 8601 time). Jira Cloud's quota
-//! header `RateLimit` names, per quota, the requests left and the seconds to reset:
-//! `"global-app-quota";r=0;t=50`. Its `Beta-RateLimit` form is not read: Atlassian sends it
-//! for information only and enforces nothing by it, so pausing on it would stop reads Jira
-//! still serves.
-//! [GitLab](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/) ·
-//! [Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/)
+//! `RateLimit-Remaining` or `X-RateLimit-Remaining` counts the requests left in the window.
+//! `RateLimit-Reset` or `X-RateLimit-Reset` names when the window resets: Unix seconds, a
+//! count of seconds or an ISO 8601 time. `Retry-After` names a wait in seconds or as an HTTP
+//! date. The quota header `RateLimit` names, per quota, the requests left and the seconds to
+//! reset: `"global-app-quota";r=0;t=50`. The `Beta-RateLimit` form is not read: it is sent for
+//! information only and nothing is enforced by it, so pausing on it would stop reads the
+//! service still serves.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{self, HeaderMap};
 
-/// The longest wait ReviewQ takes on `Retry-After`: GitLab's longest, for its daily limits.
+/// The longest wait ReviewQ takes on `Retry-After`: a day, the longest a service's daily
+/// limit asks for.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
-/// The longest wait ReviewQ takes on a reset time: GitLab's and Jira's windows are a minute
-/// or an hour, so a later reset is a skewed clock or a nonsense value.
+/// The longest wait ReviewQ takes on a reset time: rate-limit windows are a minute or an
+/// hour, so a later reset is a skewed clock or a nonsense value.
 const MAX_RESET: Duration = Duration::from_secs(60 * 60);
-/// An integer reset at or past this many seconds is a Unix time, as GitLab sends; a smaller
-/// one is a count of seconds, as earlier IETF `RateLimit` drafts defined it.
+/// An integer reset at or past this many seconds is a Unix time; a smaller one is a count of
+/// seconds, as earlier IETF `RateLimit` drafts defined it.
 const UNIX_TIME_FLOOR: u64 = 1_000_000_000;
 const REMAINING: [&str; 2] = ["ratelimit-remaining", "x-ratelimit-remaining"];
 const RESET: [&str; 2] = ["ratelimit-reset", "x-ratelimit-reset"];
-/// Jira Cloud's enforced quota field.
+/// The enforced quota field.
 const QUOTA: &str = "ratelimit";
 
 /// The wait `Retry-After` asks for, in seconds or as an HTTP date. `None` when it is absent,
@@ -39,8 +38,8 @@ pub(super) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 }
 
 /// The wait until the service's rate-limit window resets, else until a used-up quota resets.
-/// Read only for a rate-limit answer: GitLab sends its reset on every answer, whatever the
-/// status.
+/// Read only for a rate-limit answer: some services send their reset on every answer,
+/// whatever the status.
 pub(super) fn reset(headers: &HeaderMap) -> Option<Duration> {
     window_reset(headers).or_else(|| quota_spent(headers))
 }

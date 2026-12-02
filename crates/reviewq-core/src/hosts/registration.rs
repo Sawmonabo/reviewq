@@ -3,7 +3,7 @@ use reviewq_protocol::ids::numbers::Revision;
 
 use super::{HostProof, LeadStore, RegisterLead};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::queue::{ReviewLookup, ReviewSource};
@@ -46,7 +46,7 @@ pub async fn register_proven(
         .map_err(|_| Error::InvalidRequest)?;
     store
         .register_lead(
-            Actor::native_session(identity.clone()),
+            Actor::agent_session(identity.clone()),
             RegisterLead {
                 expected_settings,
                 review,

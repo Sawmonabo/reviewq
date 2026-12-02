@@ -5,7 +5,7 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
 use reviewq_core::hosts::{
@@ -226,7 +226,7 @@ pub(super) async fn verified_context(
     let mut history = entry
         .store
         .history_session(
-            Actor::native_session(binding.identity().clone()),
+            Actor::agent_session(binding.identity().clone()),
             registered.run_id().clone(),
             registered.session_key().clone(),
         )

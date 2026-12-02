@@ -81,11 +81,11 @@ pub(super) async fn list(
     const SCOPE: &[u8] = b"browser-inbox";
     let actor = entry.auth.browser_actor(&headers, false)?;
     let limit = query.limit.unwrap_or(MAX_INBOX_PAGE);
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let position = query
         .cursor
         .as_deref()
-        .map(|token| endpoint.decode_cursor::<InboxCursor>(SCOPE, token)?.app())
+        .map(|token| core.decode_cursor::<InboxCursor>(SCOPE, token)?.app())
         .transpose()?;
     let stored = entry
         .store
@@ -95,7 +95,7 @@ pub(super) async fn list(
         .value
         .next
         .map(|position| -> Result<_, Error> {
-            let token = endpoint.encode_cursor(
+            let token = core.encode_cursor(
                 SCOPE,
                 &InboxCursor {
                     scope: position.scope,

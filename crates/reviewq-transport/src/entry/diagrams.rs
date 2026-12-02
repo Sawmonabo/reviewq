@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 /// The key of a drawing made ahead, owned with the diagram source it digests.
 pub(super) use reviewq_core::reports::drawing_digest as digest;
 use reviewq_core::reports::{DRAWING_RECIPE, DrawingRenderer, ReportReference, mermaid_sources};
@@ -190,8 +190,7 @@ fn observe_markdown(
                     font: ready_font.to_string(),
                 };
                 if let Some(reference) = entry
-                    .auth
-                    .endpoint
+                    .core
                     .encode_cursor(TOKEN, &locator)
                     .ok()
                     .and_then(|cursor| PageCursor::new(&cursor).ok())
@@ -280,7 +279,7 @@ pub(super) async fn read(
     Path(reference): Path<String>,
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let locator: Locator = entry.auth.endpoint.decode_cursor(TOKEN, &reference)?;
+    let locator: Locator = entry.core.decode_cursor(TOKEN, &reference)?;
     if locator.recipe != DRAWING_RECIPE {
         return Err(Error::CursorExpired.into());
     }

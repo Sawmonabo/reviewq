@@ -3,8 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::history::{ContentReference, FileContentRef, NativePosition, RpcContentRef};
 use reviewq_protocol::api::transcripts::{
     TranscriptAvailability, TranscriptContent, TranscriptContentResponse, TranscriptText,
@@ -15,7 +16,7 @@ use reviewq_protocol::ids::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Point, ServiceEndpoint};
+use super::{Entry, Point};
 use crate::entry::diagrams::{self, Owner};
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{parse, success};
@@ -50,12 +51,12 @@ enum Position {
 
 impl Locator {
     pub(super) fn decode(
-        endpoint: &ServiceEndpoint,
+        core: &Core,
         token: &str,
         run: &RunId,
         session: &SessionKey,
     ) -> Result<Self, Error> {
-        let reference: Self = endpoint.decode_cursor(TOKEN, token)?;
+        let reference: Self = core.decode_cursor(TOKEN, token)?;
         if reference.run != run.as_str()
             || reference.session != session.as_str()
             || reference.offset != 0
@@ -129,10 +130,10 @@ pub(in crate::entry) async fn read_content(
     input: ContentQuery,
     limit: u32,
 ) -> Result<TranscriptContentResponse, Error> {
-    let endpoint = &entry.auth.endpoint;
-    let reference = Locator::decode(endpoint, &input.reference, &run, &session)?;
+    let core = &entry.core;
+    let reference = Locator::decode(core, &input.reference, &run, &session)?;
     let offset = if let Some(cursor) = input.cursor {
-        let mut next: Locator = endpoint.decode_cursor(TOKEN, &cursor)?;
+        let mut next: Locator = core.decode_cursor(TOKEN, &cursor)?;
         let offset = next.offset;
         next.offset = 0;
         if next != reference {
@@ -185,7 +186,7 @@ pub(in crate::entry) async fn read_content(
         .map(|offset| {
             let mut continuation = reference.clone();
             continuation.offset = offset;
-            encode(endpoint, &continuation)
+            encode(core, &continuation)
         })
         .transpose()?;
     success(
@@ -207,16 +208,16 @@ pub(in crate::entry) async fn read_content(
 }
 
 pub(super) fn reference(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     source: &ContentReference,
 ) -> Result<TranscriptCursor, Error> {
-    ranged_reference(endpoint, run, session, source, 0)
+    ranged_reference(core, run, session, source, 0)
 }
 
 pub(super) fn ranged_reference(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     source: &ContentReference,
@@ -242,7 +243,7 @@ pub(super) fn ranged_reference(
         ),
     };
     encode(
-        endpoint,
+        core,
         &Locator {
             run: run.to_string(),
             session: session.to_string(),
@@ -255,6 +256,6 @@ pub(super) fn ranged_reference(
     )
 }
 
-fn encode(endpoint: &ServiceEndpoint, locator: &Locator) -> Result<TranscriptCursor, Error> {
-    TranscriptCursor::new(&endpoint.encode_cursor(TOKEN, locator)?).map_err(|_| Error::Internal)
+fn encode(core: &Core, locator: &Locator) -> Result<TranscriptCursor, Error> {
+    TranscriptCursor::new(&core.encode_cursor(TOKEN, locator)?).map_err(|_| Error::Internal)
 }

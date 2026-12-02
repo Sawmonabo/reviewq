@@ -23,7 +23,7 @@ use crate::ledger::{
     MAX_ACTIVE_FINDINGS, MAX_EXTRA_NOTES, NoteKey, NoteWrite, RecordField, RecordReceipt,
     RecordWrite, Recorded, WriteRefusal,
 };
-use crate::sqlite::workspace::{advance_queue, provider_label};
+use crate::sqlite::workspace::advance_queue;
 
 /// A write that passed every rule: the record to store, or the stored one when the write
 /// equals it.
@@ -544,7 +544,7 @@ fn put_finding(
         sequence.as_sqlite_integer(),
         record.id.number(),
         record.revision.as_sqlite_integer(),
-        provider_label(caller.provider()),
+        caller.provider().as_str(),
         caller.native_session().as_str(),
         caller.turn.as_ref().map(|turn| turn.as_str()),
         caller.call_id,
@@ -617,7 +617,7 @@ fn put_note(
         section,
         title,
         revision.as_sqlite_integer(),
-        provider_label(caller.provider()),
+        caller.provider().as_str(),
         caller.native_session().as_str(),
         caller.turn.as_ref().map(|turn| turn.as_str()),
         caller.call_id,

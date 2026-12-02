@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::{activity, lead_idle};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{

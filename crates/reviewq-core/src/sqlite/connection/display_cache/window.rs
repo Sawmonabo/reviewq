@@ -17,7 +17,7 @@ use super::layout::{self, SPAN_COLUMNS, WINDOW_BYTES};
 use super::{Failure, MAX_AGE_MS, publish};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::reports::{

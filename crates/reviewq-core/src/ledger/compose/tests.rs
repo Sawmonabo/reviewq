@@ -17,7 +17,7 @@ use crate::reports::{
 };
 
 /// The expected text, written by hand from the spec's composed layout.
-const WORKED: &str = include_str!("../../../../../fixtures/reviews/ledger/worked.md");
+const WORKED: &str = include_str!("../../../tests/fixtures/worked.md");
 const REVIEWED: &str = "4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a";
 const TARGET: &str = "9e8d7c6b9e8d7c6b9e8d7c6b9e8d7c6b9e8d7c6b";
 const FIXED_AT: &str = "17a2b3c417a2b3c417a2b3c417a2b3c417a2b3c4";
@@ -338,7 +338,7 @@ fn composed_worked_set_matches() {
     let iid = MergeRequestIid::try_from(42_u64).expect("an MR IID");
     let cover = CoverFacts {
         links: ReportLinks::new(
-            "https://gitlab.example.com",
+            "https://git.example.com",
             "acme/billing",
             iid,
             Some("https://example.atlassian.net"),
@@ -371,7 +371,7 @@ fn composed_worked_set_matches() {
     // publication line still lists D9.
     let mut named = worked_findings();
     named[0].record.fields.body.reply_to_note = Some("9002".to_owned());
-    let mr = "https://gitlab.example.com/acme/billing/-/merge_requests/42";
+    let mr = "https://git.example.com/acme/billing/-/merge_requests/42";
     let monitored = format!("**Proposed comment — reply in [thread]({mr}#note_9001):**");
     let expected = WORKED.replacen(
         &monitored,

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch as app;

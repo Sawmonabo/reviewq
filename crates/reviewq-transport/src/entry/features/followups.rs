@@ -97,12 +97,12 @@ pub(super) async fn results(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let limit = query.limit.unwrap_or(MAX_RESULTS);
     let scope = format!("browser-followup-results:{limit}:{review}");
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = query
         .cursor
         .as_deref()
         .map(|token| {
-            let ResultCursor(time, batch_id) = endpoint.decode_cursor(scope.as_bytes(), token)?;
+            let ResultCursor(time, batch_id) = core.decode_cursor(scope.as_bytes(), token)?;
             Ok::<_, Error>(ResultPosition {
                 completed_at_ms: time,
                 batch_id,
@@ -118,7 +118,7 @@ pub(super) async fn results(
         .has_more
         .then(|| {
             let item = stored.value.items.last().ok_or(Error::Internal)?;
-            let token = endpoint.encode_cursor(
+            let token = core.encode_cursor(
                 scope.as_bytes(),
                 &ResultCursor(item.completed_at_ms, item.batch_id.clone()),
             )?;
@@ -163,13 +163,13 @@ pub(super) async fn assessments(
             format!("browser-followup-assessments:{limit}:{review}"),
         ),
     };
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = query
         .cursor
         .as_deref()
         .map(|token| {
             let AssessmentCursor(through_batch_id, ordinal, discussion_id) =
-                endpoint.decode_cursor(scope.as_bytes(), token)?;
+                core.decode_cursor(scope.as_bytes(), token)?;
             Ok::<_, Error>(AssessmentPosition {
                 through_batch_id,
                 ordinal,
@@ -197,7 +197,7 @@ pub(super) async fn assessments(
         let next_cursor = if stored.value.has_more || len < items.len() {
             let (last, ordinal) = prefix.last().ok_or(Error::PayloadTooLarge)?;
             let id = through.as_ref().ok_or(Error::Internal)?;
-            let token = endpoint.encode_cursor(
+            let token = core.encode_cursor(
                 scope.as_bytes(),
                 &AssessmentCursor(
                     id.as_str().to_owned(),

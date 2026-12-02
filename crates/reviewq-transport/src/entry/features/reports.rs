@@ -195,12 +195,12 @@ pub(super) async fn history(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let limit = page_limit(query.limit)?;
     let scope = format!("browser-report-history:{limit}:{run}");
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = query
         .cursor
         .as_deref()
         .map(|cursor| {
-            let HistoryCursor(time, receipt) = endpoint.decode_cursor(scope.as_bytes(), cursor)?;
+            let HistoryCursor(time, receipt) = core.decode_cursor(scope.as_bytes(), cursor)?;
             Ok::<_, Error>(ReportPosition {
                 published_at_ms: time,
                 receipt_id: parse(&receipt)?,
@@ -230,7 +230,7 @@ pub(super) async fn history(
         &items,
         data.next.is_some(),
         stored.cursor,
-        |position| cursor(endpoint.encode_cursor(scope.as_bytes(), position)?),
+        |position| cursor(core.encode_cursor(scope.as_bytes(), position)?),
         |page| dto::ReportHistory {
             page,
             current_receipt_id: current_receipt_id.clone(),
@@ -254,12 +254,12 @@ pub(super) async fn context(
         Collection::Sections => app::Collection::Sections,
     };
     let scope = format!("browser-report-context:{collection:?}:{limit}:{run}");
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = query
         .cursor
         .as_deref()
         .map(|cursor| {
-            let page: ContextCursor = endpoint.decode_cursor(scope.as_bytes(), cursor)?;
+            let page: ContextCursor = core.decode_cursor(scope.as_bytes(), cursor)?;
             Ok::<_, Error>(ContextPosition {
                 report: app::ReportReference {
                     receipt_id: parse(&page.receipt)?,
@@ -315,7 +315,7 @@ pub(super) async fn context(
                 revision: data.disposition_version.get(),
                 key: key.clone(),
             };
-            cursor(endpoint.encode_cursor(scope.as_bytes(), &position)?)
+            cursor(core.encode_cursor(scope.as_bytes(), &position)?)
         },
         |page| dto::ReportContext {
             page,

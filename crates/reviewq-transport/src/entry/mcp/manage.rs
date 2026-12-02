@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::managing::{MAX_MANAGEMENT_REQUEST_BYTES, ManageRequest};
 use reviewq_protocol::tools::{Tool, ToolGroup};

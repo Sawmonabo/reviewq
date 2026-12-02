@@ -19,8 +19,8 @@ use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::tools::reviewing::{ReadDraft, SaveFinding, SaveSection, SetFindingOutcome};
 
 use super::cursor;
-use crate::entry::ServiceEndpoint;
 use crate::entry::pages::parse;
+use reviewq_core::Core;
 
 /// `save_finding`: a new finding without `id`, otherwise a patch of the fields given. An
 /// empty `proposedComment`, `replyToNote` or `details` removes the field and `locations: []`
@@ -108,7 +108,7 @@ pub(super) fn note(input: SaveSection) -> Result<NoteWrite, Error> {
 
 /// `read_draft`: the findings named by `ids`, the notes named by `sections`, or the short
 /// list when neither is given, continued after `cursor`.
-pub(super) fn read(endpoint: &ServiceEndpoint, input: ReadDraft) -> Result<LedgerRead, Error> {
+pub(super) fn read(core: &Core, input: ReadDraft) -> Result<LedgerRead, Error> {
     let selection = if !input.ids.is_empty() {
         LedgerSelection::Findings(input.ids.to_vec())
     } else if !input.sections.is_empty() {
@@ -120,7 +120,7 @@ pub(super) fn read(endpoint: &ServiceEndpoint, input: ReadDraft) -> Result<Ledge
         selection,
         after: input
             .cursor
-            .map(|value| cursor::decode(endpoint, &value))
+            .map(|value| cursor::decode(core, &value))
             .transpose()?,
     })
 }

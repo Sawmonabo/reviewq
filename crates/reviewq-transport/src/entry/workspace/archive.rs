@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::queue::{
     ArchiveDate, ArchiveFilter, ArchiveMetadata, ArchivePosition, ArchiveScope, MAX_QUEUE_PAGE,
     read_archive_metadata,
@@ -69,11 +69,11 @@ pub(in crate::entry) async fn list(
     } else {
         generation
     };
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = cursor
         .as_deref()
         .map(|token| {
-            let cursor: Cursor = endpoint.decode_cursor(CURSOR, token)?;
+            let cursor: Cursor = core.decode_cursor(CURSOR, token)?;
             if cursor.fingerprint != fingerprint || cursor.metadata != generation {
                 return Err(Error::CursorExpired);
             }
@@ -93,7 +93,7 @@ pub(in crate::entry) async fn list(
         .value
         .next
         .map(|position| {
-            let token = endpoint.encode_cursor(
+            let token = core.encode_cursor(
                 CURSOR,
                 &Cursor {
                     context: position.context.into(),
@@ -172,7 +172,7 @@ async fn metadata(
     .await
     .map_err(|_| Error::Busy)?;
     let scope = entry.store.archive_scope(actor.clone()).await?.value;
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     if scope.settings != active.revision {
         return Err(Error::StaleRevision);
     }

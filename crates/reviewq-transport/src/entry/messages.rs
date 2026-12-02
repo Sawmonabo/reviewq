@@ -139,11 +139,11 @@ pub(super) async fn list(
     let session: SessionKey = parse(&session)?;
     let scope = serde_json::to_vec(&("browser-messages-v2", run.as_str(), session.as_str(), limit))
         .map_err(|_| Error::Internal)?;
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let cursor: Option<MessageCursor> = query
         .cursor
         .as_deref()
-        .map(|token| endpoint.decode_cursor(&scope, token))
+        .map(|token| core.decode_cursor(&scope, token))
         .transpose()?;
     let after = cursor
         .as_ref()
@@ -188,7 +188,7 @@ pub(super) async fn list(
     let next_cursor = has_more
         .then(|| {
             let last = last.ok_or(Error::PayloadTooLarge)?;
-            PageCursor::new(&endpoint.encode_cursor(&scope, &last)?).map_err(|_| Error::Internal)
+            PageCursor::new(&core.encode_cursor(&scope, &last)?).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let page = Page::new(items, next_cursor).ok_or(Error::Internal)?;

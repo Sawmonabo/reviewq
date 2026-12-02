@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::system::{SystemControl, SystemFacts, SystemMode, SystemRefusal};
+use reviewq_core::system::{SystemControl, SystemFacts, SystemRefusal};
 use reviewq_platform::systemd;
+use reviewq_protocol::api::system::SystemMode;
 use tokio::sync::watch;
 
 use crate::install::{self, data::Folders, paths::Paths};

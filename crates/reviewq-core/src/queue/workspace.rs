@@ -4,7 +4,7 @@ use reviewq_protocol::ids::{ReviewId, RunId};
 
 use super::{PageContext, QueueItem};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 
 pub struct RunCardsFilter {

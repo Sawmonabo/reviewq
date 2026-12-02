@@ -7,17 +7,17 @@ use sha2::{Digest, Sha256};
 
 use super::{check, offset, question_state};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::history::HistorySession;
 use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use crate::hosts::{
     AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
     QuestionKey, QuestionStatus, SubmitMessage,
 };
+use crate::rows::{parse, text};
 use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::delivery::{find_receipt, insert_intent};
-use crate::sqlite::queue::{parse, text};
-use crate::sqlite::workspace::{actor_key, advance_queue};
+use crate::sqlite::workspace::advance_queue;
 
 pub(in crate::sqlite::hosts) const OPERATION: &str = "async_question_answer";
 const FIELDS: &str =
@@ -139,8 +139,7 @@ pub(super) fn replay(
     request: &str,
     digest: &[u8; 32],
 ) -> Result<Option<QuestionStatus>, Error> {
-    let Some((delivery, recorded)) = find_receipt(db, &actor_key(actor), OPERATION, submission)?
-    else {
+    let Some((delivery, recorded)) = find_receipt(db, &actor.key(), OPERATION, submission)? else {
         return Ok(None);
     };
     if recorded.as_slice() != digest {

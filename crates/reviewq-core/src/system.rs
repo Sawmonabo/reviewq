@@ -4,22 +4,14 @@
 use std::fmt::{self, Display, Formatter};
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::system::{self as dto, SystemMode};
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::timestamp::Timestamp;
 
 use crate::Error;
 
-/// How this ReviewQ process was started.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SystemMode {
-    /// The installed background service, started with `--managed`.
-    Installed,
-    /// A foreground `reviewq serve`.
-    Foreground,
-    /// A `reviewq serve --validation` test server.
-    Validation,
-}
-
-/// What only the running process knows about itself, apart from its mode. The transport
-/// adds the version, the dashboard address and the last refresh.
+/// What only the running process knows about itself, apart from its mode. The System page's
+/// reply adds the version, the dashboard address and the last refresh.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SystemFacts {
     /// The data folder for display, with the home folder shortened to `~`.
@@ -41,6 +33,18 @@ pub enum SystemRefusal {
     InstallRunning,
     /// An uninstall check failed; the text says what to do.
     Blocked(String),
+}
+
+impl Display for SystemRefusal {
+    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
+        output.write_str(match self {
+            Self::NotInstalled => "Available in the installed app.",
+            Self::InstallRunning => {
+                "An install or uninstall is running. Try again when it finishes."
+            }
+            Self::Blocked(message) => message,
+        })
+    }
 }
 
 /// The running service's own controls. Each change is refused with `SystemRefusal` unless the
@@ -69,14 +73,24 @@ pub trait SystemControl: Send + Sync {
     ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>>;
 }
 
-impl Display for SystemRefusal {
-    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
-        output.write_str(match self {
-            Self::NotInstalled => "Available in the installed app.",
-            Self::InstallRunning => {
-                "An install or uninstall is running. Try again when it finishes."
-            }
-            Self::Blocked(message) => message,
-        })
-    }
+/// The System page's facts: the process's own `facts` and `mode`, the dashboard `address` and
+/// the queue's last successful refresh, with this build's version.
+pub fn facts(
+    mode: SystemMode,
+    facts: SystemFacts,
+    last_refresh_at: Option<Timestamp>,
+    address: String,
+) -> Result<dto::SystemFacts, Error> {
+    Ok(dto::SystemFacts {
+        version: env!("CARGO_PKG_VERSION").into(),
+        mode,
+        address,
+        data_folder: facts.data_folder,
+        data_bytes: facts
+            .data_bytes
+            .map(|bytes| SafeCount::new(bytes).ok_or(Error::Internal))
+            .transpose()?,
+        last_refresh_at,
+        start_at_login: facts.start_at_login,
+    })
 }

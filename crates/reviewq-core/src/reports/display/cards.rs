@@ -103,7 +103,7 @@ mod tests {
 
     /// The composer's worked report, which its own tests keep equal to what it writes: a card
     /// label it renames would otherwise silently drop every card's text from the layout.
-    const WORKED: &str = include_str!("../../../../../fixtures/reviews/ledger/worked.md");
+    const WORKED: &str = include_str!("../../../tests/fixtures/worked.md");
 
     #[test]
     fn every_composed_card_carries_its_card_line_and_first_location() {
@@ -123,7 +123,8 @@ mod tests {
                 Some((&heading[..2], cards))
             })
             .collect();
-        let blob = "https://gitlab.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a";
+        let blob =
+            "https://git.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a";
         assert_eq!(
             carried,
             [

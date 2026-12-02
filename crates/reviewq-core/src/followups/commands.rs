@@ -6,7 +6,7 @@ use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
 
 use super::{MAX_SELECTED_NOTES, MonitorState, Preferences};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::sources::{ReviewSourceReader, WorkflowSnapshot};

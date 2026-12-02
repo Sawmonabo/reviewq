@@ -105,15 +105,14 @@ fn body(value: &serde_json::Value) -> String {
     }
 }
 
-/// The shared cases of `fixtures/markdown/drawn-sections.json`, which the page's browser test
+/// The shared cases of `tests/fixtures/drawn-sections.json`, which the page's browser test
 /// reads too: each heading is read as the page shows it, and each section is accepted exactly
 /// when the page draws what it needs, with the diagram text the page hands Mermaid.
 #[test]
 fn drawn_sections_agree_with_the_page() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/markdown/drawn-sections.json"
-    ))
-    .expect("the fixture is JSON");
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/drawn-sections.json"))
+            .expect("the fixture is JSON");
     let operations = "| Affected operation | What changes | Source |\n| --- | --- | --- |\n| `Parser::read` | Checks first. | `src/parser.rs` |\n";
     for case in fixture["headings"].as_array().expect("heading cases") {
         let name = case["case"].as_str().expect("a case name");

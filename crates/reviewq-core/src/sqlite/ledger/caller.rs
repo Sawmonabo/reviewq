@@ -7,7 +7,8 @@ use rusqlite::{Connection, params};
 use crate::Error;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::ledger::{CallBinding, Caller, CallingAgent, HookSession, HostSession};
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::rows::parse;
+use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::reports::authority::run_lead;
 
 /// The lead or verified child that made `binding`'s call. `Forbidden` when the call cannot be

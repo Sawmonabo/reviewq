@@ -11,13 +11,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::system::{SystemControl, SystemMode, SystemRefusal};
-use reviewq_protocol::api::system as dto;
+use reviewq_core::system::{self, SystemControl, SystemRefusal};
+use reviewq_protocol::api::system::{self as dto, SystemMode};
 use reviewq_protocol::timestamp::Timestamp;
 use serde::de::DeserializeOwned;
 
 use super::error::ApiBytes;
-use super::pages::{count, success};
+use super::pages::success;
 use super::{ApiError, Entry};
 
 /// The page's one door marker. Only the installed service turns the Start button on.
@@ -37,14 +37,14 @@ async fn facts(
     headers: HeaderMap,
 ) -> Result<Json<dto::SystemFactsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let system = port(&entry)?;
+    let controls = port(&entry)?;
     // A source that cannot load, such as one with a broken saved token, leaves only the
     // last refresh unknown, so Quit and Uninstall stay on the page.
     let sync = async {
-        let active = entry.active_source().await.ok()?;
+        let active = entry.source.current().await.ok()?;
         entry.store.refresh_sync(actor, active.revision).await.ok()
     };
-    let (facts, sync) = tokio::join!(system.facts(), sync);
+    let (facts, sync) = tokio::join!(controls.facts(), sync);
     let facts = facts?;
     let (last_refresh_at, cursor) = match sync {
         Some(sync) => (
@@ -55,19 +55,12 @@ async fn facts(
         ),
         None => (None, entry.committed()?),
     };
-    let data = dto::SystemFacts {
-        version: env!("CARGO_PKG_VERSION").into(),
-        mode: match system.mode() {
-            SystemMode::Installed => dto::SystemMode::Installed,
-            SystemMode::Foreground => dto::SystemMode::Foreground,
-            SystemMode::Validation => dto::SystemMode::Validation,
-        },
-        address: entry.auth.origin.clone(),
-        data_folder: facts.data_folder,
-        data_bytes: facts.data_bytes.map(count).transpose()?,
+    let data = system::facts(
+        controls.mode(),
+        facts,
         last_refresh_at,
-        start_at_login: facts.start_at_login,
-    };
+        entry.auth.origin.clone(),
+    )?;
     Ok(Json(success(data, cursor)?))
 }
 

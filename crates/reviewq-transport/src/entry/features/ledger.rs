@@ -95,7 +95,7 @@ pub(in crate::entry) async fn call(
 ) -> Result<LedgerResult, ApiError> {
     let input = validate_ledger_input(tool, input).map_err(ApiError::InvalidFields)?;
     let store = entry.store.as_ref();
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     Ok(match input {
         ReviewingInput::SaveFinding(input) => {
             let recorded = record::save_finding(store, binding, inputs::finding(input)?).await?;
@@ -111,9 +111,9 @@ pub(in crate::entry) async fn call(
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::ReadDraft(input) => {
-            let read = inputs::read(endpoint, input)?;
+            let read = inputs::read(core, input)?;
             let page = record::read_draft(store, binding, read).await?;
-            LedgerResult::Page(results::page(endpoint, page)?)
+            LedgerResult::Page(results::page(core, page)?)
         }
         ReviewingInput::SubmitReview(input) => {
             let receipt = publish::submit_review(store, binding, inputs::submit(input)?).await?;

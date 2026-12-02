@@ -9,11 +9,11 @@ use reviewq_utils::fs::AbsolutePath;
 
 use super::LaunchInput;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{HostProof, ObservedInput};
-use crate::record::until_recorded;
+use crate::retry::until_recorded;
 
 mod line;
 pub use line::{Blocked, Cause, Entered, InLine, LaunchLine, Stage};

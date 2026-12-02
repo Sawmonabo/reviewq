@@ -382,7 +382,7 @@ impl Thread {
     }
 
     pub(super) fn metadata(&self) -> NativeSessionMetadata {
-        use crate::settings::safe_label;
+        use reviewq_core::providers::safe_label;
         NativeSessionMetadata {
             name: [&self.name, &self.agent_nickname, &self.agent_role]
                 .into_iter()

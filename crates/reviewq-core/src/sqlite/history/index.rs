@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::history_session;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::history::{
     FilePosition, HistoryBookmark, HistorySession, PromptGroup, PromptOverviewCheckpoint,
     PromptPosition, SourceAnchor,

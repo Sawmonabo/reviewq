@@ -9,18 +9,17 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use super::{authorize_run, optional};
+use super::authorize_run;
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
+use crate::receipts::{record_receipt, verify_replay};
 use crate::reports::{
     Descriptor, DispositionEdit, DispositionReceipt, ReportMutationStore, ViewReceipt, ViewedReport,
 };
-use crate::sqlite::decisions::{record_receipt, verify_replay};
-use crate::sqlite::queue::{parse, text};
-use crate::sqlite::workspace::actor_key;
+use crate::rows::{parse, parsed_optional, text};
 
 const DISPOSITION: &str = "report_disposition";
 const VIEWED: &str = "report_viewed";
@@ -55,7 +54,7 @@ impl ReportMutationStore for Core {
 }
 
 fn authorize(db: &Connection, actor: &Actor, run: &RunId) -> Result<(), Error> {
-    if matches!(actor.scope(), ActorScope::NativeSession(_)) {
+    if matches!(actor.scope(), ActorScope::AgentSession(_)) {
         return Err(Error::Forbidden);
     }
     authorize_run(db, actor, run)
@@ -69,7 +68,7 @@ fn disposition(
     let db = &**tx;
     authorize(db, &actor, &edit.run)?;
     let digest = disposition_digest(&edit);
-    let key = actor_key(&actor);
+    let key = actor.key();
     if verify_replay(db, &key, DISPOSITION, &edit.submission, &digest)? {
         let revision = db.query_row(
             "SELECT disposition_version FROM report_mutation_receipts
@@ -129,7 +128,7 @@ fn disposition(
         "UPDATE report_heads SET disposition_version=?2 WHERE run_id=?1",
         params![edit.run.as_str(), next],
     )?;
-    record_receipt(db, &actor, DISPOSITION, &edit.submission, &digest)?;
+    record_receipt(tx, &actor, DISPOSITION, &edit.submission, &digest)?;
     db.execute(
         "INSERT INTO report_mutation_receipts(actor_key, operation, submission_id, run_id, receipt_id,
              disposition_version, finding_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -183,7 +182,7 @@ fn report_disposition(
             finding: Descriptor::Disposition {
                 id: id.to_owned(),
                 blocking: row.get(0)?,
-                publication: optional::<Publication>(row, 1)?,
+                publication: parsed_optional::<Publication>(row, 1)?,
                 reason: row.get(2)?,
             },
         },
@@ -206,7 +205,7 @@ fn viewed(
         update_framed(&mut hash, field.as_bytes());
     }
     let digest = hash.finalize().into();
-    let key = actor_key(&actor);
+    let key = actor.key();
     if verify_replay(db, &key, VIEWED, &view.submission, &digest)? {
         return replay_viewed(db, &key, &view);
     }
@@ -245,7 +244,7 @@ fn viewed(
     if changed != 0 {
         keys.push(ResourceKey::Report(Some(view.run.clone())));
     }
-    record_receipt(db, &actor, VIEWED, &view.submission, &digest)?;
+    record_receipt(tx, &actor, VIEWED, &view.submission, &digest)?;
     db.execute(
         "INSERT INTO report_mutation_receipts(actor_key, operation, submission_id, run_id, receipt_id,
              previous_receipt_id, rendered_batch_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -280,7 +279,7 @@ fn replay_viewed(
         db,
         ViewReceipt {
             receipt_id: parse(text(row, 0)?)?,
-            previous_receipt_id: optional(row, 1)?,
+            previous_receipt_id: parsed_optional(row, 1)?,
             rendered_batch_id: row.get(2)?,
         },
     )

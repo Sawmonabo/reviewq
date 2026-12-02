@@ -6,7 +6,7 @@ pub(crate) mod gitlab;
 pub(crate) mod native;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::notifications::{
     InboxChange, InboxItem, InboxPage, InboxPosition, InboxStore, InboxView, MAX_INBOX_PAGE,
@@ -21,8 +21,8 @@ use rusqlite::{Connection, Row, params};
 
 use crate::Core;
 use crate::events::snapshot;
-use crate::sqlite::queue::{parse, text};
-use crate::sqlite::workspace::{ReadScope, actor_key, scope, settings_revision};
+use crate::rows::{parse, text};
+use crate::sqlite::workspace::{ReadScope, scope, settings_revision};
 
 impl InboxStore for Core {
     fn read_inbox_item(
@@ -224,7 +224,7 @@ fn page(
 
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
     let mut digest = Sha256::new();
-    digest.update(actor_key(&actor));
+    digest.update(actor.key());
     digest.update(settings_revision(db)?.get().to_be_bytes());
     let scope_key: [u8; 32] = digest.finalize().into();
     let revision = Revision::try_from(db.query_row(

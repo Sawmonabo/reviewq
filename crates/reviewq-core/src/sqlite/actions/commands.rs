@@ -21,11 +21,12 @@ use crate::events::snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
+use crate::rows::parse;
 use crate::sources::WorkflowSnapshot;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::hosts::claude::watch;
 use crate::sqlite::notifications::insert_notification;
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse};
+use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
 use crate::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
 

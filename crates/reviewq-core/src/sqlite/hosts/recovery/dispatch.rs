@@ -13,8 +13,9 @@ use crate::hosts::identity::LeadTarget;
 use crate::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
 use crate::ledger::readback::{PRIVATE_WORK, append_rule};
+use crate::rows::parse;
 use crate::sqlite::hosts::admit_workflow;
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::workspace::settings_revision;
 use crate::workflow::{
     WorkflowAdmission, WorkflowBinding, WorkflowRequirement, WorkflowRequirements,

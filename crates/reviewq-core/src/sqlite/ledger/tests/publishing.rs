@@ -17,7 +17,7 @@ use super::{
 };
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::followups::{NextAction, ResultKind};
 use crate::ledger::publish::{settle_due, submit_review};
 use crate::ledger::{

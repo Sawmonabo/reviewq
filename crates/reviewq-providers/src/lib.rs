@@ -6,7 +6,6 @@ mod codex;
 mod desktop;
 mod gitlab;
 mod history;
-mod http;
 mod jira;
 mod question_wire;
 mod settings;
@@ -21,7 +20,6 @@ pub use codex::{
 pub use desktop::{LinuxDesktopNotifier, WindowsDesktopNotifier};
 pub use gitlab::GitLab;
 pub use history::FileHistory;
-pub use http::SourceNetwork;
 pub use settings::SourceAccounts;
 pub use terminal::{Terminal, TerminalProvider};
 pub use workflow::Workflows;

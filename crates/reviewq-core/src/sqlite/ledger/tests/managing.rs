@@ -3,7 +3,7 @@
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::queue::{ManagementFilter, ReviewLookup};
 use crate::reports::{
     Collection, ContextRequest, Descriptor, FindingSelection, FindingState, ReportStore,

@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
+use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::history::{
     HistoryBookmark, HistorySession, NativeNavigation, NavigationQuery, PromptOverviewCheckpoint,
@@ -21,7 +22,7 @@ use reviewq_protocol::ids::{
 use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{Cursor, Entry, Point, ServiceEndpoint, visible_part};
+use super::{Cursor, Entry, Point, visible_part};
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{parse, success};
 
@@ -218,13 +219,13 @@ async fn native_navigation(
 }
 
 pub(super) fn open_anchor(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     entry: &InputId,
     token: &str,
 ) -> Result<(String, HistoryBookmark, Option<TurnId>), Error> {
-    let locator: EntryLocator = endpoint.decode_cursor(AROUND, token)?;
+    let locator: EntryLocator = core.decode_cursor(AROUND, token)?;
     if locator.run != run.as_str()
         || locator.session != session.as_str()
         || locator.entry != entry.as_str()
@@ -239,7 +240,7 @@ pub(super) fn open_anchor(
 }
 
 pub(in crate::entry) fn entry_locator(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     generation: &str,
@@ -255,7 +256,7 @@ pub(in crate::entry) fn entry_locator(
         exact_turn: exact_turn.map(ToString::to_string),
         point: Bookmark::from_bookmark(point, run, session, generation),
     };
-    TranscriptCursor::new(&endpoint.encode_cursor(AROUND, &locator)?).map_err(|_| Error::Internal)
+    TranscriptCursor::new(&core.encode_cursor(AROUND, &locator)?).map_err(|_| Error::Internal)
 }
 
 pub(in crate::entry) async fn navigation(
@@ -271,13 +272,13 @@ pub(in crate::entry) async fn navigation(
         .store
         .history_session(actor.clone(), run.clone(), session.clone())
         .await?;
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let mut groups = query.max_groups.unwrap_or(32);
     let nav = if let Some(token) = query.overview_cursor {
         if query.cursor.is_some() || query.max_groups.is_some() || query.limit.is_some() {
             return Err(Error::InvalidRequest.into());
         }
-        let cursor: OverviewCursor = endpoint.decode_cursor(OVERVIEW, &token)?;
+        let cursor: OverviewCursor = core.decode_cursor(OVERVIEW, &token)?;
         if cursor.run != run.as_str()
             || cursor.session != session.as_str()
             || !(1..=64).contains(&cursor.groups)
@@ -299,7 +300,7 @@ pub(in crate::entry) async fn navigation(
         if query.max_groups.is_some() || !(1..=50).contains(&query.limit.unwrap_or(30)) {
             return Err(Error::InvalidRequest.into());
         }
-        let cursor: PromptCursor = endpoint.decode_cursor(PREVIEWS, &token)?;
+        let cursor: PromptCursor = core.decode_cursor(PREVIEWS, &token)?;
         if cursor.run != run.as_str() || cursor.session != session.as_str() {
             return Err(Error::CursorExpired.into());
         }
@@ -355,8 +356,7 @@ pub(in crate::entry) async fn navigation(
             wanted,
             point: Bookmark::from_bookmark(&position.bookmark, &run, &session, generation),
         };
-        TranscriptCursor::new(&endpoint.encode_cursor(PREVIEWS, &value)?)
-            .map_err(|_| Error::Internal)
+        TranscriptCursor::new(&core.encode_cursor(PREVIEWS, &value)?).map_err(|_| Error::Internal)
     };
     let encode =
         |generation: &str, complete: bool, page: NavigationPage| -> Result<Vec<u8>, Error> {
@@ -399,7 +399,7 @@ pub(in crate::entry) async fn navigation(
                             &generation,
                         ),
                     };
-                    TranscriptCursor::new(&endpoint.encode_cursor(OVERVIEW, &cursor)?)
+                    TranscriptCursor::new(&core.encode_cursor(OVERVIEW, &cursor)?)
                         .map_err(|_| Error::Internal)
                 })
                 .transpose()?;
@@ -454,10 +454,8 @@ pub(in crate::entry) async fn navigation(
                                 .map_err(|_| Error::Internal)?,
                             timestamp: item.at_ms.and_then(Timestamp::from_unix_milliseconds),
                             text: TranscriptText::new(item.text.as_str()).ok_or(Error::Internal)?,
-                            locator: TranscriptCursor::new(
-                                &endpoint.encode_cursor(AROUND, &locator)?,
-                            )
-                            .map_err(|_| Error::Internal)?,
+                            locator: TranscriptCursor::new(&core.encode_cursor(AROUND, &locator)?)
+                                .map_err(|_| Error::Internal)?,
                         })
                     })
                     .collect::<Result<_, Error>>()?;
@@ -527,7 +525,7 @@ pub(in crate::entry) async fn plan(
         .map(|(id, part)| {
             Ok::<_, Error>(PlanItem {
                 entry_id: TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal)?,
-                part: visible_part(&entry.auth.endpoint, &run, &session, &part)?,
+                part: visible_part(&entry.core, &run, &session, &part)?,
             })
         })
         .transpose()?;

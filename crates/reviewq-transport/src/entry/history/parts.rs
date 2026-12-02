@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_protocol::api::transcripts::{TranscriptPartPage, TranscriptPartPageResponse};
@@ -10,7 +11,7 @@ use reviewq_protocol::ids::{RunId, SessionKey, TranscriptCursor, TranscriptItemI
 use serde::{Deserialize, Serialize};
 
 use super::drawing_hints::InlineDisplay;
-use super::{Entry, Point, ServiceEndpoint, visible_part};
+use super::{Entry, Point, visible_part};
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{parse, success};
 
@@ -33,7 +34,7 @@ struct Address {
 }
 
 pub(super) fn cursor(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     reference: &FileContentRef,
@@ -47,7 +48,7 @@ pub(super) fn cursor(
         point: reference.position.clone().into(),
         first,
     };
-    TranscriptCursor::new(&endpoint.encode_cursor(KIND, &value)?).map_err(|_| Error::Internal)
+    TranscriptCursor::new(&core.encode_cursor(KIND, &value)?).map_err(|_| Error::Internal)
 }
 
 pub(in crate::entry) async fn read(
@@ -59,8 +60,8 @@ pub(in crate::entry) async fn read(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
-    let endpoint = &entry.auth.endpoint;
-    let address: Address = endpoint.decode_cursor(KIND, &request.cursor)?;
+    let core = &entry.core;
+    let address: Address = core.decode_cursor(KIND, &request.cursor)?;
     if address.run != run.as_str() || address.session != session.as_str() {
         return Err(Error::CursorExpired.into());
     }
@@ -89,7 +90,7 @@ pub(in crate::entry) async fn read(
     }
     let next_cursor = viewed
         .next
-        .map(|first| cursor(endpoint, &run, &session, &reference, first))
+        .map(|first| cursor(core, &run, &session, &reference, first))
         .transpose()?;
     let display = InlineDisplay {
         entry: &entry,
@@ -102,7 +103,7 @@ pub(in crate::entry) async fn read(
         .parts
         .iter()
         .map(|part| {
-            let mut projected = visible_part(endpoint, &run, &session, part)?;
+            let mut projected = visible_part(core, &run, &session, part)?;
             display.part(&mut projected, &reference, part);
             Ok::<_, Error>(projected)
         })

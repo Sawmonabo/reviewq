@@ -8,9 +8,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_core::Error;
-use reviewq_core::access::Actor;
 use reviewq_core::actions::{ActionCommandStore, ActionStore};
+use reviewq_core::actor::Actor;
 use reviewq_core::changes::DiscussionEpochStore;
 use reviewq_core::decisions::{Checkpoints, DecisionStore};
 use reviewq_core::events::EventLog;
@@ -32,6 +31,7 @@ use reviewq_core::sources::SourceRefreshStore;
 use reviewq_core::system::SystemControl;
 use reviewq_core::workflow::NativeWorkflowProof;
 use reviewq_core::workspace::WorkspaceStore;
+use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::reply::Success;
@@ -61,7 +61,6 @@ mod settings;
 mod sources;
 mod system;
 mod tables;
-mod targets;
 mod terminal;
 mod tracking;
 mod workspace;
@@ -146,6 +145,8 @@ pub struct WorkflowIntegration {
 
 pub(super) struct Entry {
     store: Arc<dyn Store>,
+    /// The running core: it seals and opens page cursors.
+    core: Core,
     source: Arc<RuntimeSources>,
     settings_sources: Arc<dyn ConnectionSources>,
     skills: NativeSkills,
@@ -215,6 +216,8 @@ pub enum StartupState {
 /// Runtime-owned listener identity and commit/shutdown signals.
 pub struct ServiceRuntime<'a> {
     pub endpoint: ServiceEndpoint,
+    /// The running core: it seals and opens page cursors.
+    pub core: Core,
     /// The SHA-256 verifier of the installation's agent key, the bearer `/mcp` admits.
     pub agent_verifier: [u8; 32],
     pub web: &'a Path,
@@ -248,6 +251,7 @@ pub fn router(
 ) -> Result<Router, Error> {
     let entry = Arc::new(Entry {
         store,
+        core: runtime.core,
         source,
         settings_sources: runtime.settings_sources,
         skills: runtime.skills,
@@ -580,7 +584,7 @@ async fn status(
     let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
     let proof = entry.auth.control("GET", target, &headers, b"")?;
     let queue = entry.store.queue_readiness(Actor::local_operator()).await?;
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     if queue.value.settings != active.revision {
         return control_ops::signed(
             &entry,

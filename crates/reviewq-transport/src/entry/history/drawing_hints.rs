@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::history::{
     ContentReference, FileContentRef, RpcContentRef, VisibleEntry, VisiblePart,
 };
@@ -97,7 +97,7 @@ impl InlineDisplay<'_> {
             return;
         }
         if let Some(reference) = witness(text).and_then(|source| {
-            content::reference(&self.entry.auth.endpoint, self.run, self.session, &source).ok()
+            content::reference(&self.entry.core, self.run, self.session, &source).ok()
         }) {
             let owner = Owner::Native {
                 run: self.run.to_string(),

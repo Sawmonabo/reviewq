@@ -53,7 +53,7 @@ pub(super) async fn link(
 ) -> Result<Response, ApiError> {
     let command: LinkCommand = bridge.command(&bytes, 4_096)?;
     protocol(command.protocol_version)?;
-    let source = entry.source_reader().await?;
+    let source = entry.source.reader().await?;
     let host = entry.host.as_deref().ok_or(Error::Unavailable)?;
     let thread: AgentSessionId = command
         .thread_id
@@ -180,7 +180,7 @@ pub(super) async fn claude_link(
     let command: ClaudeCommand = bridge.command(&bytes, 16_384)?;
     protocol(command.protocol_version)?;
     let companion = entry.claude.as_deref().ok_or(Error::Unavailable)?;
-    let source = entry.source_reader().await?;
+    let source = entry.source.reader().await?;
     let proof = companion.prove(command.context()?).await?;
     let target = command.target.ok_or(Error::InvalidRequest)?;
     claude::require_companion_to_link(&entry, &headers, &proof.binding).await?;

@@ -3,8 +3,9 @@ use std::collections::HashSet;
 
 use percent_encoding::percent_decode_str;
 use reviewq_core::Error;
-use reviewq_core::settings::scope::Identity;
-use reviewq_core::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, ProjectView};
+use reviewq_core::providers::connections::{
+    CatalogItem, CatalogKind, CatalogPage, CatalogQuery, Identity, ProjectView,
+};
 use reviewq_protocol::ids::provider::ProjectId;
 use serde::Deserialize;
 use url::Url;
@@ -35,7 +36,7 @@ impl GitLab {
         if !(1..=i64::MAX as u64).contains(&user.id) {
             return Err(Error::Unavailable);
         }
-        let label = crate::settings::safe_label(&user.username, 512)?;
+        let label = reviewq_core::providers::safe_label(&user.username, 512)?;
         Ok(Identity {
             id: user.id.to_string(),
             label,
@@ -279,7 +280,7 @@ fn apply_view(url: &mut Url, view: ProjectView) {
 }
 
 fn project_item(id: ProjectId, path: String) -> Result<CatalogItem, Error> {
-    let path = crate::settings::safe_label(&path, 512)?;
+    let path = reviewq_core::providers::safe_label(&path, 512)?;
     Ok(CatalogItem {
         id: id.to_string(),
         label: path.clone(),

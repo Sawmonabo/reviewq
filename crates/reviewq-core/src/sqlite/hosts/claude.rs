@@ -11,14 +11,15 @@ use rusqlite::{OptionalExtension, params};
 use super::{activity_columns, allow_target};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use crate::hosts::{
     ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeStore, HostPhase,
 };
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::rows::parse;
+use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::workspace::advance_queue;
 
 mod child;
@@ -329,7 +330,7 @@ fn heartbeat(
     {
         return Err(Error::NotFound);
     }
-    allow_target(db, &Actor::native_session(native.clone()), &lead)?;
+    allow_target(db, &Actor::agent_session(native.clone()), &lead)?;
     let key = lead.session_key().as_str();
     let now = unix_millis().ok_or(Error::Internal)?;
     // A stored companion whose trusted host is proven dead ends now. A report of its own

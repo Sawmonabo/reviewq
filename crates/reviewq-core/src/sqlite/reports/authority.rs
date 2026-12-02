@@ -8,7 +8,8 @@ use crate::Error;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::reports::ReportAuthority;
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::rows::parse;
+use crate::sqlite::queue::lead_for_run;
 
 /// Hashes the configured project, its GitLab principal and its checkout, or `None` when the
 /// project is not configured. A changed hash means the report's authority changed.

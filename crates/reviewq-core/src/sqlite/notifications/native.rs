@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use super::{insert_notification, publish};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::history::HistorySession;
 use crate::hosts::NativeSessionMetadata;
 use crate::hosts::identity::{HostProvider, SessionTarget};
@@ -19,8 +19,8 @@ use crate::notifications::{
     NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence, Observation,
     TrackedNative,
 };
+use crate::rows::parse;
 use crate::sqlite::history::history_session;
-use crate::sqlite::queue::parse;
 use crate::sqlite::workspace::advance_queue;
 
 impl NativeAttentionStore for Core {

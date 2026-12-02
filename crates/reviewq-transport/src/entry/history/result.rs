@@ -58,7 +58,7 @@ pub(super) async fn read(
         return Err(Error::CursorExpired.into());
     }
     let projection = Projection {
-        endpoint: &entry.auth.endpoint,
+        core: &entry.core,
         run: &run,
         session: &session,
         display: Some(InlineDisplay {

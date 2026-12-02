@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::decisions::{
     Decision, DecisionRequest, DecisionResult, Disposition, execute_decision,
 };
@@ -84,7 +84,7 @@ pub(in crate::entry) async fn execute(
     actor: Actor,
     request: DecisionRequest,
 ) -> Result<Snapshot<DecisionResult>, Error> {
-    let source = entry.active_source().await?.reader;
+    let source = entry.source.current().await?.reader;
     execute_decision(
         entry.store.as_ref(),
         source.as_deref(),

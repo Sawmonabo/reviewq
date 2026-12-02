@@ -1,20 +1,27 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use reqwest::header::HeaderMap;
-use reviewq_core::Error;
-use reviewq_core::access::{GITLAB, JIRA};
-use reviewq_core::error::{ProblemKind, ProviderProblem};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::{Instant, timeout};
 
-use super::SourceNetwork;
+use super::{HttpClient, Request};
+use crate::Error;
+use crate::error::{ProblemKind, ProviderProblem};
+use crate::providers::ProviderTexts;
 
-/// GitLab sends its rate-limit window on every answer. A 502 must not pause the origin until
-/// that window resets, and a 200 that spends the window's last request must.
+/// A provider whose sentences name no service.
+const TEXTS: ProviderTexts = ProviderTexts {
+    provider: "example",
+    sentence: |_, _| Cow::Borrowed("The example service refused the request."),
+};
+
+/// A service that sends its rate-limit window on every answer. A 502 must not pause the
+/// origin until that window resets, and a 200 that spends the window's last request must.
 #[tokio::test]
 async fn rate_window_pauses_only_when_spent() {
     let window = window(600);
@@ -23,75 +30,71 @@ async fn rate_window_pauses_only_when_spent() {
         format!("HTTP/1.1 200 OK\r\n{window}ratelimit-remaining: 0\r\n"),
     ])
     .await;
-    let network = SourceNetwork::new().unwrap();
+    let client = HttpClient::new().unwrap();
 
-    let (_, body) = network
-        .bounded_response(&GITLAB, url.clone(), HeaderMap::new(), 64, None)
-        .await
-        .unwrap();
+    let (_, body) = client.bounded(request(url.clone()), 64).await.unwrap();
     assert_eq!(body, b"{}");
     assert_eq!(served.load(Ordering::SeqCst), 2);
-    assert!(network.paused_for(&url) > Duration::from_secs(500));
+    assert!(client.paused_for(&url) > Duration::from_secs(500));
 
-    let waited = network
-        .bounded_response(&GITLAB, url, HeaderMap::new(), 64, None)
-        .await;
+    let waited = client.bounded(request(url), 64).await;
     let Some(Error::Provider(ProviderProblem {
-        provider: "gitlab",
+        provider: "example",
         kind: ProblemKind::RateLimited,
         retry_after: Some(left),
         ..
     })) = waited.err()
     else {
-        panic!("the paused call did not fail with GitLab's wait and its length");
+        panic!("the paused call did not fail with the provider's wait and its length");
     };
     assert!(left > Duration::from_secs(500));
     assert_eq!(served.load(Ordering::SeqCst), 2);
 }
 
-/// Jira's quota field that names a used-up quota pauses its origin, and calls that wait out
-/// that pause hold none of the four shared permits, so another service's call goes out at once.
+/// A quota field that names a used-up quota pauses its origin, and calls that wait out that
+/// pause hold none of the four shared permits, so a call to another origin goes out at once.
 #[tokio::test]
 async fn paused_origin_holds_no_permit() {
-    let (jira, _) = serve(vec![
-        "HTTP/1.1 200 OK\r\nratelimit: \"jira-burst-based\";r=90;t=1, \"global-app-quota\";r=0;t=10\r\n"
+    let (quota, _) = serve(vec![
+        "HTTP/1.1 200 OK\r\nratelimit: \"burst-based\";r=90;t=1, \"global-app-quota\";r=0;t=10\r\n"
             .into(),
     ])
     .await;
-    let (gitlab, served) = serve(vec!["HTTP/1.1 200 OK\r\n".into()]).await;
-    let network = Arc::new(SourceNetwork::new().unwrap());
-    network
-        .bounded_response(&JIRA, jira.clone(), HeaderMap::new(), 64, None)
-        .await
-        .unwrap();
-    assert!(network.paused_for(&jira) > Duration::from_secs(5));
+    let (other, served) = serve(vec!["HTTP/1.1 200 OK\r\n".into()]).await;
+    let client = Arc::new(HttpClient::new().unwrap());
+    client.bounded(request(quota.clone()), 64).await.unwrap();
+    assert!(client.paused_for(&quota) > Duration::from_secs(5));
     let waiting: Vec<_> = (0..6)
         .map(|_| {
-            let (network, url) = (network.clone(), jira.clone());
-            tokio::spawn(async move {
-                network
-                    .bounded_response(&JIRA, url, HeaderMap::new(), 64, None)
-                    .await
-            })
+            let (client, url) = (client.clone(), quota.clone());
+            tokio::spawn(async move { client.bounded(request(url), 64).await })
         })
         .collect();
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     let started = Instant::now();
-    timeout(
-        Duration::from_secs(2),
-        network.bounded_response(&GITLAB, gitlab, HeaderMap::new(), 64, None),
-    )
-    .await
-    .expect("GitLab waited behind Jira's pause")
-    .unwrap();
+    timeout(Duration::from_secs(2), client.bounded(request(other), 64))
+        .await
+        .expect("the other origin waited behind the paused one")
+        .unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(served.load(Ordering::SeqCst), 1);
     assert!(waiting.iter().all(|call| !call.is_finished()));
     waiting.iter().for_each(|call| call.abort());
 }
 
-/// GitLab's rate-limit headers with a reset `seconds` from now.
+/// A GET of `url` for the test provider, with no headers, lease or gateway.
+fn request(url: Url) -> Request<'static> {
+    Request {
+        texts: &TEXTS,
+        url,
+        headers: HeaderMap::new(),
+        lease: None,
+        gateway: None,
+    }
+}
+
+/// Rate-limit window headers with a reset `seconds` from now.
 fn window(seconds: u64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let reset = now.as_secs() + seconds;

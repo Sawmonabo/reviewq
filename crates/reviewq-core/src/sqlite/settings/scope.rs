@@ -8,11 +8,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::Error;
+use crate::rows::path;
 use crate::settings::scope::{
     BoardScope, BoardSelectionDraft, CheckoutBinding, DefaultSkills, NativeSkill,
     RepositoryBinding, WorkspaceScope,
 };
-use crate::sqlite::queue::path;
 
 pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
     let mut query = db.prepare_cached(

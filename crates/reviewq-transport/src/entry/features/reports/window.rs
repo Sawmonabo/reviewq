@@ -67,19 +67,17 @@ pub(in crate::entry) async fn read(
     {
         return Err(Error::InvalidRequest.into());
     }
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let position = match (
         query.byte_offset,
         query.byte_end,
         query.cursor,
         query.layout,
     ) {
-        (None, None, Some(token), false) => {
-            match endpoint.decode_cursor(scope.as_bytes(), &token)? {
-                WindowCursor::Before(offset) => DisplayWindowPosition::Before(offset),
-                WindowCursor::After(offset) => DisplayWindowPosition::After(offset),
-            }
-        }
+        (None, None, Some(token), false) => match core.decode_cursor(scope.as_bytes(), &token)? {
+            WindowCursor::Before(offset) => DisplayWindowPosition::Before(offset),
+            WindowCursor::After(offset) => DisplayWindowPosition::After(offset),
+        },
         (offset, None, None, with_layout) => DisplayWindowPosition::AtByte {
             offset: offset.unwrap_or(0),
             with_layout,
@@ -99,7 +97,7 @@ pub(in crate::entry) async fn read(
             next,
             layout,
         } => {
-            let token = |position| cursor(endpoint.encode_cursor(scope.as_bytes(), &position)?);
+            let token = |position| cursor(core.encode_cursor(scope.as_bytes(), &position)?);
             let mut projected = Vec::with_capacity(blocks.len());
             let mut include_table = true;
             for block in blocks {

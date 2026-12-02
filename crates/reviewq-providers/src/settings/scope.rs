@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
 use reviewq_core::Error;
-use reviewq_core::settings::SavedConnection;
+use reviewq_core::providers::connections::{Connection, SavedConnection};
 use reviewq_core::settings::scope::{
-    BoardScope, Connection, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
+    BoardScope, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
     WorkspaceDraft, WorkspaceScope,
 };
 use reviewq_core::sources::ReviewSourceReader;
@@ -99,7 +99,7 @@ impl SourceAccounts {
         if boards.is_empty() {
             return Ok(scope);
         }
-        let cloud = jira.account.cloud_id.as_deref().ok_or(Error::Conflict)?;
+        let cloud = jira.account.tenant.as_deref().ok_or(Error::Conflict)?;
         let jira = Jira::for_bound(
             self.network.clone(),
             &jira.account.connection,

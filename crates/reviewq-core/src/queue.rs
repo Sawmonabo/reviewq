@@ -8,7 +8,7 @@ use reviewq_protocol::ids::{
 };
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::decisions::{Decision, Frontier};
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
@@ -18,6 +18,7 @@ use crate::sources::{MergeRequestAddress, SourceSync};
 
 mod archive;
 mod filters;
+pub mod resolve;
 mod sprints;
 pub mod stage;
 mod tracking;
@@ -244,9 +245,6 @@ pub struct QueueItem {
     pub tickets: Vec<CompactTicket>,
     pub registered_lead_count: u64,
     pub decision: Decision,
-    pub pending_source_updates: bool,
-    pub pending_native_attention: bool,
-    pub pending_report_attention: bool,
     pub signals: ReviewSignals,
 }
 

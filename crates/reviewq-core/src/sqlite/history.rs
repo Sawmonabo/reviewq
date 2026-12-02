@@ -6,14 +6,15 @@ use rusqlite::{Connection, params};
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::history::{
     HistoryParent, HistorySession, HistoryStore, PromptOverviewCheckpoint, SourceAnchor,
 };
 use crate::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
-use crate::sqlite::queue::{identity_for_review, parse, path, provider, text};
+use crate::rows::{parse, parsed, path, text};
+use crate::sqlite::queue::identity_for_review;
 use crate::sqlite::workspace::{allow_review, scope};
 
 mod index;
@@ -118,12 +119,8 @@ pub(crate) fn history_session(
     let review = parse(text(row, 0)?)?;
     let source = identity_for_review(connection, &review)?;
     allow_review(connection, access, &review, &source)?;
-    let identity = NativeIdentity::new(
-        provider(text(row, 1)?)?,
-        path(row.get(2)?)?,
-        parse(text(row, 3)?)?,
-    );
-    if matches!(actor.scope(), ActorScope::NativeSession(owner) if *owner != identity) {
+    let identity = NativeIdentity::new(parsed(row, 1)?, path(row.get(2)?)?, parse(text(row, 3)?)?);
+    if matches!(actor.scope(), ActorScope::AgentSession(owner) if *owner != identity) {
         return Err(Error::NotFound);
     }
     let parent = match row.get::<_, Option<String>>(6)? {

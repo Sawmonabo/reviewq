@@ -7,28 +7,29 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::access::{GITLAB, JIRA};
 use reviewq_core::error::ProblemKind;
-use reviewq_core::settings::scope::{Connection, VerifiedAccount};
-use reviewq_core::settings::{
-    CatalogKind, CatalogPage, CatalogQuery, ConnectionAuthority, ConnectionSources, ProjectView,
-    SecretToken,
+use reviewq_core::providers::connections::{
+    CatalogKind, CatalogPage, CatalogQuery, Connection, ConnectionAuthority, ProjectView,
+    SavedConnection, SecretToken, VerifiedAccount,
 };
-use url::{Host, Url};
+use reviewq_core::providers::http::HttpClient;
+use reviewq_core::providers::{check_account, origin};
+use reviewq_core::settings::ConnectionSources;
 
 mod scope;
 
 use reviewq_protocol::ids::provider::ProjectId;
 
+use crate::GitLab;
 use crate::jira::Jira;
-use crate::{GitLab, SourceNetwork};
 
 pub struct SourceAccounts {
-    network: Arc<SourceNetwork>,
+    network: Arc<HttpClient>,
     scratch: PathBuf,
     fixture: bool,
 }
 
 impl SourceAccounts {
-    pub fn new(network: Arc<SourceNetwork>, scratch: PathBuf, fixture: bool) -> Self {
+    pub fn new(network: Arc<HttpClient>, scratch: PathBuf, fixture: bool) -> Self {
         Self {
             network,
             scratch,
@@ -50,7 +51,7 @@ impl SourceAccounts {
 impl ConnectionSources for SourceAccounts {
     fn verify_draft_checkout<'a>(
         &'a self,
-        gitlab: &'a reviewq_core::settings::SavedConnection,
+        gitlab: &'a SavedConnection,
         project: ProjectId,
         checkout: reviewq_utils::fs::AbsolutePath,
     ) -> BoxFuture<'a, Result<reviewq_core::settings::scope::CheckoutBinding, Error>> {
@@ -64,15 +65,15 @@ impl ConnectionSources for SourceAccounts {
     }
     fn verify_scope<'a>(
         &'a self,
-        gitlab: &'a reviewq_core::settings::SavedConnection,
-        jira: &'a reviewq_core::settings::SavedConnection,
+        gitlab: &'a SavedConnection,
+        jira: &'a SavedConnection,
         draft: reviewq_core::settings::scope::WorkspaceDraft,
     ) -> BoxFuture<'a, Result<reviewq_core::settings::scope::WorkspaceScope, Error>> {
         Box::pin(self.validate_workspace(gitlab, jira, draft))
     }
     fn review_source(
         &self,
-        saved: &reviewq_core::settings::SavedConnection,
+        saved: &SavedConnection,
         lease: reviewq_core::settings::SourceLease,
     ) -> Result<Arc<dyn reviewq_core::sources::ReviewSourceReader>, Error> {
         let Connection::GitLab { origin } = &saved.account.connection else {
@@ -96,11 +97,11 @@ impl ConnectionSources for SourceAccounts {
 
     fn ticket_source(
         &self,
-        saved: &reviewq_core::settings::SavedConnection,
+        saved: &SavedConnection,
         lease: reviewq_core::settings::SourceLease,
     ) -> Result<Arc<dyn reviewq_core::sources::TicketSourceReader>, Error> {
         let token = saved.token.as_ref().ok_or(Error::Unauthorized)?;
-        let cloud = saved.account.cloud_id.as_deref().ok_or(Error::Conflict)?;
+        let cloud = saved.account.tenant.as_deref().ok_or(Error::Conflict)?;
         Ok(Arc::new(Jira::for_bound(
             self.network.clone(),
             &saved.account.connection,
@@ -155,7 +156,7 @@ impl ConnectionSources for SourceAccounts {
                 token,
                 pinned_account,
             } = authority;
-            let (identity, cloud_id) = match &connection {
+            let (identity, tenant) = match &connection {
                 Connection::GitLab { origin } => {
                     let gitlab = self.gitlab(origin, &token)?;
                     let identity = gitlab.current_user().await?;
@@ -174,7 +175,7 @@ impl ConnectionSources for SourceAccounts {
                 Connection::Jira { .. } => {
                     let cloud = pinned_account
                         .as_ref()
-                        .and_then(|account| account.cloud_id.as_deref());
+                        .and_then(|account| account.tenant.as_deref());
                     let jira = Jira::connect(
                         self.network.clone(),
                         &connection,
@@ -191,7 +192,7 @@ impl ConnectionSources for SourceAccounts {
             Ok(VerifiedAccount {
                 connection,
                 identity,
-                cloud_id,
+                tenant,
             })
         })
     }
@@ -228,7 +229,7 @@ impl ConnectionSources for SourceAccounts {
                 Connection::Jira { .. } => {
                     let cloud = pinned_account
                         .as_ref()
-                        .and_then(|account| account.cloud_id.as_deref());
+                        .and_then(|account| account.tenant.as_deref());
                     let jira = Jira::connect(
                         self.network.clone(),
                         &connection,
@@ -245,43 +246,4 @@ impl ConnectionSources for SourceAccounts {
             }
         })
     }
-}
-
-fn check_account(account: Option<&VerifiedAccount>, observed: &str) -> Result<(), Error> {
-    if account.is_some_and(|account| account.identity.id != observed) {
-        return Err(Error::Conflict);
-    }
-    Ok(())
-}
-
-pub(crate) fn origin(value: &str, fixture: bool) -> Result<Url, Error> {
-    if value.len() > 512 || value.chars().any(char::is_control) {
-        return Err(Error::InvalidRequest);
-    }
-    let url = Url::parse(value).map_err(|_| Error::InvalidRequest)?;
-    let loopback = matches!(url.host(), Some(Host::Ipv4(ip)) if ip.is_loopback())
-        || matches!(url.host(), Some(Host::Ipv6(ip)) if ip.is_loopback());
-    let scheme = if fixture {
-        loopback && matches!(url.scheme(), "http" | "https")
-    } else {
-        url.scheme() == "https"
-    };
-    if !scheme
-        || url.host().is_none()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(url)
-}
-
-pub(crate) fn safe_label(value: &str, max: usize) -> Result<String, Error> {
-    if value.trim().is_empty() || value.len() > max || value.chars().any(char::is_control) {
-        return Err(Error::Unavailable);
-    }
-    Ok(value.to_owned())
 }

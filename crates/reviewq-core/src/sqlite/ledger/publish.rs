@@ -25,11 +25,12 @@ use crate::ledger::{
 };
 use crate::notifications::Observation;
 use crate::reports::RevisionEvidence;
+use crate::rows::parse;
 use crate::sqlite::followups::completion;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
 use crate::sqlite::notifications::{insert_notification, publish, withdraw};
-use crate::sqlite::queue::{identity_for_review, parse};
+use crate::sqlite::queue::identity_for_review;
 use crate::sqlite::reports::authority::for_project;
 use crate::sqlite::reports::{artifact, failures};
 use crate::sqlite::workspace::advance_queue;

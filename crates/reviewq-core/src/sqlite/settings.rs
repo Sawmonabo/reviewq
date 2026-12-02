@@ -10,18 +10,18 @@ use rusqlite::{Connection as Database, OptionalExtension, params};
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
+use crate::providers::connections::{
+    Connection, Identity, SavedConnection, SecretToken, VerifiedAccount,
+};
 use crate::queue::ReviewAuthor;
-use crate::settings::scope::{
-    Connection, Identity, JiraTokenType, Provider, VerifiedAccount, WorkspaceScope,
-};
+use crate::settings::scope::{JiraTokenType, Provider, WorkspaceScope};
 use crate::settings::{
-    ConnectionSummary, Connections, ReducedWorkspace, SavedConnection, SavedCredentials,
-    SecretToken, SettingsStore,
+    ConnectionSummary, Connections, ReducedWorkspace, SavedCredentials, SettingsStore,
 };
-use crate::sqlite::workspace::{advance_queue, operator, settings_revision};
+use crate::sqlite::workspace::{advance_queue, settings_revision};
 
 mod scope;
 
@@ -38,7 +38,7 @@ impl SettingsStore for Core {
         actor: Actor,
     ) -> BoxFuture<'_, Result<Snapshot<SavedCredentials>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .read(|db| {
                     snapshot(
@@ -58,7 +58,7 @@ impl SettingsStore for Core {
 
     fn settings(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().read(|db| snapshot(db, view(db)?)).await
         })
     }
@@ -70,7 +70,7 @@ impl SettingsStore for Core {
         origin: String,
     ) -> BoxFuture<'_, Result<Vec<ReviewAuthor>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().read(move |db| {
                 recheck(db, expected)?;
                 let mut statement = db.prepare_cached(
@@ -109,7 +109,7 @@ impl SettingsStore for Core {
         scope: WorkspaceScope,
     ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .write(move |tx| {
                     recheck(tx, expected)?;
@@ -155,7 +155,7 @@ impl SettingsStore for Core {
         reduced: ReducedWorkspace,
     ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .write(move |tx| {
                     recheck(tx, expected)?;
@@ -175,7 +175,7 @@ impl SettingsStore for Core {
         provider: Provider,
     ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .write(move |tx| {
                     recheck(tx, expected)?;
@@ -241,7 +241,7 @@ fn account(db: &Database, provider: Provider) -> Result<Option<VerifiedAccount>,
     };
     Ok(Some(VerifiedAccount {
         connection,
-        cloud_id: row.get(3)?,
+        tenant: row.get(3)?,
         identity: Identity {
             id: row.get(4)?,
             label: row.get(5)?,
@@ -310,7 +310,7 @@ fn save(db: &Database, connection: SavedConnection) -> Result<(), Error> {
         VALUES(?1,?2,?3,?4,?5,?6,?7)
         ON CONFLICT(provider) DO UPDATE SET origin=excluded.origin,email=excluded.email,token_type=excluded.token_type,
             cloud_id=excluded.cloud_id,identity_id=excluded.identity_id,identity_label=excluded.identity_label",
-        params![provider, account.connection.origin(), email, token_type, account.cloud_id, account.identity.id, account.identity.label])?;
+        params![provider, account.connection.origin(), email, token_type, account.tenant, account.identity.id, account.identity.label])?;
     db.execute(
         "INSERT INTO credentials(provider,token) VALUES(?1,?2)
         ON CONFLICT(provider) DO UPDATE SET token=excluded.token",

@@ -15,9 +15,9 @@ use reviewq_protocol::tools::reviewing::results::{
 };
 
 use super::{LedgerResult, cursor};
-use crate::entry::ServiceEndpoint;
 use crate::entry::features::followups::project_result_kind;
 use crate::entry::features::reports::{project_basis, project_location};
+use reviewq_core::Core;
 
 /// The result of an accepted, equal or replayed record write.
 pub(super) fn receipt(receipt: RecordReceipt) -> Result<LedgerResult, Error> {
@@ -50,12 +50,12 @@ pub(super) fn receipt(receipt: RecordReceipt) -> Result<LedgerResult, Error> {
 /// One `read_draft` page: the short list with the current version and the open pass, or
 /// whole records. A further page carries a signed cursor.
 pub(super) fn page(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     page: LedgerPage,
 ) -> Result<reviewq_protocol::tools::reviewing::results::LedgerPage, Error> {
     let cursor = page
         .next
-        .map(|next| cursor::encode(endpoint, next))
+        .map(|next| cursor::encode(core, next))
         .transpose()?;
     Ok(match page.entries {
         LedgerEntries::Short { findings, notes } => {

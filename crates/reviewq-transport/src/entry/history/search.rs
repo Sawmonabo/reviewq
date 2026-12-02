@@ -3,8 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::history::search::rpc::{
     RpcSearchEntry, RpcSearchPage, RpcSearchPoint, RpcSearchQuery,
 };
@@ -31,7 +32,7 @@ use reviewq_protocol::ids::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Cursor, Entry, Point, ServiceEndpoint, content, explore, parts};
+use super::{Cursor, Entry, Point, content, explore, parts};
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{parse, success};
 
@@ -163,7 +164,7 @@ enum HitSource {
 }
 
 struct SearchScope<'a> {
-    endpoint: &'a ServiceEndpoint,
+    core: &'a Core,
     run: &'a RunId,
     session: &'a SessionKey,
     query: [u8; 32],
@@ -173,7 +174,7 @@ struct SearchScope<'a> {
 impl SearchScope<'_> {
     fn cursor(&self, position: Position, reverse: bool) -> Result<TranscriptCursor, Error> {
         seal(
-            self.endpoint,
+            self.core,
             PAGE_TOKEN,
             &Continuation {
                 target: Target::new(self.run, self.session),
@@ -204,7 +205,7 @@ impl SearchScope<'_> {
     }
 
     fn open(&self, input: &str) -> Result<Position, Error> {
-        let saved: Continuation = self.endpoint.decode_cursor(PAGE_TOKEN, input)?;
+        let saved: Continuation = self.core.decode_cursor(PAGE_TOKEN, input)?;
         saved.target.require(self.run, self.session)?;
         if saved.query != self.query || saved.reverse != self.reverse {
             return Err(Error::CursorExpired);
@@ -263,7 +264,7 @@ impl SearchScope<'_> {
             ordinal: found.ordinal,
         };
         Ok(TranscriptSearchHit {
-            hit: seal(self.endpoint, HIT_TOKEN, &signed)?,
+            hit: seal(self.core, HIT_TOKEN, &signed)?,
             entry_id: TranscriptItemId::new(&signed.entry).map_err(|_| Error::Internal)?,
             before: text(found.before)?,
             matched: text(found.matched)?,
@@ -408,7 +409,7 @@ pub(in crate::entry) async fn search(
 ) -> Result<(TranscriptSearchPage, EventCursor), Error> {
     let literal = Literal::new(query).ok_or(Error::InvalidRequest)?;
     let scope = SearchScope {
-        endpoint: &entry.auth.endpoint,
+        core: &entry.core,
         run: &run,
         session: &session,
         query: Sha256::digest(literal.folded()).into(),
@@ -554,8 +555,8 @@ pub(super) async fn locate(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
-    let endpoint = &entry.auth.endpoint;
-    let hit: Hit = endpoint.decode_cursor(HIT_TOKEN, &input.hit)?;
+    let core = &entry.core;
+    let hit: Hit = core.decode_cursor(HIT_TOKEN, &input.hit)?;
     hit.target.require(&run, &session)?;
     let current = entry
         .store
@@ -570,7 +571,7 @@ pub(super) async fn locate(
         return Err(Error::CursorExpired.into());
     }
     let locator = explore::entry_locator(
-        endpoint,
+        core,
         &run,
         &session,
         &hit.generation,
@@ -584,12 +585,12 @@ pub(super) async fn locate(
         .map(|(reference, part)| {
             let mut entry = reference.clone();
             entry.part = None;
-            parts::cursor(endpoint, &run, &session, &entry, part)
+            parts::cursor(core, &run, &session, &entry, part)
         })
         .transpose()?;
-    let content_ref = content::reference(endpoint, &run, &session, &source)?;
+    let content_ref = content::reference(core, &run, &session, &source)?;
     let content_cursor = (hit.offset > 0)
-        .then(|| content::ranged_reference(endpoint, &run, &session, &source, hit.offset))
+        .then(|| content::ranged_reference(core, &run, &session, &source, hit.offset))
         .transpose()?;
     Ok(Json(success(
         TranscriptSearchDestination {
@@ -702,12 +703,8 @@ fn availability(partial: bool) -> TranscriptAvailability {
     }
 }
 
-fn seal(
-    endpoint: &ServiceEndpoint,
-    purpose: &[u8],
-    value: &impl Serialize,
-) -> Result<TranscriptCursor, Error> {
-    TranscriptCursor::new(&endpoint.encode_cursor(purpose, value)?).map_err(|_| Error::Internal)
+fn seal(core: &Core, purpose: &[u8], value: &impl Serialize) -> Result<TranscriptCursor, Error> {
+    TranscriptCursor::new(&core.encode_cursor(purpose, value)?).map_err(|_| Error::Internal)
 }
 
 fn count(count: u64) -> Result<SafeCount, Error> {

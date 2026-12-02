@@ -8,14 +8,15 @@ use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reviewq_core::Error;
 use reviewq_core::access::JIRA;
-use reviewq_core::settings::scope::{Connection, Identity, JiraTokenType};
-use reviewq_core::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, SecretToken};
+use reviewq_core::providers::connections::{
+    CatalogItem, CatalogKind, CatalogPage, CatalogQuery, Connection, Identity, SecretToken,
+};
+use reviewq_core::providers::http::{HttpClient, Request};
+use reviewq_core::providers::{origin, safe_label};
+use reviewq_core::settings::scope::JiraTokenType;
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
-
-use crate::http::SourceNetwork;
-use crate::settings::{origin, safe_label};
 
 mod archive;
 mod issues;
@@ -27,9 +28,11 @@ const METADATA_LIMIT: usize = 1024 * 1024;
 const PAGE_LIMIT: usize = 100;
 const MAX_CATALOG_OFFSET: u32 = 200_000;
 const BOARDS_PATH: &str = "rest/agile/1.0/board";
+/// Atlassian's API gateway, which a scoped Jira token reads Jira through instead of the site.
+const ATLASSIAN_GATEWAY: &str = "api.atlassian.com";
 
 pub(crate) struct Jira {
-    network: Arc<SourceNetwork>,
+    network: Arc<HttpClient>,
     cloud_id: String,
     site: Url,
     api: Url,
@@ -54,7 +57,7 @@ struct Account {
 
 impl Jira {
     pub(crate) async fn connect(
-        network: Arc<SourceNetwork>,
+        network: Arc<HttpClient>,
         connection: &Connection,
         token: &SecretToken,
         expected_cloud: Option<&str>,
@@ -67,9 +70,14 @@ impl Jira {
         let tenant = site
             .join("_edge/tenant_info")
             .map_err(|_| Error::Internal)?;
-        let (_, body) = network
-            .bounded_response(&JIRA, tenant, HeaderMap::new(), 16 * 1024, None)
-            .await?;
+        let request = Request {
+            texts: &JIRA,
+            url: tenant,
+            headers: HeaderMap::new(),
+            lease: None,
+            gateway: Some(ATLASSIAN_GATEWAY),
+        };
+        let (_, body) = network.bounded(request, 16 * 1024).await?;
         let tenant: Tenant = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         let id = uuid::Uuid::parse_str(&tenant.cloud_id).map_err(|_| Error::Unavailable)?;
         if id.is_nil() || id.hyphenated().to_string() != tenant.cloud_id {
@@ -82,7 +90,7 @@ impl Jira {
     }
 
     pub(crate) fn for_bound(
-        network: Arc<SourceNetwork>,
+        network: Arc<HttpClient>,
         connection: &Connection,
         token: &SecretToken,
         cloud: &str,
@@ -104,11 +112,10 @@ impl Jira {
             JiraTokenType::Scoped if fixture => site
                 .join(&format!("ex/jira/{id}/"))
                 .map_err(|_| Error::Internal)?,
-            JiraTokenType::Scoped => Url::parse(&format!(
-                "https://{}/ex/jira/{id}/",
-                crate::http::ATLASSIAN_GATEWAY
-            ))
-            .map_err(|_| Error::Internal)?,
+            JiraTokenType::Scoped => {
+                Url::parse(&format!("https://{ATLASSIAN_GATEWAY}/ex/jira/{id}/"))
+                    .map_err(|_| Error::Internal)?
+            }
         };
         let secret = STANDARD.encode(format!("{email}:{}", token.expose()));
         let mut auth =
@@ -452,6 +459,9 @@ impl Jira {
         })
     }
 
+    /// Reads `path` under the API base. Jira Cloud's answers carry the retry and rate-limit
+    /// headers the shared client reads.
+    /// [Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/)
     async fn read<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
@@ -465,10 +475,14 @@ impl Jira {
         if !parameters.is_empty() {
             url.query_pairs_mut().extend_pairs(parameters);
         }
-        let (_, body) = self
-            .network
-            .bounded_response(&JIRA, url, self.headers.clone(), limit, self.lease.as_ref())
-            .await?;
+        let request = Request {
+            texts: &JIRA,
+            url,
+            headers: self.headers.clone(),
+            lease: self.lease.as_ref(),
+            gateway: Some(ATLASSIAN_GATEWAY),
+        };
+        let (_, body) = self.network.bounded(request, limit).await?;
         serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
     }
 }

@@ -29,7 +29,7 @@ use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
 use satteri_pulldown_cmark::Options;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
 

@@ -102,7 +102,7 @@ pub(super) async fn check(
             return Err(Error::StaleRevision.into());
         }
         let requirements = entry.store.workflow_requirements(&pending.claim).await?;
-        let source = entry.source_reader().await?;
+        let source = entry.source.reader().await?;
         let observed = source
             .workflow_snapshot(requirements.identity.clone())
             .await?;

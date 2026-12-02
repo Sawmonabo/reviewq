@@ -22,7 +22,7 @@ use super::{
     QueuedCancel,
 };
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::hosts::identity::HostProvider;
 
 mod gate;

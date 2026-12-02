@@ -5,7 +5,8 @@ use rusqlite::{Connection, params};
 use super::emit;
 use crate::Error;
 use crate::followups::ExecutingCheck;
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::rows::parse;
+use crate::sqlite::queue::lead_for_run;
 
 const AWAITING_IDLE: &str = "
     b.state='executing' AND b.authority_verified=1 AND b.native_turn_id IS NOT NULL

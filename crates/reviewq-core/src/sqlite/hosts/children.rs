@@ -9,7 +9,7 @@ use crate::Error;
 use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
 use crate::notifications::DiscoveredChildren;
-use crate::sqlite::queue::parse;
+use crate::rows::parse;
 
 pub(crate) fn record(
     db: &Connection,

@@ -117,7 +117,7 @@ pub(in crate::entry) async fn search_notes(
         .cursor;
     let fresh = Scope::new(&review_id, &source, query.revision, epoch);
     let (mut scope, after, limited) = if let Some(cursor) = query.cursor {
-        let saved: Position = entry.auth.endpoint.decode_cursor(CURSOR, &cursor)?;
+        let saved: Position = entry.core.decode_cursor(CURSOR, &cursor)?;
         if saved.query != query_hash {
             return Err(Error::CursorExpired.into());
         }

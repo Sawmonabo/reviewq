@@ -6,11 +6,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
 use crate::Error;
+use crate::rows::{parse, text};
 use crate::sources::{
     HistoryCandidate, HistoryPage, HistoryStart, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow,
     ProjectHistoryStore,
 };
-use crate::sqlite::queue::{parse, text};
 use crate::sqlite::workspace::settings_revision;
 use crate::workspace::ConfiguredProject;
 

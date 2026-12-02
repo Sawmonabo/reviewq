@@ -3,11 +3,11 @@ use std::collections::BTreeSet;
 use reviewq_core::Error;
 use reviewq_core::changes::{ApprovalFacts, ApprovalRule, ApprovalView, Approver};
 use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::GitSha;
 use serde::Deserialize;
 
 use super::GitLab;
-use crate::settings::safe_label;
 
 const MAX_APPROVAL_BYTES: usize = 512 * 1024;
 const MAX_ITEMS: usize = 1_000;

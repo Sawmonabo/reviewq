@@ -18,7 +18,7 @@ use reviewq_protocol::ids::{GitSha, ReceiptId, ReviewId, RunId, SubmissionId};
 use reviewq_protocol::labelled;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 
 labelled!(MonitorState { Enabled => "enabled", Paused => "paused", Archived => "archived" });

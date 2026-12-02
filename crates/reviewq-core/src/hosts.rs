@@ -10,7 +10,7 @@ use reviewq_store::events::Topic;
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::history::{HistorySession, NativeHistoryPage, NativePosition};
 use crate::hosts::identity::{HostProvider, LeadTarget, NativeBinding, SessionTarget};

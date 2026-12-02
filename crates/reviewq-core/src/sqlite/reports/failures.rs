@@ -10,8 +10,8 @@ use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::FailureRecord;
 use crate::notifications::Observation;
+use crate::rows::{parse, text};
 use crate::sqlite::notifications::insert_notification;
-use crate::sqlite::queue::{parse, text};
 
 /// What recording a failure did.
 pub(crate) enum Noted {

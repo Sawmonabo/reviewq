@@ -7,18 +7,18 @@ use rusqlite::{Connection, named_params};
 
 use super::workspace::{MR_SEARCH, RUN_IDS, read_scope, run_ids};
 use super::{
-    CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, parse,
-    queue_item, text,
+    CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, queue_item,
 };
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{
     ArchiveDate, ArchiveFilter, ArchiveItem, ArchiveMetadata, ArchivePage, ArchivePosition,
     ArchiveScope, ArchiveStore, ArchiveTarget, RunCard,
 };
+use crate::rows::{parse, text};
 use crate::sqlite::workspace::{scope, settings_revision};
 
 impl ArchiveStore for Core {
@@ -202,7 +202,7 @@ fn archive(
             .cloned()
             .unwrap_or_default();
         let date = match row
-            .get_ref(35)?
+            .get_ref(32)?
             .as_str_or_null()
             .map_err(|_| Error::Internal)?
         {
@@ -215,9 +215,9 @@ fn archive(
         items.push(ArchiveItem {
             card: RunCard {
                 review,
-                runs: run_ids(text(row, 33)?)?,
+                runs: run_ids(text(row, 30)?)?,
             },
-            latest: row.get(34)?,
+            latest: row.get(31)?,
             date,
             membership,
         });

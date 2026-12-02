@@ -11,17 +11,17 @@ use uuid::Uuid;
 use super::labels::purpose_label;
 use super::{by_id, emit_delivery};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{LeadTarget, SessionTarget};
 use crate::hosts::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
+use crate::rows::parse;
 use crate::sqlite::hosts::allow_target;
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::reports::authorize_feedback;
-use crate::sqlite::workspace::actor_key;
 
 const OPERATION: &str = "message";
 
@@ -40,7 +40,7 @@ pub(in crate::sqlite::hosts) fn admit(
         return Err(Error::InvalidRequest);
     }
     let digest = request_digest(&input);
-    let key = actor_key(&actor);
+    let key = actor.key();
     if let Some((delivery, existing)) = find_receipt(tx, &key, OPERATION, &input.submission_id)? {
         if digest.as_slice() != existing {
             return Err(Error::IdempotencyConflict);
@@ -96,7 +96,7 @@ pub(in crate::sqlite::hosts) fn insert_intent(
     batch_id: Option<&str>,
 ) -> Result<(DeliveryId, i64), Error> {
     let delivery_id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
-    let key = actor_key(actor);
+    let key = actor.key();
     tx.execute(
         "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
          VALUES(?1, ?2, ?3, ?4)",
@@ -142,8 +142,7 @@ pub(in crate::sqlite::hosts) fn replay(
     actor: Actor,
     input: MessageReplay,
 ) -> Result<Option<Snapshot<DeliveryReceipt>>, Error> {
-    let Some((id, stored_digest)) =
-        find_receipt(db, &actor_key(&actor), OPERATION, &input.submission)?
+    let Some((id, stored_digest)) = find_receipt(db, &actor.key(), OPERATION, &input.submission)?
     else {
         return Ok(None);
     };
@@ -175,7 +174,7 @@ pub(in crate::sqlite::hosts) fn read_receipt(
     submission_id: SubmissionId,
 ) -> Result<Snapshot<DeliveryReceipt>, Error> {
     validate_target(connection, &actor, &target)?;
-    let (id, _) = find_receipt(connection, &actor_key(&actor), OPERATION, &submission_id)?
+    let (id, _) = find_receipt(connection, &actor.key(), OPERATION, &submission_id)?
         .ok_or(Error::NotFound)?;
     let receipt = by_id(connection, &id)?.ok_or(Error::Internal)?.receipt;
     if receipt.target != target {

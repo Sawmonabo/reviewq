@@ -8,13 +8,12 @@ use reviewq_protocol::tools::Tool;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::rows::{finding_id, from_json, note_key, note_title, revision};
+use super::rows::{finding_id, from_json, note_key, note_title};
 use crate::Error;
 use crate::followups::NextAction;
 use crate::ledger::{Caller, ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt};
 use crate::reports::Assessment;
-use crate::sqlite::queue::parse;
-use crate::sqlite::workspace::provider_label;
+use crate::rows::{parse, stored};
 
 /// The result stored for `caller`'s call, or `None` for a new call. `IdempotencyConflict`
 /// when the same call made another kind of call or named another record.
@@ -31,7 +30,7 @@ pub(super) fn replay(
     let stored = statement
         .query_row(
             params![
-                provider_label(caller.provider()),
+                caller.provider().as_str(),
                 caller.native_session().as_str(),
                 caller.call_id
             ],
@@ -93,7 +92,7 @@ pub(super) fn store(
         last_ordinal("?4")
     ))?
     .execute(params![
-        provider_label(caller.provider()),
+        caller.provider().as_str(),
         caller.native_session().as_str(),
         caller.call_id,
         caller.lead.run_id().as_str(),
@@ -141,7 +140,7 @@ pub(super) fn receipt_json(receipt: &RecordReceipt) -> Value {
 }
 
 pub(super) fn receipt_from(value: &Value) -> Result<RecordReceipt, Error> {
-    let revision = revision(integer(&value["revision"])?)?;
+    let revision = stored(integer(&value["revision"])?)?;
     let unpublished = count(&value["unpublished"])?;
     Ok(match value.get("id") {
         Some(id) => RecordReceipt::Finding {

@@ -3,7 +3,7 @@
 use futures_util::future::BoxFuture;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 mod commands;
 mod work;
 use crate::actions::{Action, ActionStore, Target};
@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Core;
 use crate::events::snapshot;
-use crate::sqlite::queue::{parse, text};
+use crate::rows::{parse, text};
 use crate::sqlite::reports::authorize_run;
 
 impl ActionStore for Core {

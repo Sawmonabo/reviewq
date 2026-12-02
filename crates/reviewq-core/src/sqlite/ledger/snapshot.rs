@@ -23,7 +23,8 @@ use crate::ledger::{
     SnapshotFinding, SnapshotGuard,
 };
 use crate::reports::FindingDisposition;
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse, text};
+use crate::rows::{parse, parsed_optional, stored, text};
+use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::reports::authority::for_project;
 
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
@@ -299,7 +300,7 @@ fn findings(
             parent.insert(
                 id.number(),
                 ParentFinding {
-                    revision: rows::revision(row.get(1)?)?,
+                    revision: stored(row.get::<_, i64>(1)?)?,
                     blocking: row.get(2)?,
                 },
             );
@@ -373,7 +374,7 @@ fn dispositions(
             id.number(),
             FindingDisposition {
                 blocking: row.get(1)?,
-                publication: rows::optional(row, 2)?,
+                publication: parsed_optional(row, 2)?,
                 reason: row.get(3)?,
             },
         );

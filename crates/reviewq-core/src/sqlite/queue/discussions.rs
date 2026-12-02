@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension};
 use super::{allow_review, identity_for_review, scope, settings_revision};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::changes::{DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation};
 use crate::events::DiscussionObservation;
 

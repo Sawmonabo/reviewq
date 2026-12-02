@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     OriginalMonitorRequest,
 };
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{Cause, LaunchDoor, LaunchStage};
+use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
@@ -17,12 +18,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-use super::operations::{ResolvedReview, alternatives, dashboard, resolve, run_summary};
+use super::operations::{alternatives, dashboard, run_summary};
 use crate::entry::error::refusal_text;
 use crate::entry::features::followups::{execute, project_receipt, selection};
 use crate::entry::launch::queue::Unsaved;
 use crate::entry::pages::parse;
-use crate::entry::{Entry, launch, questions, targets};
+use crate::entry::{Entry, launch, questions};
 
 /// How long before its cut a `start_review` that waits for its own launch answers anyway, so
 /// the answer is written before the call is cut off.
@@ -47,7 +48,7 @@ pub(super) async fn start(
         let stored = launch::reconcile(entry, actor, found).await?;
         return launch_output(entry, stored.value);
     }
-    let review = match resolve(entry, &actor, &args.target).await? {
+    let review = match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
         ResolvedReview::Review(id, _) => id,
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
     };
@@ -190,10 +191,11 @@ pub(super) async fn followups(
     {
         return followup_output(entry, found.value);
     }
-    let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-    };
+    let (review, target_session) =
+        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
     let run = args
         .run_id
         .map(|value| parse::<RunId>(value.as_str()))
@@ -295,10 +297,11 @@ pub(super) async fn answer(
     actor: Actor,
     args: AnswerAgentQuestion,
 ) -> Result<Value, Error> {
-    let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-    };
+    let (review, target_session) =
+        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),

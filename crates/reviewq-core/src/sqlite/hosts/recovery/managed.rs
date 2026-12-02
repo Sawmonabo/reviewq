@@ -7,10 +7,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{cancel_interrupted, emit};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::recovery::{InterruptClaim, InterruptState, ManagedInterruptTarget};
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::rows::parse;
+use crate::sqlite::queue::lead_for_run;
 
 pub(super) fn target(
     db: &Connection,
@@ -138,7 +139,7 @@ fn managed_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, E
         params![
             target.run_id().as_str(),
             target.session_key().as_str(),
-            crate::sqlite::workspace::provider_label(address.provider()),
+            address.provider().as_str(),
             address.native_id().as_str()
         ],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

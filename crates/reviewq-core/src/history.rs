@@ -9,7 +9,7 @@ use reviewq_protocol::ids::{
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::{NativeBinding, SessionTarget};
 use crate::hosts::{ObservedAsyncQuestion, Question, QuestionForm};

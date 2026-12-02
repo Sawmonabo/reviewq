@@ -14,7 +14,7 @@ use reviewq_protocol::ids::{
 use reviewq_protocol::labelled;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::queue::ReviewSource;
 use crate::sources::ReviewSourceReader;

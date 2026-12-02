@@ -5,6 +5,7 @@ use reqwest::header;
 use reviewq_core::Error;
 use reviewq_core::access::GITLAB;
 use reviewq_core::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_core::providers::http::{HttpClient, Request};
 use reviewq_core::queue::{ReviewAuthor, ReviewSource};
 use reviewq_core::settings::SourceLease;
 use reviewq_core::sources::{
@@ -17,8 +18,6 @@ use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_protocol::ids::{GitSha, TicketKey};
 use serde::Deserialize;
 use url::{Host, Url};
-
-use crate::http::SourceNetwork;
 
 mod changes;
 mod checkout;
@@ -43,7 +42,7 @@ const PAGE_SIZES: [u32; 3] = [100, 20, 1];
 pub struct GitLab {
     origin: Url,
     identity: GitLabOrigin,
-    http: Arc<SourceNetwork>,
+    http: Arc<HttpClient>,
     headers: header::HeaderMap,
     patches: changes::Leases,
     discussions: Arc<changes::DiscussionCache>,
@@ -308,7 +307,7 @@ impl GitLab {
         origin: &str,
         token: Option<&str>,
         profile: PathBuf,
-        http: Arc<SourceNetwork>,
+        http: Arc<HttpClient>,
     ) -> Result<Self, Error> {
         Self::authenticated(origin, token, profile, http, false)
     }
@@ -317,7 +316,7 @@ impl GitLab {
         origin: &str,
         token: Option<&str>,
         profile: PathBuf,
-        http: Arc<SourceNetwork>,
+        http: Arc<HttpClient>,
         fixture: bool,
     ) -> Result<Self, Error> {
         let origin = Url::parse(origin).map_err(|_| Error::InvalidRequest)?;
@@ -510,10 +509,7 @@ impl GitLab {
                     .append_pair("updated_after", &time.to_string());
             }
         }
-        let response = self
-            .http
-            .get(&GITLAB, url, self.headers.clone(), self.lease.as_ref())
-            .await?;
+        let response = self.http.get(self.request(url)).await?;
         let more = next_page(response.headers(), page)?.is_some();
         let answered_at_ms = response
             .headers()
@@ -599,7 +595,7 @@ impl GitLab {
                     }
                     Ok(ReviewAuthor {
                         id: author.id,
-                        username: crate::settings::safe_label(&author.username, 256)?,
+                        username: reviewq_core::providers::safe_label(&author.username, 256)?,
                     })
                 })
                 .transpose()?,
@@ -618,9 +614,20 @@ impl GitLab {
         if url.origin() != self.origin.origin() {
             return Err(Error::Forbidden);
         }
-        self.http
-            .bounded_response(&GITLAB, url, self.headers.clone(), max, self.lease.as_ref())
-            .await
+        self.http.bounded(self.request(url), max).await
+    }
+
+    /// A GET of `url` with the token and the settings lease. GitLab's answers carry the retry
+    /// and rate-limit headers the shared client reads.
+    /// [GitLab](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
+    fn request(&self, url: Url) -> Request<'_> {
+        Request {
+            texts: &GITLAB,
+            url,
+            headers: self.headers.clone(),
+            lease: self.lease.as_ref(),
+            gateway: None,
+        }
     }
 }
 

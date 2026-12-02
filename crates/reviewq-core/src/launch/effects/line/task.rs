@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::gate::{Gate, Probe, own_pause};
 use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::hosts::identity::HostProvider;
 use crate::launch::effects::{
     LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,

@@ -9,9 +9,9 @@ use super::{
     RecoverableDelivery, SubmitMessage,
 };
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::record::until_recorded;
+use crate::retry::until_recorded;
 use crate::settings::RuntimeSources;
 use crate::workflow::{WorkflowBinding, WorkflowRequirement};
 

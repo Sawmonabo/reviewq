@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::launch::{self as app, LaunchRecord};
 use reviewq_protocol::ids::{ReviewId, SubmissionId};

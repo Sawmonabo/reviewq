@@ -2,10 +2,10 @@
 
 use rusqlite::Connection;
 
-use super::{parse, provider, text};
 use crate::Error;
 use crate::hosts::HostPhase;
 use crate::queue::{FocusedLaunch, QueueItem};
+use crate::rows::{parse, parsed_optional, text};
 
 pub(super) fn hydrate<'a>(
     db: &Connection,
@@ -64,11 +64,7 @@ pub(super) fn hydrate<'a>(
     while let Some(row) = rows.next()? {
         let slot = usize::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?;
         let signals = &mut items.get_mut(slot).ok_or(Error::Internal)?.signals;
-        signals.focused_provider = row
-            .get::<_, Option<String>>(1)?
-            .as_deref()
-            .map(provider)
-            .transpose()?;
+        signals.focused_provider = parsed_optional(row, 1)?;
         if row.get::<_, bool>(2)? {
             signals.focused_launch = Some(FocusedLaunch {
                 observed_model: row.get(3)?,
@@ -95,7 +91,7 @@ pub(super) fn hydrate<'a>(
         providers.sort_unstable();
         signals.registered_providers = providers
             .iter()
-            .map(|value| provider(value))
+            .map(|value| parse(value))
             .collect::<Result<_, _>>()?;
         signals.focused_lead_name = row.get(11)?;
         signals.unread_non_reply_count = row

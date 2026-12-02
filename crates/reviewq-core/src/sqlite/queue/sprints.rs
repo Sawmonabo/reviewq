@@ -7,11 +7,11 @@ use rusqlite::{Connection, params};
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{LoadedSprint, SprintPair, SprintStore};
-use crate::sqlite::workspace::{advance_queue, operator, settings_revision};
+use crate::sqlite::workspace::{advance_queue, settings_revision};
 
 impl SprintStore for Core {
     fn unloaded_sprints(
@@ -21,7 +21,7 @@ impl SprintStore for Core {
         pairs: Vec<SprintPair>,
     ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .read(move |db| snapshot(db, unloaded(db, settings, pairs)?))
                 .await
@@ -35,7 +35,7 @@ impl SprintStore for Core {
         loaded: Vec<LoadedSprint>,
     ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .write(move |tx| {
                     let pairs = loaded

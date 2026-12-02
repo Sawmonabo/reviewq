@@ -26,8 +26,8 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::questions::async_answers;
-use crate::sqlite::queue::{lead_for_run, parse, text};
-use crate::sqlite::workspace::provider_label;
+use crate::rows::{parse, text};
+use crate::sqlite::queue::lead_for_run;
 use reviewq_store::WriteTransaction;
 
 /// How long a claim holds its delivery. Its owner records the outcome even after the service
@@ -119,7 +119,7 @@ pub(super) fn recoverable(
     );
     let mut select = connection.prepare_cached(&sql)?;
     let mut rows = select.query(params![
-        provider_label(provider),
+        provider.as_str(),
         time,
         id,
         unix_millis().ok_or(Error::Internal)?,
@@ -151,7 +151,7 @@ pub(super) fn next_due(
         format!("SELECT o.due_at_ms {SCHEDULE_FROM} ORDER BY o.due_at_ms, o.delivery_id LIMIT 1");
     Ok(connection
         .prepare_cached(&sql)?
-        .query_row([provider_label(provider)], |row| row.get(0))
+        .query_row([provider.as_str()], |row| row.get(0))
         .optional()?)
 }
 
@@ -176,7 +176,7 @@ pub(super) fn claim(
         .prepare_cached(&address)?
         .query_row(
             params![
-                provider_label(target.binding().identity().provider()),
+                target.binding().identity().provider().as_str(),
                 delivery_id.as_str()
             ],
             |_| Ok(()),

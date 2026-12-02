@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, recover_delivery};
 use reviewq_core::launch::{
     LaunchStore, NativeLauncher, NativeLaunchers, NativeModelReader, NativeModels,
 };
 use reviewq_core::notifications::DesktopStore;
+use reviewq_core::providers::http::HttpClient;
 use reviewq_core::reports::DrawingRenderer;
 use reviewq_core::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
 use reviewq_core::sources::{ReviewSourceReader, SourceRefreshStore};
@@ -22,8 +23,8 @@ use reviewq_core::workspace::{WorkspaceConfig, WorkspaceStore};
 use reviewq_core::{Core, Options};
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
-    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, SourceNetwork,
-    Terminal, TerminalProvider, Workflows,
+    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, Terminal,
+    TerminalProvider, Workflows,
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
@@ -120,9 +121,12 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(TcpListener::local_addr)
         .transpose()?
         .unwrap_or(browser);
+    let mut cursor_key = [0_u8; 32];
+    getrandom::fill(&mut cursor_key).map_err(|_| reviewq_core::Error::Internal)?;
     let store = Arc::new(
         Core::open(Options {
             database: AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
+            cursor_key,
         })
         .await?,
     );
@@ -142,8 +146,9 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             store_application_id: identity.application_id,
             store_schema: STORE_FORMAT,
         },
+        cursor_key,
     )?;
-    let network = Arc::new(SourceNetwork::new()?);
+    let network = Arc::new(HttpClient::new()?);
     let settings_sources = Arc::new(SourceAccounts::new(
         network.clone(),
         profile.clone(),
@@ -352,6 +357,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 proof: workflow.clone(),
             },
             endpoint: endpoint.clone(),
+            core: Core::clone(&store),
             agent_verifier,
             web: &web,
             retained_assets: retained_assets.as_deref(),

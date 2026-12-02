@@ -5,17 +5,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     allow_review, check_limit, find_review_id, identity_for_review, lead_for_run, management,
-    parse, scope, settings_revision, snapshot, source_for_review, text,
+    scope, settings_revision, snapshot, source_for_review,
 };
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::SessionTarget;
 use crate::queue::{
     ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, ReviewSource, SelectedLead,
 };
+use crate::rows::{parse, text};
 use crate::sources::MergeRequestAddress;
 use crate::sqlite::refresh::read_sync;
 
@@ -231,7 +232,10 @@ mod tests {
             std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
             let path = AbsolutePath::from_canonical(temp.path().join("known.sqlite3")).unwrap();
-            let store = Core::open(crate::Options { database: path }).await.unwrap();
+            let store = Core::open(crate::Options {
+                database: path,
+                cursor_key: [0; 32],
+            }).await.unwrap();
             store
                 .store()
                 .write(|tx| {

@@ -8,17 +8,15 @@ use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::ProjectId;
-use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
-use crate::hosts::identity::{HostProvider, NativeIdentity};
+use crate::hosts::identity::NativeIdentity;
 use crate::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceContext, WorkspaceStore};
 
 pub(crate) enum ReadScope {
@@ -28,18 +26,11 @@ pub(crate) enum ReadScope {
     Review(ReviewId),
 }
 
-pub(crate) fn operator(actor: &Actor) -> Result<(), Error> {
-    if !matches!(actor.scope(), ActorScope::LocalOperator) {
-        return Err(Error::Forbidden);
-    }
-    Ok(())
-}
-
 pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope, Error> {
     match actor.scope() {
         ActorScope::LocalOperator => Ok(ReadScope::Local),
         ActorScope::Agent => Ok(ReadScope::Agent),
-        ActorScope::NativeSession(native) => {
+        ActorScope::AgentSession(native) => {
             native_review(connection, native).map(ReadScope::Review)
         }
     }
@@ -51,7 +42,7 @@ fn native_review(connection: &Connection, native: &NativeIdentity) -> Result<Rev
             "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)
          WHERE provider=?1 AND profile=?2 AND native_id=?3",
             params![
-                provider_label(native.provider()),
+                native.provider().as_str(),
                 native.profile().as_path().as_os_str().as_bytes(),
                 native.native_id().as_str()
             ],
@@ -105,31 +96,6 @@ pub(crate) fn allow_review(
         return Err(Error::NotFound);
     }
     Ok(())
-}
-
-pub(crate) fn actor_key(actor: &Actor) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    match actor.scope() {
-        ActorScope::LocalOperator => digest.update(b"operator"),
-        ActorScope::Agent => digest.update(b"agent"),
-        ActorScope::NativeSession(native) => {
-            digest.update(b"native");
-            update_framed(&mut digest, provider_label(native.provider()).as_bytes());
-            update_framed(
-                &mut digest,
-                native.profile().as_path().as_os_str().as_bytes(),
-            );
-            update_framed(&mut digest, native.native_id().as_str().as_bytes());
-        }
-    }
-    digest.finalize().into()
-}
-
-pub(crate) fn provider_label(provider: HostProvider) -> &'static str {
-    match provider {
-        HostProvider::Codex => "codex",
-        HostProvider::Claude => "claude",
-    }
 }
 
 pub(crate) fn settings_revision(connection: &Connection) -> Result<Revision, Error> {
@@ -188,7 +154,7 @@ impl WorkspaceStore for Core {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
-                    operator(&actor)?;
+                    actor.require_operator()?;
                     if settings_revision(tx)? != expected {
                         return Err(Error::Conflict);
                     }

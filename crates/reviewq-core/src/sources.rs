@@ -6,7 +6,8 @@ use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{GitSha, ReportHash, TicketKey};
 
 use crate::Error;
-use crate::access::{Actor, GITLAB};
+use crate::access::GITLAB;
+use crate::actor::Actor;
 use crate::changes::ChangeSource;
 use crate::error::ProblemKind;
 use crate::events::Snapshot;

@@ -1,19 +1,19 @@
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use reviewq_core::Error;
 use reviewq_utils::fs::temp_file_in;
 use tokio::io::AsyncWriteExt;
 
 use super::{BODY_LIMIT, Response};
+use crate::Error;
 
-pub(crate) type ResponseReader = Box<dyn Read + Send>;
+pub type ResponseReader = Box<dyn Read + Send>;
 
 impl Response {
     /// Provides a bounded synchronous decoder input, spilling large bodies to a private file.
-    pub(crate) async fn bounded_reader(
+    pub async fn bounded_reader(
         mut self,
-        profile: &Path,
+        scratch_dir: &Path,
         memory_limit: usize,
         max_bytes: usize,
     ) -> Result<ResponseReader, Error> {
@@ -33,7 +33,7 @@ impl Response {
             }
             length += chunk.len();
             if spool.is_none() && length > memory_limit {
-                let path = profile.to_owned();
+                let path = scratch_dir.to_owned();
                 let file = tokio::task::spawn_blocking(move || temp_file_in(&path))
                     .await
                     .map_err(|_| Error::Internal)?

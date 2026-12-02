@@ -7,7 +7,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, GITLAB, JIRA};
+use crate::access::{GITLAB, JIRA};
+use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::events::snapshot;
@@ -17,7 +18,7 @@ use crate::sources::{
     SourceFailure, SourceObservation, SourceRefreshStore, SourceSync,
 };
 use crate::sqlite::queue::identity;
-use crate::sqlite::workspace::{operator, settings_revision};
+use crate::sqlite::workspace::settings_revision;
 
 mod history;
 mod scope;
@@ -29,7 +30,7 @@ impl SourceRefreshStore for Core {
         settings: Revision,
     ) -> BoxFuture<'_, Result<Snapshot<SourceSync>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .read(move |db| {
                     if settings_revision(db)? != settings {
@@ -48,7 +49,7 @@ impl SourceRefreshStore for Core {
     ) -> BoxFuture<'_, Result<RefreshAdmission, Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
-                operator(&actor)?;
+                actor.require_operator()?;
                 if settings_revision(tx)? != revision {
                     return Err(Error::StaleRevision);
                 }
@@ -98,7 +99,7 @@ impl SourceRefreshStore for Core {
         id: EventCursor,
     ) -> BoxFuture<'_, Result<Snapshot<RefreshReceipt>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().read(move |db| receipt(db, id)).await
         })
     }
@@ -180,7 +181,7 @@ impl SourceRefreshStore for Core {
     fn recover_refresh(&self, actor: Actor) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
-                operator(&actor)?;
+                actor.require_operator()?;
                 let updated = tx.execute(
                     "UPDATE source_refresh SET active=0,error='interrupted' WHERE active=1",
                     [],

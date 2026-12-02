@@ -5,6 +5,7 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId, SubmissionId};
+use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -12,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::decisions::{
     Decision, DecisionRequest, DecisionResult, DecisionStore, Disposition, FollowupFrontier,
     Frontier, ObservedAttention, ReportFrontier, SessionFrontier, TerminalDecision,
@@ -21,14 +22,12 @@ use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::queue::{ReviewSource, RunSummary};
+use crate::receipts::{record_receipt, verify_replay};
+use crate::rows::{parse, text};
 use crate::sqlite::notifications::{publish, withdraw};
-use crate::sqlite::queue::{
-    identity_for_review, parse, save_observations, source_for_review, text,
-};
+use crate::sqlite::queue::{identity_for_review, save_observations, source_for_review};
 use crate::sqlite::reports::failures::unresolved_alerts;
-use crate::sqlite::workspace::{
-    actor_key, advance_queue, allow_review, configured, scope, settings_revision,
-};
+use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope, settings_revision};
 
 const DECISION: &str = "review_decision";
 const CHECKPOINT: &str = "review_checkpoint";
@@ -41,10 +40,10 @@ impl DecisionStore for Core {
         input: TerminalDecision,
     ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>> {
         Box::pin(async move {
-            crate::sqlite::workspace::operator(&actor)?;
+            actor.require_operator()?;
             self.store()
                 .read(move |db| {
-                    let key = actor_key(&actor);
+                    let key = actor.key();
                     let digest =
                         terminal_digest(&input.target, &input.source_sha, input.disposition);
                     if !verify_replay(db, &key, TERMINAL, &input.submission, &digest)? {
@@ -152,7 +151,7 @@ impl DecisionStore for Core {
                     if let Some(frontier) = checkpoint {
                         mark_handled(db, &input.review, frontier)?;
                     }
-                    record(db, &actor, &input, &outcome)?;
+                    record(tx, &actor, &input, &outcome)?;
                     let withdrawn = withdraw(db, answered_alerts(db, &input)?)?;
                     advance_queue(db)?;
                     publish(tx, &withdrawn)?;
@@ -203,7 +202,7 @@ fn answered_alerts(db: &Connection, input: &DecisionRequest) -> Result<Vec<Notif
 }
 
 fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIdentity, Error> {
-    if matches!(actor.scope(), ActorScope::NativeSession(_)) {
+    if matches!(actor.scope(), ActorScope::AgentSession(_)) {
         return Err(Error::Forbidden);
     }
     let access = scope(db, actor)?;
@@ -255,7 +254,7 @@ fn replay(
     actor: &Actor,
     input: &DecisionRequest,
 ) -> Result<Option<DecisionResult>, Error> {
-    let key = actor_key(actor);
+    let key = actor.key();
     if !verify_replay(
         db,
         &key,
@@ -293,13 +292,13 @@ fn read_receipt(
 }
 
 fn record(
-    db: &Connection,
+    tx: &WriteTransaction<'_>,
     actor: &Actor,
     input: &DecisionRequest,
     next: &Decision,
 ) -> Result<(), Error> {
     let key = record_receipt(
-        db,
+        tx,
         actor,
         operation(input),
         &input.submission,
@@ -307,14 +306,14 @@ fn record(
     )?;
     let disposition = next.disposition.map(|value| value.to_string());
     let reviewed_sha = next.reviewed_sha.as_ref().map(|value| value.as_str());
-    db.execute(
+    tx.execute(
         "INSERT INTO review_decisions(review_id, revision, disposition, reviewed_sha, reviewed_at_ms)
          VALUES(?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(review_id) DO UPDATE SET revision=excluded.revision,
             disposition=excluded.disposition, reviewed_sha=excluded.reviewed_sha, reviewed_at_ms=excluded.reviewed_at_ms",
         params![input.review.as_str(), next.revision.as_sqlite_integer(), disposition, reviewed_sha, next.reviewed_at_ms],
     )?;
-    db.execute(
+    tx.execute(
         "INSERT INTO review_decision_receipts(actor_key, operation, submission_id, review_id,
               revision, disposition, reviewed_sha, reviewed_at_ms, checkpoint_id)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -331,47 +330,6 @@ fn record(
         ],
     )?;
     Ok(())
-}
-
-pub(crate) fn verify_replay(
-    db: &Connection,
-    key: &[u8; 32],
-    operation: &str,
-    submission: &SubmissionId,
-    digest: &[u8; 32],
-) -> Result<bool, Error> {
-    let previous = db.query_row(
-        "SELECT request_digest FROM mutation_receipts WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
-        params![key.as_slice(), operation, submission.as_str()], |row| row.get::<_, Vec<u8>>(0),
-    ).optional()?;
-    if previous
-        .as_deref()
-        .is_some_and(|previous| previous != digest)
-    {
-        return Err(Error::IdempotencyConflict);
-    }
-    Ok(previous.is_some())
-}
-
-pub(crate) fn record_receipt(
-    db: &Connection,
-    actor: &Actor,
-    operation: &str,
-    submission: &SubmissionId,
-    digest: &[u8; 32],
-) -> Result<[u8; 32], Error> {
-    let key = actor_key(actor);
-    db.execute(
-        "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
-         VALUES(?1, ?2, ?3, ?4)",
-        params![
-            key.as_slice(),
-            operation,
-            submission.as_str(),
-            digest.as_slice()
-        ],
-    )?;
-    Ok(key)
 }
 
 pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, Error> {

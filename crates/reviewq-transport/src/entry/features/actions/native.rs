@@ -46,7 +46,7 @@ pub(in crate::entry::features) async fn declare(
         return Err(Error::PayloadTooLarge.into());
     }
     let proof = entry.workflow.proof.as_ref();
-    let source = entry.source_reader().await?;
+    let source = entry.source.reader().await?;
     let lead = entry
         .store
         .run_lead(parse(command.session_key.as_str())?)
@@ -114,7 +114,7 @@ pub(in crate::entry::features) async fn reconcile(
 ) -> Result<Json<Success<Option<dto::PublicationAction>>>, ApiError> {
     let command: dto::ReconcileCommand = bridge.command(&bytes, MAX_RECONCILE_BODY_BYTES)?;
     let proof = entry.workflow.proof.as_ref();
-    let source = entry.source_reader().await?;
+    let source = entry.source.reader().await?;
     let lead = entry
         .store
         .run_lead(parse(command.session_key.as_str())?)

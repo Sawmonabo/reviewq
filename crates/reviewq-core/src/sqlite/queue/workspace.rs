@@ -4,17 +4,17 @@ use reviewq_protocol::ids::RunId;
 use rusqlite::{Connection, params};
 
 use super::{
-    CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, parse,
-    queue_item, text,
+    CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, queue_item,
 };
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{
     RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue,
 };
+use crate::rows::{parse, text};
 use crate::sqlite::workspace::{ReadScope, scope};
 
 pub(super) const MR_SEARCH: &str = "(:search='' OR instr(reviewq_fold(r.title),:search)>0
@@ -134,7 +134,7 @@ fn cards(
     while let Some(row) = rows.next()? {
         selected.push(RunCard {
             review: queue_item(row)?,
-            runs: run_ids(text(row, 33)?)?,
+            runs: run_ids(text(row, 30)?)?,
         });
     }
     let next = if selected.len() > usize::from(limit) {

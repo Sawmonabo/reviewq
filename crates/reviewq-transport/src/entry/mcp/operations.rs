@@ -1,7 +1,8 @@
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
+use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, RunSummary};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
@@ -13,9 +14,7 @@ use serde_json::{Value, json};
 use crate::entry::features::{actions, followups, recovery, reports};
 use crate::entry::history::{ContentQuery, HistoryQuery, read, read_content};
 use crate::entry::pages::{PageQuery, parse, project_review, queue_sync, read_run};
-use crate::entry::{Entry, launch, messages, questions, targets};
-
-pub(super) use crate::entry::targets::{ResolvedReview, resolve};
+use crate::entry::{Entry, launch, messages, questions};
 
 pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {
     let limit = list_limit(args.limit)?;
@@ -65,7 +64,7 @@ pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Re
             "matchedFinding": matched,
         }));
     }
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
@@ -82,10 +81,11 @@ pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Re
 }
 
 pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<Value, Error> {
-    let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-    };
+    let (review, target_session) =
+        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -211,7 +211,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
         .iter()
         .map(|run| run_summary(entry, &review, run))
         .collect();
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
@@ -332,10 +332,11 @@ pub(super) async fn transcript(
     actor: Actor,
     args: ReadAgentTranscript,
 ) -> Result<Value, Error> {
-    let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-    };
+    let (review, target_session) =
+        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -408,10 +409,11 @@ pub(super) async fn send(
     if !entry.sends_allowed {
         return Err(Error::Forbidden);
     }
-    let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-    };
+    let (review, target_session) =
+        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),

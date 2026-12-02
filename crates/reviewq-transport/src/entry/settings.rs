@@ -4,10 +4,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
+use reviewq_core::providers::connections::{self, Connection, Identity};
 use reviewq_core::settings as app;
-use reviewq_core::settings::scope::{Connection, Identity, JiraTokenType, Provider};
+use reviewq_core::settings::scope::{JiraTokenType, Provider};
 use reviewq_protocol::api::settings as dto;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{PageCursor, ResourceId};
@@ -129,8 +130,8 @@ pub(super) async fn catalog(
     let expected = request.expected_revision;
     let saved = entry.store.read_credentials(actor.clone()).await?;
     let kind = catalog_kind(request.kind, request.board_id, request.view)?;
-    let reviewers = kind == app::CatalogKind::Reviewers;
-    let suggestions = kind == app::CatalogKind::ReviewerSuggestions;
+    let reviewers = kind == connections::CatalogKind::Reviewers;
+    let suggestions = kind == connections::CatalogKind::ReviewerSuggestions;
     let saved_reviewers = reviewers && request.q.is_none();
     if (reviewers || suggestions) && !matches!(request.provider, dto::Provider::Gitlab)
         || (saved_reviewers || suggestions) && !matches!(&request.token, dto::TokenInput::Keep)
@@ -144,7 +145,7 @@ pub(super) async fn catalog(
     } else {
         Vec::new()
     };
-    let mut query = app::CatalogQuery {
+    let mut query = connections::CatalogQuery {
         kind,
         text: request.q,
         states: request.states,
@@ -177,9 +178,9 @@ pub(super) async fn catalog(
         fingerprint.as_slice(),
     ))
     .map_err(|_| Error::Internal)?;
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     if let Some(cursor) = &request.cursor {
-        query.offset = endpoint.decode_cursor(&scope, cursor.as_str())?;
+        query.offset = core.decode_cursor(&scope, cursor.as_str())?;
     }
     let found = if suggestions {
         let authors = entry
@@ -190,10 +191,10 @@ pub(super) async fn catalog(
                 authority.connection.origin().to_owned(),
             )
             .await?;
-        app::CatalogPage {
+        connections::CatalogPage {
             items: authors
                 .into_iter()
-                .map(|author| app::CatalogItem {
+                .map(|author| connections::CatalogItem {
                     id: author.id.to_string(),
                     label: author.username.clone(),
                     path: None,
@@ -202,7 +203,7 @@ pub(super) async fn catalog(
                     board_type: None,
                     status_ids: Vec::new(),
                     estimate_field: None,
-                    reviewer: Some(app::CatalogReviewer {
+                    reviewer: Some(connections::CatalogReviewer {
                         username: author.username,
                         public_email: None,
                     }),
@@ -218,7 +219,7 @@ pub(super) async fn catalog(
     let next_cursor = found
         .next
         .map(|next| {
-            let cursor = endpoint.encode_cursor(&scope, &next)?;
+            let cursor = core.encode_cursor(&scope, &next)?;
             PageCursor::new(&cursor).map_err(|_| Error::Internal)
         })
         .transpose()?;
@@ -342,7 +343,7 @@ fn draft(
     provider_value: dto::Provider,
     input: dto::ConnectionDraft,
     token: dto::TokenInput,
-) -> Result<app::DraftConnection, Error> {
+) -> Result<connections::DraftConnection, Error> {
     let connection = match input {
         dto::ConnectionDraft::Gitlab(value) => Connection::GitLab {
             origin: value.origin,
@@ -362,18 +363,18 @@ fn draft(
     let token = match token {
         dto::TokenInput::Keep => app::TokenChange::Keep,
         dto::TokenInput::Replace { value } => {
-            app::TokenChange::Replace(app::SecretToken::new(value)?)
+            app::TokenChange::Replace(connections::SecretToken::new(value)?)
         }
     };
-    Ok(app::DraftConnection { connection, token })
+    Ok(connections::DraftConnection { connection, token })
 }
 
 fn catalog_kind(
     kind: dto::CatalogKind,
     board: Option<ResourceId>,
     view: Option<dto::ProjectView>,
-) -> Result<app::CatalogKind, Error> {
-    use app::{CatalogKind as Kind, ProjectView as View};
+) -> Result<connections::CatalogKind, Error> {
+    use connections::{CatalogKind as Kind, ProjectView as View};
     let kind = match (kind, board, view) {
         (dto::CatalogKind::Projects, None, view) => Kind::Projects(match view {
             None | Some(dto::ProjectView::Member) => View::Member,
@@ -477,7 +478,7 @@ fn resource(value: String) -> Result<ResourceId, Error> {
     ResourceId::new(&value).map_err(|_| Error::Internal)
 }
 
-fn catalog_item(value: app::CatalogItem) -> Result<dto::CatalogItem, Error> {
+fn catalog_item(value: connections::CatalogItem) -> Result<dto::CatalogItem, Error> {
     let board_type = match value.board_type.as_deref() {
         Some("scrum") => Some(dto::BoardType::Scrum),
         Some("kanban") => Some(dto::BoardType::Kanban),

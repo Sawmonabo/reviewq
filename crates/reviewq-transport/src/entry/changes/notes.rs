@@ -137,7 +137,7 @@ pub(in crate::entry) async fn note_destination(
         .discussion_epoch(review_id.clone(), source.context.revision)
         .await?
         .cursor;
-    let hit: Hit = entry.auth.endpoint.decode_cursor(HIT, &query.hit)?;
+    let hit: Hit = entry.core.decode_cursor(HIT, &query.hit)?;
     let mut scope = Scope::new(&review_id, &source, query.revision, epoch).continued(hit.scope)?;
     if query.recheck {
         // Restore the confirmed reader position only after verifying the exact signed witness.
@@ -289,6 +289,5 @@ fn count(value: usize) -> Result<SafeCount, Error> {
 }
 
 fn token<T: Serialize>(entry: &Entry, purpose: &[u8], position: &T) -> Result<PageCursor, Error> {
-    PageCursor::new(&entry.auth.endpoint.encode_cursor(purpose, position)?)
-        .map_err(|_| Error::Internal)
+    PageCursor::new(&entry.core.encode_cursor(purpose, position)?).map_err(|_| Error::Internal)
 }

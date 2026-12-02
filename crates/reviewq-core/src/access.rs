@@ -1,11 +1,10 @@
-//! Trusted application actors, and the GitLab and Jira error sentences.
+//! The GitLab and Jira error sentences.
 
 use std::borrow::Cow;
 use std::time::Duration;
 
 use crate::Error;
 use crate::error::{ProblemKind, in_words};
-use crate::hosts::identity::NativeIdentity;
 use crate::providers::ProviderTexts;
 
 /// GitLab's error sentences.
@@ -19,48 +18,6 @@ pub const JIRA: ProviderTexts = ProviderTexts {
     provider: "jira",
     sentence: jira_sentence,
 };
-
-/// Stable authority for idempotency and scope checks. This contains no credentials.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum ActorScope {
-    /// The single installation operator across browser and CLI requests.
-    LocalOperator,
-    /// An agent host's tools, admitted by the installation's one agent key. It reaches the
-    /// reviews of every configured project, never a retained review of one that is not.
-    Agent,
-    /// One exact provider, profile and native session proved by the host adapter.
-    NativeSession(NativeIdentity),
-}
-
-/// A principal established by an entry adapter.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Actor {
-    scope: ActorScope,
-}
-
-impl Actor {
-    pub fn local_operator() -> Self {
-        Self {
-            scope: ActorScope::LocalOperator,
-        }
-    }
-
-    pub fn agent() -> Self {
-        Self {
-            scope: ActorScope::Agent,
-        }
-    }
-
-    pub fn native_session(identity: NativeIdentity) -> Self {
-        Self {
-            scope: ActorScope::NativeSession(identity),
-        }
-    }
-
-    pub fn scope(&self) -> &ActorScope {
-        &self.scope
-    }
-}
 
 /// The error sentences of the provider stored as `provider`, such as `gitlab`.
 pub fn provider_texts(provider: &str) -> Option<&'static ProviderTexts> {

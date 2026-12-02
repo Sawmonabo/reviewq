@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{
@@ -23,8 +23,9 @@ use crate::hosts::{
     HostPhase, LeadStore, MAX_RECOVERY_LIMIT, MessageReplay, RecoverableDelivery,
     RecoverableDeliveryState, RegisterLead, SubmitMessage,
 };
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse, save_review};
-use crate::sqlite::workspace::{advance_queue, allow_review, configured, provider_label, scope};
+use crate::rows::parse;
+use crate::sqlite::queue::{identity_for_review, lead_for_run, save_review};
+use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope};
 
 pub(crate) mod children;
 pub(crate) mod claude;
@@ -134,7 +135,7 @@ impl LeadStore for Core {
                         }
                         allow_target(
                             tx,
-                            &Actor::native_session(binding.identity().clone()),
+                            &Actor::agent_session(binding.identity().clone()),
                             target,
                         )?;
                     }
@@ -264,7 +265,7 @@ pub(crate) fn register(
                 return Err(Error::NotFound);
             }
         }
-        ActorScope::NativeSession(native) => {
+        ActorScope::AgentSession(native) => {
             if native != binding.identity() || !configured(tx, &input.review.identity)? {
                 return Err(Error::Forbidden);
             }
@@ -344,7 +345,7 @@ pub(crate) fn register(
         params![
             input.session_key.as_str(),
             run_id.as_str(),
-            provider_label(native.provider()),
+            native.provider().as_str(),
             bytes(native.profile()),
             native.native_id().as_str(),
             bytes(binding.cwd()),
@@ -377,7 +378,7 @@ pub(crate) fn register(
 fn native_lead(tx: &Connection, identity: &NativeIdentity) -> Result<Option<LeadTarget>, Error> {
     let existing = tx.query_row(
         "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND profile=?2 AND native_id=?3",
-        params![provider_label(identity.provider()), bytes(identity.profile()), identity.native_id().as_str()],
+        params![identity.provider().as_str(), bytes(identity.profile()), identity.native_id().as_str()],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
     ).optional()?;
     let Some((run, parent)) = existing else {
@@ -402,7 +403,7 @@ fn allow_target(connection: &Connection, actor: &Actor, target: &LeadTarget) -> 
     let access = scope(connection, actor)?;
     let source = identity_for_review(connection, target.review_id())?;
     allow_review(connection, access, target.review_id(), &source)?;
-    if let ActorScope::NativeSession(identity) = actor.scope()
+    if let ActorScope::AgentSession(identity) = actor.scope()
         && identity != target.binding().identity()
     {
         return Err(Error::NotFound);

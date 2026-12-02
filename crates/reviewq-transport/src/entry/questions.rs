@@ -4,8 +4,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::access::{Actor, ActorScope};
+use reviewq_core::actor::{Actor, ActorScope};
 use reviewq_core::history::HistoryBookmark;
 use reviewq_core::hosts::identity::{HostProvider, NativeIdentity};
 use reviewq_core::hosts::{
@@ -20,7 +21,7 @@ use serde::Deserialize;
 
 use super::error::{ApiBytes, ApiPath as Path, ApiQuery as Query};
 use super::pages::{parse, success};
-use super::{ApiError, Entry, ServiceEndpoint, history};
+use super::{ApiError, Entry, history};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -127,7 +128,7 @@ pub(super) async fn read(
         .into_iter()
         .map(|form| {
             project(
-                &entry.auth.endpoint,
+                &entry.core,
                 &run,
                 &session,
                 form,
@@ -233,14 +234,7 @@ pub(super) async fn respond(
         None => host.answer_question(answer).await?,
     };
     success(
-        project(
-            &entry.auth.endpoint,
-            &run,
-            &session,
-            form,
-            true,
-            local_operator,
-        )?,
+        project(&entry.core, &run, &session, form, true, local_operator)?,
         stored.cursor,
     )
 }
@@ -296,7 +290,7 @@ async fn respond_async(
 }
 
 fn project(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     value: QuestionForm,
@@ -307,7 +301,7 @@ fn project(
         .locator
         .map(|locator| {
             history::entry_locator(
-                endpoint,
+                core,
                 run,
                 session,
                 &locator.generation,

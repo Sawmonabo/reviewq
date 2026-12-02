@@ -1,20 +1,24 @@
+//! The outbound HTTP client handed to the Git hosting and issue tracker providers: shared
+//! permits, retries within a deadline, and per-origin pauses.
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode, Url, header};
-use reviewq_core::Error;
-use reviewq_core::access::JIRA;
-use reviewq_core::error::ProblemKind;
-use reviewq_core::providers::ProviderTexts;
-use reviewq_core::settings::SourceLease;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep_until, timeout_at};
+
+pub use buffer::ResponseReader;
+
+use crate::Error;
+use crate::error::ProblemKind;
+use crate::providers::ProviderTexts;
+use crate::settings::SourceLease;
 
 mod buffer;
 mod limits;
 mod stream;
-pub(crate) use buffer::ResponseReader;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_RETRIES: u8 = 2;
@@ -22,11 +26,22 @@ const MAX_ORIGINS: usize = 64;
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
 /// The name ReviewQ gives every outside service, so the service can tell its requests apart.
 const USER_AGENT: &str = concat!("ReviewQ/", env!("CARGO_PKG_VERSION"));
-/// Atlassian's API gateway, which a scoped Jira token reads Jira through instead of the site.
-pub(crate) const ATLASSIAN_GATEWAY: &str = "api.atlassian.com";
+
+/// One GET to a provider's service.
+pub struct Request<'a> {
+    /// The provider's sentences for the problems the answer can show.
+    pub texts: &'static ProviderTexts,
+    pub url: Url,
+    pub headers: header::HeaderMap,
+    /// Checked before each try and after a bounded body is read.
+    pub lease: Option<&'a SourceLease>,
+    /// The host of an API gateway the provider reads through. A page or redirect from it is
+    /// `GatewayPage`, not `WrongAddress`, because the saved address did not send it.
+    pub gateway: Option<&'static str>,
+}
 
 /// Common concurrency, cooldown and connection pooling for provider reads and settings probes.
-pub struct SourceNetwork {
+pub struct HttpClient {
     client: Client,
     loopback: Client,
     permits: Arc<Semaphore>,
@@ -40,7 +55,7 @@ struct Cooldown {
     asked: bool,
 }
 
-impl SourceNetwork {
+impl HttpClient {
     pub fn new() -> Result<Self, Error> {
         Ok(Self {
             client: client(false)?,
@@ -50,15 +65,14 @@ impl SourceNetwork {
         })
     }
 
-    pub(crate) async fn bounded_response(
+    /// Sends `request` and reads its whole body, at most `max` bytes.
+    pub async fn bounded(
         &self,
-        texts: &ProviderTexts,
-        url: Url,
-        headers: header::HeaderMap,
+        request: Request<'_>,
         max: usize,
-        lease: Option<&SourceLease>,
     ) -> Result<(header::HeaderMap, Vec<u8>), Error> {
-        let mut response = self.get(texts, url, headers, lease).await?;
+        let lease = request.lease;
+        let mut response = self.get(request).await?;
         let max = max.min(BODY_LIMIT);
         if response
             .inner
@@ -81,7 +95,8 @@ impl SourceNetwork {
         Ok((metadata, bytes))
     }
 
-    /// Sends one GET to the provider `texts` names, retrying a transient failure within the call's deadline.
+    /// Sends one GET to the provider the request's texts name, retrying a transient failure
+    /// within the call's deadline.
     /// That deadline runs from when the call holds its first permit: permits are taken in
     /// arrival order with no deadline of their own, and every holder ends by its own deadline,
     /// so a call is never refused for waiting behind others.
@@ -91,23 +106,24 @@ impl SourceNetwork {
     /// for `Retry-After`, else the rate-limit reset, else a jittered backoff; a 408 or 5xx
     /// waits for `Retry-After`, else the backoff. A 200 that spends the window's last request
     /// pauses the origin until the reset. Any 401 and a JSON 403 fail as `Forbidden`; other
-    /// answers that are not the API's fail as [`not_api`] names them, with a web page from
-    /// Atlassian's gateway, which the saved site did not send, as `ProblemKind::GatewayPage`.
-    pub(crate) async fn get(
-        &self,
-        texts: &ProviderTexts,
-        url: Url,
-        headers: header::HeaderMap,
-        lease: Option<&SourceLease>,
-    ) -> Result<Response, Error> {
+    /// answers that are not the API's fail as `not_api` names them, with a web page from
+    /// the gateway the request names, which the saved address did not send, as
+    /// `ProblemKind::GatewayPage`.
+    pub async fn get(&self, request: Request<'_>) -> Result<Response, Error> {
+        let Request {
+            texts,
+            url,
+            headers,
+            lease,
+            gateway,
+        } = request;
         let origin = url.origin().ascii_serialization();
-        let gateway = texts.provider == JIRA.provider && url.host_str() == Some(ATLASSIAN_GATEWAY);
-        let local = match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
+        let gateway = gateway.is_some_and(|host| url.host_str() == Some(host));
+        let client = if is_loopback(&url) {
+            &self.loopback
+        } else {
+            &self.client
         };
-        let client = if local { &self.loopback } else { &self.client };
         let mut deadline = None;
         for retry in 0..=MAX_RETRIES {
             let permit = self.permit(texts, &origin, deadline).await?;
@@ -197,7 +213,7 @@ impl SourceNetwork {
     }
 
     /// How long the service at `origin` still asks ReviewQ to wait, or zero.
-    pub(crate) fn paused_for(&self, origin: &Url) -> Duration {
+    pub fn paused_for(&self, origin: &Url) -> Duration {
         self.asked_pause(&origin.origin().ascii_serialization())
     }
 
@@ -284,22 +300,19 @@ impl SourceNetwork {
     }
 }
 
-pub(crate) struct Response {
+/// A provider's answer, holding one of the shared permits until it is dropped.
+pub struct Response {
     inner: reqwest::Response,
     _permit: OwnedSemaphorePermit,
     seen: usize,
 }
 
 impl Response {
-    pub(crate) fn headers(&self) -> &header::HeaderMap {
+    pub fn headers(&self) -> &header::HeaderMap {
         self.inner.headers()
     }
 
-    pub(crate) fn content_length(&self) -> Option<u64> {
-        self.inner.content_length()
-    }
-
-    pub(crate) fn check_body_length(&self) -> Result<(), Error> {
+    pub fn check_body_length(&self) -> Result<(), Error> {
         if self
             .content_length()
             .is_some_and(|size| size > BODY_LIMIT as u64)
@@ -309,7 +322,7 @@ impl Response {
         Ok(())
     }
 
-    pub(crate) async fn chunk(
+    pub async fn chunk(
         &mut self,
     ) -> Result<Option<impl AsRef<[u8]> + std::ops::Deref<Target = [u8]>>, Error> {
         let chunk = self.inner.chunk().await.map_err(|_| Error::Unavailable)?;
@@ -320,6 +333,19 @@ impl Response {
             self.seen += chunk.len();
         }
         Ok(chunk)
+    }
+
+    fn content_length(&self) -> Option<u64> {
+        self.inner.content_length()
+    }
+}
+
+/// Whether `url` names a loopback address, which is reached without a proxy.
+pub(crate) fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
     }
 }
 
@@ -338,7 +364,7 @@ fn client(loopback: bool) -> Result<Client, Error> {
 
 /// What answered when it was not the API, or `None` for an API answer.
 ///
-/// A 401 is refused access whatever it carries: Atlassian answers some with a web page.
+/// A 401 is refused access whatever it carries: some services answer it with a web page.
 /// Cloudflare marks every challenge and block with `cf-mitigated`. A 403 web page refused
 /// the request, from the service or from something in front of it. A redirect, which
 /// ReviewQ never follows, or a web page on a success or another 4xx answered where the API
@@ -368,10 +394,9 @@ fn not_api(status: StatusCode, headers: &header::HeaderMap) -> Option<ProblemKin
 }
 
 /// The wait before retry number `retry + 1` when the service named none. A rate-limit answer
-/// takes Atlassian's backoff: 2 seconds, doubled for each retry, times a factor from 0.7 to
-/// 1.3. A connection error, 408 or 5xx is a blip, retried quickly: 100 ms doubled for each
-/// retry, plus up to 102 ms of jitter.
-/// [Jira Cloud](https://developer.atlassian.com/cloud/jira/platform/rate-limiting/)
+/// waits 2 seconds, doubled for each retry, times a factor from 0.7 to 1.3. A connection
+/// error, 408 or 5xx is a blip, retried quickly: 100 ms doubled for each retry, plus up to
+/// 102 ms of jitter.
 fn backoff(retry: u8, limited: bool) -> Duration {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -416,8 +416,8 @@ pub(super) fn same_enrollment(
     while let Some(row) = rows.next()? {
         let original: String = row.get(0)?;
         let discussion: Option<String> = row.get(1)?;
-        let findings: Vec<String> = serde_json::from_str(crate::sqlite::queue::text(row, 2)?)
-            .map_err(|_| Error::Internal)?;
+        let findings: Vec<String> =
+            serde_json::from_str(crate::rows::text(row, 2)?).map_err(|_| Error::Internal)?;
         current.insert(original, (discussion, findings));
     }
     let next: BTreeMap<_, _> = requested
@@ -491,7 +491,7 @@ pub(crate) fn retry_batch(
         transfer(
             db,
             review,
-            &crate::sqlite::queue::parse(&run)?,
+            &crate::rows::parse(&run)?,
             old,
             super::revision(generation)?,
             time,
@@ -529,8 +529,8 @@ fn transfer(
     let mut next = None;
     while let Some(row) = rows.next()? {
         let prior: String = row.get(0)?;
-        let mut origins: Vec<String> = serde_json::from_str(crate::sqlite::queue::text(row, 9)?)
-            .map_err(|_| Error::Internal)?;
+        let mut origins: Vec<String> =
+            serde_json::from_str(crate::rows::text(row, 9)?).map_err(|_| Error::Internal)?;
         origins.sort_unstable();
         let Some(original) = origins.first() else {
             continue;

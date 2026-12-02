@@ -5,7 +5,7 @@ use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::sources::{RefreshReceipt, RefreshState, refresh_queue};
 use reviewq_protocol::api::queue as dto;
@@ -21,7 +21,7 @@ pub(super) async fn sync(
     headers: HeaderMap,
 ) -> Result<Json<Success<dto::QueueSync>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     let state = entry.store.refresh_sync(actor, active.revision).await?;
     Ok(Json(success(
         queue_sync(&active, state.value),
@@ -79,7 +79,7 @@ async fn respond(
 }
 
 pub(super) async fn enqueue(entry: &Arc<Entry>) -> Result<Snapshot<RefreshReceipt>, Error> {
-    let context = entry.active_source().await?;
+    let context = entry.source.current().await?;
     if !context.collection_enabled || context.reader.is_none() {
         return Err(Error::Unavailable);
     }

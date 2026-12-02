@@ -11,7 +11,7 @@ use reviewq_core::hosts::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
     QuestionReceipt, QuestionStatus, QuestionsPort,
 };
-use reviewq_core::record::until_recorded;
+use reviewq_core::retry::until_recorded;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;

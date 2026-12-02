@@ -6,12 +6,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::delivery::fresh;
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext, ClaudeWorkflowStore};
+use crate::rows::parse;
 use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::allow_target;
-use crate::sqlite::queue::{lead_for_run, parse};
+use crate::sqlite::queue::lead_for_run;
 
 impl ClaudeWorkflowStore for Core {
     fn claude_workflow_context(
@@ -43,7 +44,7 @@ fn context(
     ensure_lead(db, &lead)?;
     let session = history_session(
         db,
-        &Actor::native_session(lead.binding().identity().clone()),
+        &Actor::agent_session(lead.binding().identity().clone()),
         lead.run_id().clone(),
         lead.session_key().clone(),
     )?;
@@ -163,5 +164,5 @@ pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Erro
     {
         return Err(Error::NotFound);
     }
-    allow_target(db, &Actor::native_session(native.clone()), lead)
+    allow_target(db, &Actor::agent_session(native.clone()), lead)
 }

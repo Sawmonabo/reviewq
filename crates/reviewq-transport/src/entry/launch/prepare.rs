@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use reviewq_core::Error;
-use reviewq_core::access::{Actor, GITLAB};
+use reviewq_core::access::GITLAB;
+use reviewq_core::actor::Actor;
 use reviewq_core::error::ProblemKind;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;

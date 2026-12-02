@@ -6,9 +6,8 @@ use rusqlite::params;
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::launch::{LaunchDoor, LaunchRecord, LaunchRequest, LaunchStore, QueuedCancel};
-use crate::sqlite::workspace::actor_key;
 
 const IN_LINE: &str = "00000000-0000-4000-8000-000000000001";
 const STARTED: &str = "00000000-0000-4000-8000-000000000002";
@@ -39,9 +38,12 @@ fn a_saved_line_survives_a_restart() {
             std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
             let path = AbsolutePath::from_canonical(temp.path().join("q.sqlite3")).unwrap();
-            let store = Core::open(crate::Options { database: path }).await.unwrap();
+            let store = Core::open(crate::Options {
+                database: path,
+                cursor_key: [0; 32],
+            }).await.unwrap();
             let operator = Actor::local_operator();
-            let key = actor_key(&operator);
+            let key = operator.key();
             store
                 .store()
                 .write(move |tx| {

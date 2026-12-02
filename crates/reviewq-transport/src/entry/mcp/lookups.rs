@@ -4,7 +4,8 @@
 //! the actor's scope and the session's history checks are the browser's.
 
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
+use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::reports::{
     self as app, Collection, ContextKey, ContextPosition, ContextRequest, Descriptor,
     FindingSelection, ReportPosition,
@@ -16,10 +17,10 @@ use reviewq_protocol::tools::managing::{FindingState, GetFindings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::operations::{ResolvedReview, alternatives, fit, resolve, select};
+use super::operations::{alternatives, fit, select};
 use crate::entry::features::reports::{project_basis, project_location, summary};
 use crate::entry::pages::parse;
-use crate::entry::{Entry, history, targets};
+use crate::entry::{Entry, history};
 
 /// Findings per page when the call names no limit; a finding with its full text can run to
 /// about 40 KiB, so a default page stays near the size of a transcript page.
@@ -42,10 +43,11 @@ pub(super) async fn findings(
     actor: Actor,
     args: GetFindings,
 ) -> Result<Value, Error> {
-    let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
-        ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-    };
+    let (review, target_session) =
+        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -64,12 +66,12 @@ pub(super) async fn findings(
         full_text: true,
     };
     let purpose = format!("mcp-findings:{run}:{selection:?}:{limit}");
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = args
         .cursor
         .as_deref()
         .map(|token| {
-            let page: FindingsCursor = endpoint.decode_cursor(purpose.as_bytes(), token)?;
+            let page: FindingsCursor = core.decode_cursor(purpose.as_bytes(), token)?;
             Ok::<_, Error>(ContextPosition {
                 report: app::ReportReference {
                     receipt_id: parse(&page.receipt)?,
@@ -121,7 +123,7 @@ pub(super) async fn findings(
         items.push((finding(item)?, id));
     }
     let cursor = |id: &String| {
-        endpoint.encode_cursor(
+        core.encode_cursor(
             purpose.as_bytes(),
             &FindingsCursor {
                 receipt: report.receipt_id.to_string(),
@@ -194,12 +196,11 @@ pub(super) async fn versions(
 ) -> Result<Value, Error> {
     let limit = page_limit(limit, DEFAULT_VERSIONS)?;
     let purpose = format!("mcp-report-versions:{limit}:{run}");
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = cursor
         .as_deref()
         .map(|token| {
-            let (time, receipt): (i64, String) =
-                endpoint.decode_cursor(purpose.as_bytes(), token)?;
+            let (time, receipt): (i64, String) = core.decode_cursor(purpose.as_bytes(), token)?;
             Ok::<_, Error>(ReportPosition {
                 published_at_ms: time,
                 receipt_id: parse(&receipt)?,
@@ -221,7 +222,7 @@ pub(super) async fn versions(
             Ok::<_, Error>((value, position))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let cursor = |position: &(i64, String)| endpoint.encode_cursor(purpose.as_bytes(), position);
+    let cursor = |position: &(i64, String)| core.encode_cursor(purpose.as_bytes(), position);
     fit_items(&items, history.next.is_some(), cursor, |versions, next| {
         json!({
             "kind": "versions",

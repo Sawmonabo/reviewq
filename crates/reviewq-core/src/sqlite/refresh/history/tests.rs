@@ -39,7 +39,12 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = AbsolutePath::from_canonical(temp.path().join("history.sqlite3")).unwrap();
-        let store = Core::open(crate::Options { database: path }).await.unwrap();
+        let store = Core::open(crate::Options {
+            database: path,
+            cursor_key: [0; 32],
+        })
+        .await
+        .unwrap();
         store
             .store()
             .write(|tx| {

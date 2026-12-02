@@ -5,7 +5,7 @@ use reviewq_protocol::ids::{
 
 use super::DeliveryState;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 
 pub const MAX_MESSAGE_HISTORY_PAGE: u16 = 20;

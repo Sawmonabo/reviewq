@@ -8,13 +8,14 @@ use sha2::{Digest, Sha256};
 
 use super::{emit_delivery, find_receipt, insert_intent, request_digest, validate_target};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
+use crate::rows::{parse, text};
 use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
 use crate::sqlite::hosts::bytes;
-use crate::sqlite::queue::{identity_for_review, parse, text};
-use crate::sqlite::workspace::{actor_key, advance_queue, settings_revision};
+use crate::sqlite::queue::identity_for_review;
+use crate::sqlite::workspace::{advance_queue, settings_revision};
 use crate::workflow::{
     ReadyWorkflow, SelectedDiscussion, WorkflowAdmission, WorkflowBinding, WorkflowGuard,
     WorkflowRequirement, WorkflowRequirements,
@@ -60,9 +61,7 @@ pub(crate) fn admit_workflow(
         report_ref: None,
     };
     let digest = workflow_digest(&guard, &input);
-    if let Some((id, previous)) =
-        find_receipt(tx, &actor_key(&actor), operation, &input.submission_id)?
-    {
+    if let Some((id, previous)) = find_receipt(tx, &actor.key(), operation, &input.submission_id)? {
         if previous.as_slice() != digest {
             return Err(Error::IdempotencyConflict);
         }

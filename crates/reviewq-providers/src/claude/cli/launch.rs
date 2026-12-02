@@ -190,7 +190,7 @@ impl ClaudeCli {
             } else {
                 name
             };
-            crate::settings::safe_label(display, 512).ok()
+            reviewq_core::providers::safe_label(display, 512).ok()
         });
         Ok(Some((
             HostProof {

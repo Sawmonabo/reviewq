@@ -4,13 +4,14 @@ use rusqlite::{Connection, Row, params};
 use super::workspace::MR_SEARCH;
 use super::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, ReadScope, SCOPE_PREDICATE, allow_review, cached,
-    identity_for_review, parse, provider, queue_item, scope, settings_revision, text,
+    identity_for_review, queue_item, scope, settings_revision,
 };
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::queue::{
     FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns, QueueItem, RunSummary,
 };
+use crate::rows::{parse, parsed, text};
 use crate::sqlite::refresh::read_sync;
 
 /// A review one of whose runs published a finding titled with the search: one of the reviews
@@ -184,7 +185,7 @@ fn run(row: &Row<'_>) -> Result<RunSummary, Error> {
         run_id: parse(text(row, 0)?)?,
         started_at_ms: row.get(1)?,
         lead_session_key: parse(text(row, 2)?)?,
-        provider: provider(text(row, 3)?)?,
+        provider: parsed(row, 3)?,
         lead_name: row.get(4)?,
     })
 }

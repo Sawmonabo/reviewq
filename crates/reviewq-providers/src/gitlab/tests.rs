@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 
+use reviewq_core::providers::http::HttpClient;
 use reviewq_core::sources::UpdateSeek;
 use reviewq_protocol::ids::provider::ProjectId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::GitLab;
-use crate::http::SourceNetwork;
 
 /// GitLab answers each request with the next of `answers`, a status line and headers; it
 /// keeps the request lines it was sent.
@@ -74,7 +74,7 @@ async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
         &origin,
         None,
         profile.path().to_owned(),
-        Arc::new(SourceNetwork::new().unwrap()),
+        Arc::new(HttpClient::new().unwrap()),
     )
     .unwrap();
     let project = ProjectId::try_from(7_u64).unwrap();

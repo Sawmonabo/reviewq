@@ -16,8 +16,9 @@ use crate::followups::{
     PendingCheck, PreparedCheck,
 };
 use crate::reports::ReportReference;
+use crate::rows::{parse, text};
 use crate::sqlite::hosts::admit_workflow;
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse, text};
+use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, settings_revision};
 use crate::workflow::{SelectedNote, WorkflowAdmission, WorkflowBinding};
 

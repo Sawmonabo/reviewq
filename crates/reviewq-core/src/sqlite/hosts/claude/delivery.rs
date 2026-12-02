@@ -3,15 +3,15 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
     ClaudeAnchor, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeOffer, ClaudeSend, DeliveryClaim,
     DeliveryObservation, DeliveryWork, RecoverableDeliveryState,
 };
+use crate::rows::parse;
 use crate::sqlite::hosts::{allow_target, delivery};
-use crate::sqlite::queue::parse;
 use crate::workflow::ReadyWorkflow;
 
 pub(super) fn offer(
@@ -105,7 +105,7 @@ pub(super) fn read(
 ) -> Result<ClaudeSend, Error> {
     allow_target(
         db,
-        &Actor::native_session(lead.binding().identity().clone()),
+        &Actor::agent_session(lead.binding().identity().clone()),
         &lead,
     )?;
     let anchor = db
@@ -270,7 +270,7 @@ pub(super) fn replay(
 ) -> Result<bool, Error> {
     allow_target(
         db,
-        &Actor::native_session(lead.binding().identity().clone()),
+        &Actor::agent_session(lead.binding().identity().clone()),
         &lead,
     )?;
     let previous = db.query_row(

@@ -67,9 +67,9 @@ pub(in crate::entry) async fn search(
     let source = read_source(&entry, &actor, &review_id).await?;
     let settings = source.context.revision.get();
     let fingerprint: [u8; 32] = Sha256::digest(query.query.as_bytes()).into();
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let cursor = if let Some(cursor) = &query.cursor {
-        let position: Position = endpoint.decode_cursor(SEARCH_CURSOR, cursor)?;
+        let position: Position = core.decode_cursor(SEARCH_CURSOR, cursor)?;
         if position.review != review
             || position.revision != query.revision
             || position.settings != settings
@@ -127,7 +127,7 @@ pub(in crate::entry) async fn search(
                 partial: next.partial,
                 narrow: next.narrow,
             };
-            PageCursor::new(&endpoint.encode_cursor(SEARCH_CURSOR, &position)?)
+            PageCursor::new(&core.encode_cursor(SEARCH_CURSOR, &position)?)
                 .map_err(|_| Error::Internal)
         })
         .transpose()?;

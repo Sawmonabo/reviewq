@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ClaudeContext, DeliveryClaim, HostActivity, ObservedInput};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::history::{FilePosition, HistorySession};
 use crate::hosts::identity::{LeadTarget, NativeBinding, SessionTarget};

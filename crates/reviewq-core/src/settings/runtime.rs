@@ -5,7 +5,7 @@ use tokio::sync::Mutex;
 
 use super::{ConnectionSources, SettingsStore};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::settings::scope::WorkspaceScope;
 use crate::sources::{ReviewSourceReader, TicketSourceReader};
 
@@ -106,5 +106,10 @@ impl RuntimeSources {
         };
         *guard = Some(active.clone());
         Ok(active)
+    }
+
+    /// The current GitLab reader, or `Unavailable` when none is connected.
+    pub async fn reader(&self) -> Result<Arc<dyn ReviewSourceReader>, Error> {
+        self.current().await?.reader.ok_or(Error::Unavailable)
     }
 }

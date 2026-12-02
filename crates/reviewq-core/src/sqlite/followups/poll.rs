@@ -12,9 +12,10 @@ use super::{observations, revision};
 use crate::Core;
 use crate::Error;
 use crate::followups::{FollowupObservationStore, MonitoredReview, TrackedReview};
+use crate::rows::{parse, text};
 use crate::sources::{DiscoveryEvidence, WorkflowSnapshot};
 use crate::sqlite::notifications::{gitlab, publish};
-use crate::sqlite::queue::{identity_for_review, parse, save_observations, text};
+use crate::sqlite::queue::{identity_for_review, save_observations};
 use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
 
 const ACTIVE: &str = "

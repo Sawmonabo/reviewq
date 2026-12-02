@@ -57,7 +57,12 @@ fn run(test: impl std::future::Future<Output = ()>) {
 
 /// Opens the store and, on a fresh database, registers one Claude lead on one review.
 async fn open(path: AbsolutePath) -> Core {
-    let store = Core::open(crate::Options { database: path }).await.unwrap();
+    let store = Core::open(crate::Options {
+        database: path,
+        cursor_key: [0; 32],
+    })
+    .await
+    .unwrap();
     store
         .store()
         .write(|tx| {

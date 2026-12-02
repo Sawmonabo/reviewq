@@ -1,6 +1,5 @@
 //! Bounded credential selection and provider validation for workspace settings.
 
-use std::fmt;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -8,12 +7,14 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::ProjectId;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::queue::ReviewAuthor;
-use crate::settings::scope::{
-    Connection, Provider, VerifiedAccount, WorkspaceDraft, WorkspaceScope,
+use crate::providers::connections::{
+    CatalogPage, CatalogQuery, Connection, ConnectionAuthority, DraftConnection, SavedConnection,
+    SecretToken, VerifiedAccount,
 };
+use crate::queue::ReviewAuthor;
+use crate::settings::scope::{Provider, WorkspaceDraft, WorkspaceScope};
 use crate::sources::{ReviewSourceReader, TicketSourceReader};
 
 mod reduction;
@@ -25,97 +26,9 @@ pub use reduction::{ReducedWorkspace, local_reduction};
 pub use runtime::{ActiveSource, RuntimeSources, SourceLease};
 pub use skills::{NativeSkillOption, NativeSkillReader, NativeSkills};
 
-#[derive(Clone)]
-pub struct SecretToken(Box<str>);
-
-impl SecretToken {
-    pub fn new(value: String) -> Result<Self, Error> {
-        if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
-            return Err(Error::InvalidRequest);
-        }
-        Ok(Self(value.into_boxed_str()))
-    }
-
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for SecretToken {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        output.write_str("SecretToken(<private>)")
-    }
-}
-
 pub enum TokenChange {
     Keep,
     Replace(SecretToken),
-}
-
-pub struct SavedConnection {
-    pub account: VerifiedAccount,
-    pub token: Option<SecretToken>,
-}
-
-pub struct DraftConnection {
-    pub connection: Connection,
-    pub token: TokenChange,
-}
-
-pub struct ConnectionAuthority {
-    pub connection: Connection,
-    pub token: SecretToken,
-    pub pinned_account: Option<VerifiedAccount>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CatalogKind {
-    Projects(ProjectView),
-    Reviewers,
-    ReviewerSuggestions,
-    Boards,
-    Board(u64),
-    Statuses,
-    Filters,
-    Sprints(u64),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectView {
-    Member,
-    Starred,
-    All,
-}
-
-pub struct CatalogQuery {
-    pub kind: CatalogKind,
-    pub text: Option<String>,
-    pub states: Vec<String>,
-    pub saved_reviewer_ids: Vec<u64>,
-    pub offset: u32,
-}
-
-pub struct CatalogPage {
-    pub items: Vec<CatalogItem>,
-    pub next: Option<u32>,
-}
-
-pub struct CatalogItem {
-    pub id: String,
-    pub label: String,
-    pub path: Option<String>,
-    pub board_id: Option<u64>,
-    pub state: Option<String>,
-    pub board_type: Option<String>,
-    pub status_ids: Vec<String>,
-    pub estimate_field: Option<String>,
-    pub reviewer: Option<CatalogReviewer>,
-    pub outside_view: Option<bool>,
-}
-
-pub struct CatalogReviewer {
-    pub username: String,
-    pub public_email: Option<String>,
 }
 
 pub trait ConnectionSources: Send + Sync {

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget};
@@ -25,12 +25,11 @@ use crate::launch::{
     LaunchRecord, LaunchRequest, LaunchStore, NativeLaunchResult, ObservedLaunchSettings,
     QueuedCancel, QueuedLaunch,
 };
+use crate::rows::{parse, parsed, path, text};
 use crate::sqlite::queue::{
-    identity_for_review, lead_for_run, parse, path, save_observations, source_for_review, text,
+    identity_for_review, lead_for_run, save_observations, source_for_review,
 };
-use crate::sqlite::workspace::{
-    actor_key, allow_review, configured, provider_label, scope, settings_revision,
-};
+use crate::sqlite::workspace::{allow_review, configured, scope, settings_revision};
 
 mod queue;
 
@@ -133,13 +132,13 @@ impl LaunchStore for Core {
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending',?14,?14)",
                     params![
                         id.to_string(),
-                        actor_key(&actor).as_slice(),
+                        actor.key().as_slice(),
                         submission.as_str(),
                         input.review.as_str(),
                         digest.as_slice(),
                         input.settings.as_sqlite_integer(),
                         input.source.head_sha.as_str(),
-                        provider_label(input.provider),
+                        input.provider.as_str(),
                         bytes(&input.checkout.root),
                         bytes(&input.checkout.common_dir),
                         input.model,
@@ -201,7 +200,7 @@ impl LaunchStore for Core {
                          AND json_extract(invocation,'$.claude.name')=json_extract(?3,'$.name')
                          AND (json_extract(invocation,'$.claude.job') IS NULL OR
                            json_extract(invocation,'$.claude.job')=json_extract(?3,'$.job'))))",
-                    params![id.as_str(), actor_key(&actor).as_slice(), locator],
+                    params![id.as_str(), actor.key().as_slice(), locator],
                 )?;
                     if changed != 1 {
                         return Err(Error::Conflict);
@@ -225,7 +224,7 @@ impl LaunchStore for Core {
                 validate_job(job)?;
             }
             let binding = proof.binding;
-            let issuer = actor_key(&actor);
+            let issuer = actor.key();
             self.store().write(move |tx| {
                 let native = binding.identity();
                 let recorded = tx.execute(
@@ -240,7 +239,7 @@ impl LaunchStore for Core {
                         id.as_str(), bytes(native.profile()), native.native_id().as_str(),
                         settings.as_ref().map(|settings| &settings.model),
                         settings.as_ref().and_then(|settings| settings.effort.as_deref()), unix_millis().ok_or(Error::Internal)?,
-                        issuer.as_slice(), provider_label(native.provider()), bytes(binding.cwd()),
+                        issuer.as_slice(), native.provider().as_str(), bytes(binding.cwd()),
                         job,
                     ],
                 )?;
@@ -416,7 +415,7 @@ impl LaunchStore for Core {
 
     fn recover_launches(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            let actors = queue::ACTORS.map(|actor| actor_key(&actor()));
+            let actors = queue::ACTORS.map(|actor| actor().key());
             self.store().write(move |tx| {
                 let time = unix_millis().ok_or(Error::Internal)?;
                 // No launch outlives the process. One that never reached the host is rejected,
@@ -589,7 +588,7 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
          JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
          WHERE a.id=?1 AND a.actor=?2 AND a.state='pending' AND r.state='open' AND r.head_sha=a.source_sha",
     )?;
-    let mut rows = query.query(params![id.to_string(), actor_key(actor).as_slice()])?;
+    let mut rows = query.query(params![id.to_string(), actor.key().as_slice()])?;
     let row = rows.next()?.ok_or(Error::StaleRevision)?;
     let review = parse(text(row, 0)?)?;
     authorize(db, actor, &review)?;
@@ -614,7 +613,7 @@ fn previous(
         "SELECT {RECEIPT}, request_digest FROM launch_attempts WHERE actor=?1 AND submission_id=?2"
     );
     let mut query = db.prepare_cached(&query)?;
-    let mut rows = query.query(params![actor_key(actor).as_slice(), submission.as_str()])?;
+    let mut rows = query.query(params![actor.key().as_slice(), submission.as_str()])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
@@ -634,7 +633,7 @@ fn previous(
 }
 
 fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
-    if matches!(actor.scope(), ActorScope::NativeSession(_)) {
+    if matches!(actor.scope(), ActorScope::AgentSession(_)) {
         return Err(Error::Forbidden);
     }
     let identity = identity_for_review(db, review)?;
@@ -643,7 +642,7 @@ fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Er
 
 fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
     let optional = |column| row.get::<_, Option<String>>(column);
-    let provider = crate::sqlite::queue::provider(text(row, 9)?)?;
+    let provider: HostProvider = parsed(row, 9)?;
     let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
     let job = optional(10)?;
     let claude = if provider == HostProvider::Claude {

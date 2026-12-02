@@ -7,11 +7,11 @@ use rusqlite::{Connection, params};
 use super::{check_observation, save_observations, source_for_review};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
-use crate::sqlite::workspace::{advance_queue, configured, operator, settings_revision};
+use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
 
 impl TrackingStore for Core {
     fn track(
@@ -20,7 +20,7 @@ impl TrackingStore for Core {
         input: TrackReview,
     ) -> BoxFuture<'_, Result<Snapshot<TrackedReviewReceipt>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().write(move |tx| {
                 let db = &**tx;
                 if settings_revision(db)? != input.settings {
@@ -72,7 +72,7 @@ impl TrackingStore for Core {
         key: TicketKey,
     ) -> BoxFuture<'_, Result<Snapshot<TicketAuthority>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().read(move |db| {
                 let present = db.prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM scoped_issues WHERE ticket_key=?1)

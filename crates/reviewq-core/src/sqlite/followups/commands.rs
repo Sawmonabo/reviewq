@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::{authorize, observations, preferences, revision};
 use crate::Core;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::followups::{
@@ -20,10 +20,11 @@ use crate::followups::{
     MonitoredReview, Preferences, UpdatePreferences,
 };
 use crate::git_hosting::MrIdentity;
+use crate::receipts::{record_receipt, verify_replay};
+use crate::rows::{parse, text};
 use crate::sources::WorkflowSnapshot;
-use crate::sqlite::decisions::{record_receipt, verify_replay};
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse, text};
-use crate::sqlite::workspace::{actor_key, advance_queue, configured, operator, settings_revision};
+use crate::sqlite::queue::{identity_for_review, lead_for_run};
+use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
 
 const SET_PREFERENCES: &str = "followup_preferences";
 const MONITOR: &str = "followup_monitor";
@@ -35,7 +36,7 @@ impl FollowupCommands for Core {
         input: UpdatePreferences,
     ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             if input.concurrency.is_none() && input.automatic.is_none()
                 || input
                     .concurrency
@@ -112,7 +113,7 @@ fn save_preferences(
     input: UpdatePreferences,
 ) -> Result<Snapshot<Preferences>, Error> {
     let db = &**tx;
-    let key = actor_key(&actor);
+    let key = actor.key();
     let mut digest = Sha256::new();
     digest.update(input.expected_revision.get().to_be_bytes());
     digest.update([
@@ -149,7 +150,7 @@ fn save_preferences(
              automatic=excluded.automatic, active_limit=excluded.active_limit",
         params![current.revision.as_sqlite_integer(), current.automatic, current.concurrency],
     )?;
-    record_receipt(db, &actor, SET_PREFERENCES, &input.submission, &digest)?;
+    record_receipt(tx, &actor, SET_PREFERENCES, &input.submission, &digest)?;
     db.execute(
         "INSERT INTO followup_command_receipts(actor_key, operation, submission_id, generation, automatic, active_limit)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
@@ -161,7 +162,7 @@ fn save_preferences(
 }
 
 fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
-    if matches!(actor.scope(), ActorScope::NativeSession(_)) {
+    if matches!(actor.scope(), ActorScope::AgentSession(_)) {
         return Err(Error::Forbidden);
     }
     authorize(db, actor, review)
@@ -200,7 +201,7 @@ fn replay(
     if let Some(review) = review {
         authorize_command(db, actor, review)?;
     }
-    let key = actor_key(actor);
+    let key = actor.key();
     let mut statement = db.prepare_cached(
         "SELECT review_id, generation, state, batch_id FROM followup_command_receipts
          WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
@@ -510,7 +511,7 @@ fn monitor(
             (previous.generation, previous.state, Some(batch))
         }
     };
-    let key = record_receipt(db, &actor, MONITOR, &input.submission, &digest)?;
+    let key = record_receipt(tx, &actor, MONITOR, &input.submission, &digest)?;
     db.execute(
         "INSERT INTO followup_command_receipts(actor_key, operation, submission_id, review_id, generation, state, batch_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7)",

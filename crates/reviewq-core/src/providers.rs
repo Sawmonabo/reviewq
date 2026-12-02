@@ -1,9 +1,17 @@
-//! What core holds of each provider.
+//! What core holds of each provider, and the checks every Git hosting and issue tracker
+//! provider makes the same way.
 
 use std::borrow::Cow;
 use std::time::Duration;
 
+use url::Url;
+
+use crate::Error;
 use crate::error::{ProblemKind, ProviderProblem};
+use crate::providers::connections::VerifiedAccount;
+
+pub mod connections;
+pub mod http;
 
 /// A provider's error sentences: one function that writes the sentence for each kind of
 /// problem, with the wait when the provider named one. A kind the provider never raises gives
@@ -26,4 +34,46 @@ impl ProviderTexts {
             retry_after: retry_after.filter(|_| kind == ProblemKind::RateLimited),
         }
     }
+}
+
+/// `Conflict` when a pinned account exists and the service now answers as someone else.
+pub fn check_account(account: Option<&VerifiedAccount>, observed: &str) -> Result<(), Error> {
+    if account.is_some_and(|account| account.identity.id != observed) {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+/// A saved service address: `https://` and a host with nothing after it, or, in validation
+/// mode (`fixture`), `http` or `https` on a loopback address.
+pub fn origin(value: &str, fixture: bool) -> Result<Url, Error> {
+    if value.len() > 512 || value.chars().any(char::is_control) {
+        return Err(Error::InvalidRequest);
+    }
+    let url = Url::parse(value).map_err(|_| Error::InvalidRequest)?;
+    let scheme = if fixture {
+        http::is_loopback(&url) && matches!(url.scheme(), "http" | "https")
+    } else {
+        url.scheme() == "https"
+    };
+    if !scheme
+        || url.host().is_none()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(url)
+}
+
+/// A label a service sent, kept when it is not blank, at most `max` bytes and free of
+/// control characters; `Unavailable` otherwise.
+pub fn safe_label(value: &str, max: usize) -> Result<String, Error> {
+    if value.trim().is_empty() || value.len() > max || value.chars().any(char::is_control) {
+        return Err(Error::Unavailable);
+    }
+    Ok(value.to_owned())
 }

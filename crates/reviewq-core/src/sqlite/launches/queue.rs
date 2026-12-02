@@ -12,10 +12,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{authorize, previous};
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::launch::{LaunchDoor, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
-use crate::sqlite::queue::parse;
-use crate::sqlite::workspace::actor_key;
+use crate::rows::parse;
 
 /// How long a cancelled launch's row is kept, from when the launch entered the line.
 const CANCELLED_KEPT_MS: i64 = 2 * 24 * 60 * 60 * 1000;
@@ -35,7 +34,7 @@ pub(super) async fn enter(
                 "DELETE FROM launch_queue WHERE request='null' AND entered_at_ms<?1",
                 [entered_at_ms.saturating_sub(CANCELLED_KEPT_MS)],
             )?;
-            let key = actor_key(&actor);
+            let key = actor.key();
             let saved: Option<(String, Vec<u8>, i64, bool)> = db
                 .query_row(
                     "SELECT review_id, request_digest, entered_at_ms, request='null'
@@ -79,7 +78,7 @@ pub(super) async fn leave(
             tx.execute(
                 "DELETE FROM launch_queue WHERE actor=?1 AND submission_id=?2
                    AND request<>'null'",
-                params![actor_key(&actor).as_slice(), submission.as_str()],
+                params![actor.key().as_slice(), submission.as_str()],
             )?;
             Ok(())
         })
@@ -101,7 +100,7 @@ pub(super) async fn cancel(
             let changed = tx.execute(
                 "UPDATE launch_queue SET request='null'
                  WHERE actor=?1 AND submission_id=?2 AND request<>'null'",
-                params![actor_key(&actor).as_slice(), submission.as_str()],
+                params![actor.key().as_slice(), submission.as_str()],
             )?;
             Ok(if changed == 1 {
                 QueuedCancel::Cancelled
@@ -122,7 +121,7 @@ pub(super) fn cancelled(
         .query_row(
             "SELECT 1 FROM launch_queue
              WHERE actor=?1 AND submission_id=?2 AND request='null'",
-            params![actor_key(actor).as_slice(), submission.as_str()],
+            params![actor.key().as_slice(), submission.as_str()],
             |_| Ok(()),
         )
         .optional()?
@@ -151,7 +150,7 @@ pub(super) async fn list(store: &Core) -> Result<Vec<QueuedLaunch>, Error> {
                 let Some(actor) = ACTORS
                     .map(|actor| actor())
                     .into_iter()
-                    .find(|actor| actor_key(actor) == saved.as_slice())
+                    .find(|actor| actor.key() == saved.as_slice())
                 else {
                     continue;
                 };
@@ -189,7 +188,7 @@ pub(super) async fn record(
                 .query_row(
                     "SELECT review_id, entered_at_ms FROM launch_queue
                      WHERE actor=?1 AND submission_id=?2 AND request<>'null'",
-                    params![actor_key(&actor).as_slice(), submission.as_str()],
+                    params![actor.key().as_slice(), submission.as_str()],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;

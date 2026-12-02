@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::access::GITLAB;
 use reviewq_core::changes::{
     ApprovalView, ChangeSource, DiscussionDrafts, DiscussionPage, DiscussionPageRequest,
     DiscussionScope, DiscussionTarget, NoteAddress, PatchBytes, PatchFile, PatchFileSelection,
@@ -11,13 +10,13 @@ use reviewq_core::changes::{
     PatchSearchRequest, PatchSourcePage, PatchSourceRequest, SourcePage,
 };
 use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::http::Response;
 use reviewq_protocol::ids::GitSha;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{GitLab, next_page};
-use crate::http::Response;
 
 mod approvals;
 mod content;
@@ -331,10 +330,7 @@ impl GitLab {
         limit: u16,
     ) -> Result<(Response, Option<u32>), Error> {
         let url = self.page_url(source, "diffs", page, limit)?;
-        let response = self
-            .http
-            .get(&GITLAB, url, self.headers.clone(), self.lease.as_ref())
-            .await?;
+        let response = self.http.get(self.request(url)).await?;
         let next = next_page(response.headers(), page)?;
         Ok((response, next))
     }

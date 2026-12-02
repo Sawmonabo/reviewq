@@ -48,7 +48,7 @@ pub(in crate::entry) async fn paths(
     let source = read_source(&entry, &actor, &review_id).await?;
     let settings_revision = source.context.revision.get();
     let cursor = if let Some(token) = query.cursor {
-        let position: Position = entry.auth.endpoint.decode_cursor(PATH_CURSOR, &token)?;
+        let position: Position = entry.core.decode_cursor(PATH_CURSOR, &token)?;
         if position.review_id != review
             || position.settings_revision != settings_revision
             || position.revision != query.revision
@@ -84,7 +84,7 @@ pub(in crate::entry) async fn paths(
                 after: cursor.after,
                 partial: cursor.partial,
             };
-            PageCursor::new(&entry.auth.endpoint.encode_cursor(PATH_CURSOR, &position)?)
+            PageCursor::new(&entry.core.encode_cursor(PATH_CURSOR, &position)?)
                 .map_err(|_| Error::Internal)
         })
         .transpose()?;

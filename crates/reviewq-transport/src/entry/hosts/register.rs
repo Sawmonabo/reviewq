@@ -29,7 +29,7 @@ pub(in crate::entry) async fn register(
     let review_id = parse(input.review_id.as_str())?;
     let native: AgentSessionId = parse(input.native_id.as_str())?;
     let (revision, review) = authorize_registration(entry.store.as_ref(), actor, review_id).await?;
-    let source = entry.active_source().await?;
+    let source = entry.source.current().await?;
     if source.revision != revision {
         return Err(Error::StaleRevision.into());
     }

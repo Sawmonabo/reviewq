@@ -5,7 +5,6 @@ use axum::http::{HeaderMap, HeaderValue};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use reviewq_core::Error;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -73,6 +72,7 @@ impl ServiceEndpoint {
         browser: SocketAddr,
         native: SocketAddr,
         identity: ServiceIdentity,
+        cursor_key: [u8; 32],
     ) -> Result<Self, Error> {
         if !browser.ip().is_loopback()
             || !native.ip().is_loopback()
@@ -87,7 +87,7 @@ impl ServiceEndpoint {
             identity,
             control_key: random()?,
             bridge_key: random()?,
-            cursor_key: random()?,
+            cursor_key,
         })
     }
 
@@ -293,40 +293,6 @@ impl ServiceEndpoint {
         )
     }
 
-    pub(super) fn encode_cursor<T: Serialize>(
-        &self,
-        scope: &[u8],
-        position: &T,
-    ) -> Result<String, Error> {
-        let mut bytes = serde_json::to_vec(position).map_err(|_| Error::Internal)?;
-        let mut mac = mac(&self.cursor_key);
-        mac.update(scope);
-        mac.update(&bytes);
-        bytes.extend_from_slice(&mac.finalize().into_bytes());
-        Ok(URL_SAFE_NO_PAD.encode(bytes))
-    }
-
-    pub(super) fn decode_cursor<T: DeserializeOwned>(
-        &self,
-        scope: &[u8],
-        input: &str,
-    ) -> Result<T, Error> {
-        if input.len() > 8192 {
-            return Err(Error::CursorExpired);
-        }
-        let bytes = URL_SAFE_NO_PAD
-            .decode(input)
-            .map_err(|_| Error::CursorExpired)?;
-        let (data, proof) = bytes
-            .split_at_checked(bytes.len().checked_sub(32).ok_or(Error::CursorExpired)?)
-            .ok_or(Error::CursorExpired)?;
-        let mut mac = mac(&self.cursor_key);
-        mac.update(scope);
-        mac.update(data);
-        mac.verify_slice(proof).map_err(|_| Error::CursorExpired)?;
-        serde_json::from_slice(data).map_err(|_| Error::CursorExpired)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn message_mac(
         &self,
@@ -338,7 +304,8 @@ impl ServiceEndpoint {
         status: u16,
         body: &[u8],
     ) -> HmacSha256 {
-        let mut mac = mac(&self.control_key);
+        let mut mac =
+            HmacSha256::new_from_slice(&self.control_key).expect("HMAC accepts every key length");
         let digest = Sha256::digest(body);
         for field in [
             b"reviewq-control-v1",
@@ -362,10 +329,6 @@ impl ControlRequest<'_> {
     pub(super) fn nonce(&self) -> [u8; 32] {
         self.nonce
     }
-}
-
-fn mac(key: &[u8; 32]) -> HmacSha256 {
-    HmacSha256::new_from_slice(key).expect("HMAC accepts every key length")
 }
 
 pub(super) fn random() -> Result<[u8; 32], Error> {

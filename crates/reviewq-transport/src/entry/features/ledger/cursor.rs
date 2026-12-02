@@ -10,8 +10,8 @@ use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 use serde::{Deserialize, Serialize};
 
-use crate::entry::ServiceEndpoint;
 use crate::entry::pages::parse;
+use reviewq_core::Core;
 
 /// Separates ledger cursors from every other cursor the service signs.
 const SCOPE: &[u8] = b"reviewq-ledger-cursor-v1";
@@ -34,10 +34,7 @@ enum Selection {
 }
 
 /// The cursor a page returns for the rest of its read.
-pub(super) fn encode(
-    endpoint: &ServiceEndpoint,
-    cursor: LedgerCursor,
-) -> Result<PageCursor, Error> {
+pub(super) fn encode(core: &Core, cursor: LedgerCursor) -> Result<PageCursor, Error> {
     let position = Position {
         run: cursor.run.as_str().to_owned(),
         selection: match cursor.selection {
@@ -52,15 +49,12 @@ pub(super) fn encode(
         sequence: cursor.sequence.get(),
         position: cursor.position,
     };
-    PageCursor::new(&endpoint.encode_cursor(SCOPE, &position)?).map_err(|_| Error::Internal)
+    PageCursor::new(&core.encode_cursor(SCOPE, &position)?).map_err(|_| Error::Internal)
 }
 
 /// The cursor an agent passed back. A cursor ReviewQ did not issue is a field error at
 /// `/cursor`, so the agent reads again from the first page.
-pub(super) fn decode(
-    endpoint: &ServiceEndpoint,
-    value: &PageCursor,
-) -> Result<LedgerCursor, Error> {
+pub(super) fn decode(core: &Core, value: &PageCursor) -> Result<LedgerCursor, Error> {
     let refused = || {
         Error::InvalidFields(vec![FieldError::new(
             "/cursor",
@@ -70,7 +64,7 @@ pub(super) fn decode(
             ),
         )])
     };
-    let position: Position = endpoint
+    let position: Position = core
         .decode_cursor(SCOPE, value.as_str())
         .map_err(|_| refused())?;
     let selection = match position.selection {

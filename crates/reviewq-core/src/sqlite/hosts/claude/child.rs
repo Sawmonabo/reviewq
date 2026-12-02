@@ -8,7 +8,7 @@ use super::workflow::ensure_lead;
 use crate::Error;
 use crate::hosts::ProvenClaudeChild;
 use crate::hosts::identity::LeadTarget;
-use crate::sqlite::queue::parse;
+use crate::rows::parse;
 use crate::sqlite::workspace::advance_queue;
 
 pub(super) fn record(

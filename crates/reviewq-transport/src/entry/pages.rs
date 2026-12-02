@@ -5,6 +5,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::access::{GITLAB, provider_texts};
 use reviewq_core::error::ProblemKind;
@@ -31,7 +32,7 @@ use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiPath as Path, ApiQuery as Query};
-use super::{ApiError, Entry, ServiceEndpoint};
+use super::{ApiError, Entry};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,8 +140,8 @@ pub(super) async fn overview(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let id: ReviewId = parse(&review_id)?;
     let limit = query.limit()?;
-    let endpoint = &entry.auth.endpoint;
-    let after = match query.position(endpoint)? {
+    let core = &entry.core;
+    let after = match query.position(core)? {
         None => None,
         Some(PagePosition::Review {
             context,
@@ -175,12 +176,15 @@ pub(super) async fn overview(
     let next = value
         .next_run
         .map(|pos| {
-            endpoint.encode_page(PagePosition::Review {
-                context: pos.context.into(),
-                review_id: pos.review_id.to_string(),
-                started_at_ms: pos.started_at_ms,
-                run_id: pos.run_id.to_string(),
-            })
+            encode_page(
+                core,
+                PagePosition::Review {
+                    context: pos.context.into(),
+                    review_id: pos.review_id.to_string(),
+                    started_at_ms: pos.started_at_ms,
+                    run_id: pos.run_id.to_string(),
+                },
+            )
         })
         .transpose()?;
     let attention = super::features::decisions::project_attention(&value.frontier)?;
@@ -226,13 +230,13 @@ pub(super) async fn run(
 
 pub(super) async fn read_run(
     entry: &Entry,
-    actor: reviewq_core::access::Actor,
+    actor: reviewq_core::actor::Actor,
     id: RunId,
     query: PageQuery,
 ) -> Result<RunDetailResponse, Error> {
     let limit = query.limit()?;
-    let endpoint = &entry.auth.endpoint;
-    let after = match query.position(endpoint)? {
+    let core = &entry.core;
+    let after = match query.position(core)? {
         None => None,
         Some(PagePosition::Run {
             context,
@@ -263,11 +267,14 @@ pub(super) async fn read_run(
     let next = value
         .next_session
         .map(|pos| {
-            endpoint.encode_page(PagePosition::Run {
-                context: pos.context.into(),
-                run_id: pos.run_id.to_string(),
-                session_key: pos.session_key.to_string(),
-            })
+            encode_page(
+                core,
+                PagePosition::Run {
+                    context: pos.context.into(),
+                    run_id: pos.run_id.to_string(),
+                    session_key: pos.session_key.to_string(),
+                },
+            )
         })
         .transpose()?;
     let data = RunDetail {
@@ -474,22 +481,11 @@ impl PageQuery {
             .ok_or(Error::InvalidRequest)
     }
 
-    fn position(&self, endpoint: &ServiceEndpoint) -> Result<Option<PagePosition>, Error> {
+    fn position(&self, core: &Core) -> Result<Option<PagePosition>, Error> {
         self.cursor
             .as_deref()
-            .map(|value| endpoint.decode_page(value))
+            .map(|value| decode_page(core, value))
             .transpose()
-    }
-}
-
-impl ServiceEndpoint {
-    fn encode_page(&self, position: PagePosition) -> Result<PageCursor, Error> {
-        PageCursor::new(&self.encode_cursor(b"reviewq-page-v1", &position)?)
-            .map_err(|_| Error::Internal)
-    }
-
-    fn decode_page(&self, value: &str) -> Result<PagePosition, Error> {
-        self.decode_cursor(b"reviewq-page-v1", value)
     }
 }
 
@@ -518,4 +514,13 @@ impl TryFrom<Context> for PageContext {
             projection: context.projection,
         })
     }
+}
+
+fn encode_page(core: &Core, position: PagePosition) -> Result<PageCursor, Error> {
+    PageCursor::new(&core.encode_cursor(b"reviewq-page-v1", &position)?)
+        .map_err(|_| Error::Internal)
+}
+
+fn decode_page(core: &Core, value: &str) -> Result<PagePosition, Error> {
+    core.decode_cursor(b"reviewq-page-v1", value)
 }

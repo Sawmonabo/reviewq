@@ -38,13 +38,8 @@ pub(in crate::entry) async fn selected(
     let hint = query.file_path_hint.clone();
     let source = read_source(&entry, &actor, &review_id).await?;
     let settings = source.context.revision.get();
-    let (_, ordinal, revision) = query.position(
-        &entry.auth.endpoint,
-        SELECTION_CURSOR,
-        &review_id,
-        settings,
-        1,
-    )?;
+    let (_, ordinal, revision) =
+        query.position(&entry.core, SELECTION_CURSOR, &review_id, settings, 1)?;
     let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let result = provider
         .selected(
@@ -57,7 +52,7 @@ pub(in crate::entry) async fn selected(
     check_source(&entry, &actor, &review_id, &source).await?;
     let cursor = |page: Option<u32>| {
         encode(
-            &entry.auth.endpoint,
+            &entry.core,
             SELECTION_CURSOR,
             page.map(|page| Position {
                 review: review.clone(),

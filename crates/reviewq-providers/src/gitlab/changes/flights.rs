@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, Weak};
 
 use reviewq_core::Error;
 use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::providers::http::{Response, ResponseReader};
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::GitLab;
-use crate::http::{Response, ResponseReader};
 
 const MAX_FLIGHTS: usize = 4;
 const MAX_SUBSCRIBERS: usize = 4;

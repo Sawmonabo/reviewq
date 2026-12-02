@@ -65,12 +65,12 @@ pub(super) async fn runs(
         query.has_agent_questions,
         &search,
     ))?;
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = query
         .cursor
         .as_deref()
         .map(|token| {
-            let position: RunPosition = endpoint.decode_cursor(RUNS, token)?;
+            let position: RunPosition = core.decode_cursor(RUNS, token)?;
             if position.filter != filter {
                 return Err(Error::CursorExpired);
             }
@@ -99,7 +99,7 @@ pub(super) async fn runs(
         .value
         .next
         .map(|position| {
-            let token = endpoint.encode_cursor(
+            let token = core.encode_cursor(
                 RUNS,
                 &RunPosition {
                     context: position.context.into(),

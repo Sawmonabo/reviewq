@@ -1,9 +1,5 @@
 //! Bounded review observations, scoped projections, and exact review selection.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
-use std::str::FromStr;
-
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::{MAX_INVALIDATION_KEYS, ResourceKey};
@@ -12,28 +8,25 @@ use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_protocol::ids::{ReviewId, RunId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
-use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
-use crate::hosts::identity::{
-    HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
-};
+use crate::hosts::identity::{LeadTarget, NativeBinding, NativeIdentity, SessionTarget};
 use crate::queue::{
     CompactTicket, MAX_QUEUE_PAGE, PageContext, QueueFilter, QueueItem, QueuePage, QueuePosition,
     QueueStore, ReviewAuthor, ReviewOverview, ReviewSignals, ReviewSource, RunDetail, RunPosition,
     RunSummary, SessionPosition, SessionSummary,
 };
+use crate::rows::{parse, parsed, parsed_optional, path, text};
 use crate::sqlite::decisions;
 use crate::sqlite::workspace::{
-    ReadScope, actor_key, advance_queue, allow_review, operator, queue_revision, scope,
-    settings_revision,
+    ReadScope, advance_queue, allow_review, queue_revision, scope, settings_revision,
 };
 
 mod archive;
@@ -52,20 +45,6 @@ const ITEM_COLUMNS: &str =
     "r.review_id, r.origin, r.project_id, r.iid, r.project_path, r.title, r.head_sha, r.state, r.updated_at_ms,
      (SELECT count(*) FROM runs WHERE runs.review_id=r.review_id),
      coalesce(d.revision, 0), d.disposition, d.reviewed_sha, d.reviewed_at_ms,
-     EXISTS (SELECT 1 FROM notifications n WHERE n.review_id=r.review_id AND n.source='gitlab'
-             AND n.kind IN ('reply', 'edited_reply', 'resolved', 'reopened', 'approval_withdrawn')
-             AND n.ordinal > coalesce((SELECT f.source_ordinal FROM review_handled_frontiers f
-                                        WHERE f.review_id=r.review_id), 0)),
-     EXISTS (SELECT 1 FROM notifications n WHERE n.review_id=r.review_id AND n.source IN ('codex', 'claude')
-             AND n.run_id IS NOT NULL AND n.session_key IS NOT NULL
-             AND n.ordinal > coalesce((SELECT h.ordinal FROM review_handled_sessions h
-                 WHERE h.review_id=r.review_id AND h.run_id=n.run_id AND h.session_key=n.session_key), 0)),
-     EXISTS (SELECT 1 FROM runs run JOIN report_heads h USING(run_id)
-             JOIN report_versions v USING(run_id, receipt_id)
-             WHERE run.review_id=r.review_id AND NOT EXISTS (
-               SELECT 1 FROM review_handled_reports handled WHERE handled.review_id=r.review_id
-                 AND handled.run_id=run.run_id AND handled.attention_receipt_id=v.attention_receipt_id
-             )),
      (SELECT json_group_array(json_array(ticket_key,title)) FROM (
          SELECT ticket_key, coalesce(min(CASE WHEN retained THEN title END), min(title)) AS title
          FROM (
@@ -93,7 +72,7 @@ impl QueueStore for Core {
         actor: Actor,
     ) -> BoxFuture<'_, Result<Snapshot<crate::queue::QueueReadiness>, Error>> {
         Box::pin(async move {
-            operator(&actor)?;
+            actor.require_operator()?;
             self.store().read(|db| {
                 let settings = settings_revision(db)?;
                 let (projects,total) = db.query_row(
@@ -228,7 +207,7 @@ fn make_context(
 ) -> Result<PageContext, Error> {
     let context = PageContext {
         generation: queue_revision(connection)?,
-        authority: actor_key(actor),
+        authority: actor.key(),
         limit,
         projection,
     };
@@ -281,7 +260,7 @@ fn overview(
             started_at_ms: row.get(1)?,
             run_id: parse(text(row, 0)?)?,
             lead_session_key: parse(text(row, 2)?)?,
-            provider: provider(text(row, 3)?)?,
+            provider: parsed(row, 3)?,
             lead_name: row.get(4)?,
         });
     }
@@ -367,7 +346,7 @@ fn run_detail(
         sessions.push(SessionSummary {
             session_key: parse(text(row, 0)?)?,
             parent,
-            provider: provider(text(row, 2)?)?,
+            provider: parsed(row, 2)?,
             native_id: parse(text(row, 3)?)?,
             cwd: path(row.get(4)?)?,
             metadata: crate::sqlite::hosts::metadata::from_row(row, 5)?,
@@ -407,11 +386,7 @@ pub(crate) fn lead_for_run(
         return Ok(None);
     };
     let target = SessionTarget::new(parse(text(row, 0)?)?, run_id.clone(), parse(text(row, 1)?)?);
-    let identity = NativeIdentity::new(
-        provider(text(row, 2)?)?,
-        path(row.get(3)?)?,
-        parse(text(row, 4)?)?,
-    );
+    let identity = NativeIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
     Ok(Some(LeadTarget::new(
         target,
         NativeBinding::new(identity, path(row.get(5)?)?),
@@ -439,7 +414,7 @@ pub(crate) fn source_for_review(db: &Connection, review: &ReviewId) -> Result<Re
         project_path: row.get(3)?,
         title: row.get(4)?,
         head_sha: parse(text(row, 5)?)?,
-        state: parse_state(text(row, 6)?)?,
+        state: parsed(row, 6)?,
         updated_at_ms: row.get(7)?,
         author: read_author(row, 8)?,
         draft: row.get(10)?,
@@ -490,7 +465,7 @@ pub(crate) fn save_review(
                    AND (project_path,title,head_sha,state,updated_at_ms,author_id,author_username,draft)
                         IS DISTINCT FROM (?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![review_id.as_str(), source.project_path, source.title, source.head_sha.as_str(),
-                        state_label(source.state), source.updated_at_ms,author_id,author_name,source.draft],
+                        source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft],
             )? == 1;
         return Ok((review_id, changed));
     }
@@ -502,7 +477,7 @@ pub(crate) fn save_review(
            (SELECT event_head+1 FROM store_meta WHERE singleton=1))",
         params![review_id.as_str(), source.identity.origin().as_str(), source.identity.project_id().as_sqlite_integer(),
                 source.identity.iid().as_sqlite_integer(), source.project_path, source.title, source.head_sha.as_str(),
-                state_label(source.state), source.updated_at_ms,author_id,author_name,source.draft],
+                source.state.as_str(), source.updated_at_ms,author_id,author_name,source.draft],
     )?;
     Ok((review_id, true))
 }
@@ -528,7 +503,7 @@ pub(crate) fn check_observation(
                 item.project_path,
                 item.title,
                 item.head_sha.as_str(),
-                state_label(item.state),
+                item.state.as_str(),
                 item.updated_at_ms,
                 author_number(item)?,
                 item.author.as_ref().map(|author| author.username.as_str()),
@@ -543,7 +518,7 @@ pub(crate) fn check_observation(
 }
 
 fn queue_item(row: &Row<'_>) -> Result<QueueItem, Error> {
-    let tickets = serde_json::from_str::<Vec<(String, String)>>(text(row, 17)?)
+    let tickets = serde_json::from_str::<Vec<(String, String)>>(text(row, 14)?)
         .map_err(|_| Error::Internal)?
         .into_iter()
         .map(|(key, title)| {
@@ -560,35 +535,24 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, Error> {
             project_path: row.get(4)?,
             title: row.get(5)?,
             head_sha: parse(text(row, 6)?)?,
-            state: parse_state(text(row, 7)?)?,
+            state: parsed(row, 7)?,
             updated_at_ms: row.get(8)?,
-            author: read_author(row, 18)?,
-            draft: row.get(20)?,
+            author: read_author(row, 15)?,
+            draft: row.get(17)?,
         },
         tickets,
         registered_lead_count: u64::try_from(row.get::<_, i64>(9)?).map_err(|_| Error::Internal)?,
         decision: decisions::decode(row, 10)?,
-        pending_source_updates: row.get(14)?,
-        pending_native_attention: row.get(15)?,
-        pending_report_attention: row.get(16)?,
         signals: ReviewSignals {
-            own: row.get(21)?,
-            personal_approval: row.get(22)?,
-            our_comments: u64::try_from(row.get::<_, i64>(23)?).map_err(|_| Error::Internal)?,
-            unread_replies: u64::try_from(row.get::<_, i64>(24)?).map_err(|_| Error::Internal)?,
-            has_questions: row.get(25)?,
-            stage_reason: row.get(26)?,
-            queue_state: row.get(27)?,
-            run: row
-                .get::<_, Option<String>>(28)?
-                .as_deref()
-                .map(parse)
-                .transpose()?,
-            focus: row
-                .get::<_, Option<String>>(29)?
-                .as_deref()
-                .map(parse)
-                .transpose()?,
+            own: row.get(18)?,
+            personal_approval: row.get(19)?,
+            our_comments: u64::try_from(row.get::<_, i64>(20)?).map_err(|_| Error::Internal)?,
+            unread_replies: u64::try_from(row.get::<_, i64>(21)?).map_err(|_| Error::Internal)?,
+            has_questions: row.get(22)?,
+            stage_reason: row.get(23)?,
+            queue_state: row.get(24)?,
+            run: parsed_optional(row, 25)?,
+            focus: parsed_optional(row, 26)?,
             focused_provider: None,
             focused_lead_name: None,
             focused_activity: None,
@@ -596,13 +560,9 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, Error> {
             unread_non_reply_count: 0,
             focused_launch: None,
             focused_report_reviewed_sha: None,
-            full_mr_reviewed_sha: row
-                .get::<_, Option<String>>(30)?
-                .as_deref()
-                .map(parse)
-                .transpose()?,
-            coverage: row.get(31)?,
-            last_activity_ms: row.get(32)?,
+            full_mr_reviewed_sha: parsed_optional(row, 27)?,
+            coverage: row.get(28)?,
+            last_activity_ms: row.get(29)?,
         },
     })
 }
@@ -627,15 +587,6 @@ pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, Error>
         .map_err(|_| Error::InvalidRequest)
 }
 
-fn parse_state(value: &str) -> Result<MergeRequestState, Error> {
-    match value {
-        "open" => Ok(MergeRequestState::Open),
-        "closed" => Ok(MergeRequestState::Closed),
-        "merged" => Ok(MergeRequestState::Merged),
-        _ => Err(Error::Internal),
-    }
-}
-
 pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, Error> {
     let origin = GitLabOrigin::from_canonical(text(row, offset)?).map_err(|_| Error::Internal)?;
     let project =
@@ -643,32 +594,4 @@ pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, Error
     let iid =
         MergeRequestIid::try_from(row.get::<_, i64>(offset + 2)?).map_err(|_| Error::Internal)?;
     Ok(MrIdentity::new(origin, project, iid))
-}
-
-pub(crate) fn state_label(state: MergeRequestState) -> &'static str {
-    match state {
-        MergeRequestState::Open => "open",
-        MergeRequestState::Closed => "closed",
-        MergeRequestState::Merged => "merged",
-    }
-}
-
-pub(crate) fn provider(label: &str) -> Result<HostProvider, Error> {
-    match label {
-        "codex" => Ok(HostProvider::Codex),
-        "claude" => Ok(HostProvider::Claude),
-        _ => Err(Error::Internal),
-    }
-}
-
-pub(crate) fn path(bytes: Vec<u8>) -> Result<AbsolutePath, Error> {
-    AbsolutePath::from_canonical(OsString::from_vec(bytes).into()).map_err(|_| Error::Internal)
-}
-
-pub(crate) fn parse<T: FromStr>(text: &str) -> Result<T, Error> {
-    text.parse().map_err(|_| Error::Internal)
-}
-
-pub(crate) fn text<'row>(row: &'row Row<'_>, col: usize) -> Result<&'row str, Error> {
-    row.get_ref(col)?.as_str().map_err(|_| Error::Internal)
 }

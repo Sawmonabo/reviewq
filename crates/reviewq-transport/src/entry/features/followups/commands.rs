@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorRequest, MonitorState, Selection, UpdatePreferences,
@@ -158,7 +158,7 @@ pub(in crate::entry) async fn execute(
     actor: Actor,
     input: MonitorRequest,
 ) -> Result<Snapshot<MonitorReceipt>, Error> {
-    let source = entry.active_source().await?.reader;
+    let source = entry.source.current().await?.reader;
     execute_monitor_command(entry.store.as_ref(), source.as_deref(), actor, input).await
 }
 

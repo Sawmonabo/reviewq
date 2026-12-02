@@ -4,7 +4,7 @@ use reviewq_protocol::ids::{ReviewId, TicketKey};
 
 use super::ReviewSource;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::sources::TicketIdentity;
 

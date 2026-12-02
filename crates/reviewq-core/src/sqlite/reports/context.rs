@@ -2,14 +2,14 @@ use reviewq_protocol::ids::RunId;
 use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, Row, params};
 
-use super::{current_receipt, optional, read_count, version};
+use super::{current_receipt, read_count, version};
 use crate::Error;
 use crate::reports::{
     Collection, ContextKey, ContextPosition, ContextRequest, Descriptor, FindingBasis,
     FindingChange, FindingDisposition, FindingPreview, FindingState, ReportContext, SourceRange,
 };
+use crate::rows::{parse, parsed_optional, text};
 use crate::sqlite::ledger::locations;
-use crate::sqlite::queue::{parse, text};
 
 pub(super) fn read(
     connection: &Connection,
@@ -216,12 +216,12 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
             },
             details: finding_fields(row, 11)?.map(Box::new),
             retired: row.get(19)?,
-            outcome: optional(row, 20)?
+            outcome: parsed_optional(row, 20)?
                 .map(|conclusion| {
                     Ok::<_, Error>(Box::new(FindingChange {
                         conclusion,
                         reason: row.get(21)?,
-                        checked_sha: optional(row, 22)?,
+                        checked_sha: parsed_optional(row, 22)?,
                     }))
                 })
                 .transpose()?,
@@ -230,7 +230,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
                 .map(|reason| {
                     Ok::<_, Error>(Box::new(FindingDisposition {
                         blocking: row.get(8)?,
-                        publication: optional(row, 9)?,
+                        publication: parsed_optional(row, 9)?,
                         reason,
                     }))
                 })
@@ -240,7 +240,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
             id: row.get(0)?,
             conclusion: parse(text(row, 1)?)?,
             reason: row.get(2)?,
-            checked_sha: optional(row, 3)?,
+            checked_sha: parsed_optional(row, 3)?,
             discussion_ids: serde_json::from_str(text(row, 4)?).map_err(|_| Error::Internal)?,
         },
         Collection::Sections => Descriptor::Section {
@@ -251,7 +251,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
         Collection::Dispositions => Descriptor::Disposition {
             id: row.get(0)?,
             blocking: row.get(1)?,
-            publication: optional(row, 2)?,
+            publication: parsed_optional(row, 2)?,
             reason: row.get(3)?,
         },
     })
@@ -260,7 +260,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
 /// The published revision's fields from column `at`, or `None` when its `ledger_changes` row
 /// is missing.
 fn finding_fields(row: &Row<'_>, at: usize) -> Result<Option<FindingPreview>, Error> {
-    let Some(kind) = optional(row, at)? else {
+    let Some(kind) = parsed_optional(row, at)? else {
         return Ok(None);
     };
     Ok(Some(FindingPreview {

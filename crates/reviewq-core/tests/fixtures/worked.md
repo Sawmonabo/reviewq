@@ -1,4 +1,4 @@
-[billing](https://gitlab.example.com/acme/billing) · [MR !42](https://gitlab.example.com/acme/billing/-/merge_requests/42) · [RQ-41](https://example.atlassian.net/browse/RQ-41)
+[billing](https://git.example.com/acme/billing) · [MR !42](https://git.example.com/acme/billing/-/merge_requests/42) · [RQ-41](https://example.atlassian.net/browse/RQ-41)
 
 # Retry invoice writes without duplicates
 
@@ -46,9 +46,9 @@ The author replied on D7 that the shared key landed in the second commit.
 
 | Finding | Outcome and verification | Thread or evidence |
 | --- | --- | --- |
-| F-01 · Retry writes the same invoice twice | **Still present.** The retry path still builds a new key. | [Thread](https://gitlab.example.com/acme/billing/-/merge_requests/42#note_9001) · [4f3c2b1a](https://gitlab.example.com/acme/billing/-/commit/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a) |
-| F-02 · `retry_key` is rebuilt on every attempt | **Still present.** `retry_key` is still called inside the loop. | [4f3c2b1a](https://gitlab.example.com/acme/billing/-/commit/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a) |
-| F-03 · Two retry paths build separate keys | **Fixed.** Both paths now share one key \| verified by replay. | `D7` · [17a2b3c4](https://gitlab.example.com/acme/billing/-/commit/17a2b3c417a2b3c417a2b3c417a2b3c417a2b3c4) |
+| F-01 · Retry writes the same invoice twice | **Still present.** The retry path still builds a new key. | [Thread](https://git.example.com/acme/billing/-/merge_requests/42#note_9001) · [4f3c2b1a](https://git.example.com/acme/billing/-/commit/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a) |
+| F-02 · `retry_key` is rebuilt on every attempt | **Still present.** `retry_key` is still called inside the loop. | [4f3c2b1a](https://git.example.com/acme/billing/-/commit/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a) |
+| F-03 · Two retry paths build separate keys | **Fixed.** Both paths now share one key \| verified by replay. | `D7` · [17a2b3c4](https://git.example.com/acme/billing/-/commit/17a2b3c417a2b3c417a2b3c417a2b3c417a2b3c4) |
 
 ## Findings
 
@@ -56,7 +56,7 @@ The author replied on D7 that the shared key landed in the second commit.
 
 **P1 · Functional · Blocking**
 
-**Location:** [invoices.rs:74](https://gitlab.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a/src/invoices.rs#L74)
+**Location:** [invoices.rs:74](https://git.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a/src/invoices.rs#L74)
 
 **Issue:** The retry builds a fresh idempotency key after the first insert commits.
 
@@ -73,7 +73,7 @@ The timeline below shows the race.
 
 Each <runner> keeps the body as a Vec<u8> until the write commits.
 
-**Proposed comment — reply in [thread](https://gitlab.example.com/acme/billing/-/merge_requests/42#note_9001):**
+**Proposed comment — reply in [thread](https://git.example.com/acme/billing/-/merge_requests/42#note_9001):**
 
 > Reuse the key stored with the first attempt instead of building a new one.
 
@@ -98,7 +98,7 @@ Each <runner> keeps the body as a Vec<u8> until the write commits.
 
 **P1 · Reliability · Nonblocking**
 
-**Location:** [retry.rs:12](https://gitlab.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a/src/retry.rs#L12), [retry\`notes.md](https://gitlab.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a/docs/retry%60notes.md)
+**Location:** [retry.rs:12](https://git.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a/src/retry.rs#L12), [retry\`notes.md](https://git.example.com/acme/billing/-/blob/4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a/docs/retry%60notes.md)
 
 **Issue:** `retry_key` is called inside the loop, so each attempt gets a new key.
 

@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_protocol::tools::deadlines::{
     ADMISSION_LIMIT, NOT_STARTED, ToolDeadline, unknown_tool_deadline,
 };

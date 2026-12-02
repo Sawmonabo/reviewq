@@ -1,14 +1,16 @@
 //! Private host provenance and exact registered message targets.
 
 use reviewq_protocol::ids::{AgentSessionId, InvalidId, ReviewId, RunId, SessionKey};
+use reviewq_protocol::labelled;
 use reviewq_utils::fs::AbsolutePath;
 
-/// The host that issues and owns a native session.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum HostProvider {
-    Codex,
-    Claude,
-}
+labelled!(
+    /// The host that issues and owns a native session.
+    HostProvider {
+        Codex => "codex",
+        Claude => "claude",
+    }
+);
 
 impl HostProvider {
     /// ReviewQ's key for this host's session `native`: the native ID, under `claude:` for a

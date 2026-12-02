@@ -8,7 +8,7 @@ mod mutations;
 mod quote;
 
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
 use crate::reports::{
@@ -24,7 +24,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Core;
 use crate::events::snapshot;
-use crate::sqlite::queue::{identity_for_review, lead_for_run, parse, text};
+use crate::rows::{parse, parsed_optional, text};
+use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{allow_review, scope};
 
 pub(crate) struct Version {
@@ -291,7 +292,7 @@ pub(crate) fn authorize_run(
     run: &RunId,
 ) -> Result<(), Error> {
     let access = scope(connection, actor)?;
-    let review = if let ActorScope::NativeSession(identity) = actor.scope() {
+    let review = if let ActorScope::AgentSession(identity) = actor.scope() {
         let lead = lead_for_run(connection, run)?.ok_or(Error::NotFound)?;
         if identity != lead.binding().identity() {
             return Err(Error::NotFound);
@@ -356,7 +357,7 @@ fn read_delivery(connection: &Connection, run: &RunId) -> Result<Option<ReportDe
     rows.next()?
         .map(|row| {
             Ok(ReportDelivery {
-                receipt_id: optional(row, 0)?,
+                receipt_id: parsed_optional(row, 0)?,
                 state: parse(text(row, 1)?)?,
                 reason: row.get(2)?,
             })
@@ -402,14 +403,14 @@ fn decode_version(row: &Row<'_>) -> Result<Version, Error> {
                 receipt_id: parse(text(row, 0)?)?,
                 hash: parse(text(row, 1)?)?,
             },
-            parent_receipt_id: optional(row, 2)?,
+            parent_receipt_id: parsed_optional(row, 2)?,
             attention_receipt_id: parse(text(row, 3)?)?,
-            reviewed_sha: optional(row, 4)?,
+            reviewed_sha: parsed_optional(row, 4)?,
             revision_reason: row.get(5)?,
-            full_mr_reviewed_sha: optional(row, 6)?,
+            full_mr_reviewed_sha: parsed_optional(row, 6)?,
             coverage: parse(text(row, 7)?)?,
-            coverage_source_sha: optional(row, 17)?,
-            coverage_target_sha: optional(row, 18)?,
+            coverage_source_sha: parsed_optional(row, 17)?,
+            coverage_target_sha: parsed_optional(row, 18)?,
             verdict: parse(text(row, 8)?)?,
             finding_count: read_count(row, 9)?,
             change_count: read_count(row, 10)?,
@@ -417,14 +418,6 @@ fn decode_version(row: &Row<'_>) -> Result<Version, Error> {
             stats: decode_stats(row, 13)?,
         },
     })
-}
-
-fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, Error> {
-    row.get_ref(column)?
-        .as_str_or_null()
-        .map_err(rusqlite::Error::from)?
-        .map(parse)
-        .transpose()
 }
 
 fn read_count(row: &Row<'_>, column: usize) -> Result<u64, Error> {

@@ -7,7 +7,7 @@ mod poll;
 pub(crate) mod work;
 
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::followups::{
     Assessment, AssessmentPage, AssessmentPosition, AssessmentSelection, Batch, Enrollment,
@@ -21,8 +21,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Core;
 use crate::events::snapshot;
-use crate::sqlite::queue::{identity_for_review, parse, text};
-use crate::sqlite::workspace::{actor_key, allow_review, scope};
+use crate::rows::{parse, text};
+use crate::sqlite::queue::identity_for_review;
+use crate::sqlite::workspace::{allow_review, scope};
 
 impl FollowupStore for Core {
     fn read_followup_preferences(
@@ -52,7 +53,7 @@ impl FollowupStore for Core {
                     "SELECT count(*) FROM followup_results r
                      WHERE r.review_id=?1 AND NOT EXISTS (SELECT 1 FROM followup_result_reads v
                            WHERE v.viewer_key=?2 AND v.review_id=r.review_id AND v.batch_id=r.batch_id)",
-                    params![review.as_str(), actor_key(&actor).as_slice()], |row| row.get::<_, i64>(0),
+                    params![review.as_str(), actor.key().as_slice()], |row| row.get::<_, i64>(0),
                 )?;
                 let value = Enrollment {
                     preferences: preferences(db)?,
@@ -353,7 +354,7 @@ fn assessments(
         through,
         ordinal,
         id,
-        actor_key(actor).as_slice(),
+        actor.key().as_slice(),
         limit + 1,
         exact,
     ])?;

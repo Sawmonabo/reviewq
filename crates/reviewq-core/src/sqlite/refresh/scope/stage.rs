@@ -3,7 +3,7 @@ use rusqlite::{Connection, params};
 use crate::Error;
 use crate::queue::ReviewSource;
 use crate::sources::SourceObservation;
-use crate::sqlite::queue::{author_number, state_label};
+use crate::sqlite::queue::author_number;
 
 pub(super) fn initialize(db: &Connection) -> Result<(), Error> {
     db.execute_batch(include_str!("stage.sql"))?;
@@ -22,7 +22,7 @@ pub(super) fn load(db: &Connection, source: &SourceObservation) -> Result<(), Er
             row.project_path,
             row.title,
             row.head_sha.as_str(),
-            state_label(row.state),
+            row.state.as_str(),
             row.updated_at_ms,
             author_number(row)?,
             row.author.as_ref().map(|author| author.username.as_str()),

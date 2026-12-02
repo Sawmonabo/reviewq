@@ -21,9 +21,9 @@ use crate::ledger::{
     OpenPass, PassId, ReadBack,
 };
 use crate::notifications::Observation;
+use crate::rows::{parse, text};
 use crate::sqlite::followups::completion;
 use crate::sqlite::notifications::{insert_notification, publish};
-use crate::sqlite::queue::{parse, text};
 use crate::sqlite::workspace::advance_queue;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input

@@ -3,7 +3,6 @@
 
 use reviewq_protocol::api::reports::NoteSection;
 use reviewq_protocol::ids::FindingId;
-use reviewq_protocol::ids::numbers::RecordRevision;
 use rusqlite::Row;
 use serde_json::{Value, json};
 
@@ -13,7 +12,7 @@ use crate::ledger::{
     RecordField,
 };
 use crate::reports::{FindingBasis, FindingDetails, FindingLocation};
-use crate::sqlite::queue::{parse, text};
+use crate::rows::{parse, parsed_optional, stored, text};
 
 /// The columns `finding` decodes, in order, from `ledger_changes c`.
 pub(super) const FINDING_COLUMNS: &str = "c.finding, c.revision, c.author, c.title, c.severity,
@@ -36,7 +35,7 @@ pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, Error> {
     let author: Option<String> = row.get(5)?;
     Ok(FindingLine {
         id: finding_id(row.get(0)?)?,
-        revision: revision(row.get(1)?)?,
+        revision: stored(row.get::<_, i64>(1)?)?,
         severity: parse(text(row, 2)?)?,
         blocking: row.get(3)?,
         title: row.get(4)?,
@@ -53,13 +52,13 @@ pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, Error> 
             conclusion: parse(&conclusion)?,
             reason: row.get(at + 17)?,
             discussion_ids: from_json(text(row, at + 18)?)?,
-            checked_sha: optional(row, at + 19)?,
+            checked_sha: parsed_optional(row, at + 19)?,
         }),
         None => None,
     };
     Ok(FindingRecord {
         id: finding_id(row.get(at)?)?,
-        revision: revision(row.get(at + 1)?)?,
+        revision: stored(row.get::<_, i64>(at + 1)?)?,
         author: author.map_or(Author::Lead, Author::Subagent),
         fields: FindingFields {
             title: row.get(at + 3)?,
@@ -94,7 +93,7 @@ fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, Error> {
 pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, Error> {
     Ok(NoteRecord {
         key: note_key(text(row, at)?, text(row, at + 1)?)?,
-        revision: revision(row.get(at + 2)?)?,
+        revision: stored(row.get::<_, i64>(at + 2)?)?,
         body: row.get(at + 3)?,
     })
 }
@@ -164,23 +163,11 @@ pub(super) fn from_json<T: serde::de::DeserializeOwned>(source: &str) -> Result<
     serde_json::from_str(source).map_err(|_| Error::Internal)
 }
 
-pub(super) fn optional<T: std::str::FromStr>(
-    row: &Row<'_>,
-    column: usize,
-) -> Result<Option<T>, Error> {
-    let value: Option<String> = row.get(column)?;
-    value.as_deref().map(parse).transpose()
-}
-
 pub(super) fn finding_id(number: i64) -> Result<FindingId, Error> {
     u32::try_from(number)
         .ok()
         .and_then(|number| FindingId::new(number).ok())
         .ok_or(Error::Internal)
-}
-
-pub(super) fn revision(value: i64) -> Result<RecordRevision, Error> {
-    RecordRevision::try_from(value).map_err(|_| Error::Internal)
 }
 
 /// The fields that differ between two revisions of one finding.

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::MessageBody;
 use crate::Error;
-use crate::access::{Actor, ActorScope};
+use crate::actor::{Actor, ActorScope};
 use crate::history::{HistorySession, HistoryStore, SourceAnchor};
 use crate::hosts::identity::NativeIdentity;
 

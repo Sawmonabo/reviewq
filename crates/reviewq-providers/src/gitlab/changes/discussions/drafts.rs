@@ -7,7 +7,7 @@ use reviewq_core::changes::{
     PatchRevision,
 };
 use reviewq_core::git_hosting::MrIdentity;
-use reviewq_core::settings::scope::Identity;
+use reviewq_core::providers::connections::Identity;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

@@ -1,13 +1,14 @@
 use rusqlite::{Connection, ToSql, named_params};
 
 use super::workspace::{MR_SEARCH, read_scope};
-use super::{ITEM_COLUMNS, SCOPE_PREDICATE, cached, make_context, parse, queue_item, text};
+use super::{ITEM_COLUMNS, SCOPE_PREDICATE, cached, make_context, queue_item};
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::queue::{
     CompactTicket, QueueFacet, QueueFacets, QueueFilter, QueueListItem, QueueOrder, QueueOwnership,
     QueuePage, QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,
 };
+use crate::rows::{parse, text};
 use crate::settings::scope::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
 use crate::sqlite::workspace::{scope, settings_revision};
 
@@ -148,27 +149,27 @@ pub(super) fn queue(
             more = true;
             break;
         }
-        let id: String = row.get(39)?;
-        let kind: i64 = row.get(33)?;
+        let id: String = row.get(36)?;
+        let kind: i64 = row.get(30)?;
         let item = if kind == 0 {
             QueueListItem::Review(Box::new(queue_item(row)?))
         } else {
             QueueListItem::Unmatched(UnmatchedTicket {
                 ticket: CompactTicket {
                     key: parse(&id)?,
-                    title: row.get(40)?,
+                    title: row.get(37)?,
                 },
-                status: row.get(41)?,
-                assignee: row.get(42)?,
-                priority: row.get(43)?,
+                status: row.get(38)?,
+                assignee: row.get(39)?,
+                priority: row.get(40)?,
             })
         };
         next_key = Some(QueueSortKey {
-            group: row.get(34)?,
-            time: row.get(35)?,
-            label: row.get(36)?,
-            digits: row.get(37)?,
-            number: row.get(38)?,
+            group: row.get(31)?,
+            time: row.get(32)?,
+            label: row.get(33)?,
+            digits: row.get(34)?,
+            number: row.get(35)?,
             id,
         });
         items.push(item);

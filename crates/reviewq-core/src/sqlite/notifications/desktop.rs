@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::Core;
 use crate::Error;
 use crate::notifications::{DesktopClaim, DesktopStore};
-use crate::sqlite::queue::{parse, text};
+use crate::rows::{parse, text};
 
 const MAX_GROUP: u16 = 25;
 

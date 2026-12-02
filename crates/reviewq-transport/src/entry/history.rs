@@ -4,8 +4,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use drawing_hints::InlineDisplay;
+use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::history::{
     FilePosition, HistorySession, NativeHistoryPage, NativePosition, QuestionOutcome, ToolState,
     TurnWindow, VisibleEntry, VisibleKind, VisiblePart, VisiblePartKind,
@@ -24,7 +25,7 @@ use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::error::{ApiPath as Path, ApiQuery as Query};
-use super::{ApiError, Entry, ServiceEndpoint};
+use super::{ApiError, Entry};
 
 const CURSOR: &[u8] = b"reviewq-native-history-v1";
 const DEFAULT_PAGE_LIMIT: u16 = 30;
@@ -185,7 +186,7 @@ pub(super) async fn read(
     {
         return Err(Error::InvalidRequest);
     }
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let display = drawing_entry.map(|(entry, font)| InlineDisplay {
         entry,
         actor: &actor,
@@ -194,7 +195,7 @@ pub(super) async fn read(
         font,
     });
     let projection = Projection {
-        endpoint,
+        core,
         run: &run,
         session: &session,
         display,
@@ -202,7 +203,7 @@ pub(super) async fn read(
     let cursor = query
         .cursor
         .as_deref()
-        .map(|token| endpoint.decode_cursor::<Cursor>(CURSOR, token))
+        .map(|token| core.decode_cursor::<Cursor>(CURSOR, token))
         .transpose()?;
     let requested_newer = query
         .direction
@@ -240,7 +241,7 @@ pub(super) async fn read(
         let opened = query
             .locator
             .as_deref()
-            .map(|token| explore::open_anchor(endpoint, &run, &session, &around, token))
+            .map(|token| explore::open_anchor(core, &run, &session, &around, token))
             .transpose()?;
         let (anchor, exact_turn) = match opened {
             Some((generation, bookmark, turn)) => (Some((generation, bookmark)), turn),
@@ -440,7 +441,7 @@ enum Trim<'a> {
 }
 
 struct Projection<'a> {
-    endpoint: &'a ServiceEndpoint,
+    core: &'a Core,
     run: &'a RunId,
     session: &'a SessionKey,
     display: Option<InlineDisplay<'a>>,
@@ -454,12 +455,12 @@ fn encode(
     reset: bool,
     trim: Trim<'_>,
 ) -> Result<Vec<u8>, Error> {
-    let (endpoint, run, session) = (projection.endpoint, projection.run, projection.session);
+    let (core, run, session) = (projection.core, projection.run, projection.session);
     let cursor = |position: Option<NativePosition>| {
         position
             .map(|position| {
                 let witness = Cursor::new(run, session, &history.generation, budget, position);
-                TranscriptCursor::new(&endpoint.encode_cursor(CURSOR, &witness)?)
+                TranscriptCursor::new(&core.encode_cursor(CURSOR, &witness)?)
                     .map_err(|_| Error::Internal)
             })
             .transpose()
@@ -538,7 +539,7 @@ fn encode_entry(
     generation: &str,
     part_limit: usize,
 ) -> Result<TranscriptItem, Error> {
-    let (endpoint, run, session) = (projection.endpoint, projection.run, projection.session);
+    let (core, run, session) = (projection.core, projection.run, projection.session);
     let end = entry
         .text
         .char_indices()
@@ -573,7 +574,7 @@ fn encode_entry(
                 .as_ref()
                 .and_then(reviewq_core::history::ContentReference::file)
                 .ok_or(Error::Internal)?;
-            Some(parts::cursor(endpoint, run, session, file, first)?)
+            Some(parts::cursor(core, run, session, file, first)?)
         }
         None => None,
     };
@@ -600,7 +601,7 @@ fn encode_entry(
                 .iter()
                 .take(part_limit)
                 .map(|part| {
-                    let mut projected = visible_part(endpoint, run, session, part)?;
+                    let mut projected = visible_part(core, run, session, part)?;
                     if let Some(display) = &projection.display {
                         display.entry(&mut projected, entry, generation, Some(part));
                     }
@@ -612,14 +613,14 @@ fn encode_entry(
             .content
             .as_ref()
             .filter(|_| entry.text_bytes.is_some_and(|count| count > end as u64))
-            .map(|source| content::reference(endpoint, run, session, source))
+            .map(|source| content::reference(core, run, session, source))
             .transpose()?,
         text_bytes: entry.text_bytes.and_then(SafeCount::new),
     })
 }
 
 fn visible_part(
-    endpoint: &ServiceEndpoint,
+    core: &Core,
     run: &RunId,
     session: &SessionKey,
     part: &VisiblePart,
@@ -628,7 +629,7 @@ fn visible_part(
     let content_ref = part
         .content
         .as_ref()
-        .map(|source| content::reference(endpoint, run, session, source))
+        .map(|source| content::reference(core, run, session, source))
         .transpose()?;
     let tool_state = |value| match value {
         ToolState::Running => TranscriptToolState::Running,

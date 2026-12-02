@@ -4,14 +4,14 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Core;
 use crate::Error;
-use crate::access::Actor;
+use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::{
     DeliveryState, MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageHistory,
     MessageHistoryStore, MessagePosition, RecordedMessage, RecordedPurpose,
 };
-use crate::sqlite::queue::{parse, text};
+use crate::rows::{parse, text};
 use crate::sqlite::reports::authorize_run;
 
 impl MessageHistoryStore for Core {

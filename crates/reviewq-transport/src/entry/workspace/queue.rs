@@ -54,11 +54,11 @@ pub(in crate::entry) async fn list(
         &query.search,
         query.order as u8,
     ))?;
-    let endpoint = &entry.auth.endpoint;
+    let core = &entry.core;
     let after = cursor
         .as_deref()
         .map(|cursor| {
-            let pos: Position = endpoint.decode_cursor(CURSOR, cursor)?;
+            let pos: Position = core.decode_cursor(CURSOR, cursor)?;
             if pos.filter != filter {
                 return Err(Error::CursorExpired);
             }
@@ -77,7 +77,7 @@ pub(in crate::entry) async fn list(
         })
         .transpose()?;
     let page = entry.store.read_queue(actor, query, after, limit).await?;
-    let active = entry.active_source().await?;
+    let active = entry.source.current().await?;
     if active.revision != page.value.settings_revision {
         return Err(Error::StaleRevision.into());
     }
@@ -86,7 +86,7 @@ pub(in crate::entry) async fn list(
         .next
         .map(|pos| {
             let key = pos.key;
-            let token = endpoint.encode_cursor(
+            let token = core.encode_cursor(
                 CURSOR,
                 &Position {
                     context: pos.context.into(),

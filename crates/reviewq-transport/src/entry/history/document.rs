@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::access::Actor;
+use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::history::ContentReference;
 use reviewq_core::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
@@ -43,12 +43,7 @@ pub(in crate::entry) async fn document(
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let address = (parse(&run)?, parse(&session)?);
-    let reference = Locator::decode(
-        &entry.auth.endpoint,
-        &query.reference,
-        &address.0,
-        &address.1,
-    )?;
+    let reference = Locator::decode(&entry.core, &query.reference, &address.0, &address.1)?;
     let offset = query.byte_offset.unwrap_or(0);
     if offset != 0 && query.sha256.is_none() {
         return Err(Error::CursorExpired.into());
@@ -192,12 +187,7 @@ pub(in crate::entry) async fn markdown(
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let address = (parse(&run)?, parse(&session)?);
-    let reference = Locator::decode(
-        &entry.auth.endpoint,
-        &query.reference,
-        &address.0,
-        &address.1,
-    )?;
+    let reference = Locator::decode(&entry.core, &query.reference, &address.0, &address.1)?;
     let verified = read(
         &entry,
         actor,
@@ -235,7 +225,7 @@ pub(in crate::entry) async fn drawing_source(
     offset: u64,
     expected: ReportHash,
 ) -> Result<String, Error> {
-    let reference = Locator::decode(&entry.auth.endpoint, token, &run, &session)?;
+    let reference = Locator::decode(&entry.core, token, &run, &session)?;
     let window = read(
         entry,
         actor,
