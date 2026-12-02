@@ -1,7 +1,7 @@
 use reviewq_core::Error;
-use reviewq_core::history::{
-    HistoryBookmark, HistorySession, NativeHistoryPage, NativeNavigation, NativePosition,
-    NavigationQuery, PromptGroup, PromptPosition, PromptPreview, VisibleKind,
+use reviewq_core::transcripts::{
+    Bookmark, Navigation, NavigationQuery, Position, PromptGroup, PromptPosition, PromptPreview,
+    TranscriptSession, VisibleKind, VisiblePage,
 };
 
 use super::Codex;
@@ -12,22 +12,22 @@ const ITEMS: u16 = 24;
 impl Codex {
     pub(super) async fn read_prompt_navigation(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         query: NavigationQuery,
-    ) -> Result<NativeNavigation, Error> {
+    ) -> Result<Navigation, Error> {
         match query {
             NavigationQuery::Overview { groups, start } if (1..=64).contains(&groups) => {
                 let (mut position, mut ordinal, mut generation) = match start {
                     Some((start, generation)) => {
-                        let HistoryBookmark::Rpc(position) = start.bookmark else {
+                        let Bookmark::Live(position) = start.bookmark else {
                             return Err(Error::CursorExpired);
                         };
                         (position, start.next_ordinal, Some(generation))
                     }
                     None => (
-                        NativePosition {
+                        Position {
                             ascending: true,
-                            ..NativePosition::default()
+                            ..Position::default()
                         },
                         1,
                         None,
@@ -60,7 +60,7 @@ impl Codex {
                     };
                     position = newer.clone();
                 }
-                Ok(NativeNavigation::Overview {
+                Ok(Navigation::Overview {
                     generation: generation.ok_or(Error::Internal)?,
                     total: ordinal - 1,
                     complete: next.is_none(),
@@ -75,7 +75,7 @@ impl Codex {
                 limit,
                 generation,
             } if (1..=50).contains(&limit) && start.next_ordinal <= first => {
-                let HistoryBookmark::Rpc(mut position) = start.bookmark else {
+                let Bookmark::Live(mut position) = start.bookmark else {
                     return Err(Error::CursorExpired);
                 };
                 let mut ordinal = start.next_ordinal;
@@ -104,7 +104,7 @@ impl Codex {
                                 let (base, turn) =
                                     page.within.as_ref().ok_or(Error::Unavailable)?;
                                 let mut position = base.clone();
-                                position.within = Some(reviewq_core::history::TurnWindow {
+                                position.within = Some(reviewq_core::transcripts::TurnWindow {
                                     turn: turn.clone(),
                                     forward: true,
                                     item_cursor: None,
@@ -118,7 +118,7 @@ impl Codex {
                             entry: entry.id.clone(),
                             at_ms: entry.at_ms,
                             text: entry.text.chars().take(160).collect(),
-                            anchor: HistoryBookmark::Rpc(current.clone()),
+                            anchor: Bookmark::Live(current.clone()),
                             after: bookmark(ordinal, after.clone()),
                         });
                         if items.len() == usize::from(limit) {
@@ -130,14 +130,14 @@ impl Codex {
                     }
                     if let Some(bookmark) = next.as_mut() {
                         bookmark.next_ordinal = ordinal;
-                        if let HistoryBookmark::Rpc(newer) = &bookmark.bookmark {
+                        if let Bookmark::Live(newer) = &bookmark.bookmark {
                             position = newer.clone();
                         }
                     } else {
                         break;
                     }
                 }
-                Ok(NativeNavigation::Previews {
+                Ok(Navigation::Previews {
                     generation: generation.ok_or(Error::Internal)?,
                     complete: next.is_none(),
                     items,
@@ -149,13 +149,13 @@ impl Codex {
     }
 }
 
-fn bookmark(next_ordinal: u64, position: NativePosition) -> PromptPosition {
+fn bookmark(next_ordinal: u64, position: Position) -> PromptPosition {
     PromptPosition {
         next_ordinal,
-        bookmark: HistoryBookmark::Rpc(position),
+        bookmark: Bookmark::Live(position),
     }
 }
-fn bind_generation(current: &mut Option<String>, page: &NativeHistoryPage) -> Result<(), Error> {
+fn bind_generation(current: &mut Option<String>, page: &VisiblePage) -> Result<(), Error> {
     if current
         .as_ref()
         .is_some_and(|prior| prior != &page.generation)
@@ -165,10 +165,7 @@ fn bind_generation(current: &mut Option<String>, page: &NativeHistoryPage) -> Re
     current.get_or_insert_with(|| page.generation.clone());
     Ok(())
 }
-fn progress(
-    current: &NativePosition,
-    page: &NativeHistoryPage,
-) -> Result<Option<NativePosition>, Error> {
+fn progress(current: &Position, page: &VisiblePage) -> Result<Option<Position>, Error> {
     if page.newer.as_ref() == Some(current) {
         return Err(Error::CursorExpired);
     }

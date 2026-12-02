@@ -1,21 +1,21 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::history::{HistoryParent, HistorySession};
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
 use reviewq_core::providers::agents::identity::AgentBinding;
+use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
 use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::reader::NameBudget;
-use super::records::{ID_BYTES, invalid, object, string};
-use super::{Cancel, file, locator};
+use reviewq_core::transcripts::file::json::NameBudget;
+use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
+use reviewq_core::transcripts::file::{Cancel, locate, position, reader};
+
+use super::format::CODEX;
 use crate::question_wire::NATIVE_QUESTION_TOOL;
 
 const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
@@ -31,7 +31,7 @@ pub(crate) async fn codex_opening(
 }
 
 pub(crate) async fn codex_question_opening(
-    session: HistorySession,
+    session: TranscriptSession,
     path: PathBuf,
     call_id: String,
     turn: TurnId,
@@ -53,7 +53,7 @@ pub(crate) async fn codex_question_opening(
 
 async fn codex_call(
     binding: AgentBinding,
-    parent: Option<HistoryParent>,
+    parent: Option<TranscriptParent>,
     path: PathBuf,
     call_id: String,
     position: Option<u64>,
@@ -62,10 +62,10 @@ async fn codex_call(
     if binding.identity().provider() != HostProvider::Codex {
         return Err(Error::Forbidden);
     }
-    let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-    let stopped = cancel.0.clone();
+    let cancel = Cancel::new();
+    let stopped = cancel.flag();
     tokio::task::spawn_blocking(move || {
-        let source = locator::verify(&binding, parent.as_ref(), &path, &stopped)?
+        let source = locate::verify(&CODEX, &binding, parent.as_ref(), &path, &stopped)?
             .ok_or(Error::Unavailable)?;
         let length = source
             .file
@@ -73,7 +73,7 @@ async fn codex_call(
             .map_err(|_| Error::Unavailable)?
             .len();
         let mut budget = if expected_question_turn.is_some() {
-            file::READ_BUDGET
+            reader::READ_BUDGET
         } else {
             SEARCH_BYTES
         };
@@ -81,13 +81,13 @@ async fn codex_call(
             .as_ref()
             .map(|_| NATIVE_QUESTION_TOOL);
         let offset = if let Some(position) = position {
-            if position >= length || !file::boundary(&source.file, position)? {
+            if position >= length || !position::boundary(&source.file, position)? {
                 return Err(Error::Conflict);
             }
-            let end = file::next_line(&source.file, position, length, &mut budget, &stopped)?;
-            if !file::boundary(&source.file, end)?
+            let end = reader::next_line(&source.file, position, length, &mut budget, &stopped)?;
+            if !position::boundary(&source.file, end)?
                 || !opening(
-                    file::input(&source.file, position, end, &stopped),
+                    reader::input(&source.file, position, end, &stopped),
                     &call_id,
                     name,
                 )?
@@ -96,14 +96,14 @@ async fn codex_call(
             }
             position
         } else {
-            let mut end = file::end_of_line(&source.file, length, &mut budget, &stopped)?;
+            let mut end = reader::end_of_line(&source.file, length, &mut budget, &stopped)?;
             loop {
                 if end == 0 {
                     return Err(Error::Unavailable);
                 }
-                let start = file::end_of_line(&source.file, end - 1, &mut budget, &stopped)?;
+                let start = reader::end_of_line(&source.file, end - 1, &mut budget, &stopped)?;
                 if opening(
-                    file::input(&source.file, start, end, &stopped),
+                    reader::input(&source.file, start, end, &stopped),
                     &call_id,
                     name,
                 )
@@ -115,7 +115,7 @@ async fn codex_call(
             }
         };
         if let Some(turn) = expected_question_turn {
-            let mut turn_budget = file::READ_BUDGET;
+            let mut turn_budget = reader::READ_BUDGET;
             if super::turn_metadata::turn_before(&source, offset, &mut turn_budget, &stopped)?
                 .as_deref()
                 != Some(turn.as_str())
@@ -123,7 +123,7 @@ async fn codex_call(
                 return Err(Error::Conflict);
             }
         }
-        Ok((file::generation(&source)?, offset))
+        Ok((position::generation(&source)?, offset))
     })
     .await
     .map_err(|_| Error::Unavailable)?
@@ -178,7 +178,7 @@ fn response_call(input: impl Read) -> Result<Option<ResponseCall>, Error> {
 }
 
 pub(crate) async fn codex_question_answered(
-    session: HistorySession,
+    session: TranscriptSession,
     path: PathBuf,
     key: QuestionKey,
     digest: Option<[u8; 32]>,
@@ -186,23 +186,29 @@ pub(crate) async fn codex_question_answered(
     if session.binding.identity().provider() != HostProvider::Codex {
         return Err(Error::Forbidden);
     }
-    let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-    let stopped = cancel.0.clone();
+    let cancel = Cancel::new();
+    let stopped = cancel.flag();
     tokio::task::spawn_blocking(move || {
-        let source = locator::verify(&session.binding, session.parent.as_ref(), &path, &stopped)?
-            .ok_or(Error::Unavailable)?;
+        let source = locate::verify(
+            &CODEX,
+            &session.binding,
+            session.parent.as_ref(),
+            &path,
+            &stopped,
+        )?
+        .ok_or(Error::Unavailable)?;
         let file = &source.file;
         let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
-        let mut budget = file::READ_BUDGET;
-        if file::generation(&source)? != key.anchor.generation
+        let mut budget = reader::READ_BUDGET;
+        if position::generation(&source)? != key.anchor.generation
             || key.anchor.opening >= length
-            || !file::boundary(file, key.anchor.opening)?
+            || !position::boundary(file, key.anchor.opening)?
         {
             return Err(Error::CursorExpired);
         }
-        let mut lines = file::Lines::new(file, &stopped);
+        let mut lines = reader::Lines::new(file, &stopped);
         let mut start = lines.next(key.anchor.opening, length, &mut budget)?;
-        if !file::boundary(file, start)?
+        if !position::boundary(file, start)?
             || !opening(
                 lines.input(key.anchor.opening, start),
                 key.item.as_str(),
@@ -213,7 +219,7 @@ pub(crate) async fn codex_question_answered(
         }
         let mut ended = false;
         let mut remaining_after_end = 256_u16;
-        for _ in 0..file::MAX_RECORDS {
+        for _ in 0..reader::MAX_RECORDS {
             if start == length || remaining_after_end == 0 {
                 break;
             }
@@ -224,7 +230,7 @@ pub(crate) async fn codex_question_answered(
                 Err(Error::PayloadTooLarge) if ended => break,
                 result => result?,
             };
-            if end == length && !file::boundary(file, end)? {
+            if end == length && !position::boundary(file, end)? {
                 break;
             }
             match answer(lines.input(start, end), &key, digest, !ended) {

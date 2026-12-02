@@ -3,18 +3,17 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::history::SourceAnchor;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
 };
+use reviewq_core::transcripts::SourceAnchor;
 use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::locator::Source;
-use super::{file, records};
 use crate::question_wire::{ASYNC_FORM_BYTES, AsyncQuestions, request_id};
+use reviewq_core::transcripts::file::{FileSource, position, reader, records};
 
 const MAX_FORMS: usize = 8;
 const ANSWER_BYTES: u64 = 384 * 1024;
@@ -68,10 +67,10 @@ struct Observation {
 }
 
 impl Observation {
-    fn located(self, source: &Source, state: QuestionStatus) -> QuestionForm {
+    fn located(self, source: &FileSource, state: QuestionStatus) -> QuestionForm {
         let mut form = self.evidence.form(state);
         let anchor = self.evidence.key.anchor;
-        let file = file::file_position(&source.file, anchor.opening, self.end).ok();
+        let file = position::file_position(&source.file, anchor.opening, self.end).ok();
         form.locator = file.map(|file| SourceAnchor {
             generation: anchor.generation,
             file,
@@ -110,14 +109,14 @@ fn unverified_state(state: QuestionStatus) -> QuestionStatus {
 }
 
 pub(super) fn read(
-    source: &Source,
+    source: &FileSource,
     known: &[ObservedAsyncQuestion],
     request: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<Vec<QuestionForm>, Error> {
-    let generation = file::generation(source)?;
+    let generation = position::generation(source)?;
     let length = length(source)?;
-    let mut lines = file::Lines::new(&source.file, cancel);
+    let mut lines = reader::Lines::new(&source.file, cancel);
     let mut forms = Vec::with_capacity(known.len());
     let mut candidates = Vec::new();
     let mut proofs = Vec::new();
@@ -185,12 +184,12 @@ pub(super) fn read(
 }
 
 pub(super) fn observe(
-    source: &Source,
+    source: &FileSource,
     started_at_ms: i64,
     known: &[ObservedAsyncQuestion],
     cancel: &AtomicBool,
 ) -> Result<Vec<ObservedAsyncQuestion>, Error> {
-    let generation = file::generation(source)?;
+    let generation = position::generation(source)?;
     let complete = end(source, length(source)?, cancel)?;
     let mut evidence: Vec<_> = recent(source, cancel, &generation, complete)?
         .into_iter()
@@ -202,7 +201,7 @@ pub(super) fn observe(
                 .any(|row| row.key.request == evidence.key.request)
         })
         .collect();
-    let mut lines = file::Lines::new(&source.file, cancel);
+    let mut lines = reader::Lines::new(&source.file, cancel);
     for item in known.iter().filter(|item| {
         matches!(
             item.state,
@@ -221,16 +220,16 @@ pub(super) fn observe(
 }
 
 pub(super) fn native_locations(
-    source: &Source,
+    source: &FileSource,
     wanted: &[(TurnId, InputId)],
     cancel: &AtomicBool,
 ) -> Result<HashMap<(TurnId, InputId), SourceAnchor>, Error> {
-    let generation = file::generation(source)?;
+    let generation = position::generation(source)?;
     let mut found = HashMap::new();
     let mut budget = NATIVE_LOCATOR_BYTES;
-    let mut offset = file::end_of_line(&source.file, length(source)?, &mut budget, cancel)?;
-    let mut turn_budget = records::NATIVE_QUESTION_TURN_BYTES;
-    let mut lines = file::Lines::new(&source.file, cancel);
+    let mut offset = reader::end_of_line(&source.file, length(source)?, &mut budget, cancel)?;
+    let mut turn_budget = super::records::questions::NATIVE_QUESTION_TURN_BYTES;
+    let mut lines = reader::Lines::new(&source.file, cancel);
     for _ in 0..DISCOVERY_RECORDS {
         if offset == 0 || found.len() == wanted.len() {
             break;
@@ -239,18 +238,24 @@ pub(super) fn native_locations(
             break;
         };
         if let Some(mut row) = records::project(
-            source.provider,
+            source.format,
             lines.input(start, offset),
-            &source.native_id,
+            &source.session_id,
             source.root_session.as_ref(),
             0,
             0,
         ) && row.native_question
             && wanted.iter().any(|(_, item)| *item == row.id)
-            && records::bind_native_question(&mut row, source, start, &mut turn_budget, cancel)
+            && super::records::questions::bind_native_question(
+                &mut row,
+                source,
+                start,
+                &mut turn_budget,
+                cancel,
+            )
             && let Some(turn) = row.turn
             && let Some(key) = wanted.iter().find(|(t, id)| *t == turn && *id == row.id)
-            && let Ok(file) = file::file_position(&source.file, start, offset)
+            && let Ok(file) = position::file_position(&source.file, start, offset)
         {
             found.entry(key.clone()).or_insert_with(|| SourceAnchor {
                 generation: generation.clone(),
@@ -263,11 +268,11 @@ pub(super) fn native_locations(
 }
 
 pub(super) fn prove(
-    source: &Source,
+    source: &FileSource,
     evidence: &ObservedAsyncQuestion,
     cancel: &AtomicBool,
 ) -> Result<QuestionForm, Error> {
-    let generation = file::generation(source)?;
+    let generation = position::generation(source)?;
     if evidence.state != QuestionStatus::Pending {
         return Err(Error::PreconditionFailed);
     }
@@ -275,10 +280,10 @@ pub(super) fn prove(
         return Err(Error::StaleRevision);
     }
     let complete = length(source)?;
-    if !file::boundary(&source.file, complete)? {
+    if !position::boundary(&source.file, complete)? {
         return Err(Error::Unavailable);
     }
-    let mut lines = file::Lines::new(&source.file, cancel);
+    let mut lines = reader::Lines::new(&source.file, cancel);
     let found =
         exact(source, &mut lines, &generation, complete, evidence)?.ok_or(Error::StaleRevision)?;
     let state = if answered_after(source, &mut lines, complete, &evidence.key)? {
@@ -289,7 +294,7 @@ pub(super) fn prove(
     Ok(found.located(source, state))
 }
 
-fn length(source: &Source) -> Result<u64, Error> {
+fn length(source: &FileSource) -> Result<u64, Error> {
     Ok(source
         .file
         .metadata()
@@ -297,20 +302,20 @@ fn length(source: &Source) -> Result<u64, Error> {
         .len())
 }
 
-fn end(source: &Source, length: u64, cancel: &AtomicBool) -> Result<u64, Error> {
+fn end(source: &FileSource, length: u64, cancel: &AtomicBool) -> Result<u64, Error> {
     let mut budget = PROOF_BYTES;
-    file::end_of_line(&source.file, length, &mut budget, cancel)
+    reader::end_of_line(&source.file, length, &mut budget, cancel)
 }
 
 fn exact(
-    source: &Source,
-    lines: &mut file::Lines<'_>,
+    source: &FileSource,
+    lines: &mut reader::Lines<'_>,
     generation: &str,
     length: u64,
     evidence: &ObservedAsyncQuestion,
 ) -> Result<Option<Observation>, Error> {
     let start = evidence.key.anchor.opening;
-    if start >= length || !file::boundary(&source.file, start)? {
+    if start >= length || !position::boundary(&source.file, start)? {
         return Ok(None);
     }
     let mut budget = ASYNC_FORM_BYTES;
@@ -337,7 +342,7 @@ fn exact(
 }
 
 fn recent(
-    source: &Source,
+    source: &FileSource,
     cancel: &AtomicBool,
     generation: &str,
     complete: u64,
@@ -347,7 +352,7 @@ fn recent(
     let mut seen = HashSet::new();
     let mut offset = complete;
     let mut budget = DISCOVERY_BYTES;
-    let mut lines = file::Lines::new(&source.file, cancel);
+    let mut lines = reader::Lines::new(&source.file, cancel);
     for _ in 0..DISCOVERY_RECORDS {
         if offset == 0 || output.len() == MAX_FORMS {
             break;
@@ -378,8 +383,8 @@ fn recent(
 }
 
 fn answered_after(
-    source: &Source,
-    lines: &mut file::Lines<'_>,
+    source: &FileSource,
+    lines: &mut reader::Lines<'_>,
     complete: u64,
     key: &QuestionKey,
 ) -> Result<bool, Error> {
@@ -389,8 +394,8 @@ fn answered_after(
 }
 
 fn check_replies(
-    source: &Source,
-    lines: &mut file::Lines<'_>,
+    source: &FileSource,
+    lines: &mut reader::Lines<'_>,
     complete: u64,
     proofs: &mut [ReplyProof],
 ) -> Result<(), Error> {
@@ -429,7 +434,7 @@ fn check_replies(
     Err(Error::Unavailable)
 }
 
-fn answer_address(bytes: &[u8], source: &Source) -> Option<String> {
+fn answer_address(bytes: &[u8], source: &FileSource) -> Option<String> {
     let record = event(bytes, source, b"UserMessage")?;
     if record.payload.item.kind != "UserMessage" {
         return None;
@@ -453,7 +458,12 @@ fn address(key: &QuestionKey) -> String {
     format!("{}:{}", key.turn, key.item)
 }
 
-fn raw_record(lines: &file::Lines<'_>, start: u64, end: u64, limit: u64) -> Result<Vec<u8>, Error> {
+fn raw_record(
+    lines: &reader::Lines<'_>,
+    start: u64,
+    end: u64,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     lines
         .input(start, end)
@@ -466,8 +476,8 @@ fn raw_record(lines: &file::Lines<'_>, start: u64, end: u64, limit: u64) -> Resu
     Ok(bytes)
 }
 
-fn event(bytes: &[u8], source: &Source, marker: &[u8]) -> Option<Record> {
-    if source.provider != HostProvider::Codex
+fn event(bytes: &[u8], source: &FileSource, marker: &[u8]) -> Option<Record> {
+    if source.format.agent() != HostProvider::Codex
         || !bytes.windows(marker.len()).any(|bytes| bytes == marker)
     {
         return None;
@@ -475,13 +485,13 @@ fn event(bytes: &[u8], source: &Source, marker: &[u8]) -> Option<Record> {
     let record: Record = serde_json::from_slice(bytes).ok()?;
     (record.kind == "event_msg"
         && record.payload.kind == "item_completed"
-        && record.payload.thread_id == source.native_id.as_str()
+        && record.payload.thread_id == source.session_id.as_str()
         && !record.payload.turn_id.is_empty()
         && record.payload.item.moderation.is_none())
     .then_some(record)
 }
 
-fn project(bytes: &[u8], source: &Source, generation: &str, start: u64) -> Option<Observation> {
+fn project(bytes: &[u8], source: &FileSource, generation: &str, start: u64) -> Option<Observation> {
     let record = event(bytes, source, b"AgentMessage")?;
     let event = record.payload;
     if event.item.kind != "AgentMessage" || event.item.delivery.as_deref() != Some("async") {
@@ -501,7 +511,7 @@ fn project(bytes: &[u8], source: &Source, generation: &str, start: u64) -> Optio
         evidence: ObservedAsyncQuestion {
             key,
             line_sha256: ReportHash::from_sha256(Sha256::digest(bytes).into()),
-            occurred_at_ms: super::records::date(record.timestamp)?,
+            occurred_at_ms: reviewq_core::transcripts::file::json::date(record.timestamp)?,
             state: QuestionStatus::Pending,
         },
         questions,

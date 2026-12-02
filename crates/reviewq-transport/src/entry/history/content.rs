@@ -6,7 +6,7 @@ use axum::http::HeaderMap;
 use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::history::{ContentReference, FileContentRef, NativePosition, RpcContentRef};
+use reviewq_core::transcripts::{self, ContentReference, FileContentRef, LiveContentRef};
 use reviewq_protocol::api::transcripts::{
     TranscriptAvailability, TranscriptContent, TranscriptContentResponse, TranscriptText,
 };
@@ -77,7 +77,7 @@ impl Locator {
                 part,
                 position: point.clone().into(),
             }),
-            Position::Rpc { turn, hash } => ContentReference::Rpc(RpcContentRef {
+            Position::Rpc { turn, hash } => ContentReference::Live(LiveContentRef {
                 generation,
                 entry,
                 part,
@@ -144,17 +144,18 @@ pub(in crate::entry) async fn read_content(
         0
     };
     let source = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let result = match reference.source()? {
         ContentReference::File(verified) => {
             entry
-                .file_history
+                .file_transcripts
                 .content(source.value.clone(), verified, offset, limit)
                 .await
         }
-        ContentReference::Rpc(verified) => {
+        ContentReference::Live(verified) => {
             entry
                 .host
                 .as_ref()
@@ -166,16 +167,21 @@ pub(in crate::entry) async fn read_content(
     let (generation, text, next, reset) = match result {
         Ok(result) => (result.generation, result.text, result.next_offset, false),
         Err(Error::CursorExpired) => {
-            let current =
-                super::native_page(entry, source.value.clone(), NativePosition::default(), 1)
-                    .await?;
+            let current = super::native_page(
+                entry,
+                source.value.clone(),
+                transcripts::Position::default(),
+                1,
+            )
+            .await?;
             (current.generation, String::new(), None, true)
         }
         Err(error) => return Err(error),
     };
     if entry
-        .store
-        .history_session(actor, run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor, run.clone(), session.clone())
         .await?
         .value
         != source.value
@@ -232,7 +238,7 @@ pub(super) fn ranged_reference(
                 point: source.position.clone().into(),
             },
         ),
-        ContentReference::Rpc(source) => (
+        ContentReference::Live(source) => (
             &source.generation,
             &source.entry,
             source.part,

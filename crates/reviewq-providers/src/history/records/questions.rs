@@ -2,14 +2,20 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::history::{VisibleKind, VisiblePartKind};
 use reviewq_core::hosts::Question;
+use reviewq_core::transcripts::{VisibleKind, VisiblePartKind};
 use reviewq_protocol::ids::{AgentSessionId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::super::locator::Source;
 use super::super::turn_metadata;
-use super::{Event, MAX_CONTENT_BLOCKS, Message, Part, Record, Text, Window, invalid, tools};
+use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::json::invalid;
+use reviewq_core::transcripts::file::records::{
+    MAX_CONTENT_BLOCKS, Message, Part, Record, Text, Window,
+};
+use reviewq_core::transcripts::tools;
+
+use super::Event;
 use crate::question_wire::{AsyncQuestions, NATIVE_QUESTION_TOOL, request_id};
 
 pub(in crate::history) const NATIVE_QUESTION_TURN_BYTES: u64 = 16 * 1024 * 1024;
@@ -103,7 +109,7 @@ pub(super) fn native_opening(event: &mut Event, thread: &AgentSessionId) -> Opti
 
 pub(in crate::history) fn bind_native_question(
     record: &mut Record,
-    source: &Source,
+    source: &FileSource,
     offset: u64,
     budget: &mut u64,
     cancel: &AtomicBool,
@@ -127,7 +133,11 @@ pub(in crate::history) fn bind_native_question(
     record.parts.push(Part {
         index: 0,
         kind: VisiblePartKind::UserQuestion {
-            request: request_id(source.native_id.as_str(), turn.as_str(), record.id.as_str()),
+            request: request_id(
+                source.session_id.as_str(),
+                turn.as_str(),
+                record.id.as_str(),
+            ),
             questions: Vec::new(),
             outcome: None,
         },

@@ -53,7 +53,7 @@ pub fn displayed_markdown(source: &str) -> Option<String> {
 }
 
 pub(crate) fn displayed_document(source: &str) -> Option<String> {
-    reader_text(source, crate::history::document::MAX_INDEX_BYTES)
+    reader_text(source, crate::transcripts::document::MAX_INDEX_BYTES)
 }
 
 /// Optional plain text for a distant note. The browser retains its existing projection for

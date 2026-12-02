@@ -2,9 +2,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 use reviewq_core::Error;
-use reviewq_core::history::{
-    HistorySession, NativeHistoryPage, NativePosition, TurnWindow, VisibleEntry, VisibleKind,
-    VisiblePart, VisiblePartKind,
+use reviewq_core::transcripts::{
+    Position, TranscriptSession, TurnWindow, VisibleItem, VisibleKind, VisiblePage, VisiblePart,
+    VisiblePartKind,
 };
 use reviewq_protocol::ids::{InputId, TurnId};
 use serde::Deserialize;
@@ -97,7 +97,7 @@ pub(super) enum Content {
 }
 
 pub(super) struct ProjectedHistory {
-    pub(super) page: NativeHistoryPage,
+    pub(super) page: VisiblePage,
     pub(super) partial: bool,
 }
 
@@ -134,10 +134,10 @@ impl Codex {
 
     pub(super) async fn read_history(
         &self,
-        target: HistorySession,
-        position: NativePosition,
+        target: TranscriptSession,
+        position: Position,
         limit: u16,
-    ) -> Result<NativeHistoryPage, Error> {
+    ) -> Result<VisiblePage, Error> {
         Ok(self
             .read_history_projected(target, position, limit, true)
             .await?
@@ -146,8 +146,8 @@ impl Codex {
 
     pub(super) async fn read_history_projected(
         &self,
-        target: HistorySession,
-        mut position: NativePosition,
+        target: TranscriptSession,
+        mut position: Position,
         limit: u16,
         previews: bool,
     ) -> Result<ProjectedHistory, Error> {
@@ -159,7 +159,7 @@ impl Codex {
             return Err(Error::CursorExpired);
         }
         let generation = self.history_generation(&thread).await?;
-        let from_tail = position == NativePosition::default();
+        let from_tail = position == Position::default();
         let mut turns = self
             .turns(
                 &thread.id,
@@ -188,7 +188,7 @@ impl Codex {
         }
         let Some(turn) = turns.data.pop() else {
             return Ok(ProjectedHistory {
-                page: NativeHistoryPage {
+                page: VisiblePage {
                     generation,
                     entries: Vec::new(),
                     older: None,
@@ -231,7 +231,7 @@ impl Codex {
                     Ok(items) => items,
                     Err(Error::Unavailable | Error::NotFound) => {
                         return Ok(ProjectedHistory {
-                            page: NativeHistoryPage {
+                            page: VisiblePage {
                                 generation,
                                 entries: Vec::new(),
                                 older,
@@ -288,7 +288,7 @@ impl Codex {
             newer = backwards.or(newer);
         }
         Ok(ProjectedHistory {
-            page: NativeHistoryPage {
+            page: VisiblePage {
                 generation,
                 entries,
                 older,
@@ -328,20 +328,20 @@ impl Codex {
 }
 
 fn turn_neighbors(
-    position: &NativePosition,
+    position: &Position,
     id: &TurnId,
     turns: Turns,
     from_tail: bool,
-) -> (Option<NativePosition>, Option<NativePosition>) {
-    let next = turns.next_cursor.map(|cursor| NativePosition {
+) -> (Option<Position>, Option<Position>) {
+    let next = turns.next_cursor.map(|cursor| Position {
         cursor: Some(cursor),
         ascending: position.ascending,
-        ..NativePosition::default()
+        ..Position::default()
     });
     let previous = if from_tail {
         None
     } else {
-        turns.backwards_cursor.map(|cursor| NativePosition {
+        turns.backwards_cursor.map(|cursor| Position {
             cursor: Some(cursor),
             ascending: !position.ascending,
             skip_turn: Some(id.clone()),
@@ -356,12 +356,7 @@ fn turn_neighbors(
     }
 }
 
-fn within(
-    position: &NativePosition,
-    turn: &TurnId,
-    item_cursor: String,
-    forward: bool,
-) -> NativePosition {
+fn within(position: &Position, turn: &TurnId, item_cursor: String, forward: bool) -> Position {
     let mut result = position.clone();
     result.within = Some(TurnWindow {
         turn: turn.clone(),
@@ -378,7 +373,7 @@ pub(super) fn visible(
     turn: &TurnId,
     started: Option<i64>,
     completed: Option<i64>,
-) -> Option<Result<VisibleEntry, Error>> {
+) -> Option<Result<VisibleItem, Error>> {
     let mut parts = Vec::new();
     let mut delivery_id = None;
     let (id, text, kind, at_ms) = match item {
@@ -401,7 +396,7 @@ pub(super) fn visible(
         Item::AgentMessage { id, text, .. } => (id, text, VisibleKind::Assistant, completed),
         Item::Plan { id, text } => {
             parts.push(VisiblePart {
-                native_index: 0,
+                index: 0,
                 kind: VisiblePartKind::Plan,
                 text_bytes: text.len() as u64,
                 text,
@@ -463,7 +458,7 @@ pub(super) fn visible(
     };
     Some(
         id.parse()
-            .map(|id| VisibleEntry {
+            .map(|id| VisibleItem {
                 id,
                 turn: Some(turn.clone()),
                 delivery_id,
@@ -487,13 +482,13 @@ fn rpc_tool(
     result: Option<String>,
 ) -> Option<Vec<VisiblePart>> {
     let call: InputId = id.parse().ok()?;
-    let state = crate::history::tools::state(Some(&status));
+    let state = reviewq_core::transcripts::tools::state(Some(&status));
     let mut parts = vec![VisiblePart {
-        native_index: 0,
+        index: 0,
         kind: VisiblePartKind::ToolCall {
             call: call.clone(),
             name: name.to_owned(),
-            label: crate::history::tools::label(name),
+            label: reviewq_core::transcripts::tools::label(name),
             state,
         },
         text_bytes: argument.len() as u64,
@@ -502,7 +497,7 @@ fn rpc_tool(
     }];
     if let Some(text) = result.filter(|value| !value.is_empty()) {
         parts.push(VisiblePart {
-            native_index: 1,
+            index: 1,
             kind: VisiblePartKind::ToolResult { call, state },
             text_bytes: text.len() as u64,
             text,

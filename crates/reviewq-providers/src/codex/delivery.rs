@@ -188,7 +188,7 @@ impl Codex {
                     .session
                     .parent
                     .as_ref()
-                    .map(|parent| parent.native_id.as_str())
+                    .map(|parent| parent.session_id.as_str())
             {
                 return Err(DeliveryObservation::Rejected);
             }

@@ -2,7 +2,6 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
@@ -10,9 +9,11 @@ use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::reader::NameBudget;
-use super::records::{ID_BYTES, invalid, object, string};
-use super::{Cancel, file, locator};
+use reviewq_core::transcripts::file::json::NameBudget;
+use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
+use reviewq_core::transcripts::file::{Cancel, FileSource, locate, reader};
+
+use super::format::CODEX;
 
 const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -67,13 +68,13 @@ pub(crate) async fn codex_turn_started(
 
 /// Resolves the native turn boundary immediately preceding an opening item.
 pub(super) fn turn_before(
-    source: &locator::Source,
+    source: &FileSource,
     mut end: u64,
     budget: &mut u64,
     cancelled: &AtomicBool,
 ) -> Result<Option<String>, Error> {
-    let mut lines = file::Lines::new(&source.file, cancelled);
-    for _ in 0..file::MAX_RECORDS {
+    let mut lines = reader::Lines::new(&source.file, cancelled);
+    for _ in 0..reader::MAX_RECORDS {
         if end == 0 || *budget == 0 {
             break;
         }
@@ -87,7 +88,7 @@ pub(super) fn turn_before(
             if row
                 .thread
                 .as_deref()
-                .is_some_and(|thread| thread != source.native_id.as_str())
+                .is_some_and(|thread| thread != source.session_id.as_str())
             {
                 return Err(Error::Conflict);
             }
@@ -106,18 +107,19 @@ async fn scan<T: Send + 'static>(
     if binding.identity().provider() != HostProvider::Codex {
         return Err(Error::Forbidden);
     }
-    let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-    let stopped = cancel.0.clone();
+    let cancel = Cancel::new();
+    let stopped = cancel.flag();
     tokio::task::spawn_blocking(move || {
-        let source = locator::verify(&binding, None, &path, &stopped)?.ok_or(Error::Unavailable)?;
+        let source =
+            locate::verify(&CODEX, &binding, None, &path, &stopped)?.ok_or(Error::Unavailable)?;
         let length = source
             .file
             .metadata()
             .map_err(|_| Error::Unavailable)?
             .len();
         let mut budget = SEARCH_BYTES;
-        let mut end = file::end_of_line(&source.file, length, &mut budget, &stopped)?;
-        let mut lines = file::Lines::new(&source.file, &stopped);
+        let mut end = reader::end_of_line(&source.file, length, &mut budget, &stopped)?;
+        let mut lines = reader::Lines::new(&source.file, &stopped);
         while end > 0 {
             let start = lines.previous(end - 1, &mut budget)?;
             if let Ok(row) = read(lines.input(start, end))

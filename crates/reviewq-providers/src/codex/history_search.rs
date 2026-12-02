@@ -1,17 +1,19 @@
 use std::collections::VecDeque;
 
 use reviewq_core::Error;
-use reviewq_core::history::document::{Position, Query as DocumentQuery};
-use reviewq_core::history::search::document::{occurrences, project};
-use reviewq_core::history::search::rpc::{
-    RpcSearchEntry, RpcSearchPage, RpcSearchPoint, RpcSearchQuery,
-};
-use reviewq_core::history::search::{DocumentMatch, DocumentMatchMode, MAX_SEARCH_HITS, SearchHit};
-use reviewq_core::history::{
-    HistorySession, NativePosition, RpcContentRef, VisibleEntry, VisibleKind, VisiblePartKind,
-};
 use reviewq_core::markdown::displayed_markdown;
 use reviewq_core::search::{FoldedText, Literal, TextMatch};
+use reviewq_core::transcripts::document::{Position as DocumentPosition, Query as DocumentQuery};
+use reviewq_core::transcripts::search::document::{occurrences, project};
+use reviewq_core::transcripts::search::{
+    DocumentMatch, DocumentMatchMode, MAX_SEARCH_HITS, SearchHit,
+};
+use reviewq_core::transcripts::search::{
+    LiveSearchItem, LiveSearchPage, LiveSearchPoint, LiveSearchQuery,
+};
+use reviewq_core::transcripts::{
+    LiveContentRef, Position, TranscriptSession, VisibleItem, VisibleKind, VisiblePartKind,
+};
 use reviewq_protocol::ids::{InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
@@ -27,9 +29,9 @@ static READS: Semaphore = Semaphore::const_new(2);
 impl Codex {
     pub(super) async fn search_rpc_history(
         &self,
-        session: HistorySession,
-        query: RpcSearchQuery,
-    ) -> Result<RpcSearchPage, Error> {
+        session: TranscriptSession,
+        query: LiveSearchQuery,
+    ) -> Result<LiveSearchPage, Error> {
         let _slot =
             reviewq_utils::wait::permit_until(&READS, tokio::time::Instant::now() + LONG).await?;
         let observation = self.read_history_stamp(session.clone(), true).await?;
@@ -39,9 +41,9 @@ impl Codex {
             }
             position
         } else {
-            at_page(NativePosition {
+            at_page(Position {
                 ascending: !query.reverse,
-                ..NativePosition::default()
+                ..Position::default()
             })
         };
         let mut limit = at
@@ -84,7 +86,7 @@ impl Codex {
         if continuation.as_ref() == Some(&at.page) {
             return Err(Error::CursorExpired);
         }
-        let mut output = RpcSearchPage {
+        let mut output = LiveSearchPage {
             observation,
             hits: Vec::with_capacity(MAX_SEARCH_HITS),
             next: continuation.map(at_page),
@@ -113,8 +115,8 @@ impl Codex {
     }
 }
 
-fn at_page(page: NativePosition) -> RpcSearchPoint {
-    RpcSearchPoint {
+fn at_page(page: Position) -> LiveSearchPoint {
+    LiveSearchPoint {
         page,
         entry: None,
         part: 0,
@@ -138,13 +140,13 @@ impl Body<'_> {
 
 async fn search_entry(
     codex: &Codex,
-    entry: &VisibleEntry,
-    at: &RpcSearchPoint,
+    entry: &VisibleItem,
+    at: &LiveSearchPoint,
     page_size: u16,
     literal: &Literal,
     reverse: bool,
-    output: &mut RpcSearchPage,
-) -> Result<Option<RpcSearchPoint>, Error> {
+    output: &mut LiveSearchPage,
+) -> Result<Option<LiveSearchPoint>, Error> {
     let turn = entry.turn.as_ref().ok_or(Error::Unavailable)?;
     let mut bodies = if entry.parts.is_empty() {
         vec![Body {
@@ -164,7 +166,7 @@ async fn search_entry(
                     _ => None,
                 };
                 Body {
-                    part: Some(part.native_index),
+                    part: Some(part.index),
                     text: &part.text,
                     markdown: tool.is_none(),
                     tool,
@@ -175,7 +177,7 @@ async fn search_entry(
     if reverse {
         bodies.reverse();
     }
-    let witness = RpcSearchEntry {
+    let witness = LiveSearchItem {
         id: entry.id.clone(),
         hash: visible_digest(entry),
         page_size,
@@ -202,7 +204,7 @@ async fn search_entry(
         } else {
             0
         };
-        let mut point = RpcSearchPoint {
+        let mut point = LiveSearchPoint {
             page: at.page.clone(),
             entry: Some(witness.clone()),
             part: key,
@@ -217,7 +219,7 @@ async fn search_entry(
         if available == 0 {
             return Ok(Some(point));
         }
-        let reference = RpcContentRef {
+        let reference = LiveContentRef {
             generation: output.observation.generation.clone(),
             turn: turn.clone(),
             entry: entry.id.clone(),
@@ -250,7 +252,7 @@ async fn search_entry(
                         body.text.to_owned(),
                         reference.hash.clone(),
                         DocumentQuery {
-                            position: Position::AtByte(offset),
+                            position: DocumentPosition::AtByte(offset),
                             expected: Some(reference.hash.clone()),
                         },
                         true,
@@ -319,7 +321,7 @@ async fn search_entry(
             }
             Some(point)
         } else {
-            next_window.map(|window| RpcSearchPoint {
+            next_window.map(|window| LiveSearchPoint {
                 window: Some(window),
                 byte: if reverse { u64::MAX } else { 0 },
                 ..matcher.point.clone()
@@ -337,7 +339,7 @@ async fn search_entry(
     Ok(None)
 }
 
-fn visible_digest(entry: &VisibleEntry) -> ReportHash {
+fn visible_digest(entry: &VisibleItem) -> ReportHash {
     let mut hash = Sha256::new();
     let fields = std::iter::once(entry.text.as_str())
         .chain(entry.parts.iter().map(|part| part.text.as_str()));
@@ -349,8 +351,8 @@ fn visible_digest(entry: &VisibleEntry) -> ReportHash {
 }
 
 struct RpcMatches<'a> {
-    point: RpcSearchPoint,
-    reference: RpcContentRef,
+    point: LiveSearchPoint,
+    reference: LiveContentRef,
     literal: &'a Literal,
     available: usize,
     reverse: bool,
@@ -359,7 +361,7 @@ struct RpcMatches<'a> {
     ranged: bool,
     output_bytes: u64,
     tool: Option<&'a InputId>,
-    hits: VecDeque<SearchHit<RpcContentRef, RpcSearchPoint>>,
+    hits: VecDeque<SearchHit<LiveContentRef, LiveSearchPoint>>,
 }
 
 impl RpcMatches<'_> {
@@ -452,7 +454,7 @@ impl RpcMatches<'_> {
         span: TextMatch,
         anchor: u64,
         utf16: u64,
-    ) -> SearchHit<RpcContentRef, RpcSearchPoint> {
+    ) -> SearchHit<LiveContentRef, LiveSearchPoint> {
         let mut point = self.point.clone();
         point.byte = anchor;
         let before = &window[..span.start.byte];

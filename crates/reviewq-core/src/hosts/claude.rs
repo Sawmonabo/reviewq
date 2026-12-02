@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 
 use super::{DeliveryClaim, HostActivity, ObservedInput};
 use crate::Error;
-use crate::history::HistorySession;
 use crate::providers::agents::identity::AgentBinding;
 use crate::providers::agents::provider::TranscriptAnchor;
+use crate::transcripts::TranscriptSession;
 use crate::workflow::ReadyWorkflow;
 
 mod process;
@@ -116,7 +116,7 @@ pub struct ClaudeTurnResult {
 }
 
 pub struct ClaudeWorkflowContext {
-    pub session: HistorySession,
+    pub session: TranscriptSession,
     pub active_turn: Option<TurnId>,
     pub active_prompt: Option<InputId>,
     pub idle: bool,

@@ -13,7 +13,6 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::history::HistorySession;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::recovery::{
     Candidate, Episode, InterruptClaim, InterruptState, NativeFailure, Preferences,
@@ -22,6 +21,7 @@ use crate::hosts::recovery::{
 use crate::queue;
 use crate::rows::parse;
 use crate::settings;
+use crate::transcripts::TranscriptSession;
 
 mod dispatch;
 mod managed;
@@ -330,7 +330,7 @@ fn set_preferences(
 
 pub(crate) fn observe_failure(
     tx: &mut WriteTransaction<'_>,
-    session: &HistorySession,
+    session: &TranscriptSession,
     failure: NativeFailure,
 ) -> Result<(), Error> {
     let db = &**tx;

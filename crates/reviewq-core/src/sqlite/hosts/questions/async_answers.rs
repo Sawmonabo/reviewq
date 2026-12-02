@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use super::{check, offset, question_state};
 use crate::Error;
 use crate::actor::Actor;
-use crate::history::HistorySession;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{
     AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
@@ -17,8 +16,9 @@ use crate::hosts::{
 use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::rows::{parse, text};
-use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::delivery::{find_receipt, insert_intent};
+use crate::transcripts::TranscriptSession;
+use crate::transcripts::session;
 
 pub(in crate::sqlite::hosts) const OPERATION: &str = "async_question_answer";
 const FIELDS: &str =
@@ -27,7 +27,7 @@ const FIELDS: &str =
 
 pub(crate) fn list(
     db: &Connection,
-    session: &HistorySession,
+    session: &TranscriptSession,
     request: Option<&str>,
     active: bool,
 ) -> Result<Vec<ObservedAsyncQuestion>, Error> {
@@ -52,7 +52,7 @@ pub(crate) fn list(
 
 pub(crate) fn remember(
     db: &Connection,
-    session: &HistorySession,
+    session: &TranscriptSession,
     evidence: &ObservedAsyncQuestion,
 ) -> Result<bool, Error> {
     let state = match evidence.state {
@@ -80,7 +80,7 @@ pub(crate) fn remember(
 pub(super) fn admit(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
-    session: HistorySession,
+    session: TranscriptSession,
     submission: SubmissionId,
     question: ObservedAsyncQuestion,
     body: MessageBody,
@@ -181,8 +181,8 @@ pub(super) fn request_digest(target: &SessionTarget, request: &str, answer: [u8;
 pub(in crate::sqlite::hosts) fn binding(
     db: &Connection,
     target: &SessionTarget,
-) -> Result<HistorySession, Error> {
-    let session = history_session(
+) -> Result<TranscriptSession, Error> {
+    let session = session::load(
         db,
         &Actor::local_operator(),
         target.run_id().clone(),

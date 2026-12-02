@@ -2,13 +2,15 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use reviewq_core::Error;
-use reviewq_core::history::{HistorySession, NativeHistoryReader, VisiblePartKind};
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use reviewq_core::transcripts::file::{FileTranscripts, locate};
+use reviewq_core::transcripts::{AsyncQuestionReads, TranscriptSession, VisiblePartKind};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::history::{FileHistory, locator, observe_async_questions};
+use crate::history::format::CODEX;
+use crate::history::{CodexQuestionReads, observe_async_questions, transcript_format};
 
 fn event(thread: &str, turn: &str, item: Value) -> String {
     format!(
@@ -31,7 +33,7 @@ fn reply(thread: &str) -> String {
     )
 }
 
-fn fixture(path: &std::path::Path, prose: &str) -> (HistorySession, String) {
+fn fixture(path: &std::path::Path, prose: &str) -> (TranscriptSession, String) {
     let directory = path.join("sessions");
     fs::create_dir(&directory).unwrap();
     let rollout = directory.join("rollout-thread.jsonl");
@@ -52,7 +54,7 @@ fn fixture(path: &std::path::Path, prose: &str) -> (HistorySession, String) {
     );
     let path = AbsolutePath::from_canonical(path.to_path_buf()).unwrap();
     (
-        HistorySession {
+        TranscriptSession {
             target: SessionTarget::new(
                 "review".parse().unwrap(),
                 "run".parse().unwrap(),
@@ -85,7 +87,8 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
     // Keep the original inode allocated so the replacement cannot reuse it.
     fs::rename(rollout, rollout.with_extension("original")).unwrap();
     fs::write(rollout, &bytes).unwrap();
-    let reader = FileHistory::default();
+    let file = std::sync::Arc::new(FileTranscripts::new(transcript_format));
+    let reader = CodexQuestionReads::new(file.clone());
     let forms = reader
         .async_questions(session.clone(), known.clone(), None)
         .await
@@ -98,7 +101,7 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
 
     let locator = form.locator.clone().unwrap();
     assert_ne!(locator.generation, known[0].key.anchor.generation);
-    let around = reader
+    let around = file
         .around(session.clone(), form.item.clone(), Some(locator), 2)
         .await
         .unwrap()
@@ -149,7 +152,7 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
         .unwrap();
     let pending = &known[0];
     let cancelled = AtomicBool::new(false);
-    let source = locator::locate(&session, &cancelled).unwrap().unwrap();
+    let source = locate::open(&CODEX, &session, &cancelled).unwrap().unwrap();
     assert_eq!(
         prove(&source, pending, &cancelled).unwrap().state,
         QuestionStatus::Pending
@@ -206,14 +209,14 @@ async fn native_opening_is_located_without_showing_tool_payloads() {
     let rollout = session.source.as_ref().unwrap().as_path();
     fs::write(rollout, bytes).unwrap();
     let cancel = AtomicBool::new(false);
-    let source = locator::locate(&session, &cancel).unwrap().unwrap();
+    let source = locate::open(&CODEX, &session, &cancel).unwrap().unwrap();
     let target: (TurnId, InputId) = (turn.parse().unwrap(), id.parse().unwrap());
     let wrong_turn = ("other-turn".parse().unwrap(), target.1.clone());
     let found = native_locations(&source, &[wrong_turn, target.clone()], &cancel).unwrap();
     assert_eq!(found.len(), 1);
 
     let locator = found.get(&target).cloned().unwrap();
-    let page = FileHistory::default()
+    let page = FileTranscripts::new(transcript_format)
         .around(session, target.1, Some(locator), 1)
         .await
         .unwrap()

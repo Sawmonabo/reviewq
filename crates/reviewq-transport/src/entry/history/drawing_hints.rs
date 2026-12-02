@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use reviewq_core::actor::Actor;
-use reviewq_core::history::{
-    ContentReference, FileContentRef, RpcContentRef, VisibleEntry, VisiblePart,
+use reviewq_core::transcripts::{
+    ContentReference, FileContentRef, LiveContentRef, VisibleItem, VisiblePart,
 };
 use reviewq_protocol::api::transcripts::TranscriptPart;
 use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
@@ -23,7 +23,7 @@ impl InlineDisplay<'_> {
     pub(super) fn entry(
         &self,
         projected: &mut TranscriptPart,
-        entry: &VisibleEntry,
+        entry: &VisibleItem,
         generation: &str,
         part: Option<&VisiblePart>,
     ) {
@@ -42,14 +42,14 @@ impl InlineDisplay<'_> {
             return;
         }
         self.enrich(projected, true, |text| {
-            let index = part.map(|part| part.native_index);
+            let index = part.map(|part| part.index);
             if let Some(file) = entry.content.as_ref().and_then(ContentReference::file) {
                 return Some(ContentReference::File(FileContentRef {
                     part: index,
                     ..file.clone()
                 }));
             }
-            Some(ContentReference::Rpc(RpcContentRef {
+            Some(ContentReference::Live(LiveContentRef {
                 generation: generation.to_owned(),
                 entry: entry.id.clone(),
                 turn: entry.turn.clone()?,
@@ -68,7 +68,7 @@ impl InlineDisplay<'_> {
         if part.content.is_none() {
             self.enrich(projected, true, |_| {
                 Some(ContentReference::File(FileContentRef {
-                    part: Some(part.native_index),
+                    part: Some(part.index),
                     ..file.clone()
                 }))
             });

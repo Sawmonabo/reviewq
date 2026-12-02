@@ -9,7 +9,6 @@ use super::{activity, lead_idle};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
     ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeTurnResult, HostActivity, HostPhase,
@@ -18,6 +17,7 @@ use crate::hosts::{
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::providers::agents::services::{Polling, Presence};
 use crate::queue;
+use crate::transcripts::FilePosition;
 
 pub(super) async fn restarted_companion(store: &Core) {
     // After a restart a companion that has not reported yet is unknown: neither idle for

@@ -7,7 +7,6 @@ use axum::http::HeaderMap;
 use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::{Actor, ActorScope};
-use reviewq_core::history::HistoryBookmark;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ObservedAsyncQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
@@ -15,6 +14,7 @@ use reviewq_core::hosts::{
 };
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
+use reviewq_core::transcripts::Bookmark;
 use reviewq_protocol::api::sessions::{QuestionState, questions as dto};
 use reviewq_protocol::ids::{
     InputId, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId, TurnId,
@@ -59,8 +59,9 @@ pub(super) async fn read(
 ) -> Result<dto::FormsResponse, Error> {
     validate_request(request.as_deref())?;
     let stored = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let host = question_port(entry, stored.value.binding.identity());
     let mut forms = match host {
@@ -86,7 +87,7 @@ pub(super) async fn read(
             .observed_async_questions(actor.clone(), stored.value.clone(), request.clone())
             .await?;
         let observed = match entry
-            .file_history
+            .async_questions
             .async_questions(stored.value.clone(), known, request.clone())
             .await
         {
@@ -114,8 +115,9 @@ pub(super) async fn read(
         && host.is_some()
         && (stored.value.binding.identity().provider() == HostProvider::Codex || local_operator);
     if entry
-        .store
-        .history_session(actor, run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor, run.clone(), session.clone())
         .await?
         .value
         != stored.value
@@ -197,8 +199,9 @@ pub(super) async fn respond(
     }
     validate_request(Some(&input.request))?;
     let stored = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let identity = stored.value.binding.identity();
     let known = if identity.provider() == HostProvider::Codex {
@@ -267,7 +270,7 @@ async fn respond_async(
     {
         let bare = evidence.form(state);
         let form = entry
-            .file_history
+            .async_questions
             .async_questions(session, vec![evidence], Some(answer.request))
             .await
             .ok()
@@ -276,7 +279,7 @@ async fn respond_async(
         return Ok(QuestionForm { state, ..form });
     }
     let mut form = entry
-        .file_history
+        .async_questions
         .prove_async_question(session.clone(), evidence.clone())
         .await?
         .ok_or(Error::Unavailable)?;
@@ -308,7 +311,7 @@ fn project(
                 session,
                 &locator.generation,
                 &value.item,
-                &HistoryBookmark::File(locator.file),
+                &Bookmark::File(locator.file),
                 Some(&value.turn),
             )
         })

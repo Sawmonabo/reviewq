@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
@@ -13,6 +12,7 @@ use reviewq_core::hosts::{
 };
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::retry::until_recorded;
+use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
@@ -308,7 +308,7 @@ async fn answer_in_slot(
 impl Codex {
     async fn question_thread(
         &self,
-        session: &HistorySession,
+        session: &TranscriptSession,
         active: bool,
     ) -> Result<Thread, Error> {
         let thread = self
@@ -324,14 +324,14 @@ impl Codex {
                 != session
                     .parent
                     .as_ref()
-                    .map(|parent| parent.native_id.as_str())
+                    .map(|parent| parent.session_id.as_str())
         {
             return Err(Error::Conflict);
         }
         Ok(thread)
     }
 
-    async fn question_readback_path(&self, session: &HistorySession) -> Option<PathBuf> {
+    async fn question_readback_path(&self, session: &TranscriptSession) -> Option<PathBuf> {
         if let Some(path) = &session.source {
             return Some(path.as_path().to_owned());
         }

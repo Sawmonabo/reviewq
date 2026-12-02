@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::history::{HistorySession, NativeHistoryPage, NativePosition};
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::hosts::recovery::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::hosts::{
@@ -14,6 +13,7 @@ use reviewq_core::providers::agents::provider::{
     AgentInterrupts, DirectSend, HookApproval, HookTrust, SessionProof,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
+use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePage};
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
@@ -62,63 +62,63 @@ pub(super) enum ThreadStatus {
 impl LiveTranscript for Codex {
     fn page(
         &self,
-        session: HistorySession,
-        position: NativePosition,
+        session: TranscriptSession,
+        position: Position,
         limit: u16,
-    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
+    ) -> BoxFuture<'_, Result<VisiblePage, Error>> {
         Box::pin(self.read_history(session, position, limit))
     }
 
     fn content(
         &self,
-        session: HistorySession,
-        reference: reviewq_core::history::RpcContentRef,
+        session: TranscriptSession,
+        reference: reviewq_core::transcripts::LiveContentRef,
         offset: u64,
         limit: u32,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeContent, Error>> {
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Content, Error>> {
         Box::pin(self.read_item_content(session, reference, offset, limit))
     }
 
     fn document(
         &self,
-        session: HistorySession,
-        reference: reviewq_core::history::RpcContentRef,
-        query: reviewq_core::history::document::Query,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::document::Window, Error>> {
+        session: TranscriptSession,
+        reference: reviewq_core::transcripts::LiveContentRef,
+        query: reviewq_core::transcripts::document::Query,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::document::Window, Error>> {
         Box::pin(self.read_item_document(session, reference, query))
     }
 
     fn stamp(
         &self,
-        session: HistorySession,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::LiveStamp, Error>> {
         Box::pin(self.read_history_stamp(session, false))
     }
 
     fn search_stamp(
         &self,
-        session: HistorySession,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::LiveStamp, Error>> {
         Box::pin(self.read_history_stamp(session, true))
     }
 
     fn search(
         &self,
-        session: HistorySession,
-        query: reviewq_core::history::search::rpc::RpcSearchQuery,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::search::rpc::RpcSearchPage, Error>> {
+        session: TranscriptSession,
+        query: reviewq_core::transcripts::search::LiveSearchQuery,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::search::LiveSearchPage, Error>> {
         Box::pin(self.search_rpc_history(session, query))
     }
 
     fn signals(
         &self,
-        session: HistorySession,
-        file: Option<(AbsolutePath, reviewq_core::history::SourceAnchor)>,
+        session: TranscriptSession,
+        file: Option<(AbsolutePath, reviewq_core::transcripts::SourceAnchor)>,
         generation: String,
     ) -> BoxFuture<
         '_,
         Result<
-            Option<tokio::sync::broadcast::Receiver<reviewq_core::history::NativeLiveSignal>>,
+            Option<tokio::sync::broadcast::Receiver<reviewq_core::transcripts::LiveSignal>>,
             Error,
         >,
     > {
@@ -127,26 +127,26 @@ impl LiveTranscript for Codex {
 
     fn plan(
         &self,
-        session: HistorySession,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativePlan, Error>> {
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Plan, Error>> {
         Box::pin(self.read_current_plan(session))
     }
 
     fn navigation(
         &self,
-        session: HistorySession,
-        query: reviewq_core::history::NavigationQuery,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeNavigation, Error>> {
+        session: TranscriptSession,
+        query: reviewq_core::transcripts::NavigationQuery,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Navigation, Error>> {
         Box::pin(self.read_prompt_navigation(session, query))
     }
 
     fn around(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         item: InputId,
-        anchor: Option<(NativePosition, String)>,
+        anchor: Option<(Position, String)>,
         limit: u16,
-    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
+    ) -> BoxFuture<'_, Result<VisiblePage, Error>> {
         Box::pin(self.read_around_item(session, item, anchor, limit))
     }
 }
@@ -229,12 +229,12 @@ impl Codex {
         &self,
         thread: Thread,
         native_id: AgentSessionId,
-        parent: Option<reviewq_core::history::HistoryParent>,
+        parent: Option<reviewq_core::transcripts::TranscriptParent>,
     ) -> Result<SessionProof, Error> {
         validate_native_id(&native_id)?;
         if thread.id != native_id.as_str()
             || thread.parent_thread_id.as_deref()
-                != parent.as_ref().map(|owner| owner.native_id.as_str())
+                != parent.as_ref().map(|owner| owner.session_id.as_str())
         {
             return Err(Error::Conflict);
         }
@@ -287,7 +287,7 @@ impl Codex {
 
     pub(super) async fn bound_history_thread(
         &self,
-        session: &HistorySession,
+        session: &TranscriptSession,
     ) -> Result<Thread, Error> {
         let identity = session.binding.identity();
         if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
@@ -298,7 +298,7 @@ impl Codex {
             != session
                 .parent
                 .as_ref()
-                .map(|parent| parent.native_id.as_str())
+                .map(|parent| parent.session_id.as_str())
             || !retained_cwd(&thread, session.binding.cwd()).await?
         {
             return Err(Error::Conflict);

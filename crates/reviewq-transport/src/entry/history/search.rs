@@ -6,18 +6,16 @@ use axum::http::HeaderMap;
 use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::history::search::rpc::{
-    RpcSearchEntry, RpcSearchPage, RpcSearchPoint, RpcSearchQuery,
-};
-use reviewq_core::history::search::{
-    DocumentMatchMode, HistorySearch, SearchCursor, SearchHit, SearchPage, SearchPoint,
-    SourceObservation,
-};
-use reviewq_core::history::{
-    ContentReference, FileContentRef, HistoryBookmark, HistorySession, NativeRpcStamp,
-    RpcContentRef,
-};
 use reviewq_core::search::Literal;
+use reviewq_core::transcripts::search::{
+    DocumentMatchMode, SearchCursor, SearchHit, SearchPage, SearchPoint, SourceObservation,
+};
+use reviewq_core::transcripts::search::{
+    LiveSearchItem, LiveSearchPage, LiveSearchPoint, LiveSearchQuery,
+};
+use reviewq_core::transcripts::{
+    Bookmark, ContentReference, FileContentRef, LiveContentRef, LiveStamp, TranscriptSession,
+};
 use reviewq_protocol::api::transcripts::search::{
     TranscriptSearchDestination, TranscriptSearchDestinationResponse, TranscriptSearchDocument,
     TranscriptSearchHit, TranscriptSearchPage, TranscriptSearchResponse,
@@ -113,8 +111,8 @@ struct RpcEntryAnchor {
 }
 
 impl RpcEntryAnchor {
-    fn open(self) -> Result<RpcSearchEntry, Error> {
-        Ok(RpcSearchEntry {
+    fn open(self) -> Result<LiveSearchItem, Error> {
+        Ok(LiveSearchItem {
             id: parse(&self.id)?,
             hash: parse(&self.hash)?,
             page_size: self.page_size,
@@ -185,7 +183,7 @@ impl SearchScope<'_> {
         )
     }
 
-    fn rpc_position(&self, point: RpcSearchPoint, stamp: &NativeRpcStamp) -> Position {
+    fn rpc_position(&self, point: LiveSearchPoint, stamp: &LiveStamp) -> Position {
         Position::Rpc {
             page: Box::new(self.rpc_anchor(point.page, &stamp.generation)),
             tail: stamp.tail.clone(),
@@ -200,7 +198,7 @@ impl SearchScope<'_> {
         }
     }
 
-    fn rpc_anchor(&self, page: reviewq_core::history::NativePosition, generation: &str) -> Cursor {
+    fn rpc_anchor(&self, page: reviewq_core::transcripts::Position, generation: &str) -> Cursor {
         Cursor::new(self.run, self.session, generation, (32, 64 * 1024), page)
     }
 
@@ -326,10 +324,10 @@ impl SearchScope<'_> {
         )
     }
 
-    fn rpc(&self, page: RpcSearchPage) -> Result<TranscriptSearchPage, Error> {
+    fn rpc(&self, page: LiveSearchPage) -> Result<TranscriptSearchPage, Error> {
         let stamp = &page.observation;
         let wire =
-            |point: RpcSearchPoint, reverse| self.cursor(self.rpc_position(point, stamp), reverse);
+            |point: LiveSearchPoint, reverse| self.cursor(self.rpc_position(point, stamp), reverse);
         let hits = page
             .hits
             .into_iter()
@@ -349,7 +347,7 @@ impl SearchScope<'_> {
                     },
                 };
                 let before = found.point.clone();
-                let after = RpcSearchPoint {
+                let after = LiveSearchPoint {
                     byte: found.point.byte + 1,
                     ..found.point.clone()
                 };
@@ -417,13 +415,15 @@ pub(in crate::entry) async fn search(
     };
     let from = cursor.map(|token| scope.open(token)).transpose()?;
     let current = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let page = read_authorized(entry, &scope, current.value.clone(), literal, from).await?;
     let confirmed = entry
-        .store
-        .history_session(actor, run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor, run.clone(), session.clone())
         .await?;
     if current.value != confirmed.value {
         return Err(Error::CursorExpired);
@@ -434,7 +434,7 @@ pub(in crate::entry) async fn search(
 async fn read_authorized(
     entry: &Entry,
     scope: &SearchScope<'_>,
-    target: HistorySession,
+    target: TranscriptSession,
     literal: Literal,
     from: Option<Position>,
 ) -> Result<TranscriptSearchPage, Error> {
@@ -461,10 +461,10 @@ async fn read_authorized(
                 },
             });
             let page = entry
-                .file_history
+                .file_transcripts
                 .search(
                     target,
-                    HistorySearch {
+                    reviewq_core::transcripts::search::SearchQuery {
                         literal,
                         from,
                         reverse,
@@ -483,7 +483,7 @@ async fn read_authorized(
             byte,
         }) => {
             if entry
-                .file_history
+                .file_transcripts
                 .head(target.clone(), None)
                 .await?
                 .is_some()
@@ -491,11 +491,11 @@ async fn read_authorized(
                 return Err(Error::CursorExpired);
             }
             Some((
-                NativeRpcStamp {
+                LiveStamp {
                     generation: page.generation.clone(),
                     tail,
                 },
-                RpcSearchPoint {
+                LiveSearchPoint {
                     page: page.native_position()?,
                     entry: item.map(RpcEntryAnchor::open).transpose()?,
                     part,
@@ -506,10 +506,10 @@ async fn read_authorized(
         }
         None => {
             if let Some(page) = entry
-                .file_history
+                .file_transcripts
                 .search(
                     target.clone(),
-                    HistorySearch {
+                    reviewq_core::transcripts::search::SearchQuery {
                         literal: literal.clone(),
                         from: None,
                         reverse,
@@ -527,7 +527,7 @@ async fn read_authorized(
         match host
             .search(
                 target,
-                RpcSearchQuery {
+                LiveSearchQuery {
                     literal,
                     from: rpc,
                     reverse,
@@ -559,13 +559,15 @@ pub(super) async fn locate(
     let hit: Hit = core.decode_cursor(HIT_TOKEN, &input.hit)?;
     hit.target.require(&run, &session)?;
     let current = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let (source, bookmark) = verify_hit(&entry, current.value.clone(), &hit).await?;
     let confirmed = entry
-        .store
-        .history_session(actor, run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor, run.clone(), session.clone())
         .await?;
     if current.value != confirmed.value {
         return Err(Error::CursorExpired.into());
@@ -631,9 +633,9 @@ pub(super) async fn locate(
 
 async fn verify_hit(
     entry: &Entry,
-    target: HistorySession,
+    target: TranscriptSession,
     hit: &Hit,
-) -> Result<(ContentReference, HistoryBookmark), Error> {
+) -> Result<(ContentReference, Bookmark), Error> {
     match &hit.source {
         HitSource::File { version, point } => {
             let observation = SourceObservation {
@@ -647,10 +649,10 @@ async fn verify_hit(
                 position: point.clone().into(),
             };
             entry
-                .file_history
+                .file_transcripts
                 .confirm_search_hit(target, observation, reference.clone())
                 .await?;
-            let bookmark = HistoryBookmark::File(reference.position.clone());
+            let bookmark = Bookmark::File(reference.position.clone());
             Ok((ContentReference::File(reference), bookmark))
         }
         HitSource::Rpc {
@@ -660,7 +662,7 @@ async fn verify_hit(
             tail,
         } => {
             if entry
-                .file_history
+                .file_transcripts
                 .head(target.clone(), None)
                 .await?
                 .is_some()
@@ -668,14 +670,14 @@ async fn verify_hit(
                 return Err(Error::CursorExpired);
             }
             let host = entry.host.as_ref().ok_or(Error::Unavailable)?;
-            let expected = NativeRpcStamp {
+            let expected = LiveStamp {
                 generation: hit.generation.clone(),
                 tail: tail.clone(),
             };
             if host.search_stamp(target.clone()).await? != expected {
                 return Err(Error::CursorExpired);
             }
-            let reference = RpcContentRef {
+            let reference = LiveContentRef {
                 generation: hit.generation.clone(),
                 entry: parse(&hit.entry)?,
                 part: hit.part,
@@ -688,8 +690,8 @@ async fn verify_hit(
                 return Err(Error::CursorExpired);
             }
             Ok((
-                ContentReference::Rpc(reference),
-                HistoryBookmark::Rpc(anchor.native_position()?),
+                ContentReference::Live(reference),
+                Bookmark::Live(anchor.native_position()?),
             ))
         }
     }

@@ -3,19 +3,11 @@ use std::path::PathBuf;
 
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::transcripts::file::locate::IdentityRecord;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::reader::NameBudget;
-use super::records::{ID_BYTES, invalid, object, string};
-
-#[derive(Default)]
-pub(super) struct IdentityRecord {
-    pub session: Option<String>,
-    pub cwd: Option<PathBuf>,
-    pub parent: Option<String>,
-    pub agent: Option<String>,
-    pub sidechain: bool,
-}
+use reviewq_core::transcripts::file::json::NameBudget;
+use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
 
 pub(super) fn read(provider: HostProvider, source: impl Read) -> Result<IdentityRecord, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(source));

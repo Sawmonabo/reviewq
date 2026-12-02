@@ -6,14 +6,14 @@ use sha2::{Digest, Sha256};
 
 use super::{activity_columns, bytes, metadata};
 use crate::Error;
-use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::DiscoveredChildren;
 use crate::rows::parse;
+use crate::transcripts::TranscriptSession;
 
 pub(crate) fn record(
     db: &Connection,
-    parent: &HistorySession,
+    parent: &TranscriptSession,
     page: DiscoveredChildren,
 ) -> Result<Vec<SessionKey>, Error> {
     let parent_key = parent.target.session_key().as_str();

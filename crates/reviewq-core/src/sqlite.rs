@@ -5,7 +5,6 @@ pub use hosts::claude::watch::WATCH_TICK;
 
 pub(crate) mod actions;
 pub(crate) mod followups;
-mod history;
 pub(crate) mod hosts;
 pub(crate) mod launches;
 pub(crate) mod notifications;

@@ -6,12 +6,12 @@ use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
-use reviewq_core::history::ContentReference;
-use reviewq_core::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
 use reviewq_core::markdown::{
     DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_table, remove_tables,
 };
 use reviewq_core::reports::DISPLAY_INDEX_FORMAT;
+use reviewq_core::transcripts::ContentReference;
+use reviewq_core::transcripts::document::{Position, Query as DocumentQuery, Window, WindowResult};
 use reviewq_protocol::api::transcripts::{
     TranscriptDocument, TranscriptDocumentResult, TranscriptText,
 };
@@ -260,17 +260,18 @@ async fn read(
     query: DocumentQuery,
 ) -> Result<Snapshot<Window>, Error> {
     let selected = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let value = match reference.source()? {
         ContentReference::File(reference) => {
             entry
-                .file_history
+                .file_transcripts
                 .document(selected.value.clone(), reference, query)
                 .await?
         }
-        ContentReference::Rpc(reference) => {
+        ContentReference::Live(reference) => {
             entry
                 .host
                 .as_ref()
@@ -280,8 +281,9 @@ async fn read(
         }
     };
     if entry
-        .store
-        .history_session(actor, run, session)
+        .core
+        .transcripts()
+        .session(actor, run, session)
         .await?
         .value
         != selected.value

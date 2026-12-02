@@ -1,17 +1,18 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use reviewq_core::history::search::HistorySearch;
-use reviewq_core::history::{
-    HistorySession, NativeHistoryReader, NativePosition, ToolState, VisiblePartKind,
-};
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::search::Literal;
+use reviewq_core::transcripts::search::SearchQuery;
+use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePartKind};
+use reviewq_protocol::api::transcripts::TranscriptToolState;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
-use crate::history::FileHistory;
+use reviewq_core::transcripts::file::FileTranscripts;
+
+use crate::history::transcript_format;
 
 fn invocation(id: &str, namespace: &str) -> Value {
     json!({"type":"response_item", "payload":{
@@ -45,7 +46,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
     fs::create_dir(&directory).unwrap();
     let path = directory.join("rollout-thread.jsonl");
     let profile_root = AbsolutePath::from_canonical(profile.path().to_path_buf()).unwrap();
-    let session = HistorySession {
+    let session = TranscriptSession {
         target: SessionTarget::new(
             "review".parse().unwrap(),
             "run".parse().unwrap(),
@@ -86,9 +87,9 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
     }
     write!(file, "{}", output("valid", "turn")).unwrap();
 
-    let reader = FileHistory::default();
+    let reader = FileTranscripts::new(transcript_format);
     let page = reader
-        .page(session.clone(), NativePosition::default(), 10)
+        .page(session.clone(), Position::default(), 10)
         .await
         .unwrap()
         .unwrap();
@@ -104,7 +105,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         pending.parts[0].kind,
         VisiblePartKind::ToolCall {
             label: "AgentWait",
-            state: ToolState::Completed,
+            state: TranscriptToolState::Completed,
             ..
         }
     ));
@@ -112,7 +113,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
 
     writeln!(file).unwrap();
     let page = reader
-        .page(session.clone(), NativePosition::default(), 10)
+        .page(session.clone(), Position::default(), 10)
         .await
         .unwrap()
         .unwrap();
@@ -128,7 +129,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
     let search = reader
         .search(
             session.clone(),
-            HistorySearch {
+            SearchQuery {
                 literal: Literal::new("Wait timed out.").unwrap(),
                 from: None,
                 reverse: false,

@@ -1,12 +1,12 @@
 use std::io::Read;
 use std::ops::Range;
 
-use reviewq_core::history::VisiblePartKind;
+use reviewq_core::transcripts::VisiblePartKind;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::file::Lines;
-use super::records::{Part, Record, Text};
+use reviewq_core::transcripts::file::reader::Lines;
+use reviewq_core::transcripts::file::records::{Part, Record, Text};
 
 #[cfg(test)]
 mod tests;

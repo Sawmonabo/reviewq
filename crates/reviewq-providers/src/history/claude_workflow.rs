@@ -2,15 +2,16 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::history::{HistorySession, VisibleKind};
 use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::Tool;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::locator::Source;
-use super::{file, locator, records};
+use reviewq_core::transcripts::file::{FileSource, locate, position, reader, records};
+
+use super::format::CLAUDE;
 
 const SCAN_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ROW: u64 = 8 * 1024 * 1024;
@@ -85,7 +86,7 @@ pub(crate) struct ClaudeOpening {
 /// ReviewQ tool's name came from a plugin loaded before the current tools and fails with
 /// `OutdatedTool`, which the plugin's client answers by asking for a reload.
 pub(crate) fn claude_workflow_opening(
-    session: &HistorySession,
+    session: &TranscriptSession,
     call_id: &str,
     cancelled: &AtomicBool,
 ) -> Result<ClaudeOpening, Error> {
@@ -99,13 +100,17 @@ fn host_notice(text: &Value) -> bool {
     })
 }
 
-fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<ClaudeOpening, Error> {
+fn scan(
+    source: &FileSource,
+    call_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<ClaudeOpening, Error> {
     let mut budget = SCAN_BYTES;
     let mut end = complete_end(source, &mut budget, cancelled)?;
     // Inputs Claude took off its queue after the rows already scanned, by text.
     let mut dequeued: Vec<Value> = Vec::new();
     while end > 0 {
-        let start = file::end_of_line(&source.file, end - 1, &mut budget, cancelled)?;
+        let start = reader::end_of_line(&source.file, end - 1, &mut budget, cancelled)?;
         if let Some(row) = row(source, start, end, cancelled)? {
             let names_call = |block: &&Value| {
                 block["tool_use_id"] == call_id
@@ -157,7 +162,7 @@ fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<Claude
                 && let Some(request) = user_entry(source, start, end, cancelled)
             {
                 return Ok(ClaudeOpening {
-                    generation: file::generation(source)?,
+                    generation: position::generation(source)?,
                     position: end,
                     request: Some(request),
                 });
@@ -166,30 +171,34 @@ fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<Claude
         end = start;
     }
     Ok(ClaudeOpening {
-        generation: file::generation(source)?,
+        generation: position::generation(source)?,
         position: 0,
         request: None,
     })
 }
 
-fn source(session: &HistorySession, cancelled: &AtomicBool) -> Result<Source, Error> {
+fn source(session: &TranscriptSession, cancelled: &AtomicBool) -> Result<FileSource, Error> {
     if session.binding.identity().provider() != HostProvider::Claude || session.parent.is_some() {
         return Err(Error::Forbidden);
     }
-    locator::locate(session, cancelled)?.ok_or(Error::NotFound)
+    locate::open(&CLAUDE, session, cancelled)?.ok_or(Error::NotFound)
 }
 
-fn complete_end(source: &Source, budget: &mut u64, cancelled: &AtomicBool) -> Result<u64, Error> {
+fn complete_end(
+    source: &FileSource,
+    budget: &mut u64,
+    cancelled: &AtomicBool,
+) -> Result<u64, Error> {
     let length = source
         .file
         .metadata()
         .map_err(|_| Error::Unavailable)?
         .len();
-    file::end_of_line(&source.file, length, budget, cancelled)
+    reader::end_of_line(&source.file, length, budget, cancelled)
 }
 
 fn row(
-    source: &Source,
+    source: &FileSource,
     start: u64,
     end: u64,
     cancelled: &AtomicBool,
@@ -199,21 +208,26 @@ fn row(
         return Err(Error::PayloadTooLarge);
     }
     let mut bytes = Vec::with_capacity(length as usize);
-    file::input(&source.file, start, end, cancelled)
+    reader::input(&source.file, start, end, cancelled)
         .read_to_end(&mut bytes)
         .map_err(|_| Error::Unavailable)?;
     let row: Row = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
     Ok(
-        (!row.is_sidechain && row.session_id.as_deref() == Some(source.native_id.as_str()))
+        (!row.is_sidechain && row.session_id.as_deref() == Some(source.session_id.as_str()))
             .then_some(row),
     )
 }
 
-fn user_entry(source: &Source, start: u64, end: u64, cancelled: &AtomicBool) -> Option<InputId> {
+fn user_entry(
+    source: &FileSource,
+    start: u64,
+    end: u64,
+    cancelled: &AtomicBool,
+) -> Option<InputId> {
     let row = records::project(
-        HostProvider::Claude,
-        file::input(&source.file, start, end, cancelled),
-        &source.native_id,
+        &CLAUDE,
+        reader::input(&source.file, start, end, cancelled),
+        &source.session_id,
         None,
         0,
         0,
@@ -258,10 +272,10 @@ mod tests {
             writeln!(file, "{row}").unwrap();
         }
         let prompt_end = rows[0].to_string().len() as u64 + 1;
-        let source = Source {
+        let source = FileSource {
             file: file.reopen().unwrap(),
-            provider: HostProvider::Claude,
-            native_id: "session".parse().unwrap(),
+            format: &CLAUDE,
+            session_id: "session".parse().unwrap(),
             fingerprint: [0; 32],
             root_session: None,
             path: file.path().to_path_buf(),

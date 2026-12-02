@@ -1,7 +1,7 @@
 //! Discover direct descendants through the exact registered Codex parent.
 use reviewq_core::Error;
-use reviewq_core::history::{HistoryParent, HistorySession};
 use reviewq_core::providers::agents::provider::{DiscoveredChildren, NativeChildCursor};
+use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -20,7 +20,7 @@ struct ThreadPage {
 impl Codex {
     pub(super) async fn children(
         &self,
-        owner: &HistorySession,
+        owner: &TranscriptSession,
         position: Option<&NativeChildCursor>,
     ) -> Result<DiscoveredChildren, Error> {
         let parent = owner.binding.identity().native_id();
@@ -28,10 +28,10 @@ impl Codex {
         let mut cursor = position.map(|value| value.cursor.as_str());
         let mut children = Vec::new();
         let mut next = None;
-        let relation = HistoryParent {
+        let relation = TranscriptParent {
             session_key: owner.target.session_key().clone(),
-            native_id: parent.clone(),
-            root_native_id: None,
+            session_id: parent.clone(),
+            root_session_id: None,
             source: owner.source.clone(),
         };
         loop {

@@ -23,11 +23,12 @@ pub(super) async fn read(
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
     let source = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let result = entry
-        .file_history
+        .file_transcripts
         .final_response(source.value.clone())
         .await?;
     let failure = match result.as_ref().and_then(|native| native.failure.as_ref()) {
@@ -49,8 +50,9 @@ pub(super) async fn read(
         _ => None,
     };
     if entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?
         .value
         != source.value

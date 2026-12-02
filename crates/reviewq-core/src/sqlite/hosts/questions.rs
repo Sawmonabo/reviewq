@@ -1,6 +1,6 @@
 use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::{ReceiptId, SubmissionId};
+use reviewq_protocol::ids::{ReceiptId, RunId, SessionKey, SubmissionId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
@@ -8,21 +8,21 @@ use rusqlite::{Connection, Row, params};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
 use crate::hosts::{
     MessageBody, ObservedAsyncQuestion, QuestionAdmission, QuestionAnchor, QuestionKey,
     QuestionReceipt, QuestionStatus, QuestionStore,
 };
 use crate::rows::{parse, text};
-use crate::sqlite::history::history_session;
+use crate::transcripts::TranscriptSession;
+use crate::transcripts::session;
 
 pub(super) mod async_answers;
 pub(crate) use async_answers::remember as remember_async;
 
 pub(crate) fn active_async(
     db: &Connection,
-    session: &HistorySession,
+    session: &TranscriptSession,
 ) -> Result<Vec<ObservedAsyncQuestion>, Error> {
     async_answers::list(db, session, None, true)
 }
@@ -31,10 +31,23 @@ const FIELDS: &str = "request_id,native_turn_id,native_item_id,source_generation
                      blocking,answer_digest,state,attempt_id";
 
 impl QuestionStore for Core {
+    fn current_session(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+    ) -> BoxFuture<'_, Result<TranscriptSession, Error>> {
+        Box::pin(async move {
+            self.store()
+                .read(move |db| session::load(db, &actor, run, session))
+                .await
+        })
+    }
+
     fn observed_async_questions(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         request: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<ObservedAsyncQuestion>, Error>> {
         Box::pin(async move {
@@ -50,7 +63,7 @@ impl QuestionStore for Core {
     fn admit_async_answer(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         submission: SubmissionId,
         question: ObservedAsyncQuestion,
         body: MessageBody,
@@ -68,7 +81,7 @@ impl QuestionStore for Core {
     fn replay_async_answer(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         submission: SubmissionId,
         request: String,
         digest: [u8; 32],
@@ -94,7 +107,7 @@ impl QuestionStore for Core {
     fn question_attempts(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         request: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<QuestionReceipt>, Error>> {
         Box::pin(async move {
@@ -130,7 +143,7 @@ impl QuestionStore for Core {
     fn replay_question(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         request: String,
         submission: SubmissionId,
         digest: [u8; 32],
@@ -148,7 +161,7 @@ impl QuestionStore for Core {
     fn reserve_question(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         submission: SubmissionId,
         receipt: QuestionReceipt,
     ) -> BoxFuture<'_, Result<QuestionAdmission, Error>> {
@@ -162,7 +175,7 @@ impl QuestionStore for Core {
     fn settle_question(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         key: QuestionKey,
         attempt_id: ReceiptId,
         state: QuestionStatus,
@@ -196,8 +209,8 @@ impl QuestionStore for Core {
     }
 }
 
-fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(), Error> {
-    let current = history_session(
+fn check(db: &Connection, actor: &Actor, session: &TranscriptSession) -> Result<(), Error> {
+    let current = session::load(
         db,
         actor,
         session.target.run_id().clone(),
@@ -212,7 +225,7 @@ fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(),
 fn reserve(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
-    session: HistorySession,
+    session: TranscriptSession,
     submission: SubmissionId,
     receipt: QuestionReceipt,
 ) -> Result<QuestionAdmission, Error> {
@@ -277,7 +290,7 @@ fn reserve(
 fn replay(
     db: &Connection,
     actor: &Actor,
-    session: &HistorySession,
+    session: &TranscriptSession,
     request: &str,
     submission: &SubmissionId,
     digest: Option<[u8; 32]>,
@@ -340,7 +353,7 @@ fn offset(opening: u64) -> Result<i64, Error> {
     i64::try_from(opening).map_err(|_| Error::InvalidRequest)
 }
 
-fn emit(tx: &mut WriteTransaction<'_>, session: &HistorySession) -> Result<(), Error> {
+fn emit(tx: &mut WriteTransaction<'_>, session: &TranscriptSession) -> Result<(), Error> {
     crate::events::record(
         tx,
         &[

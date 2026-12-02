@@ -23,7 +23,6 @@ pub mod decisions;
 pub mod error;
 pub mod events;
 pub mod followups;
-pub mod history;
 pub mod hosts;
 pub mod launch;
 pub mod markdown;
@@ -39,6 +38,7 @@ pub mod search;
 pub mod settings;
 mod sqlite;
 pub mod system;
+pub mod transcripts;
 pub mod workflow;
 
 /// The one step of the owner `sqlite`: the tables of every feature without an owner of its
@@ -51,8 +51,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/workflow_receipts.sql"),
     "\n",
     include_str!("sqlite/schema/recovery.sql"),
-    "\n",
-    include_str!("sqlite/schema/history_index.sql"),
     "\n",
     include_str!("sqlite/schema/launches.sql"),
     "\n",
@@ -147,9 +145,9 @@ pub struct Options {
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `queue`, `reports`, `followups`, `actions`, `decisions` and `notifications` run before
-/// `sqlite`: none of them makes an index or trigger on another's tables, and a view or a
-/// foreign key may name a table a later step makes.
+/// `queue`, `reports`, `followups`, `actions`, `decisions`, `notifications` and `transcripts`
+/// run before `sqlite`: none of them makes an index or trigger on another's tables, and a view
+/// or a foreign key may name a table a later step makes.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let queue = queue::SCHEMA;
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
@@ -173,6 +171,7 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
         actions::SCHEMA,
         decisions::SCHEMA,
         notifications::SCHEMA,
+        transcripts::SCHEMA,
         sqlite,
     ]
 }

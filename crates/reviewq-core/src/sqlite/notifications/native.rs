@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::history::HistorySession;
 use crate::hosts::NativeSessionMetadata;
 use crate::hosts::identity::HostProvider;
 use crate::notifications::{
@@ -21,7 +20,8 @@ use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::{Attention, NativeChildCursor, TrackedSession};
 use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::history::history_session;
+use crate::transcripts::TranscriptSession;
+use crate::transcripts::session;
 
 impl NativeAttentionStore for Core {
     fn tracked_native(
@@ -33,7 +33,7 @@ impl NativeAttentionStore for Core {
 
     fn record_native_attention(
         &self,
-        target: HistorySession,
+        target: TranscriptSession,
         observed: Attention,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
@@ -72,7 +72,7 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedSess
     let mut output = Vec::new();
     for row in rows {
         let (run, key, failure, cursor, archived, started_at_ms, idle_decides) = row?;
-        let session = history_session(db, &Actor::local_operator(), parse(&run)?, parse(&key)?)?;
+        let session = session::load(db, &Actor::local_operator(), parse(&run)?, parse(&key)?)?;
         let questions = crate::sqlite::hosts::questions::active_async(db, &session)?;
         output.push(TrackedSession {
             session,
@@ -91,12 +91,12 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedSess
 
 fn record(
     tx: &mut WriteTransaction<'_>,
-    session: HistorySession,
+    session: TranscriptSession,
     observed: Attention,
 ) -> Result<(), Error> {
     let target = &session.target;
     let db = &**tx;
-    let current = history_session(
+    let current = session::load(
         db,
         &Actor::local_operator(),
         target.run_id().clone(),

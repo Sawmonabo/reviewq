@@ -7,7 +7,6 @@ use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress, ClaudeQuestionAnswers,
@@ -15,13 +14,16 @@ use reviewq_core::hosts::{
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{PolledSend, SessionProof, TranscriptAnchor};
+use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::Semaphore;
 
+use reviewq_core::transcripts::file::Cancel;
+
 use crate::history::{
-    Cancel, claude_anchor, claude_confirm_prompt, claude_lead_source, inspect_claude_lead,
+    claude_anchor, claude_confirm_prompt, claude_lead_source, inspect_claude_lead,
     verified_claude_child,
 };
 
@@ -60,8 +62,8 @@ impl Claude {
 impl Claude {
     fn read_native<T: Send + 'static>(
         &self,
-        session: HistorySession,
-        operation: impl FnOnce(HistorySession, &AtomicBool) -> Result<T, Error> + Send + 'static,
+        session: TranscriptSession,
+        operation: impl FnOnce(TranscriptSession, &AtomicBool) -> Result<T, Error> + Send + 'static,
     ) -> BoxFuture<'_, Result<T, Error>> {
         Box::pin(async move {
             if session.binding.identity().profile() != &self.profile || session.source.is_none() {
@@ -72,8 +74,8 @@ impl Claude {
                 tokio::time::Instant::now() + LONG,
             )
             .await?;
-            let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-            let stopped = cancel.0.clone();
+            let cancel = Cancel::new();
+            let stopped = cancel.flag();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 operation(session, &stopped)
@@ -85,7 +87,7 @@ impl Claude {
 }
 
 impl PolledSend for Claude {
-    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>> {
+    fn anchor(&self, session: TranscriptSession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>> {
         self.read_native(session, |session, cancelled| {
             claude_anchor(&session, cancelled)
         })
@@ -93,7 +95,7 @@ impl PolledSend for Claude {
 
     fn confirm_prompt(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         anchor: TranscriptAnchor,
         input: InputId,
         body: MessageBody,
@@ -117,8 +119,8 @@ impl ClaudeCompanion for Claude {
             )
             .await?;
             let profile = self.profile.clone();
-            let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-            let stopped = cancel.0.clone();
+            let cancel = Cancel::new();
+            let stopped = cancel.flag();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 inspect_claude_lead(profile, session, &stopped)
@@ -130,7 +132,7 @@ impl ClaudeCompanion for Claude {
 
     fn prove_child(
         &self,
-        root: HistorySession,
+        root: TranscriptSession,
         child: ClaudeChild,
     ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>> {
         self.read_native(root, move |root, cancelled| {
@@ -164,7 +166,7 @@ impl ClaudeCompanion for Claude {
 
     fn open_question(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         address: ClaudeQuestionAddress,
         input: &[u8],
     ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
@@ -173,7 +175,7 @@ impl ClaudeCompanion for Claude {
 
     fn finish_question(
         &self,
-        session: &HistorySession,
+        session: &TranscriptSession,
         address: &ClaudeQuestionAddress,
         status: QuestionStatus,
         answer_digest: Option<ReportHash>,
@@ -192,8 +194,8 @@ impl ClaudeCompanion for Claude {
                 tokio::time::Instant::now() + LONG,
             )
             .await?;
-            let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-            let stopped = cancel.0.clone();
+            let cancel = Cancel::new();
+            let stopped = cancel.flag();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 let identity =

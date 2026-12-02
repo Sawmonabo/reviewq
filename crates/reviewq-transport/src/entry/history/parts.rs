@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::history::FileContentRef;
+use reviewq_core::transcripts::FileContentRef;
 use reviewq_protocol::api::transcripts::{TranscriptPartPage, TranscriptPartPageResponse};
 use reviewq_protocol::ids::{RunId, SessionKey, TranscriptCursor, TranscriptItemId};
 use serde::{Deserialize, Serialize};
@@ -66,8 +66,9 @@ pub(in crate::entry) async fn read(
         return Err(Error::CursorExpired.into());
     }
     let source = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let reference = FileContentRef {
         generation: address.generation,
@@ -76,12 +77,13 @@ pub(in crate::entry) async fn read(
         position: address.point.into(),
     };
     let viewed = entry
-        .file_history
+        .file_transcripts
         .parts(source.value.clone(), reference.clone(), address.first)
         .await?;
     if entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?
         .value
         != source.value

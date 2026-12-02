@@ -37,8 +37,9 @@ async fn resolve(
 ) -> Result<Json<TerminalResponse>, ApiError> {
     let actor = entry.auth.browser_actor(headers, open)?;
     let found = entry
-        .store
-        .history_session(actor, parse(&run)?, parse(&session)?)
+        .core
+        .transcripts()
+        .session(actor, parse(&run)?, parse(&session)?)
         .await?;
     let identity = found.value.binding.identity();
     let provider = match identity.provider() {

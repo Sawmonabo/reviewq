@@ -4,7 +4,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
 use crate::actor::Actor;
-use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
     ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeOffer, ClaudeSend, DeliveryClaim,
@@ -13,6 +12,7 @@ use crate::hosts::{
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::rows::parse;
 use crate::sqlite::hosts::{allow_target, delivery};
+use crate::transcripts::FilePosition;
 use crate::workflow::ReadyWorkflow;
 
 pub(super) fn offer(

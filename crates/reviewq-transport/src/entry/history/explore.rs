@@ -6,15 +6,14 @@ use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::history::{
-    HistoryBookmark, HistorySession, NativeNavigation, NavigationQuery, PromptOverviewCheckpoint,
-    PromptPosition,
+use reviewq_core::transcripts::{
+    self, Navigation, NavigationQuery, PromptOverviewCheckpoint, PromptPosition, TranscriptSession,
 };
 use reviewq_protocol::api::transcripts::navigation::{
     NavigationPage, PlanItem, PlanTask, PromptGroup, PromptPreview, TranscriptNavigation,
     TranscriptPlan, TranscriptPlanResponse,
 };
-use reviewq_protocol::api::transcripts::{PlanTaskStatus, TranscriptAvailability, TranscriptText};
+use reviewq_protocol::api::transcripts::{TranscriptAvailability, TranscriptText};
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{
     InputId, RunId, SessionKey, TranscriptCursor, TranscriptGeneration, TranscriptItemId, TurnId,
@@ -80,16 +79,16 @@ enum Bookmark {
 
 impl Bookmark {
     fn from_bookmark(
-        bookmark: &HistoryBookmark,
+        bookmark: &transcripts::Bookmark,
         run: &RunId,
         session: &SessionKey,
         generation: &str,
     ) -> Self {
         match bookmark {
-            HistoryBookmark::File(point) => Self::File {
+            transcripts::Bookmark::File(point) => Self::File {
                 point: point.clone().into(),
             },
-            HistoryBookmark::Rpc(position) => Self::Rpc {
+            transcripts::Bookmark::Live(position) => Self::Rpc {
                 position: Box::new(Cursor::new(
                     run,
                     session,
@@ -100,19 +99,19 @@ impl Bookmark {
             },
         }
     }
-    fn open(self) -> Result<HistoryBookmark, Error> {
+    fn open(self) -> Result<transcripts::Bookmark, Error> {
         Ok(match self {
-            Self::File { point } => HistoryBookmark::File(point.into()),
-            Self::Rpc { position } => HistoryBookmark::Rpc(position.native_position()?),
+            Self::File { point } => transcripts::Bookmark::File(point.into()),
+            Self::Rpc { position } => transcripts::Bookmark::Live(position.native_position()?),
         })
     }
 }
 
 async fn native_navigation(
     entry: &Entry,
-    source: &HistorySession,
+    source: &TranscriptSession,
     query: NavigationQuery,
-) -> Result<NativeNavigation, Error> {
+) -> Result<Navigation, Error> {
     let window = match &query {
         NavigationQuery::Overview {
             groups: 32,
@@ -122,13 +121,13 @@ async fn native_navigation(
             groups: 32,
             start: Some((start, generation)),
         } => match &start.bookmark {
-            HistoryBookmark::File(point) => Some((
+            transcripts::Bookmark::File(point) => Some((
                 point.offset,
                 start.next_ordinal,
                 Some(point.clone()),
                 Some(generation.as_str()),
             )),
-            HistoryBookmark::Rpc(_) => None,
+            transcripts::Bookmark::Live(_) => None,
         },
         _ => None,
     };
@@ -139,8 +138,9 @@ async fn native_navigation(
     };
     let prior = if let Some((offset, _, _, _)) = window.as_ref() {
         entry
-            .store
-            .prompt_overview_checkpoint(source.clone(), *offset)
+            .core
+            .transcripts()
+            .overview(source.clone(), *offset)
             .await?
     } else {
         None
@@ -150,15 +150,16 @@ async fn native_navigation(
         && generation.is_none_or(|generation| generation == checkpoint.anchor.generation)
     {
         match entry
-            .file_history
+            .file_transcripts
             .extend_overview(source.clone(), checkpoint.clone(), point.clone())
             .await
         {
             Ok(Some(updated)) => {
                 if updated.anchor != checkpoint.anchor {
                     entry
-                        .store
-                        .remember_prompt_overview(
+                        .core
+                        .transcripts()
+                        .remember_overview(
                             source.clone(),
                             Some(checkpoint.anchor.clone()),
                             updated.clone(),
@@ -172,13 +173,13 @@ async fn native_navigation(
         }
     }
     if let Some(result) = entry
-        .file_history
+        .file_transcripts
         .navigation(source.clone(), query.clone())
         .await?
     {
         if let (
             Some((start_offset, first_ordinal, pinned, _)),
-            NativeNavigation::Overview {
+            Navigation::Overview {
                 source: Some(anchor),
                 total,
                 groups,
@@ -193,8 +194,9 @@ async fn native_navigation(
             })
         {
             entry
-                .store
-                .remember_prompt_overview(
+                .core
+                .transcripts()
+                .remember_overview(
                     source.clone(),
                     prior.map(|saved| saved.anchor),
                     PromptOverviewCheckpoint {
@@ -224,7 +226,7 @@ pub(super) fn open_anchor(
     session: &SessionKey,
     entry: &InputId,
     token: &str,
-) -> Result<(String, HistoryBookmark, Option<TurnId>), Error> {
+) -> Result<(String, transcripts::Bookmark, Option<TurnId>), Error> {
     let locator: EntryLocator = core.decode_cursor(AROUND, token)?;
     if locator.run != run.as_str()
         || locator.session != session.as_str()
@@ -245,7 +247,7 @@ pub(in crate::entry) fn entry_locator(
     session: &SessionKey,
     generation: &str,
     id: &InputId,
-    point: &HistoryBookmark,
+    point: &transcripts::Bookmark,
     exact_turn: Option<&TurnId>,
 ) -> Result<TranscriptCursor, Error> {
     let locator = EntryLocator {
@@ -269,8 +271,9 @@ pub(in crate::entry) async fn navigation(
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
     let source = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let core = &entry.core;
     let mut groups = query.max_groups.unwrap_or(32);
@@ -339,8 +342,9 @@ pub(in crate::entry) async fn navigation(
         Err(error) => return Err(error.into()),
     };
     if entry
-        .store
-        .history_session(actor, run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor, run.clone(), session.clone())
         .await?
         .value
         != source.value
@@ -376,7 +380,7 @@ pub(in crate::entry) async fn navigation(
             serde_json::to_vec(&response).map_err(|_| Error::Internal)
         };
     let bytes = match result {
-        NativeNavigation::Overview {
+        Navigation::Overview {
             generation,
             total,
             complete,
@@ -423,7 +427,7 @@ pub(in crate::entry) async fn navigation(
                 },
             )?
         }
-        NativeNavigation::Previews {
+        Navigation::Previews {
             generation,
             complete,
             items,
@@ -497,10 +501,11 @@ pub(in crate::entry) async fn plan(
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
     let source = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
-    let loaded = match entry.file_history.plan(source.value.clone()).await? {
+    let loaded = match entry.file_transcripts.plan(source.value.clone()).await? {
         Some(plan) => plan,
         None => {
             entry
@@ -512,8 +517,9 @@ pub(in crate::entry) async fn plan(
         }
     };
     if entry
-        .store
-        .history_session(actor, run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor, run.clone(), session.clone())
         .await?
         .value
         != source.value
@@ -543,15 +549,7 @@ pub(in crate::entry) async fn plan(
                     .map(|task| PlanTask {
                         id: task.id,
                         title: task.title,
-                        status: match task.status {
-                            reviewq_core::history::TaskStatus::Pending => PlanTaskStatus::Pending,
-                            reviewq_core::history::TaskStatus::InProgress => {
-                                PlanTaskStatus::InProgress
-                            }
-                            reviewq_core::history::TaskStatus::Completed => {
-                                PlanTaskStatus::Completed
-                            }
-                        },
+                        status: task.status,
                     })
                     .collect()
             }),

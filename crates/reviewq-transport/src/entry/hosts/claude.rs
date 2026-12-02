@@ -6,12 +6,12 @@ use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::hosts::{
     ClaudeContext, ClaudeHeartbeat, ClaudeHost, ClaudeOffer, HostActivity, HostPhase,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
@@ -222,11 +222,12 @@ pub(super) async fn registered_lead(
 pub(super) async fn verified_context(
     entry: &Entry,
     command: ClaudeCommand,
-) -> Result<(LeadTarget, HistorySession), Error> {
+) -> Result<(LeadTarget, TranscriptSession), Error> {
     let (registered, mut context, binding) = registered_lead(entry, &command).await?;
     let mut history = entry
-        .store
-        .history_session(
+        .core
+        .transcripts()
+        .session(
             Actor::agent_session(binding.identity().clone()),
             registered.run_id().clone(),
             registered.session_key().clone(),

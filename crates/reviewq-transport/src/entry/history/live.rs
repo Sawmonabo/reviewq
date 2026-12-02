@@ -8,10 +8,9 @@ use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, stream};
 use reviewq_core::Error;
-use reviewq_core::history::{
-    HistorySession, NativeHistoryReader, NativeLiveSignal, NativeRpcStamp, SourceAnchor,
-};
 use reviewq_core::hosts::NativeHost;
+use reviewq_core::transcripts::file::FileTranscripts;
+use reviewq_core::transcripts::{LiveSignal, LiveStamp, SourceAnchor, TranscriptSession};
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, broadcast, watch};
@@ -30,7 +29,7 @@ pub(in crate::entry) struct Watchers {
 }
 
 struct SharedWatch {
-    source: HistorySession,
+    source: TranscriptSession,
     updates: watch::Receiver<Option<Update>>,
     observer: JoinHandle<()>,
     fragments: broadcast::Sender<Arc<Fragment>>,
@@ -85,7 +84,7 @@ struct Notice<'a> {
 impl Watchers {
     pub(super) async fn claim_overview(
         &self,
-        session: &HistorySession,
+        session: &TranscriptSession,
     ) -> Result<OwnedMutexGuard<()>, Error> {
         let key = (
             session.target.run_id().clone(),
@@ -107,8 +106,8 @@ impl Watchers {
 
     fn open(
         &self,
-        source: HistorySession,
-        reader: Arc<dyn NativeHistoryReader>,
+        source: TranscriptSession,
+        reader: Arc<FileTranscripts>,
         host: Option<Arc<dyn NativeHost>>,
     ) -> Result<Arc<SharedWatch>, Error> {
         let key = (
@@ -143,14 +142,14 @@ impl Watchers {
 }
 
 async fn run(
-    reader: Arc<dyn NativeHistoryReader>,
+    reader: Arc<FileTranscripts>,
     host: Option<Arc<dyn NativeHost>>,
-    session: HistorySession,
+    session: TranscriptSession,
     publish: watch::Sender<Option<Update>>,
     fragments: broadcast::Sender<Arc<Fragment>>,
 ) {
     let mut previous: Option<SourceAnchor> = None;
-    let mut last_rpc: Option<NativeRpcStamp> = None;
+    let mut last_rpc: Option<LiveStamp> = None;
     let mut last_availability = None;
     let mut sequence = 0_u64;
     let mut epoch = 0_u64;
@@ -311,13 +310,13 @@ async fn run(
                         None => std::future::pending().await,
                     }
                 } => match signal {
-                    Ok(NativeLiveSignal::AssistantDelta { turn, entry, offset, text })
+                    Ok(LiveSignal::AssistantDelta { turn, entry, offset, text })
                         if availability == "available" => {
                             let _ = fragments.send(Arc::new(Fragment { epoch, turn, entry, offset, text }));
                     }
-                    Ok(NativeLiveSignal::AssistantDelta { .. }) => {}
-                    Ok(NativeLiveSignal::Completed) => break,
-                    Ok(NativeLiveSignal::Reset) => {
+                    Ok(LiveSignal::AssistantDelta { .. }) => {}
+                    Ok(LiveSignal::Completed) => break,
+                    Ok(LiveSignal::Reset) => {
                         reset_live = true;
                         break;
                     }
@@ -347,8 +346,9 @@ pub(in crate::entry) async fn live(
     let session: SessionKey = parse(&session)?;
     let actor = entry.auth.browser_actor(&headers, false)?;
     let source = entry
-        .store
-        .history_session(actor, run, session)
+        .core
+        .transcripts()
+        .session(actor, run, session)
         .await?
         .value;
     let permit = entry
@@ -359,7 +359,7 @@ pub(in crate::entry) async fn live(
     let lease =
         entry
             .history_watches
-            .open(source, entry.file_history.clone(), entry.host.clone())?;
+            .open(source, entry.file_transcripts.clone(), entry.host.clone())?;
     let feed = Feed {
         entry: entry.clone(),
         updates: lease.updates.clone(),
@@ -401,8 +401,9 @@ impl Feed {
             let target = &self.lease.source.target;
             let scoped = self
                 .entry
-                .store
-                .history_session(actor, target.run_id().clone(), target.session_key().clone())
+                .core
+                .transcripts()
+                .session(actor, target.run_id().clone(), target.session_key().clone())
                 .await
                 .ok()?;
             if scoped.value != self.lease.source {

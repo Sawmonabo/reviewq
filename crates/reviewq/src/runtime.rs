@@ -19,12 +19,14 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::settings::NativeSkills;
+use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
-    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, Terminal, TerminalProvider, Workflows,
+    Claude, ClaudeCli, ClaudeWorkflow, Codex, CodexQuestionReads, Terminal, TerminalProvider,
+    Workflows,
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
@@ -310,13 +312,16 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .flatten()
             .map(|browser| Arc::new(browser) as Arc<dyn DrawingRenderer>)
     };
+    let file_transcripts = Arc::new(
+        FileTranscripts::with_search_profile(reviewq_providers::transcript_format, profile.clone())
+            .with_search_index(Core::clone(&store)),
+    );
     let router = reviewq_transport::router(
         store.clone(),
         source.clone(),
         host.clone(),
-        Arc::new(
-            FileHistory::with_search_profile(profile.clone()).with_search_index(store.clone()),
-        ),
+        file_transcripts.clone(),
+        Arc::new(CodexQuestionReads::new(file_transcripts)),
         reviewq_transport::ServiceRuntime {
             sends_allowed,
             source_poll_interval: (!options.validation)

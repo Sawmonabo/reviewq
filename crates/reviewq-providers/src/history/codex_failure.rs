@@ -4,21 +4,23 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::history::NativeTerminalFailure;
+use reviewq_core::transcripts::TerminalFailure;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::records::{ID_BYTES, invalid, object, string};
-use super::{file, locator, reader::NameBudget};
+use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::json::NameBudget;
+use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
+use reviewq_core::transcripts::file::reader;
 
 /// Inspect the last lifecycle boundary in the verified Codex transcript. A
 /// more recent start, normal completion or abort supersedes an older failure.
 pub(super) fn latest_failure(
-    source: &locator::Source,
+    source: &FileSource,
     high_water: u64,
     cancelled: &AtomicBool,
-) -> Option<NativeTerminalFailure> {
+) -> Option<TerminalFailure> {
     let mut remaining = 8 * 1024 * 1024;
-    let mut lines = file::Lines::new(&source.file, cancelled);
+    let mut lines = reader::Lines::new(&source.file, cancelled);
     let mut end = high_water;
     for _ in 0..256 {
         if end == 0 {
@@ -30,13 +32,13 @@ pub(super) fn latest_failure(
         if item
             .thread
             .as_deref()
-            .is_some_and(|thread| thread != source.native_id.as_str())
+            .is_some_and(|thread| thread != source.session_id.as_str())
         {
             continue;
         }
         match item.kind.as_deref() {
             Some("task_complete" | "turn_complete") => {
-                return item.typed_error.then_some(NativeTerminalFailure {
+                return item.typed_error.then_some(TerminalFailure {
                     turn: item.turn?.parse().ok()?,
                     completed_at_ms: item.completed_at_ms?,
                 });

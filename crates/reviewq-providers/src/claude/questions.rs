@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionAccess, QuestionAnswer, QuestionForm,
@@ -12,6 +11,7 @@ use reviewq_core::hosts::{
 };
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
+use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -27,7 +27,7 @@ const RETAIN_FOR: Duration = Duration::from_secs(30);
 pub(super) struct Questions(Mutex<Vec<LiveQuestion>>);
 
 struct LiveQuestion {
-    session: HistorySession,
+    session: TranscriptSession,
     address: ClaudeQuestionAddress,
     form: QuestionForm,
     expires: Option<Instant>,
@@ -44,7 +44,7 @@ struct Submission {
 impl Claude {
     pub(super) fn watch_question(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         address: ClaudeQuestionAddress,
         input: &[u8],
     ) -> Result<oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
@@ -105,7 +105,7 @@ impl Claude {
 
     pub(super) fn settle_question(
         &self,
-        session: &HistorySession,
+        session: &TranscriptSession,
         address: &ClaudeQuestionAddress,
         status: QuestionStatus,
         answer_digest: Option<ReportHash>,
@@ -223,7 +223,7 @@ impl AgentQuestions for Claude {
 }
 
 impl LiveQuestion {
-    fn matches(&self, other: &HistorySession, request: Option<&str>) -> bool {
+    fn matches(&self, other: &TranscriptSession, request: Option<&str>) -> bool {
         other.parent.is_none()
             && self.session.target == other.target
             && self.session.binding == other.binding

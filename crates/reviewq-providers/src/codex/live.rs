@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use reviewq_core::Error;
-use reviewq_core::history::{HistorySession, NativeLiveSignal, SourceAnchor};
 use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::transcripts::{LiveSignal, SourceAnchor, TranscriptSession};
 use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::Value;
@@ -19,7 +19,7 @@ pub(super) struct Live(Mutex<HashMap<String, Source>>);
 
 struct Source {
     generation: String,
-    send: broadcast::Sender<NativeLiveSignal>,
+    send: broadcast::Sender<LiveSignal>,
     item: Option<ActiveItem>,
 }
 
@@ -32,10 +32,10 @@ struct ActiveItem {
 impl Codex {
     pub(super) async fn open_history_signals(
         &self,
-        source: HistorySession,
+        source: TranscriptSession,
         file: Option<(AbsolutePath, SourceAnchor)>,
         generation: String,
-    ) -> Result<Option<broadcast::Receiver<NativeLiveSignal>>, Error> {
+    ) -> Result<Option<broadcast::Receiver<LiveSignal>>, Error> {
         let identity = source.binding.identity();
         if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
             return Ok(None);
@@ -125,7 +125,7 @@ impl Live {
             if source.matches(turn, entry) {
                 source.item = None;
             }
-            let _ = source.send.send(NativeLiveSignal::Completed);
+            let _ = source.send.send(LiveSignal::Completed);
             return;
         }
         if source.matches(turn, entry) {
@@ -160,7 +160,7 @@ impl Source {
 
     fn reset(&mut self) {
         if self.item.take().is_some() {
-            let _ = self.send.send(NativeLiveSignal::Reset);
+            let _ = self.send.send(LiveSignal::Reset);
         }
     }
 
@@ -186,7 +186,7 @@ impl Source {
         }
         let offset = active.offset;
         active.offset += text.len() as u64;
-        let _ = self.send.send(NativeLiveSignal::AssistantDelta {
+        let _ = self.send.send(LiveSignal::AssistantDelta {
             turn: active.turn.clone(),
             entry: active.entry.clone(),
             offset,

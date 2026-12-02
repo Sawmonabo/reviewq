@@ -3,8 +3,8 @@ use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::ids::SessionKey;
 
 use crate::Error;
-use crate::history::HistorySession;
 use crate::providers::agents::provider::{Attention, AttentionPoll, TrackedSession};
+use crate::transcripts::TranscriptSession;
 
 pub struct NativeOccurrence {
     pub kind: NotificationKind,
@@ -20,7 +20,7 @@ pub trait NativeAttentionStore: Send + Sync {
     ) -> BoxFuture<'_, Result<Vec<TrackedSession>, Error>>;
     fn record_native_attention(
         &self,
-        target: HistorySession,
+        target: TranscriptSession,
         observed: Attention,
     ) -> BoxFuture<'_, Result<(), Error>>;
 }

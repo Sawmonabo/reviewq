@@ -1,26 +1,23 @@
-use reviewq_core::history::{QuestionOutcome, VisiblePartKind};
 use reviewq_core::hosts::Question;
-use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::transcripts::{QuestionOutcome, VisiblePartKind};
 use reviewq_protocol::ids::InputId;
 
-use super::file::Lines;
-use super::{locator, records};
 use crate::question_wire::request_id;
+use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::reader::Lines;
+use reviewq_core::transcripts::file::records;
 
 pub(super) const QUESTION_LOOKAHEAD_BYTES: u64 = 4 * 1024 * 1024;
 const QUESTION_LOOKAHEAD_LINES: usize = 128;
 
 pub(super) fn attach_outcomes(
-    source: &locator::Source,
+    source: &FileSource,
     lines: &mut Lines<'_>,
     end: u64,
     complete: u64,
     budget: &mut u64,
     record: &mut records::Record,
 ) {
-    if source.provider != HostProvider::Claude {
-        return;
-    }
     for part in &mut record.parts {
         let VisiblePartKind::UserQuestion {
             request,
@@ -30,10 +27,14 @@ pub(super) fn attach_outcomes(
         else {
             continue;
         };
-        let mut matching = record.claude_tool_calls.iter().filter(|(call, name)| {
-            name == records::ASK_USER_QUESTION
+        let mut matching = record.tool_calls.iter().filter(|(call, name)| {
+            name == super::records::claude::ASK_USER_QUESTION
                 && *request
-                    == request_id(source.native_id.as_str(), record.id.as_str(), call.as_str())
+                    == request_id(
+                        source.session_id.as_str(),
+                        record.id.as_str(),
+                        call.as_str(),
+                    )
         });
         if let Some((call, _)) = matching.next()
             && matching.next().is_none()
@@ -48,7 +49,7 @@ pub(super) fn attach_outcomes(
 
 #[allow(clippy::too_many_arguments)]
 fn outcome(
-    source: &locator::Source,
+    source: &FileSource,
     lines: &mut Lines<'_>,
     mut start: u64,
     complete: u64,
@@ -62,7 +63,7 @@ fn outcome(
             break;
         }
         let end = lines.next(start, complete, budget).ok()?;
-        if let Some(result) = records::claude_question_result(
+        if let Some(result) = super::records::claude::result(
             source,
             lines.input(start, end),
             assistant,
@@ -81,11 +82,13 @@ mod tests {
     use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
 
-    use reviewq_core::history::NativePosition;
+    use reviewq_core::transcripts::Position;
     use serde_json::{Value, json};
 
+    use reviewq_core::transcripts::file::read;
+
     use super::*;
-    use crate::history::file;
+    use crate::history::format::CLAUDE;
 
     #[test]
     fn history_uses_the_exact_visible_opening_and_result() {
@@ -136,21 +139,15 @@ mod tests {
         ] {
             writeln!(file, "{row}").unwrap();
         }
-        let source = locator::Source {
+        let source = FileSource {
             file: file.reopen().unwrap(),
-            provider: HostProvider::Claude,
-            native_id: "session".parse().unwrap(),
+            format: &CLAUDE,
+            session_id: "session".parse().unwrap(),
             fingerprint: [0; 32],
             root_session: None,
             path: file.path().to_path_buf(),
         };
-        let page = file::page(
-            &source,
-            NativePosition::default(),
-            12,
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        let page = read::page(&source, Position::default(), 12, &AtomicBool::new(false)).unwrap();
         let mut forms = Vec::new();
         for entry in &page.entries {
             for part in &entry.parts {

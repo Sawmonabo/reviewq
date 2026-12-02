@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::NativeTerminal;
 use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::transcripts::TranscriptSession;
 use reviewq_platform::terminal::open_in_windows_terminal;
 use reviewq_protocol::api::sessions::TerminalHandoff;
 
@@ -41,7 +41,7 @@ impl Terminal {
 impl NativeTerminal for Terminal {
     fn terminal(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         open: bool,
     ) -> BoxFuture<'_, Result<TerminalHandoff, Error>> {
         Box::pin(async move {

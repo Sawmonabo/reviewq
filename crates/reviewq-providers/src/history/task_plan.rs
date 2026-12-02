@@ -5,26 +5,25 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviewq_core::Error;
-use reviewq_core::history::{NativeTask, TaskStatus};
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::AgentBinding;
+use reviewq_core::transcripts::PlanTask;
+use reviewq_core::transcripts::file::FileSource;
+use reviewq_protocol::api::transcripts::PlanTaskStatus;
 use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
-
-use super::locator::Source;
 
 const MAX_FILE: u64 = 16 * 1024;
 const MAX_TASKS: usize = 100;
 
 pub(super) fn read(
     binding: &AgentBinding,
-    source: &Source,
+    source: &FileSource,
     cancel: &AtomicBool,
-) -> Result<Option<Vec<NativeTask>>, Error> {
-    if source.provider != HostProvider::Claude || source.root_session.is_some() {
+) -> Result<Option<Vec<PlanTask>>, Error> {
+    if source.root_session.is_some() {
         return Ok(None);
     }
-    let session = source.native_id.as_str();
+    let session = source.session_id.as_str();
     let exact = uuid::Uuid::parse_str(session).map_err(|_| Error::Unavailable)?;
     if exact.hyphenated().to_string() != session || exact.is_nil() {
         return Err(Error::Unavailable);
@@ -103,13 +102,13 @@ pub(super) fn read(
             return Err(Error::Unavailable);
         }
         let status = match task.status {
-            Status::Pending => TaskStatus::Pending,
-            Status::InProgress => TaskStatus::InProgress,
-            Status::Completed => TaskStatus::Completed,
+            Status::Pending => PlanTaskStatus::Pending,
+            Status::InProgress => PlanTaskStatus::InProgress,
+            Status::Completed => PlanTaskStatus::Completed,
         };
         tasks.push((
             id,
-            NativeTask {
+            PlanTask {
                 id: task.id,
                 title: task.subject,
                 status,

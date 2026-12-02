@@ -7,14 +7,14 @@ use drawing_hints::InlineDisplay;
 use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::history::{
-    FilePosition, HistorySession, NativeHistoryPage, NativePosition, QuestionOutcome, ToolState,
-    TurnWindow, VisibleEntry, VisibleKind, VisiblePart, VisiblePartKind,
+use reviewq_core::transcripts::{
+    FilePosition, Position, QuestionOutcome, TranscriptSession, TurnWindow, VisibleItem,
+    VisibleKind, VisiblePage, VisiblePart, VisiblePartKind,
 };
 use reviewq_protocol::api::transcripts::{
     Direction, TranscriptAvailability, TranscriptItem, TranscriptPage, TranscriptPageEncodeError,
     TranscriptPageResponse, TranscriptPart, TranscriptQuestionStatus, TranscriptText,
-    TranscriptToolState, TranscriptWindow,
+    TranscriptWindow,
 };
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
 use reviewq_protocol::ids::{
@@ -224,13 +224,14 @@ pub(super) async fn read(
         return Err(Error::CursorExpired);
     }
     let lead = entry
-        .store
-        .history_session(actor.clone(), run.clone(), session.clone())
+        .core
+        .transcripts()
+        .session(actor.clone(), run.clone(), session.clone())
         .await?;
     let newer = requested_newer.or(cursor_newer).unwrap_or(false);
-    let first = NativePosition {
+    let first = Position {
         ascending: newer,
-        ..NativePosition::default()
+        ..Position::default()
     };
     let position = cursor
         .as_ref()
@@ -327,8 +328,8 @@ pub(super) async fn read(
 async fn bind_observed_turns(
     entry: &Entry,
     actor: Actor,
-    source: HistorySession,
-    page: &mut NativeHistoryPage,
+    source: TranscriptSession,
+    page: &mut VisiblePage,
 ) -> Result<(), Error> {
     let inputs = page
         .entries
@@ -338,8 +339,9 @@ async fn bind_observed_turns(
         .collect::<Vec<_>>();
     if inputs.is_empty() {
         let current = entry
-            .store
-            .history_session(
+            .core
+            .transcripts()
+            .session(
                 actor,
                 source.target.run_id().clone(),
                 source.target.session_key().clone(),
@@ -351,8 +353,9 @@ async fn bind_observed_turns(
         return Ok(());
     }
     let known = entry
-        .store
-        .verified_history_turns(actor, source, inputs)
+        .core
+        .transcripts()
+        .user_turns(actor, source, inputs)
         .await?;
     for item in &mut page.entries {
         if item.kind == VisibleKind::User && item.turn.is_none() {
@@ -364,15 +367,15 @@ async fn bind_observed_turns(
 
 async fn around_page(
     entry: &Entry,
-    session: HistorySession,
+    session: TranscriptSession,
     id: &InputId,
-    anchor: Option<(String, reviewq_core::history::HistoryBookmark)>,
+    anchor: Option<(String, reviewq_core::transcripts::Bookmark)>,
     limit: u16,
-) -> Result<NativeHistoryPage, Error> {
-    use reviewq_core::history::{HistoryBookmark, SourceAnchor};
-    if let Some((generation, HistoryBookmark::Rpc(position))) = anchor.as_ref() {
+) -> Result<VisiblePage, Error> {
+    use reviewq_core::transcripts::{Bookmark, SourceAnchor};
+    if let Some((generation, Bookmark::Live(position))) = anchor.as_ref() {
         if entry
-            .file_history
+            .file_transcripts
             .head(session.clone(), None)
             .await?
             .is_some()
@@ -400,7 +403,7 @@ async fn around_page(
         })
         .transpose()?;
     if let Some(result) = entry
-        .file_history
+        .file_transcripts
         .around(session.clone(), id.clone(), file.clone(), limit)
         .await?
     {
@@ -419,12 +422,12 @@ async fn around_page(
 
 async fn native_page(
     entry: &Entry,
-    session: HistorySession,
-    position: NativePosition,
+    session: TranscriptSession,
+    position: Position,
     limit: u16,
-) -> Result<NativeHistoryPage, Error> {
+) -> Result<VisiblePage, Error> {
     if let Some(page) = entry
-        .file_history
+        .file_transcripts
         .page(session.clone(), position.clone(), limit)
         .await?
     {
@@ -451,12 +454,12 @@ fn encode(
     projection: &Projection<'_>,
     event: EventCursor,
     budget: (u16, usize),
-    history: NativeHistoryPage,
+    history: VisiblePage,
     reset: bool,
     trim: Trim<'_>,
 ) -> Result<Vec<u8>, Error> {
     let (core, run, session) = (projection.core, projection.run, projection.session);
-    let cursor = |position: Option<NativePosition>| {
+    let cursor = |position: Option<Position>| {
         position
             .map(|position| {
                 let witness = Cursor::new(run, session, &history.generation, budget, position);
@@ -519,7 +522,7 @@ fn encode(
                         entry
                             .content
                             .as_ref()
-                            .and_then(reviewq_core::history::ContentReference::file)
+                            .and_then(reviewq_core::transcripts::ContentReference::file)
                             .is_some()
                     })
                     .map_or(0, |entry| entry.parts.len().min(part_limit));
@@ -535,7 +538,7 @@ fn encode(
 
 fn encode_entry(
     projection: &Projection<'_>,
-    entry: &VisibleEntry,
+    entry: &VisibleItem,
     generation: &str,
     part_limit: usize,
 ) -> Result<TranscriptItem, Error> {
@@ -565,14 +568,14 @@ fn encode_entry(
     let next = entry
         .parts
         .get(part_limit)
-        .map(|part| part.native_index)
+        .map(|part| part.index)
         .or(entry.next_part);
     let parts_cursor = match next {
         Some(first) => {
             let file = entry
                 .content
                 .as_ref()
-                .and_then(reviewq_core::history::ContentReference::file)
+                .and_then(reviewq_core::transcripts::ContentReference::file)
                 .ok_or(Error::Internal)?;
             Some(parts::cursor(core, run, session, file, first)?)
         }
@@ -631,19 +634,13 @@ fn visible_part(
         .as_ref()
         .map(|source| content::reference(core, run, session, source))
         .transpose()?;
-    let tool_state = |value| match value {
-        ToolState::Running => TranscriptToolState::Running,
-        ToolState::Completed => TranscriptToolState::Completed,
-        ToolState::Failed => TranscriptToolState::Failed,
-        ToolState::Unknown => TranscriptToolState::Unknown,
-    };
     Ok(match &part.kind {
         VisiblePartKind::UserQuestion {
             request,
             questions,
             outcome,
         } => TranscriptPart::UserQuestion {
-            native_index: SafeCount::new(u64::from(part.native_index)),
+            native_index: SafeCount::new(u64::from(part.index)),
             request_id: ResourceId::new(request.as_str()).map_err(|_| Error::Internal)?,
             questions: questions
                 .iter()
@@ -662,7 +659,7 @@ fn visible_part(
             }),
         },
         VisiblePartKind::Text(VisibleKind::User) => TranscriptPart::UserPrompt {
-            native_index: SafeCount::new(u64::from(part.native_index)),
+            native_index: SafeCount::new(u64::from(part.index)),
             text,
             content_ref,
             display: None,
@@ -672,7 +669,7 @@ fn visible_part(
                 .and_then(|_| SafeCount::new(part.text_bytes)),
         },
         VisiblePartKind::Text(VisibleKind::Assistant) => TranscriptPart::AssistantText {
-            native_index: SafeCount::new(u64::from(part.native_index)),
+            native_index: SafeCount::new(u64::from(part.index)),
             text,
             content_ref,
             display: None,
@@ -687,33 +684,23 @@ fn visible_part(
             label,
             state,
         } => TranscriptPart::ToolCall {
-            native_index: SafeCount::new(u64::from(part.native_index)),
+            native_index: SafeCount::new(u64::from(part.index)),
             call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
             name: name.clone(),
             label,
-            state: tool_state(*state),
+            state: *state,
             text,
             content_ref,
         },
         VisiblePartKind::ToolResult { call, state } => TranscriptPart::ToolResult {
-            native_index: SafeCount::new(u64::from(part.native_index)),
+            native_index: SafeCount::new(u64::from(part.index)),
             call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
-            state: tool_state(*state),
+            state: *state,
             text,
             content_ref,
         },
         VisiblePartKind::Plan => TranscriptPart::Plan {
-            native_index: SafeCount::new(u64::from(part.native_index)),
-            text,
-            content_ref,
-            display: None,
-            text_bytes: part
-                .content
-                .as_ref()
-                .and_then(|_| SafeCount::new(part.text_bytes)),
-        },
-        VisiblePartKind::Assignment => TranscriptPart::Assignment {
-            native_index: SafeCount::new(u64::from(part.native_index)),
+            native_index: SafeCount::new(u64::from(part.index)),
             text,
             content_ref,
             display: None,
@@ -731,7 +718,7 @@ impl Cursor {
         session: &SessionKey,
         generation: &str,
         budget: (u16, usize),
-        position: NativePosition,
+        position: Position,
     ) -> Self {
         Self {
             run: run.to_string(),
@@ -752,9 +739,9 @@ impl Cursor {
         }
     }
 
-    fn native_position(&self) -> Result<NativePosition, Error> {
+    fn native_position(&self) -> Result<Position, Error> {
         let parse = |raw: &str| raw.parse().map_err(|_| Error::CursorExpired);
-        Ok(NativePosition {
+        Ok(Position {
             cursor: self.native.clone(),
             ascending: self.ascending,
             file: self.file.clone().map(Into::into),

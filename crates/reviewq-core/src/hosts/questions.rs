@@ -2,14 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use reviewq_protocol::ids::{InputId, ReceiptId, ReportHash, SubmissionId, TurnId};
+use reviewq_protocol::ids::{
+    InputId, ReceiptId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
+};
 use sha2::{Digest, Sha256};
 
 use super::MessageBody;
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
-use crate::history::{HistorySession, HistoryStore, SourceAnchor};
 use crate::providers::agents::identity::AgentIdentity;
+use crate::transcripts::{SourceAnchor, TranscriptSession};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Question {
@@ -67,12 +69,12 @@ impl QuestionStatus {
 #[derive(Clone)]
 pub struct QuestionAccess {
     actor: Actor,
-    session: HistorySession,
+    session: TranscriptSession,
     store: Arc<dyn QuestionStore>,
 }
 
 impl QuestionAccess {
-    pub fn new(actor: Actor, session: HistorySession, store: Arc<dyn QuestionStore>) -> Self {
+    pub fn new(actor: Actor, session: TranscriptSession, store: Arc<dyn QuestionStore>) -> Self {
         Self {
             actor,
             session,
@@ -80,7 +82,7 @@ impl QuestionAccess {
         }
     }
 
-    pub fn session(&self) -> &HistorySession {
+    pub fn session(&self) -> &TranscriptSession {
         &self.session
     }
 
@@ -148,7 +150,7 @@ impl ObservedAsyncQuestion {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AsyncQuestionDispatch {
-    pub session: HistorySession,
+    pub session: TranscriptSession,
     pub question: ObservedAsyncQuestion,
 }
 
@@ -186,18 +188,26 @@ pub enum QuestionAdmission {
     Existing(QuestionReceipt),
 }
 
-pub trait QuestionStore: HistoryStore + Send + Sync {
+pub trait QuestionStore: Send + Sync {
+    /// The session's transcript identity as `actor` may read it now.
+    fn current_session(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+    ) -> BoxFuture<'_, Result<TranscriptSession, Error>>;
+
     fn observed_async_questions(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         request: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<ObservedAsyncQuestion>, Error>>;
 
     fn admit_async_answer(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         submission: SubmissionId,
         question: ObservedAsyncQuestion,
         body: MessageBody,
@@ -207,7 +217,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
     fn replay_async_answer(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         submission: SubmissionId,
         request: String,
         digest: [u8; 32],
@@ -216,14 +226,14 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
     fn question_attempts(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         request: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<QuestionReceipt>, Error>>;
 
     fn replay_question(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         request: String,
         submission: SubmissionId,
         digest: [u8; 32],
@@ -232,7 +242,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
     fn reserve_question(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         submission: SubmissionId,
         receipt: QuestionReceipt,
     ) -> BoxFuture<'_, Result<QuestionAdmission, Error>>;
@@ -240,7 +250,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
     fn settle_question(
         &self,
         actor: Actor,
-        session: HistorySession,
+        session: TranscriptSession,
         key: QuestionKey,
         attempt_id: ReceiptId,
         state: QuestionStatus,
@@ -298,7 +308,7 @@ impl QuestionAnswer {
         self.access.session.binding.identity()
     }
 
-    pub fn session(&self) -> &HistorySession {
+    pub fn session(&self) -> &TranscriptSession {
         &self.access.session
     }
 
@@ -394,13 +404,13 @@ impl QuestionAnswer {
         let current = self
             .access
             .store
-            .history_session(
+            .current_session(
                 self.access.actor.clone(),
                 self.access.session.target.run_id().clone(),
                 self.access.session.target.session_key().clone(),
             )
             .await?;
-        if current.value != self.access.session {
+        if current != self.access.session {
             return Err(Error::Conflict);
         }
         Ok(())

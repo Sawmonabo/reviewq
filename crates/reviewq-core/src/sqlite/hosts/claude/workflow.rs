@@ -9,8 +9,8 @@ use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext};
 use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::allow_target;
+use crate::transcripts::session;
 
 pub(super) fn context(
     db: &Connection,
@@ -18,7 +18,7 @@ pub(super) fn context(
     turn: Option<TurnId>,
 ) -> Result<ClaudeWorkflowContext, Error> {
     ensure_lead(db, &lead)?;
-    let session = history_session(
+    let session = session::load(
         db,
         &Actor::agent_session(lead.binding().identity().clone()),
         lead.run_id().clone(),

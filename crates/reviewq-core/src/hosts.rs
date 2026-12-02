@@ -12,7 +12,6 @@ use reviewq_utils::fs::AbsolutePath;
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::history::HistorySession;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::identity::{AgentBinding, SessionTarget};
 use crate::providers::agents::provider::{
@@ -22,6 +21,7 @@ use crate::providers::agents::transcript::LiveTranscript;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue::resolve::{ReviewResolution, resolve_review};
+use crate::transcripts::TranscriptSession;
 use crate::{Core, Error};
 
 mod claude;
@@ -122,21 +122,21 @@ pub trait ClaudeCompanion: AgentQuestions + PolledSend + Send + Sync {
     fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<SessionProof, Error>>;
     fn prove_child(
         &self,
-        root: HistorySession,
+        root: TranscriptSession,
         child: ClaudeChild,
     ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>>;
 
     /// Opens a response channel for one witnessed native user question.
     fn open_question(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         address: ClaudeQuestionAddress,
         input: &[u8],
     ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error>;
 
     fn finish_question(
         &self,
-        session: &HistorySession,
+        session: &TranscriptSession,
         address: &ClaudeQuestionAddress,
         status: QuestionStatus,
         answer_digest: Option<ReportHash>,
@@ -154,7 +154,7 @@ pub struct ClaudeContext {
 pub trait NativeTerminal: Send + Sync {
     fn terminal(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         open: bool,
     ) -> BoxFuture<'_, Result<TerminalHandoff, Error>>;
 }

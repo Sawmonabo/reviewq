@@ -2,15 +2,18 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use reviewq_core::Error;
-use reviewq_core::history::{QuestionOutcome, VisibleKind, VisiblePartKind};
 use reviewq_core::hosts::Question;
+use reviewq_core::transcripts::{QuestionOutcome, VisibleKind, VisiblePartKind};
 use reviewq_protocol::ids::{AgentSessionId, InputId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::{
-    BodySink, ID_BYTES, Message, Projection, Text, Window, contents, date, invalid, object, string,
-};
 use crate::question_wire::{claude, request_id, visible};
+use reviewq_core::transcripts::file::FileSource;
+use reviewq_core::transcripts::file::json::NameBudget;
+use reviewq_core::transcripts::file::json::{ID_BYTES, date, invalid, object, string};
+use reviewq_core::transcripts::file::records::{
+    BodySink, Message, Projection, Text, Window, contents,
+};
 
 pub(in crate::history) const ASK_USER_QUESTION: &str = "AskUserQuestion";
 pub(super) const INPUT_WINDOW: Window = Window {
@@ -19,7 +22,7 @@ pub(super) const INPUT_WINDOW: Window = Window {
     part: None,
 };
 
-pub(super) fn project<R: Read>(
+pub(in crate::history) fn project<R: Read>(
     reader: &mut JsonStreamReader<R>,
     native: &AgentSessionId,
     root: Option<&AgentSessionId>,
@@ -27,7 +30,7 @@ pub(super) fn project<R: Read>(
     output: &mut BodySink<'_>,
 ) -> Result<Projection, Error> {
     let mut item = Message {
-        claude: true,
+        question_input: Some((ASK_USER_QUESTION, INPUT_WINDOW)),
         ..Message::default()
     };
     let mut id = None;
@@ -125,7 +128,7 @@ pub(super) fn project<R: Read>(
         }
     }
     item.id = id;
-    item.claude_tool_parent = tool_parent.or(parent).and_then(|value| value.parse().ok());
+    item.tool_parent = tool_parent.or(parent).and_then(|value| value.parse().ok());
     Ok(Some((item, kind, stamp, None)))
 }
 
@@ -149,13 +152,13 @@ impl QuestionResult {
 }
 
 pub(in crate::history) fn result(
-    source: &super::super::locator::Source,
+    source: &FileSource,
     input: impl Read,
     assistant: &InputId,
     call: &InputId,
     questions: &[Question],
 ) -> Option<QuestionResult> {
-    let mut reader = JsonStreamReader::new(super::NameBudget::new(input));
+    let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let mut record_type = None;
     let mut role = None;
     let mut parent = None;
@@ -236,9 +239,9 @@ pub(in crate::history) fn result(
         Some(root) => {
             sidechain
                 && session.as_deref() == Some(root.as_str())
-                && agent.as_deref() == Some(source.native_id.as_str())
+                && agent.as_deref() == Some(source.session_id.as_str())
         }
-        None => !sidechain && session.as_deref() == Some(source.native_id.as_str()),
+        None => !sidechain && session.as_deref() == Some(source.session_id.as_str()),
     };
     if duplicate
         || hidden

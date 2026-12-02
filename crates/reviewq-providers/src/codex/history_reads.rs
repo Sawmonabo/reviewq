@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
 use reviewq_core::Error;
-use reviewq_core::history::document::{
-    Index, MAX_INDEX_BYTES, Position, Query, SourcePages, Window, WindowResult,
+use reviewq_core::transcripts::document::{
+    Index, MAX_INDEX_BYTES, Position as DocumentPosition, Query, SourcePages, Window, WindowResult,
 };
-use reviewq_core::history::{
-    ContentReference, HistorySession, NativeContent, NativeHistoryPage, NativePlan, NativePosition,
-    RpcContentRef, VisibleEntry, VisiblePartKind,
+use reviewq_core::transcripts::{
+    Content, ContentReference, LiveContentRef, Plan, Position, TranscriptSession, VisibleItem,
+    VisiblePage, VisiblePartKind,
 };
 use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
@@ -101,11 +101,11 @@ impl Codex {
 
     pub(super) async fn read_item_content(
         &self,
-        session: HistorySession,
-        reference: RpcContentRef,
+        session: TranscriptSession,
+        reference: LiveContentRef,
         offset: u64,
         limit: u32,
-    ) -> Result<NativeContent, Error> {
+    ) -> Result<Content, Error> {
         if !(4..=65_536).contains(&limit) {
             return Err(Error::InvalidRequest);
         }
@@ -115,7 +115,7 @@ impl Codex {
             return Err(Error::InvalidRequest);
         }
         let end = text.floor_char_boundary(start.saturating_add(limit as usize).min(text.len()));
-        Ok(NativeContent {
+        Ok(Content {
             generation,
             text: text[start..end].to_owned(),
             next_offset: (end < text.len()).then_some(end as u64),
@@ -124,8 +124,8 @@ impl Codex {
 
     pub(super) async fn read_item_document(
         &self,
-        session: HistorySession,
-        reference: RpcContentRef,
+        session: TranscriptSession,
+        reference: LiveContentRef,
         query: Query,
     ) -> Result<Window, Error> {
         let hash = reference.hash.clone();
@@ -185,7 +185,7 @@ impl Codex {
             {
                 return cached.index.read(
                     Query {
-                        position: Position::Canonical,
+                        position: DocumentPosition::Canonical,
                         expected: Some(window.hash),
                     },
                     source,
@@ -199,8 +199,8 @@ impl Codex {
 
     async fn read_item_text(
         &self,
-        session: HistorySession,
-        reference: RpcContentRef,
+        session: TranscriptSession,
+        reference: LiveContentRef,
         settled: bool,
     ) -> Result<(String, String), Error> {
         let thread = self.bound_history_thread(&session).await?;
@@ -232,12 +232,7 @@ impl Codex {
                 .parts
                 .get_mut(usize::from(index))
                 .ok_or(Error::CursorExpired)?;
-            if settled
-                && !matches!(
-                    part.kind,
-                    VisiblePartKind::Text(_) | VisiblePartKind::Plan | VisiblePartKind::Assignment
-                )
-            {
+            if settled && !matches!(part.kind, VisiblePartKind::Text(_) | VisiblePartKind::Plan) {
                 return Err(Error::NotFound);
             }
             std::mem::take(&mut part.text)
@@ -275,11 +270,11 @@ impl Codex {
 
     pub(super) async fn read_around_item(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         id: InputId,
-        anchor: Option<(NativePosition, String)>,
+        anchor: Option<(Position, String)>,
         limit: u16,
-    ) -> Result<NativeHistoryPage, Error> {
+    ) -> Result<VisiblePage, Error> {
         if let Some((position, generation)) = anchor {
             let mut limit_in = 32;
             let mut page = loop {
@@ -311,7 +306,7 @@ impl Codex {
                 .collect();
             return Ok(page);
         }
-        let mut position = NativePosition::default();
+        let mut position = Position::default();
         for _ in 0..24 {
             let page = self
                 .read_history(session.clone(), position.clone(), limit)
@@ -329,14 +324,14 @@ impl Codex {
 
     pub(super) async fn read_history_stamp(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         find: bool,
-    ) -> Result<reviewq_core::history::NativeRpcStamp, Error> {
+    ) -> Result<reviewq_core::transcripts::LiveStamp, Error> {
         let thread = self.bound_history_thread(&session).await?;
         let generation = self.history_generation(&thread).await?;
         let page = self.turns(&thread.id, None, false, 1, false).await?;
         let Some(turn) = page.data.first() else {
-            return Ok(reviewq_core::history::NativeRpcStamp {
+            return Ok(reviewq_core::transcripts::LiveStamp {
                 generation,
                 tail: None,
             });
@@ -402,7 +397,7 @@ impl Codex {
                 if gap { "unavailable" } else { "empty" }
             )
         };
-        Ok(reviewq_core::history::NativeRpcStamp {
+        Ok(reviewq_core::transcripts::LiveStamp {
             generation,
             tail: Some(tail),
         })
@@ -410,9 +405,9 @@ impl Codex {
 
     pub(super) async fn read_current_plan(
         &self,
-        session: HistorySession,
-    ) -> Result<NativePlan, Error> {
-        let mut position = NativePosition::default();
+        session: TranscriptSession,
+    ) -> Result<Plan, Error> {
+        let mut position = Position::default();
         for _ in 0..24 {
             let page = self
                 .read_history(session.clone(), position.clone(), 30)
@@ -426,7 +421,7 @@ impl Codex {
                     .map(|part| (entry.id, part))
             });
             if plan.is_some() || page.older.is_none() {
-                return Ok(NativePlan {
+                return Ok(Plan {
                     generation: page.generation,
                     entry: plan,
                     tasks: None,
@@ -441,13 +436,13 @@ impl Codex {
     }
 }
 
-pub(super) fn preview(mut entry: VisibleEntry, generation: &str) -> VisibleEntry {
+pub(super) fn preview(mut entry: VisibleItem, generation: &str) -> VisibleItem {
     let Some(turn) = entry.turn.as_ref() else {
         return entry;
     };
     let entry_id = &entry.id;
     let reference = |body: &str, part| {
-        ContentReference::Rpc(RpcContentRef {
+        ContentReference::Live(LiveContentRef {
             generation: generation.to_owned(),
             turn: turn.clone(),
             entry: entry_id.clone(),

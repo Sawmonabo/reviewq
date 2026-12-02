@@ -11,7 +11,6 @@ use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
-use reviewq_core::history::{HistoryStore, NativeHistoryReader};
 use reviewq_core::hosts::{
     ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
 };
@@ -23,6 +22,8 @@ use reviewq_core::providers::agents::services::{
 use reviewq_core::reports::{ReportMutationStore, ReportStore};
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
+use reviewq_core::transcripts::AsyncQuestionReads;
+use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::workflow::NativeWorkflowProof;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
@@ -74,7 +75,6 @@ pub trait Store:
     + Presence
     + Polling
     + QuestionCallbacks
-    + HistoryStore
     + reviewq_core::hosts::QuestionStore
     + ReportStore
     + ReportMutationStore
@@ -90,7 +90,6 @@ impl<
         + Presence
         + Polling
         + QuestionCallbacks
-        + HistoryStore
         + reviewq_core::hosts::QuestionStore
         + ReportStore
         + ReportMutationStore
@@ -122,7 +121,8 @@ pub(super) struct Entry {
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
     claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
-    file_history: Arc<dyn NativeHistoryReader>,
+    file_transcripts: Arc<FileTranscripts>,
+    async_questions: Arc<dyn AsyncQuestionReads>,
     history_watches: history::Watchers,
     workflow: WorkflowIntegration,
     drawings: diagrams::Cache,
@@ -203,7 +203,8 @@ pub fn router(
     store: Arc<dyn Store>,
     source: Arc<reviewq_core::settings::State>,
     host: Option<Arc<dyn NativeHost>>,
-    file_history: Arc<dyn NativeHistoryReader>,
+    file_transcripts: Arc<FileTranscripts>,
+    async_questions: Arc<dyn AsyncQuestionReads>,
     runtime: ServiceRuntime<'_>,
 ) -> Result<Router, Error> {
     let entry = Arc::new(Entry {
@@ -224,7 +225,8 @@ pub fn router(
         host,
         claude: runtime.claude,
         claude_interrupt: runtime.claude_interrupt,
-        file_history,
+        file_transcripts,
+        async_questions,
         history_watches: history::Watchers::default(),
         workflow: runtime.workflow,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),

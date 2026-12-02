@@ -5,7 +5,6 @@ use reviewq_protocol::ids::{DeliveryId, InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::Result;
-use crate::history::{FilePosition, HistorySession};
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::recovery::{
     Candidate, InterruptClaim, InterruptGuard, InterruptState, NativeFailure, RecoveryAuthorization,
@@ -20,6 +19,7 @@ use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::settings::NativeSkill;
+use crate::transcripts::{FilePosition, TranscriptSession};
 use crate::workflow::ReadyWorkflow;
 
 /// One agent, built once and shared by every caller. An ability only some agents have is an
@@ -134,12 +134,12 @@ pub trait DirectSend: Send + Sync {
 /// Handing a message over to a session whose plugin asks ReviewQ for it.
 pub trait PolledSend: Send + Sync {
     /// Where the session's transcript stands before the message is handed over.
-    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor>>;
+    fn anchor(&self, session: TranscriptSession) -> BoxFuture<'_, Result<TranscriptAnchor>>;
 
     /// Finds the handed-over message in the transcript after `anchor`.
     fn confirm_prompt(
         &self,
-        session: HistorySession,
+        session: TranscriptSession,
         anchor: TranscriptAnchor,
         input: InputId,
         body: MessageBody,
@@ -225,7 +225,7 @@ impl SkillOption {
 
 /// One session an attention poll reads.
 pub struct TrackedSession {
-    pub session: HistorySession,
+    pub session: TranscriptSession,
     pub known_failure: Option<TurnId>,
     pub child_cursor: Option<NativeChildCursor>,
     pub started_at_ms: i64,
