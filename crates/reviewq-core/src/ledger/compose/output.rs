@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::ledger::layout::FixedSection;
-use crate::ledger::markdown::fenced_code;
 use crate::ledger::{CardSpan, Composed, SectionSpan, Span};
+use crate::markdown::fenced_code;
 use crate::reports::{ArtifactStats, LineStats};
 
 /// Characters that open or close inline Markdown, escaped where text must read as written:

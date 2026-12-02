@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     allow_review, check_limit, find_review_id, identity_for_review, lead_for_run, management,
-    scope, settings_revision, snapshot, source_for_review,
+    scope, snapshot, source_for_review,
 };
 use crate::Core;
 use crate::Error;
@@ -17,6 +17,7 @@ use crate::queue::{
     ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, ReviewSource, SelectedLead,
 };
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sources::MergeRequestAddress;
 use crate::sqlite::refresh::read_sync;
 
@@ -89,7 +90,7 @@ impl ReviewLookup for Core {
                 .read(move |db| {
                     let source = super::source_for_review(db, &review)?;
                     allow_review(db, scope(db, &actor)?, &review, &source.identity)?;
-                    snapshot(db, (settings_revision(db)?, source))
+                    snapshot(db, (settings::revision(db)?, source))
                 })
                 .await
         })
@@ -182,14 +183,14 @@ fn known_review(
     db: &Connection,
     address: &MergeRequestAddress,
 ) -> Result<Option<ReviewSource>, Error> {
-    let sync = read_sync(db, settings_revision(db)?)?;
+    let sync = read_sync(db, settings::revision(db)?)?;
     if sync.last_success_at_ms.is_none() || sync.error.is_some() {
         return Ok(None);
     }
     let mut statement = db.prepare_cached(
         "SELECT r.review_id, r.state='open'
            AND EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
-           AND EXISTS(SELECT 1 FROM configured_projects q WHERE (q.origin,q.project_id)=(r.origin,r.project_id))
+           AND EXISTS(SELECT 1 FROM settings_projects q WHERE (q.origin,q.project_id)=(r.origin,r.project_id))
          FROM reviews r WHERE r.origin=?1 AND r.project_path=?2 AND r.iid=?3 LIMIT 2",
     )?;
     let mut rows = statement.query(params![
@@ -240,9 +241,9 @@ mod tests {
                 .store()
                 .write(|tx| {
                     tx.execute_batch(
-                        "INSERT INTO configured_projects VALUES('https://git.example',1);
+                        "INSERT INTO settings_projects VALUES('https://git.example',1);
                          INSERT INTO source_refresh(singleton,attempt,settings_revision,started_at_ms,last_success_at_ms,active)
-                           SELECT 1,1,settings_revision,0,0,0 FROM service_state;
+                           SELECT 1,1,revision,0,0,0 FROM settings_revision;
                          INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                            VALUES('current','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),'open',0),
                                  ('foreign','https://git.example',2,7,'billing/old','Old',printf('%040d',0),'open',0),

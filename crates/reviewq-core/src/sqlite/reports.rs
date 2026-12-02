@@ -11,6 +11,7 @@ use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
+use crate::markdown::require_markdown_budget;
 use crate::reports::{
     ArtifactStats, ContextRequest, DisplayWindow, DisplayWindowPosition, MAX_REPORT_PAGE,
     MAX_SECTION_SCALARS, QuoteResolution, ReportContext, ReportDelivery, ReportHistory,
@@ -435,7 +436,7 @@ fn decode_stats(row: &Row<'_>, start: usize) -> Result<ArtifactStats, Error> {
 
 pub(crate) fn read_markdown(connection: &Connection, version: &Version) -> Result<String, Error> {
     let stats = &version.summary.stats;
-    stats.require_markdown_budget()?;
+    require_markdown_budget(stats)?;
     let range = read_artifact_bytes(connection, &version.artifact_id, 0, stats.byte_length)?;
     String::from_utf8(range.bytes).map_err(|_| Error::Internal)
 }

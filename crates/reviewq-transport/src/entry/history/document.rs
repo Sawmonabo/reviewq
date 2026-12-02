@@ -8,7 +8,10 @@ use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::history::ContentReference;
 use reviewq_core::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
-use reviewq_core::reports::{DISPLAY_INDEX_FORMAT, DisplayBlockKind};
+use reviewq_core::markdown::{
+    DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_table, remove_tables,
+};
+use reviewq_core::reports::DISPLAY_INDEX_FORMAT;
 use reviewq_protocol::api::transcripts::{
     TranscriptDocument, TranscriptDocumentResult, TranscriptText,
 };
@@ -20,9 +23,6 @@ use serde::Deserialize;
 use super::Entry;
 use super::content::Locator;
 use crate::entry::diagrams::{self, Owner};
-use crate::entry::document_display::{
-    MAX_WINDOW_JSON_BYTES, project_block, project_fallback, project_table, remove_tables,
-};
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
 
@@ -101,9 +101,9 @@ pub(in crate::entry) async fn document(
                 }
                 if table_left
                     && block.span.kind == DisplayBlockKind::Table
-                    && let Some(table) = entry.tables.read(&block.markdown).await
+                    && let Some(table) = entry.core.markdown().table(&block.markdown).await
                 {
-                    crate::entry::tables::attach(&mut display, table);
+                    attach(&mut display, table);
                     table_left = false;
                 }
                 output.push(project_block(block, display)?);
@@ -125,7 +125,7 @@ pub(in crate::entry) async fn document(
                 })
                 .flatten();
             TranscriptDocumentResult::Source {
-                reason: project_fallback(reason),
+                reason,
                 canonical: canonical.then_some(true),
                 markdown: TranscriptText::new(markdown).ok_or(Error::Internal)?,
                 display,

@@ -2,6 +2,9 @@
 
 use scraper::{ElementRef, Html, Node};
 
+use super::IMAGE_FALLBACK;
+use super::mermaid::MERMAID_CLASS;
+
 pub(super) fn project(source: &str, max_depth: usize, max_nodes: usize) -> Option<String> {
     let mut options = markdown::Options::gfm();
     options.compile.allow_dangerous_html = true;
@@ -30,16 +33,13 @@ fn append(
                 .value()
                 .attr("alt")
                 .filter(|value| !value.is_empty());
-            output.push_str(alt.unwrap_or("Attachment"));
+            output.push_str(alt.unwrap_or(IMAGE_FALLBACK));
             return Some(());
         }
         "pre"
             if element.child_elements().any(|child| {
                 child.value().name() == "code"
-                    && child
-                        .value()
-                        .classes()
-                        .any(|class| class == "language-mermaid")
+                    && child.value().classes().any(|class| class == MERMAID_CLASS)
             }) =>
         {
             return Some(());

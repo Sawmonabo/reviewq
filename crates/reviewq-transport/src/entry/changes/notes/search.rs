@@ -9,7 +9,8 @@ use reviewq_core::changes::{
     DiscussionAnchor, DiscussionInvalidation, DiscussionPage, DiscussionPageRequest,
     NoteOccurrence, discussion_page_at, note_occurrence,
 };
-use reviewq_core::reading::{FoldedText, Literal, displayed_markdown};
+use reviewq_core::markdown::displayed_markdown;
+use reviewq_core::search::{FoldedText, Literal};
 use reviewq_protocol::api::changes::notes::{
     DiscussionSearch, DiscussionSearchMatch, DiscussionSearchResponse,
 };

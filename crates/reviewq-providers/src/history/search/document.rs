@@ -6,7 +6,7 @@ use reviewq_core::history::document::{Position, Query, WindowResult};
 use reviewq_core::history::search::SearchPoint;
 use reviewq_core::history::search::document::{Projection, occurrences, project};
 use reviewq_core::hosts::identity::SessionTarget;
-use reviewq_core::reading::table::paged::MAX_INDEXED_BYTES;
+use reviewq_core::markdown::MAX_INDEXED_BYTES;
 use reviewq_utils::wait::{self, Budget};
 
 use super::{MatchSource, Matches};

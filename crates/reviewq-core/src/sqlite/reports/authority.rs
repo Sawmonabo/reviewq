@@ -19,8 +19,8 @@ pub(crate) fn for_project(
 ) -> Result<Option<ReportAuthority>, Error> {
     let material: Option<String> = db.query_row(
         "SELECT json_array(p.origin, p.project_id, s.origin, s.identity_id, hex(r.checkout), hex(r.common_dir))
-         FROM configured_projects p
-         LEFT JOIN settings s ON s.provider='gitlab'
+         FROM settings_projects p
+         LEFT JOIN connections s ON s.kind='git_hosting'
          LEFT JOIN settings_repositories r USING(project_id)
          WHERE p.origin=?1 AND p.project_id=?2",
         params![mr.origin().as_str(), mr.project_id().as_sqlite_integer()],

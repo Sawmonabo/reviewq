@@ -17,7 +17,7 @@ use reviewq_core::history::{
     ContentReference, FileContentRef, HistoryBookmark, HistorySession, NativeRpcStamp,
     RpcContentRef,
 };
-use reviewq_core::reading::Literal;
+use reviewq_core::search::Literal;
 use reviewq_protocol::api::transcripts::search::{
     TranscriptSearchDestination, TranscriptSearchDestinationResponse, TranscriptSearchDocument,
     TranscriptSearchHit, TranscriptSearchPage, TranscriptSearchResponse,

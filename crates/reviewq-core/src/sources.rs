@@ -14,7 +14,8 @@ use crate::events::Snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::queue::{ReviewLookup, ReviewSource};
 use crate::settings::ActiveSource;
-use crate::settings::scope::{BoardScope, CheckoutBinding};
+use crate::settings::scope::BoardScope;
+use crate::settings::workspace::CheckoutBinding;
 use crate::workspace::{ConfiguredProject, WorkspaceStore};
 
 mod project_history;

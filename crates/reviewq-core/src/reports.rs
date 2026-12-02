@@ -4,18 +4,11 @@ mod display;
 mod drawings;
 mod revision;
 
-pub(crate) use display::display_index;
 pub use display::{
-    DISPLAY_INDEX_FORMAT, DisplayBlock, DisplayBlockKind, DisplayFallback, DisplayIndex,
-    DisplayLayout, DisplayWindow, DisplayWindowBlock, DisplayWindowPosition, DisplayWindowState,
-    HtmlRendering, MAX_DISPLAY_BLOCKS, MAX_DISPLAY_CARD_LEADS_BYTES, MAX_DISPLAY_HEADING_BYTES,
-    MAX_DISPLAY_HEADINGS_BYTES, build_display_index, build_report_display_index, json_text_bytes,
+    DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
+    build_report_display_index,
 };
-pub use drawings::{
-    DRAWING_RECIPE, DrawingOutput, DrawingRenderer, MAX_DRAWING_BYTES, drawing_digest,
-    mermaid_sources,
-};
-pub(crate) use drawings::{Undrawable, diagram_source, is_mermaid, js_space, undrawable};
+pub use drawings::{DrawingOutput, DrawingRenderer, MAX_DRAWING_BYTES};
 use futures_util::future::BoxFuture;
 
 pub use revision::{FindingEdit, ReportEdits};
@@ -26,7 +19,6 @@ use reviewq_protocol::api::reports::{
 };
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
-use satteri_pulldown_cmark::Options;
 
 use crate::Error;
 use crate::actor::Actor;
@@ -35,16 +27,8 @@ use crate::hosts::MessageBody;
 
 pub const MAX_REPORT_PAGE: u16 = 50;
 pub const MAX_SECTION_SCALARS: u32 = 12_000;
-const MAX_MARKDOWN_LINE_BYTES: usize = 16 * 1024;
 /// Largest stored chunk of a report's text.
 pub const CHUNK_BYTES: usize = 64 * 1024;
-/// The parser options for report text, shared by the display index, the drawing finder and
-/// the ledger's field checks, so a field is judged as the reader parses the report.
-pub(crate) const REPORT_MARKDOWN: Options = Options::ENABLE_GFM
-    .union(Options::ENABLE_TABLES)
-    .union(Options::ENABLE_STRIKETHROUGH)
-    .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_FOOTNOTES);
 
 /// The reviewed revision a version or a closing call names.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -108,18 +92,6 @@ pub struct ArtifactStats {
     pub total_code_points: u64,
     pub line_count: u64,
     pub max_line_bytes: u64,
-}
-
-impl ArtifactStats {
-    pub fn require_markdown_budget(&self) -> Result<(), Error> {
-        if self.byte_length > 1024 * 1024
-            || self.line_count > 10_000
-            || self.max_line_bytes > MAX_MARKDOWN_LINE_BYTES as u64
-        {
-            return Err(Error::PayloadTooLarge);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

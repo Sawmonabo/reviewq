@@ -11,7 +11,8 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{LoadedSprint, SprintPair, SprintStore};
-use crate::sqlite::workspace::{advance_queue, settings_revision};
+use crate::settings;
+use crate::sqlite::workspace::advance_queue;
 
 impl SprintStore for Core {
     fn unloaded_sprints(
@@ -99,7 +100,7 @@ fn unloaded(
     settings: Revision,
     pairs: Vec<SprintPair>,
 ) -> Result<Vec<SprintPair>, Error> {
-    if settings_revision(db)? != settings {
+    if settings::revision(db)? != settings {
         return Err(Error::StaleRevision);
     }
     if pairs.len() > 32 {

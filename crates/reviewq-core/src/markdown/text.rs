@@ -4,16 +4,48 @@ use html5ever::buffer_queue::BufferQueue;
 use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
 use markdown::{ParseOptions, mdast::Node};
 
-mod html;
+use super::mermaid::MERMAID_LANGUAGE;
+use super::{IMAGE_FALLBACK, MAX_MARKDOWN_LINE_BYTES, MAX_PARSE_NODES, html};
 
 pub const MAX_DISCUSSION_TEXT_SOURCE_BYTES: usize = 32 * 1024;
 
-const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_LINES: usize = 10_000;
 const MAX_SYNTAX_MARKS: usize = 1024;
 const MAX_BLOCK_PREFIX: usize = 128;
 const MAX_DEPTH: usize = 128;
-const MAX_NODES: usize = 60_000;
+
+struct PlainHtml(RefCell<Option<String>>);
+
+impl TokenSink for PlainHtml {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        let mut output = self.0.borrow_mut();
+        let Some(text) = output.as_mut() else {
+            return TokenSinkResult::Continue;
+        };
+        match token {
+            Token::CharacterTokens(chars) => text.push_str(&chars),
+            Token::EOFToken | Token::CommentToken(_) => (),
+            // These tags leave text order intact in an inert HTML template. Delegate tags
+            // such as tables, templates, scripts and foreign markup to the browser.
+            Token::TagToken(tag) => match &*tag.name {
+                "a" | "b" | "blockquote" | "br" | "code" | "del" | "details" | "div" | "em"
+                | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "i" | "kbd" | "mark" | "p" | "pre"
+                | "picture" | "samp" | "small" | "source" | "span" | "strong" | "sub"
+                | "summary" | "sup" => (),
+                "img" if tag.kind == TagKind::StartTag => {
+                    let alt = tag.attrs.iter().find(|attr| &*attr.name.local == "alt");
+                    text.push_str(attachment_label(alt.map_or("", |attr| &attr.value)));
+                }
+                "img" => (),
+                _ => *output = None,
+            },
+            _ => *output = None,
+        }
+        TokenSinkResult::Continue
+    }
+}
 
 /// Text of one admitted Markdown body. Unknown display constructs have no certified projection.
 pub fn displayed_markdown(source: &str) -> Option<String> {
@@ -22,21 +54,6 @@ pub fn displayed_markdown(source: &str) -> Option<String> {
 
 pub(crate) fn displayed_document(source: &str) -> Option<String> {
     reader_text(source, crate::history::document::MAX_INDEX_BYTES)
-}
-
-fn reader_text(source: &str, limit: usize) -> Option<String> {
-    if source.len() > limit
-        || source
-            .split_terminator('\n')
-            .enumerate()
-            .any(|(index, line)| index >= MAX_LINES || !admit_line(line))
-    {
-        return None;
-    }
-    if source.contains('<') || source.contains("[^") {
-        return html::project(source, MAX_DEPTH, MAX_NODES);
-    }
-    project(source, true)
 }
 
 /// Optional plain text for a distant note. The browser retains its existing projection for
@@ -62,17 +79,32 @@ pub fn discussion_text(source: &str) -> Option<String> {
     (!text.eq(source) && text.len() <= MAX_DISCUSSION_TEXT_SOURCE_BYTES).then_some(text)
 }
 
+fn reader_text(source: &str, limit: usize) -> Option<String> {
+    if source.len() > limit
+        || source
+            .split_terminator('\n')
+            .enumerate()
+            .any(|(index, line)| index >= MAX_LINES || !admit_line(line))
+    {
+        return None;
+    }
+    if source.contains('<') || source.contains("[^") {
+        return html::project(source, MAX_DEPTH, MAX_PARSE_NODES);
+    }
+    project(source, true)
+}
+
 fn project(source: &str, reader: bool) -> Option<String> {
     let tree = markdown::to_mdast(source, &ParseOptions::gfm()).ok()?;
     let mut text = String::new();
-    let mut remaining = MAX_NODES;
+    let mut remaining = MAX_PARSE_NODES;
     append_text(&tree, source, &mut text, 0, &mut remaining, reader)?;
     Some(text)
 }
 
 fn admit_line(line: &str) -> bool {
     // Bound list and quote nesting before constructing the Markdown tree.
-    line.len() <= MAX_LINE_BYTES
+    line.len() <= MAX_MARKDOWN_LINE_BYTES
         && line
             .bytes()
             .take_while(|byte| b" >*+-0123456789.)".contains(byte))
@@ -118,7 +150,7 @@ fn append_text(
             }
             text.push_str(&content.value);
         }
-        Node::Code(content) if !reader || content.lang.as_deref() != Some("mermaid") => {
+        Node::Code(content) if !reader || content.lang.as_deref() != Some(MERMAID_LANGUAGE) => {
             text.push_str(&content.value);
         }
         Node::Code(_) => (),
@@ -172,40 +204,7 @@ fn image_label<'a>(node: &Node, source: &str, alt: &'a str) -> Option<&'a str> {
 }
 
 fn attachment_label(alt: &str) -> &str {
-    if alt.is_empty() { "Attachment" } else { alt }
-}
-
-struct PlainHtml(RefCell<Option<String>>);
-
-impl TokenSink for PlainHtml {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
-        let mut output = self.0.borrow_mut();
-        let Some(text) = output.as_mut() else {
-            return TokenSinkResult::Continue;
-        };
-        match token {
-            Token::CharacterTokens(chars) => text.push_str(&chars),
-            Token::EOFToken | Token::CommentToken(_) => (),
-            // These tags leave text order intact in an inert HTML template. Delegate tags
-            // such as tables, templates, scripts and foreign markup to the browser.
-            Token::TagToken(tag) => match &*tag.name {
-                "a" | "b" | "blockquote" | "br" | "code" | "del" | "details" | "div" | "em"
-                | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "i" | "kbd" | "mark" | "p" | "pre"
-                | "picture" | "samp" | "small" | "source" | "span" | "strong" | "sub"
-                | "summary" | "sup" => (),
-                "img" if tag.kind == TagKind::StartTag => {
-                    let alt = tag.attrs.iter().find(|attr| &*attr.name.local == "alt");
-                    text.push_str(attachment_label(alt.map_or("", |attr| &attr.value)));
-                }
-                "img" => (),
-                _ => *output = None,
-            },
-            _ => *output = None,
-        }
-        TokenSinkResult::Continue
-    }
+    if alt.is_empty() { IMAGE_FALLBACK } else { alt }
 }
 
 fn html_text(source: &str) -> Option<String> {

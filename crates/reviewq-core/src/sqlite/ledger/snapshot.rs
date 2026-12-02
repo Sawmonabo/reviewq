@@ -183,7 +183,7 @@ fn cover(
         })?;
     let iid = MergeRequestIid::try_from(iid).map_err(|_| Error::Internal)?;
     let jira: Option<String> = db
-        .prepare_cached("SELECT origin FROM settings WHERE provider='jira'")?
+        .prepare_cached("SELECT origin FROM connections WHERE kind='issue_tracker'")?
         .query_row([], |row| row.get(0))
         .optional()?;
     let tickets = db

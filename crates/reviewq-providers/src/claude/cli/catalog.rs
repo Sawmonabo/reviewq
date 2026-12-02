@@ -10,7 +10,6 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::ClaudeCli;
-use crate::checkout::spawn_failure;
 
 /// A catalogue Claude Code answered that ReviewQ cannot read.
 const UNREADABLE: Error = Error::Provider(ProviderProblem {
@@ -77,9 +76,12 @@ pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Cat
         ])
         .stdin(Stdio::piped());
     cli.plugin_args(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| spawn_failure(&error, UNREADABLE))?;
+    let mut child = command.spawn().map_err(|error| match error.kind() {
+        // Missing or not allowed to run lasts; anything else, such as too many processes
+        // for now, passes.
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => UNREADABLE,
+        _ => Error::Unavailable,
+    })?;
     let request_id = format!("reviewq-{}", uuid::Uuid::new_v4());
     let request = serde_json::json!({
         "type": "control_request", "request_id": request_id,
@@ -153,8 +155,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use reviewq_core::launch::{NativeModel, NativeModelReader};
-use reviewq_core::settings::scope::NativeSkill;
-use reviewq_core::settings::{NativeSkillOption, NativeSkillReader};
+use reviewq_core::settings::{NativeSkill, NativeSkillOption, NativeSkillReader};
 
 impl NativeModelReader for ClaudeCli {
     fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>> {

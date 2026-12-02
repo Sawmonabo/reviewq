@@ -253,7 +253,7 @@ pub(crate) fn register(
     actor: Actor,
     input: RegisterLead,
 ) -> Result<Snapshot<LeadTarget>, Error> {
-    if crate::sqlite::workspace::settings_revision(tx)? != input.expected_settings {
+    if crate::settings::revision(tx)? != input.expected_settings {
         return Err(Error::StaleRevision);
     }
     let identity = NativeIdentity::new(input.provider, input.profile, input.native_id);

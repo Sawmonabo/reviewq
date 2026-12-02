@@ -2,8 +2,10 @@ use std::collections::HashSet;
 
 use reviewq_core::Error;
 use reviewq_core::providers::connections::{Connection, SavedConnection};
-use reviewq_core::settings::scope::{
-    BoardScope, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
+use reviewq_core::settings::read_checkout;
+use reviewq_core::settings::scope::BoardScope;
+use reviewq_core::settings::workspace::{
+    CheckoutBinding, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
     WorkspaceDraft, WorkspaceScope,
 };
 use reviewq_core::sources::ReviewSourceReader;
@@ -11,7 +13,6 @@ use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::provider::ProjectId;
 
 use super::SourceAccounts;
-use crate::checkout;
 use crate::jira::{Jira, valid_estimate_field, valid_project};
 
 impl SourceAccounts {
@@ -160,8 +161,8 @@ pub(super) async fn checked_checkout(
     source: &crate::GitLab,
     project: ProjectId,
     path: &reviewq_utils::fs::AbsolutePath,
-) -> Result<reviewq_core::settings::scope::CheckoutBinding, Error> {
-    let (checked, remote) = checkout::verify_checkout(path).await?;
+) -> Result<CheckoutBinding, Error> {
+    let (checked, remote) = read_checkout(path).await?;
     source
         .verify_checkout(source.configured_project(project), remote)
         .await?;

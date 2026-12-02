@@ -14,9 +14,9 @@ use crate::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKi
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
 use crate::ledger::readback::{PRIVATE_WORK, append_rule};
 use crate::rows::parse;
+use crate::settings;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::queue::lead_for_run;
-use crate::sqlite::workspace::settings_revision;
 use crate::workflow::{
     WorkflowAdmission, WorkflowBinding, WorkflowRequirement, WorkflowRequirements,
 };
@@ -48,7 +48,7 @@ pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) ->
     let db = &**tx;
     let lead = &candidate.lead;
     if !preferences(db)?.automatic
-        || settings_revision(db)? != candidate.settings
+        || settings::revision(db)? != candidate.settings
         || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
         || authorization.episode != candidate.episode.id
         || authorization.failed_turn != candidate.episode.turn

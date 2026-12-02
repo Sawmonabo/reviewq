@@ -2,7 +2,8 @@
 
 use super::{DocumentMatch, DocumentMatchMode};
 use crate::history::document::{Window, WindowResult};
-use crate::reading::{FoldedText, Literal, TextMatch, displayed_document, displayed_markdown};
+use crate::markdown::{displayed_document, displayed_markdown};
+use crate::search::{FoldedText, Literal, TextMatch};
 
 pub struct Projection {
     pub proof: DocumentMatch,

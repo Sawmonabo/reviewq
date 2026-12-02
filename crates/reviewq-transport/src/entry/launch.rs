@@ -8,7 +8,7 @@ use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch as app;
-use reviewq_core::settings::scope::NativeSkill;
+use reviewq_core::settings::NativeSkill;
 use reviewq_protocol::api::sessions::{HostProviderDto, ObservedInputDto};
 use reviewq_protocol::api::settings::Skill;
 use reviewq_protocol::ids::numbers::Revision;

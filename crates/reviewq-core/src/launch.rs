@@ -13,8 +13,9 @@ use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::ledger::readback::append_rule;
 use crate::queue::ReviewSource;
+use crate::settings::NativeSkill;
 use crate::settings::NativeSkillOption;
-use crate::settings::scope::{CheckoutBinding, NativeSkill};
+use crate::settings::workspace::CheckoutBinding;
 
 mod effects;
 mod readback;

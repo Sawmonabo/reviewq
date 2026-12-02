@@ -9,8 +9,9 @@ use crate::queue::{
     QueuePage, QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,
 };
 use crate::rows::{parse, text};
-use crate::settings::scope::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
-use crate::sqlite::workspace::{scope, settings_revision};
+use crate::settings;
+use crate::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
+use crate::sqlite::workspace::scope;
 
 pub(super) fn queue(
     db: &Connection,
@@ -182,7 +183,7 @@ pub(super) fn queue(
             QueueListItem::Unmatched(_) => None,
         }),
     )?;
-    let revision = settings_revision(db)?;
+    let revision = settings::revision(db)?;
     Ok(QueuePage {
         items,
         next: next_key
@@ -211,7 +212,7 @@ fn read_facets(
     let projects=facets(db,"SELECT p.project_id,coalesce(s.path,
         (SELECT r.project_path FROM reviews r WHERE (r.origin,r.project_id)=(p.origin,p.project_id) LIMIT 1),
         CAST(p.project_id AS TEXT))
-        FROM configured_projects p LEFT JOIN settings_repositories s USING(project_id)
+        FROM settings_projects p LEFT JOIN settings_repositories s USING(project_id)
         ORDER BY 2,p.project_id",&[])?;
     let authors=facets(db,&format!("{shape} SELECT author_id,min(author_username)
         FROM base WHERE author_id IS NOT NULL GROUP BY author_id ORDER BY reviewq_fold(min(author_username)),author_id"),args)?;

@@ -22,12 +22,13 @@ use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
 use crate::rows::parse;
+use crate::settings;
 use crate::sources::WorkflowSnapshot;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::hosts::claude::watch;
 use crate::sqlite::notifications::insert_notification;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
+use crate::sqlite::workspace::{advance_queue, configured};
 use crate::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
 
 impl ActionCommandStore for Core {
@@ -47,7 +48,7 @@ impl ActionCommandStore for Core {
             self.store()
                 .read(move |db| {
                     let identity = verified_lead(db, &lead)?;
-                    Ok((identity, settings_revision(db)?))
+                    Ok((identity, settings::revision(db)?))
                 })
                 .await
         })
@@ -190,7 +191,7 @@ fn declare(
         return Err(Error::InvalidRequest);
     }
     let request = call.request_entry_id.as_ref().ok_or(Error::Conflict)?;
-    if settings != settings_revision(db)?
+    if settings != settings::revision(db)?
         || observed.review.identity != identity
         || observed.authenticated_actor == 0
         || observed.review.head_sha != input.reviewed_sha
@@ -359,7 +360,7 @@ pub(super) fn record_evidence(
         .checked_add(1)
         .ok_or(Error::Internal)?
         .as_sqlite_integer();
-    let valid_head = work.settings == settings_revision(db)?
+    let valid_head = work.settings == settings::revision(db)?
         && action.reviewed_sha.as_ref() == Some(&evidence.auth_head)
         && evidence.open
         && at_open_head(db, &work.target, evidence.auth_head.as_str())?;

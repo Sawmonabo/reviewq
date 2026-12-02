@@ -6,7 +6,7 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 
 use super::{Discussion, DiscussionAnchor, PatchRevision};
 use crate::Error;
-use crate::reading::TextMatch;
+use crate::search::TextMatch;
 
 pub struct DiscussionScope {
     pub revision: String,

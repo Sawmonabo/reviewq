@@ -2,14 +2,15 @@
 
 use std::ops::Range;
 
+use reviewq_protocol::api::reports::DisplayFallback;
 use reviewq_protocol::ids::ReportHash;
 
 use crate::Error;
-use crate::reading::table::paged::{self, TablePage};
-use crate::reports::{
-    ArtifactStats, DisplayFallback, DisplayIndex, DisplayLayout, DisplayWindowBlock, HtmlRendering,
-    build_display_index,
+use crate::markdown::{
+    Builder, DisplayIndex, DisplayLayout, DisplayWindowBlock, HtmlRendering, MAX_INDEXED_BYTES,
+    TablePage, build_display_index, require_markdown_budget,
 };
+use crate::reports::ArtifactStats;
 
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub const MAX_WINDOW_BYTES: u64 = 64 * 1024;
@@ -52,7 +53,7 @@ pub struct Index {
     layout: DisplayIndex,
     pages: Vec<Range<usize>>,
     source: SourcePages,
-    table: Option<paged::Index>,
+    table: Option<crate::markdown::Index>,
     canonical: bool,
 }
 
@@ -66,15 +67,15 @@ struct Bounds {
 pub struct SourcePages {
     bytes: u64,
     breaks: Vec<u64>,
-    table: Option<paged::Builder>,
+    table: Option<Builder>,
 }
 
 impl SourcePages {
     pub fn for_bytes(bytes: u64) -> Self {
         Self {
-            table: (MAX_INDEX_BYTES as u64 + 1..=paged::MAX_INDEXED_BYTES)
+            table: (MAX_INDEX_BYTES as u64 + 1..=MAX_INDEXED_BYTES)
                 .contains(&bytes)
-                .then(|| paged::Builder::new(HtmlRendering::Markup)),
+                .then(|| Builder::new(HtmlRendering::Markup)),
             ..Self::default()
         }
     }
@@ -145,28 +146,24 @@ impl Index {
                 start = end;
             }
         }
-        let table = source
-            .table
-            .take()
-            .and_then(paged::Builder::finish)
-            .or_else(|| {
-                let text = text?;
-                if !over_envelope
-                    && !matches!(
-                        &layout,
-                        DisplayIndex::Fallback(
-                            DisplayFallback::LayoutBudget | DisplayFallback::ParserBudget
-                        )
+        let table = source.table.take().and_then(Builder::finish).or_else(|| {
+            let text = text?;
+            if !over_envelope
+                && !matches!(
+                    &layout,
+                    DisplayIndex::Fallback(
+                        DisplayFallback::LayoutBudget | DisplayFallback::ParserBudget
                     )
-                {
-                    return None;
-                }
-                let mut table = paged::Builder::new(HtmlRendering::Markup);
-                table.push(text);
-                table
-                    .finish()
-                    .filter(|index| over_envelope || index.exceeds_node_budget())
-            });
+                )
+            {
+                return None;
+            }
+            let mut table = Builder::new(HtmlRendering::Markup);
+            table.push(text);
+            table
+                .finish()
+                .filter(|index| over_envelope || index.exceeds_node_budget())
+        });
         let canonical = text.is_some_and(|text| !text.is_empty() && !over_envelope)
             && table.is_none()
             && matches!(layout, DisplayIndex::Fallback(_));
@@ -349,13 +346,12 @@ fn admitted(text: &str) -> bool {
         lines += 1;
         maximum = maximum.max(line.strip_suffix('\r').unwrap_or(line).len());
     }
-    ArtifactStats {
+    require_markdown_budget(&ArtifactStats {
         byte_length: text.len() as u64,
         total_code_points: 0,
         line_count: lines,
         max_line_bytes: maximum as u64,
-    }
-    .require_markdown_budget()
+    })
     .is_ok()
 }
 

@@ -7,7 +7,8 @@ use reviewq_core::access::GITLAB;
 use reviewq_core::git_hosting::{GitLabOrigin, MrIdentity};
 use reviewq_core::providers::http::{HttpClient, Request};
 use reviewq_core::queue::{ReviewAuthor, ReviewSource};
-use reviewq_core::settings::SourceLease;
+use reviewq_core::settings::workspace::CheckoutBinding;
+use reviewq_core::settings::{SourceLease, read_checkout};
 use reviewq_core::sources::{
     AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
     UnverifiedTrack, UpdateSeek, WorkflowSnapshot,
@@ -62,16 +63,17 @@ impl ReviewSourceReader for GitLab {
     fn verify_launch_checkout(
         &self,
         project: ConfiguredProject,
-        checkout: reviewq_core::settings::scope::CheckoutBinding,
+        checkout: CheckoutBinding,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             // Git not answering in time is told apart from GitLab not answering.
-            let (observed, remote) = crate::checkout::verify_checkout(&checkout.root)
-                .await
-                .map_err(|error| match error {
-                    Error::Unavailable => Error::GitUnanswered,
-                    error => error,
-                })?;
+            let (observed, remote) =
+                read_checkout(&checkout.root)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Unavailable => Error::GitUnanswered,
+                        error => error,
+                    })?;
             if observed != checkout {
                 return Err(Error::Conflict);
             }

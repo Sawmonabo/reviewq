@@ -3,47 +3,34 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_core::Error;
-use reviewq_core::reading::table::paged::{self, Index};
-use reviewq_core::reading::table::{self, Column, Inline, MIN_TABLE_BYTES};
-use reviewq_core::reports::{
-    DisplayBlockKind, DisplayIndex, HtmlRendering, build_report_display_index,
-};
+use reviewq_protocol::api::reports::TableColumn;
 use reviewq_protocol::api::reports::table::{PreparedTable, TableInline};
-use reviewq_protocol::api::reports::{DocumentDisplay, TableColumn};
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
+
+use super::display::{DisplayBlockKind, DisplayIndex, HtmlRendering};
+use super::paged_table::{self, Builder, Index};
+use super::table::{self, Column, Inline, MIN_TABLE_BYTES};
+use crate::Error;
+use crate::reports::build_report_display_index;
 
 const MAX_ENTRIES: usize = 4;
 const RETENTION: Duration = Duration::from_secs(30);
 const PACKET_BYTES: usize = 96 * 1024;
 const MAX_LAYOUT_COST: usize = 300 * 1024;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Shape {
-    Block,
-    Document,
-}
-
-type Key = (Shape, [u8; 32]);
-type Entries = VecDeque<(Key, Option<Arc<PreparedTable>>, Instant)>;
-
-pub(super) struct Cache {
+/// The four most recent prepared tables and the one indexed long table, each kept 30 seconds
+/// after its last use.
+pub(crate) struct State {
     entries: Arc<Mutex<Entries>>,
     producer: Arc<Semaphore>,
     pages: Arc<AsyncMutex<Option<IndexedTable>>>,
 }
 
-struct IndexedTable {
-    hash: ReportHash,
-    at: Instant,
-    index: Option<Arc<Index>>,
-}
-
-impl Cache {
-    pub(super) fn new() -> Self {
+impl State {
+    pub(crate) fn new() -> Self {
         let entries = Arc::new(Mutex::new(Entries::new()));
         let expire = Arc::downgrade(&entries);
         let pages: Arc<AsyncMutex<Option<IndexedTable>>> = Arc::default();
@@ -76,7 +63,7 @@ impl Cache {
 
     /// The caller has authorized these immutable report bytes and rechecks the
     /// receipt while resolving each chunk. The retained index holds only spans.
-    pub(super) async fn ranges<F>(
+    pub(super) async fn table_pages<F>(
         &self,
         hash: ReportHash,
         bytes: u64,
@@ -85,7 +72,7 @@ impl Cache {
     where
         F: Future<Output = Result<Option<Vec<u8>>, Error>> + Send,
     {
-        if !(MIN_TABLE_BYTES as u64..=paged::MAX_INDEXED_BYTES).contains(&bytes) {
+        if !(MIN_TABLE_BYTES as u64..=paged_table::MAX_INDEXED_BYTES).contains(&bytes) {
             return Ok(None);
         }
         let mut cache = self.pages.lock().await;
@@ -99,7 +86,7 @@ impl Cache {
         let (input, mut chunks) = mpsc::channel::<Vec<u8>>(2);
         let expected = hash.clone();
         let worker = tokio::task::spawn_blocking(move || {
-            let mut builder = paged::Builder::new(HtmlRendering::Text);
+            let mut builder = Builder::new(HtmlRendering::Text);
             let mut digest = Sha256::new();
             let mut seen = 0;
             while let Some(raw) = chunks.blocking_recv() {
@@ -140,11 +127,11 @@ impl Cache {
     }
 
     /// The caller supplies bytes from a verified, individually bounded Markdown block.
-    pub(super) async fn read(&self, source: &str) -> Option<PreparedTable> {
+    pub(super) async fn table(&self, source: &str) -> Option<PreparedTable> {
         self.prepare(source, Shape::Block).await
     }
 
-    pub(super) async fn document(&self, source: &str) -> Option<PreparedTable> {
+    pub(super) async fn document_table(&self, source: &str) -> Option<PreparedTable> {
         if !source.contains('|') {
             return None;
         }
@@ -193,6 +180,21 @@ impl Cache {
         .flatten()
     }
 }
+
+struct IndexedTable {
+    hash: ReportHash,
+    at: Instant,
+    index: Option<Arc<Index>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Block,
+    Document,
+}
+
+type Key = (Shape, [u8; 32]);
+type Entries = VecDeque<(Key, Option<Arc<PreparedTable>>, Instant)>;
 
 fn lookup(entries: &Mutex<Entries>, key: &Key) -> Option<Option<Arc<PreparedTable>>> {
     let mut entries = entries.lock().ok()?;
@@ -298,13 +300,4 @@ fn update_budget(packet: &mut PreparedTable, source_bytes: usize) -> Option<()> 
     }
     packet.encoded_bytes = encoded as u32;
     Some(())
-}
-
-pub(super) fn attach(display: &mut Option<DocumentDisplay>, table: PreparedTable) {
-    display
-        .get_or_insert_with(|| DocumentDisplay {
-            drawings: Vec::new(),
-            table: None,
-        })
-        .table = Some(table);
 }

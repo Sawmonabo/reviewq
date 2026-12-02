@@ -2,7 +2,7 @@ use reviewq_protocol::ids::{InputId, ReportHash};
 
 use super::SearchHit;
 use crate::history::{NativePosition, NativeRpcStamp, RpcContentRef};
-use crate::reading::Literal;
+use crate::search::Literal;
 
 pub struct RpcSearchQuery {
     pub literal: Literal,

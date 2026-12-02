@@ -19,7 +19,8 @@ use crate::queue::{
     ArchiveScope, ArchiveStore, ArchiveTarget, RunCard,
 };
 use crate::rows::{parse, text};
-use crate::sqlite::workspace::{scope, settings_revision};
+use crate::settings;
+use crate::sqlite::workspace::scope;
 
 impl ArchiveStore for Core {
     fn archive_scope(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<ArchiveScope>, Error>> {
@@ -62,7 +63,7 @@ fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, Error> {
           UNION SELECT ticket_key FROM scoped_review_issues WHERE review_id=r.review_id
           ORDER BY ticket_key LIMIT 65))
        FROM reviews r WHERE {SCOPE_PREDICATE} AND r.state<>'open'
-          AND EXISTS(SELECT 1 FROM configured_projects q WHERE (q.origin,q.project_id)=(r.origin,r.project_id))
+          AND EXISTS(SELECT 1 FROM settings_projects q WHERE (q.origin,q.project_id)=(r.origin,r.project_id))
           AND EXISTS(SELECT 1 FROM runs x WHERE x.review_id=r.review_id)
        ORDER BY r.review_id LIMIT 4097"
     );
@@ -96,7 +97,7 @@ fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, Error> {
         });
     }
     Ok(ArchiveScope {
-        settings: settings_revision(db)?,
+        settings: settings::revision(db)?,
         targets,
         limited,
     })

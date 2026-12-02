@@ -23,7 +23,7 @@ pub use source::{
     PatchSourceRow, PatchSourceTarget, PatchSourceWindow,
 };
 
-pub use crate::reading::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
+pub use crate::markdown::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PatchRevision {

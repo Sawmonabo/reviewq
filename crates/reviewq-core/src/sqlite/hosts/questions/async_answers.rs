@@ -225,7 +225,7 @@ pub(in crate::sqlite::hosts) fn review_open(
     target: &SessionTarget,
 ) -> Result<bool, Error> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
+        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
                        WHERE r.review_id=?1 AND r.state='open')",
         [target.review_id().as_str()],
         |row| row.get(0),

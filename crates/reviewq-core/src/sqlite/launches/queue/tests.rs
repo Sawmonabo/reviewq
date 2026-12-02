@@ -48,7 +48,7 @@ fn a_saved_line_survives_a_restart() {
                 .store()
                 .write(move |tx| {
                     tx.execute_batch(
-                        "INSERT INTO configured_projects VALUES('https://git.example',1);
+                        "INSERT INTO settings_projects VALUES('https://git.example',1);
                          INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                            VALUES('review','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),'open',0);
                          INSERT INTO runs VALUES('run','review','codex:lead',0);

@@ -5,7 +5,14 @@ use reviewq_utils::fs::AbsolutePath;
 
 use crate::Error;
 use crate::hosts::identity::HostProvider;
-use crate::settings::scope::{NativeSkill, WorkspaceScope};
+use crate::settings::workspace::WorkspaceScope;
+
+/// A skill an agent offers in a checkout: its name and the file that defines it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeSkill {
+    pub name: String,
+    pub path: AbsolutePath,
+}
 
 pub struct NativeSkillOption {
     pub skill: NativeSkill,

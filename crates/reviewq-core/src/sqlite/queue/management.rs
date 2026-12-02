@@ -4,7 +4,7 @@ use rusqlite::{Connection, Row, params};
 use super::workspace::MR_SEARCH;
 use super::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, ReadScope, SCOPE_PREDICATE, allow_review, cached,
-    identity_for_review, queue_item, scope, settings_revision,
+    identity_for_review, queue_item, scope,
 };
 use crate::Error;
 use crate::actor::Actor;
@@ -12,6 +12,7 @@ use crate::queue::{
     FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns, QueueItem, RunSummary,
 };
 use crate::rows::{parse, parsed, text};
+use crate::settings;
 use crate::sqlite::refresh::read_sync;
 
 /// A review one of whose runs published a finding titled with the search: one of the reviews
@@ -108,7 +109,7 @@ pub(super) fn reviews(
     } else {
         finding_matches(tx, &items, &search)?
     };
-    let settings = settings_revision(tx)?;
+    let settings = settings::revision(tx)?;
     Ok(ManagementReviews {
         items,
         findings,
@@ -170,7 +171,7 @@ pub(super) fn runs(
     while let Some(row) = rows.next()? {
         runs.push(run(row)?);
     }
-    let settings = settings_revision(tx)?;
+    let settings = settings::revision(tx)?;
     Ok(ManagementRuns {
         total: item.registered_lead_count,
         item,

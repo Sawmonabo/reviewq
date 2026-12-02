@@ -4,10 +4,10 @@ use reviewq_protocol::ids::numbers::Revision;
 use tokio::sync::Mutex;
 
 use super::{ConnectionSources, SettingsStore};
-use crate::Error;
 use crate::actor::Actor;
-use crate::settings::scope::WorkspaceScope;
+use crate::settings::workspace::WorkspaceScope;
 use crate::sources::{ReviewSourceReader, TicketSourceReader};
+use crate::{Core, Error};
 
 #[derive(Clone)]
 pub struct ActiveSource {
@@ -23,13 +23,13 @@ pub struct ActiveSource {
 /// The revision of the actual verified credentials used for remote I/O.
 #[derive(Clone)]
 pub struct SourceLease {
-    store: Arc<dyn SettingsStore>,
+    core: Core,
     revision: Revision,
 }
 
 impl SourceLease {
     pub async fn check(&self) -> Result<(), Error> {
-        if self.store.preference_revision().await? != self.revision {
+        if self.core.settings().revision().await? != self.revision {
             return Err(Error::StaleRevision);
         }
         Ok(())
@@ -37,7 +37,7 @@ impl SourceLease {
 }
 
 pub struct RuntimeSources {
-    store: Arc<dyn SettingsStore>,
+    core: Core,
     sources: Arc<dyn ConnectionSources>,
     validation: Option<Arc<dyn ReviewSourceReader>>,
     active: Mutex<Option<ActiveSource>>,
@@ -45,12 +45,12 @@ pub struct RuntimeSources {
 
 impl RuntimeSources {
     pub fn new(
-        store: Arc<dyn SettingsStore>,
+        core: Core,
         sources: Arc<dyn ConnectionSources>,
         validation: Option<Arc<dyn ReviewSourceReader>>,
     ) -> Self {
         Self {
-            store,
+            core,
             sources,
             validation,
             active: Mutex::new(None),
@@ -59,7 +59,7 @@ impl RuntimeSources {
 
     /// Refreshes the immutable client snapshot when the durable settings revision changes.
     pub async fn current(&self) -> Result<ActiveSource, Error> {
-        let current = self.store.preference_revision().await?;
+        let current = self.core.settings().revision().await?;
         let mut guard = self.active.lock().await;
         if let Some(cached) = &*guard
             && cached.revision >= current
@@ -67,12 +67,12 @@ impl RuntimeSources {
             return Ok(cached.clone());
         }
         let saved = self
-            .store
+            .core
             .read_credentials(Actor::local_operator())
             .await?
             .value;
         let lease = SourceLease {
-            store: self.store.clone(),
+            core: self.core.clone(),
             revision: saved.revision,
         };
         let configured =

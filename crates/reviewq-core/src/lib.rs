@@ -28,14 +28,15 @@ pub mod history;
 pub mod hosts;
 pub mod launch;
 pub mod ledger;
+pub mod markdown;
 pub mod notifications;
 pub mod providers;
 pub mod queue;
-pub mod reading;
 mod receipts;
 pub mod reports;
 pub mod retry;
 mod rows;
+pub mod search;
 pub mod settings;
 pub mod sources;
 mod sqlite;
@@ -43,8 +44,9 @@ pub mod system;
 pub mod workflow;
 pub mod workspace;
 
-/// The one step of the owner `sqlite`: every feature's tables, in today's order, and the
-/// feature counters' one row. The store runs its own tables before it.
+/// The one step of the owner `sqlite`: the tables of every feature without an owner of its
+/// own, in today's order, and the feature counters' one row. The store runs its own tables
+/// before it.
 const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/reviews.sql"),
     "\n",
@@ -63,8 +65,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/recovery.sql"),
     "\n",
     include_str!("sqlite/schema/history_index.sql"),
-    "\n",
-    include_str!("sqlite/schema/settings.sql"),
     "\n",
     include_str!("sqlite/schema/sources.sql"),
     include_str!("sqlite/schema/source_history.sql"),
@@ -100,6 +100,7 @@ impl Core {
             cursor_key: options.cursor_key,
             companions,
             display_builds,
+            markdown: markdown::State::new(),
         })))
     }
 
@@ -119,6 +120,10 @@ impl Core {
 
     pub fn store(&self) -> &Store {
         &self.0.store
+    }
+
+    pub fn markdown(&self) -> markdown::Markdown<'_> {
+        markdown::Markdown { core: self }
     }
 
     /// Wakes after each commit that touched one of `topics`, such as `hosts::DELIVERY`.
@@ -141,6 +146,8 @@ struct Inner {
     companions: Arc<CompanionWatch>,
     /// The report display index's build slots and its one side database.
     display_builds: Arc<Builds>,
+    /// The prepared tables and the indexed long table.
+    markdown: markdown::State,
 }
 
 /// What the program passes in: what is not in the database.
@@ -151,7 +158,8 @@ pub struct Options {
 }
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
-/// carry their SQL functions; a connection that only inspects a file needs none.
+/// carry their SQL functions; a connection that only inspects a file needs none. `settings`
+/// runs before `sqlite`: no index or trigger of either is made on the other's tables.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
     let sqlite = match companions {
@@ -164,5 +172,5 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
         }
         None => sqlite,
     };
-    vec![sqlite]
+    vec![settings::SCHEMA, sqlite]
 }

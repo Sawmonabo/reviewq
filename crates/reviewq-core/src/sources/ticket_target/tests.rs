@@ -15,7 +15,7 @@ use crate::Error;
 use crate::changes::*;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::queue::ReviewSource;
-use crate::settings::scope::CheckoutBinding;
+use crate::settings::workspace::CheckoutBinding;
 use crate::sources::{
     AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, HistoryPage, HistoryStart,
     MatchedReview, MergeRequestAddress, OpenListing, ProjectHistoryPage, ProjectHistoryRow,

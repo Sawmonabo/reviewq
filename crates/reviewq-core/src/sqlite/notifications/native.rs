@@ -55,7 +55,7 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNati
          FROM sessions s JOIN runs x USING(run_id)
          JOIN reviews r USING(review_id) LEFT JOIN notification_native_failures f USING(session_key)
          WHERE s.provider='codex' AND r.state='open'
-           AND EXISTS(SELECT 1 FROM configured_projects c WHERE c.origin=r.origin AND c.project_id=r.project_id)
+           AND EXISTS(SELECT 1 FROM settings_projects c WHERE c.origin=r.origin AND c.project_id=r.project_id)
          ORDER BY s.session_key>?1 DESC, s.session_key LIMIT 8"
     ))?;
     let rows = statement.query_map([after.as_ref().map_or("", |id| id.as_str())], |row| {
@@ -106,7 +106,7 @@ fn record(
         return Err(Error::StaleRevision);
     }
     let configured: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
+        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
          WHERE r.review_id=?1 AND r.state='open')",
         [target.review_id().as_str()],
         |row| row.get(0),

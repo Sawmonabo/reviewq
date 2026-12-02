@@ -190,7 +190,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     }
     let validation_source = source.map(|source| Arc::new(source) as Arc<dyn ReviewSourceReader>);
     let source = Arc::new(RuntimeSources::new(
-        store.clone(),
+        Core::clone(&store),
         settings_sources.clone(),
         validation_source,
     ));

@@ -1,6 +1,7 @@
 //! The field rules and the heading shift on the cases that once went wrong.
 
 use super::*;
+use crate::markdown::{drawing_digest, mermaid_sources, shift_headings};
 
 #[test]
 fn stand_alone_fields() {
@@ -153,12 +154,12 @@ fn drawn_sections_agree_with_the_page() {
         assert_eq!(found, expected, "{name}");
         if let Some(diagrams) = case["diagrams"].as_array() {
             let diagrams: Vec<String> = diagrams.iter().map(body).collect();
-            let sources = crate::reports::mermaid_sources(&text);
+            let sources = mermaid_sources(&text);
             assert_eq!(sources, diagrams, "{name}");
             if let Some(digests) = case["digests"].as_array() {
                 let found: Vec<String> = sources
                     .iter()
-                    .map(|source| crate::reports::drawing_digest(source).as_str().to_owned())
+                    .map(|source| drawing_digest(source).as_str().to_owned())
                     .collect();
                 let digests: Vec<&str> = digests.iter().filter_map(|hex| hex.as_str()).collect();
                 assert_eq!(found, digests, "{name}");

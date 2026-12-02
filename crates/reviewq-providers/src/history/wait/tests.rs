@@ -6,7 +6,7 @@ use reviewq_core::history::{
     HistorySession, NativeHistoryReader, NativePosition, ToolState, VisiblePartKind,
 };
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
-use reviewq_core::reading::Literal;
+use reviewq_core::search::Literal;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 

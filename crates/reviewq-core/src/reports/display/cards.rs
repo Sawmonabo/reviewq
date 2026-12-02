@@ -4,11 +4,10 @@
 
 use satteri_pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
-use super::{
+use crate::markdown::{
     DisplayBlock, DisplayBlockKind, MAX_DISPLAY_CARD_LEADS_BYTES, MAX_DISPLAY_HEADING_BYTES,
-    json_text_bytes,
+    REPORT_MARKDOWN, json_text_bytes,
 };
-use crate::reports::REPORT_MARKDOWN;
 
 /// The composer writes each card as `### F-01 · {title}`, then the card line
 /// `**P1 · {category} · Blocking**`, then, when the finding has locations,

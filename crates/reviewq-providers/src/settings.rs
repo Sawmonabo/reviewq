@@ -54,7 +54,7 @@ impl ConnectionSources for SourceAccounts {
         gitlab: &'a SavedConnection,
         project: ProjectId,
         checkout: reviewq_utils::fs::AbsolutePath,
-    ) -> BoxFuture<'a, Result<reviewq_core::settings::scope::CheckoutBinding, Error>> {
+    ) -> BoxFuture<'a, Result<reviewq_core::settings::workspace::CheckoutBinding, Error>> {
         Box::pin(async move {
             let Connection::GitLab { origin } = &gitlab.account.connection else {
                 return Err(Error::InvalidRequest);
@@ -67,8 +67,8 @@ impl ConnectionSources for SourceAccounts {
         &'a self,
         gitlab: &'a SavedConnection,
         jira: &'a SavedConnection,
-        draft: reviewq_core::settings::scope::WorkspaceDraft,
-    ) -> BoxFuture<'a, Result<reviewq_core::settings::scope::WorkspaceScope, Error>> {
+        draft: reviewq_core::settings::workspace::WorkspaceDraft,
+    ) -> BoxFuture<'a, Result<reviewq_core::settings::workspace::WorkspaceScope, Error>> {
         Box::pin(self.validate_workspace(gitlab, jira, draft))
     }
     fn review_source(

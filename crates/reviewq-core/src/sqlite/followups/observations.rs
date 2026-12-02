@@ -484,7 +484,7 @@ pub(crate) fn retry_batch(
            AND r.state='open' AND m.binding_verified=1 AND m.run_id=b.run_id AND m.reason IS NULL
            AND (b.manual_requested=1 AND m.state IN ('enabled','paused') OR
                 m.state='enabled' AND coalesce(m.policy_override,(SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
-           AND EXISTS(SELECT 1 FROM configured_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)",
+           AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)",
         params![review.as_str(),old], |row| Ok((row.get::<_,String>(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?;
     if let Some((run, generation, manual)) = current {

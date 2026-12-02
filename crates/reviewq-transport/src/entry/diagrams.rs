@@ -11,8 +11,9 @@ use axum::response::Response;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 /// The key of a drawing made ahead, owned with the diagram source it digests.
-pub(super) use reviewq_core::reports::drawing_digest as digest;
-use reviewq_core::reports::{DRAWING_RECIPE, DrawingRenderer, ReportReference, mermaid_sources};
+pub(super) use reviewq_core::markdown::drawing_digest as digest;
+use reviewq_core::markdown::{DRAWING_RECIPE, mermaid_sources};
+use reviewq_core::reports::{DrawingRenderer, ReportReference};
 use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
 use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
 use serde::{Deserialize, Serialize};

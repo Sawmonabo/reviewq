@@ -13,15 +13,16 @@ use crate::Core;
 use crate::Error;
 use crate::followups::{FollowupObservationStore, MonitoredReview, TrackedReview};
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sources::{DiscoveryEvidence, WorkflowSnapshot};
 use crate::sqlite::notifications::{gitlab, publish};
 use crate::sqlite::queue::{identity_for_review, save_observations};
-use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
+use crate::sqlite::workspace::{advance_queue, configured};
 
 const ACTIVE: &str = "
    m.binding_verified=1 AND m.state='enabled' AND m.run_id IS NOT NULL
        AND coalesce(m.policy_override, (SELECT automatic FROM followup_preferences WHERE singleton=1), 0)=1
-       AND EXISTS(SELECT 1 FROM configured_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)";
+       AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)";
 
 const ASSIGNED_RUN: &str = "coalesce(
     (SELECT x.run_id FROM runs x JOIN report_heads h USING(run_id)
@@ -95,7 +96,7 @@ impl FollowupObservationStore for Core {
 }
 
 fn list(db: &Connection, after: Option<ReviewId>, limit: u16) -> Result<Vec<TrackedReview>, Error> {
-    let settings = settings_revision(db)?;
+    let settings = settings::revision(db)?;
     let observed_before = EventCursor::try_from(head(db)?).map_err(|_| Error::Internal)?;
     let sql = format!(
         "SELECT r.review_id,
@@ -106,7 +107,7 @@ fn list(db: &Connection, after: Option<ReviewId>, limit: u16) -> Result<Vec<Trac
            CASE WHEN NOT {OWNED} THEN r.head_sha END
          FROM reviews r LEFT JOIN followup_monitors m USING(review_id)
          WHERE r.review_id>?1 AND (r.state='open' OR m.state='enabled')
-           AND EXISTS(SELECT 1 FROM configured_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
+           AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
            AND ({OWNED}
                 OR (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
                   AND NOT EXISTS(SELECT 1 FROM review_discovery_due s WHERE s.review_id=r.review_id
@@ -158,7 +159,7 @@ fn record_discovery(
     let db = &**tx;
     let head = target.discovery_head.ok_or(Error::Internal)?;
     let current = crate::sqlite::queue::source_for_review(db, &target.review)?;
-    if target.settings != settings_revision(db)?
+    if target.settings != settings::revision(db)?
         || current.identity != target.identity
         || current.head_sha != head
         || !configured(db, &target.identity)?
@@ -237,7 +238,7 @@ fn record(
     observation: WorkflowSnapshot,
 ) -> Result<(), Error> {
     let db = &**tx;
-    if tracked.settings != settings_revision(db)?
+    if tracked.settings != settings::revision(db)?
         || !configured(db, &tracked.identity)?
         || observation.review.identity != tracked.identity
         || identity_for_review(db, &tracked.review)? != tracked.identity
@@ -423,7 +424,7 @@ fn active(db: &Connection, target: &MonitoredReview) -> Result<(), Error> {
         ],
         |row| row.get(0),
     )?;
-    if !unchanged || target.settings != settings_revision(db)? {
+    if !unchanged || target.settings != settings::revision(db)? {
         return Err(Error::StaleRevision);
     }
     Ok(())

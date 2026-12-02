@@ -54,7 +54,7 @@ base AS (
               OR (:phase<>'archive'
                   AND (:sprint='any' OR NOT EXISTS(SELECT 1 FROM boards WHERE kind='scrum'))
                   AND EXISTS(SELECT 1 FROM review_tracking s WHERE s.review_id=r.review_id)
-                  AND EXISTS(SELECT 1 FROM configured_projects p WHERE (p.origin,p.project_id)=(r.origin,r.project_id)))
+                  AND EXISTS(SELECT 1 FROM settings_projects p WHERE (p.origin,p.project_id)=(r.origin,r.project_id)))
            )))
       AND (__MR_SEARCH__)
 ),

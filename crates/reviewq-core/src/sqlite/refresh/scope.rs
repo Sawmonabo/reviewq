@@ -41,7 +41,7 @@ pub(super) fn publish(
 ) -> Result<Option<i64>, Error> {
     let excluded: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM refresh_mrs q WHERE q.discovered=1 AND NOT EXISTS (
-           SELECT 1 FROM configured_projects p WHERE (p.origin,p.project_id)=(q.origin,q.project_id)))",
+           SELECT 1 FROM settings_projects p WHERE (p.origin,p.project_id)=(q.origin,q.project_id)))",
         [],
         |row| row.get(0),
     )?;

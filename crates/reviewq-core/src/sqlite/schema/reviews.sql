@@ -1,7 +1,6 @@
 CREATE TABLE service_state (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     queue_revision INTEGER NOT NULL DEFAULT 0 CHECK (queue_revision >= 0),
-    settings_revision INTEGER NOT NULL DEFAULT 0 CHECK (settings_revision >= 0),
     inbox_revision INTEGER NOT NULL DEFAULT 0 CHECK (inbox_revision >= 0)
 ) STRICT;
 
@@ -17,12 +16,6 @@ CREATE TABLE source_refresh (
         'gitlab_bot_check', 'jira_bot_check', 'gitlab_refused_page', 'jira_refused_page',
         'gitlab_wait', 'jira_wait'))
 ) STRICT;
-
-CREATE TABLE configured_projects (
-    origin TEXT NOT NULL,
-    project_id INTEGER NOT NULL CHECK (project_id > 0),
-    PRIMARY KEY (origin, project_id)
-) STRICT, WITHOUT ROWID;
 
 CREATE TABLE reviews (
     review_id TEXT PRIMARY KEY,

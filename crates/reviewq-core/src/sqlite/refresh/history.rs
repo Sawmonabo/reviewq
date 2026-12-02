@@ -7,11 +7,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::Core;
 use crate::Error;
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sources::{
     HistoryCandidate, HistoryPage, HistoryStart, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow,
     ProjectHistoryStore,
 };
-use crate::sqlite::workspace::settings_revision;
 use crate::workspace::ConfiguredProject;
 
 const MAX_PAGE_SIZE: usize = 100;
@@ -26,7 +26,7 @@ impl ProjectHistoryStore for Core {
                 .read(move |db| {
                     let (watermark, resume) = position(db, &project)?.unzip();
                     Ok(HistoryStart {
-                        settings: settings_revision(db)?,
+                        settings: settings::revision(db)?,
                         watermark,
                         resume: resume.flatten(),
                     })
@@ -321,14 +321,14 @@ fn position(
 /// Refuses a page read under other settings, or for a project no longer configured.
 fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Result<(), Error> {
     let configured = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM configured_projects WHERE (origin,project_id)=(?1,?2))",
+        "SELECT EXISTS(SELECT 1 FROM settings_projects WHERE (origin,project_id)=(?1,?2))",
         params![
             project.origin.as_str(),
             project.project_id.as_sqlite_integer()
         ],
         |row| row.get::<_, bool>(0),
     )?;
-    if !configured || settings_revision(db)? != settings {
+    if !configured || settings::revision(db)? != settings {
         return Err(Error::StaleRevision);
     }
     Ok(())

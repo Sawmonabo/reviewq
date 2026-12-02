@@ -20,17 +20,18 @@ use crate::hosts::recovery::{
     PreparedRecovery, RecoveryStore,
 };
 use crate::rows::parse;
+use crate::settings;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{advance_queue, settings_revision};
+use crate::sqlite::workspace::advance_queue;
 
 mod dispatch;
 mod managed;
 pub(crate) use dispatch::{advance, current, read_authorization, refresh_allowance, requirements};
 
 pub(super) const IN_SCOPE:&str="
-   e.settings_revision=(SELECT settings_revision FROM service_state WHERE singleton=1)
+   e.settings_revision=(SELECT revision FROM settings_revision WHERE singleton=1)
    AND r.state='open' AND r.head_sha=e.head_sha
-   AND EXISTS(SELECT 1 FROM configured_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
+   AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
    AND NOT EXISTS(SELECT 1 FROM runs newer JOIN runs original ON original.run_id=e.run_id
       WHERE newer.review_id=e.review_id AND (newer.started_at_ms,newer.run_id)>(original.started_at_ms,original.run_id))";
 
@@ -417,7 +418,7 @@ pub(crate) fn observe_failure(
          VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![Uuid::new_v4().to_string(),lead.review_id().as_str(),lead.run_id().as_str(),lead.session_key().as_str(),
             failure.turn.as_str(),failure.kind.to_string(),state,
-            head,settings_revision(db)?.as_sqlite_integer(),attempts,observed,due,
+            head,settings::revision(db)?.as_sqlite_integer(),attempts,observed,due,
             reason,failure.account.as_ref().map(|hash|hash.as_str()),failure.model_provider],
     )?;
     emit(tx, &lead)?;

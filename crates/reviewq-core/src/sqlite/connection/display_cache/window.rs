@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use reviewq_protocol::api::reports::DisplayFallback;
 use reviewq_protocol::ids::{ReportHash, RunId};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_store::Cache;
@@ -20,11 +21,14 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
+use crate::markdown::{
+    DisplayBlock, DisplayIndex, DisplayLayout, DisplayWindowBlock, MAX_DISPLAY_BLOCKS,
+    MAX_DISPLAY_CARD_LEADS_BYTES, MAX_DISPLAY_HEADINGS_BYTES, json_text_bytes,
+    require_markdown_budget,
+};
 use crate::reports::{
-    DISPLAY_INDEX_FORMAT, DisplayBlock, DisplayFallback, DisplayIndex, DisplayLayout,
-    DisplayWindow, DisplayWindowBlock, DisplayWindowPosition, DisplayWindowState,
-    MAX_DISPLAY_BLOCKS, MAX_DISPLAY_CARD_LEADS_BYTES, MAX_DISPLAY_HEADINGS_BYTES, ReportReference,
-    build_report_display_index, json_text_bytes,
+    DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
+    ReportReference, build_report_display_index,
 };
 use crate::sqlite::reports::{Version, authorized_version, read_artifact_bytes, read_markdown};
 
@@ -132,7 +136,7 @@ impl Core {
             builds: self.0.display_builds.clone(),
             slot: slot.clone(),
         };
-        let window = if version.summary.stats.require_markdown_budget().is_err() {
+        let window = if require_markdown_budget(&version.summary.stats).is_err() {
             CacheWindow::Fallback(DisplayFallback::DocumentBudget)
         } else {
             lookup(cache_read.clone(), key.clone(), position).await?
@@ -632,7 +636,7 @@ fn prepare_blocks(
     spans: Spans,
 ) -> Result<DisplayWindowState, Error> {
     let stats = &version.summary.stats;
-    stats.require_markdown_budget()?;
+    require_markdown_budget(stats)?;
     let start = spans.blocks.first().ok_or(Error::Internal)?.byte_start;
     let end = spans.blocks.last().ok_or(Error::Internal)?.byte_end;
     let invalid = || {

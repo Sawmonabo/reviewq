@@ -24,10 +24,11 @@ use crate::git_hosting::MrIdentity;
 use crate::queue::{ReviewSource, RunSummary};
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sqlite::notifications::{publish, withdraw};
 use crate::sqlite::queue::{identity_for_review, save_observations, source_for_review};
 use crate::sqlite::reports::failures::unresolved_alerts;
-use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope, settings_revision};
+use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope};
 
 const DECISION: &str = "review_decision";
 const CHECKPOINT: &str = "review_checkpoint";
@@ -111,7 +112,7 @@ impl DecisionStore for Core {
                     if current_identity != prior.identity
                         || current_identity != observed.identity
                         || !configured(db, &current_identity)?
-                        || settings_revision(db)? != input.expected_settings
+                        || settings::revision(db)? != input.expected_settings
                     {
                         return Err(Error::StaleRevision);
                     }

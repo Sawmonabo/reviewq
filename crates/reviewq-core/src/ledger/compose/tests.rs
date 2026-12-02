@@ -11,9 +11,9 @@ use super::*;
 use crate::ledger::{
     Author, FindingFields, FindingRecord, NoteKey, ParentFinding, ReportLinks, Span,
 };
+use crate::markdown::DisplayIndex;
 use crate::reports::{
-    DisplayIndex, FindingBasis, FindingDetails, FindingDisposition, FindingLocation,
-    build_report_display_index,
+    FindingBasis, FindingDetails, FindingDisposition, FindingLocation, build_report_display_index,
 };
 
 /// The expected text, written by hand from the spec's composed layout.

@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use futures_util::stream::try_unfold;
 use reviewq_core::Error;
+use reviewq_core::markdown::attach;
 use reviewq_core::reports::{
     self as app, ContextKey, ContextPosition, ContextRequest, Descriptor, MAX_REPORT_PAGE,
     ReportPosition,
@@ -168,8 +169,8 @@ async fn view(
             markdown,
             font.as_ref(),
         );
-        if let Some(table) = entry.tables.document(markdown).await {
-            crate::entry::tables::attach(&mut display, table);
+        if let Some(table) = entry.core.markdown().document_table(markdown).await {
+            attach(&mut display, table);
         }
     }
     let mut body = project_view(stored.value)?;

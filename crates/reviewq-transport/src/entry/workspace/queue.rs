@@ -9,7 +9,7 @@ use reviewq_core::queue::{
     MAX_QUEUE_PAGE, QueueFacet, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePhase,
     QueuePosition, QueueSortKey, SprintFilter, SprintPair,
 };
-use reviewq_core::settings::scope::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
+use reviewq_core::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::PageCursor;
 use reviewq_protocol::ids::provider::UpstreamIdDto;

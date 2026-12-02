@@ -1,22 +1,41 @@
+//! Reading a local checkout with Git: its root, its common folder and its origin remote.
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_core::Error;
-use reviewq_core::settings::scope::CheckoutBinding;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use crate::Error;
+use crate::settings::workspace::CheckoutBinding;
+
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 
-/// Why a program did not start: missing or not allowed to run lasts, as `unusable`, and
-/// anything else, such as too many processes for now, passes.
-pub(crate) fn spawn_failure(error: &std::io::Error, unusable: Error) -> Error {
-    match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => unusable,
-        _ => Error::Unavailable,
+/// The checkout at `path` and its origin remote: the folder must be the checkout's root, and
+/// the remote one line of at most 4096 bytes.
+pub async fn read_checkout(path: &AbsolutePath) -> Result<(CheckoutBinding, String), Error> {
+    let selected = tokio::fs::canonicalize(path.as_path())
+        .await
+        .map_err(|_| Error::NotFound)?;
+    let root = resolve(&selected, "--show-toplevel").await?;
+    if root.as_path() != selected {
+        return Err(Error::InvalidRequest);
     }
+    let common_dir = resolve(&selected, "--git-common-dir").await?;
+    let remote = git_output(
+        &selected,
+        &["config", "--local", "--get", "remote.origin.url"],
+    )
+    .await?;
+    let remote = std::str::from_utf8(&remote)
+        .map_err(|_| Error::InvalidRequest)?
+        .trim_end_matches('\n');
+    if remote.is_empty() || remote.len() > 4096 || remote.chars().any(char::is_control) {
+        return Err(Error::InvalidRequest);
+    }
+    Ok((CheckoutBinding { root, common_dir }, remote.to_owned()))
 }
 
 /// Runs Git using a trusted static argument list against one explicit checkout. Git's refusal
@@ -44,9 +63,7 @@ async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, Err
         ] {
             command.env_remove(key);
         }
-        let mut child = command
-            .spawn()
-            .map_err(|error| spawn_failure(&error, Error::GitUnusable))?;
+        let mut child = command.spawn().map_err(|error| spawn_failure(&error))?;
         let mut stdout = child
             .stdout
             .take()
@@ -75,29 +92,13 @@ async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, Err
     .map_err(|_| Error::Unavailable)?
 }
 
-pub(crate) async fn verify_checkout(
-    path: &AbsolutePath,
-) -> Result<(CheckoutBinding, String), Error> {
-    let selected = tokio::fs::canonicalize(path.as_path())
-        .await
-        .map_err(|_| Error::NotFound)?;
-    let root = resolve(&selected, "--show-toplevel").await?;
-    if root.as_path() != selected {
-        return Err(Error::InvalidRequest);
+/// Why Git did not start: missing or not allowed to run lasts, as `GitUnusable`, and anything
+/// else, such as too many processes for now, passes.
+fn spawn_failure(error: &std::io::Error) -> Error {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => Error::GitUnusable,
+        _ => Error::Unavailable,
     }
-    let common_dir = resolve(&selected, "--git-common-dir").await?;
-    let remote = git_output(
-        &selected,
-        &["config", "--local", "--get", "remote.origin.url"],
-    )
-    .await?;
-    let remote = std::str::from_utf8(&remote)
-        .map_err(|_| Error::InvalidRequest)?
-        .trim_end_matches('\n');
-    if remote.is_empty() || remote.len() > 4096 || remote.chars().any(char::is_control) {
-        return Err(Error::InvalidRequest);
-    }
-    Ok((CheckoutBinding { root, common_dir }, remote.to_owned()))
 }
 
 async fn resolve(directory: &Path, target: &str) -> Result<AbsolutePath, Error> {

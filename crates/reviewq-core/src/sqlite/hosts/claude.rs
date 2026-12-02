@@ -164,12 +164,12 @@ impl ClaudeStore for Core {
                 Ok(db.query_row(
                     "SELECT EXISTS(
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
-                       JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+                       JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
                        WHERE l.provider='claude' AND l.checkout=?2 AND l.created_at_ms>?3
                          AND l.native_id=?1 AND l.profile=?4 AND l.state IN ('pending','confirmed','uncertain')
                        UNION ALL
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
-                       JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+                       JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
                        JOIN settings_repositories b ON b.project_id=r.project_id AND b.checkout=l.checkout AND b.common_dir=l.common_dir
                        WHERE l.provider='claude' AND l.checkout=?2 AND l.created_at_ms>?3
                          AND l.native_id IS NULL AND l.state='pending'

@@ -5,12 +5,13 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{allow_review, identity_for_review, scope, settings_revision};
+use super::{allow_review, identity_for_review, scope};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::changes::{DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation};
 use crate::events::DiscussionObservation;
+use crate::settings;
 
 impl DiscussionEpochStore for Core {
     fn discussion_epoch(
@@ -62,7 +63,7 @@ impl DiscussionEpochStore for Core {
 }
 
 fn epoch(db: &Connection, review: &ReviewId, settings: Revision) -> Result<DiscussionEpoch, Error> {
-    if settings != settings_revision(db)? {
+    if settings != settings::revision(db)? {
         return Err(Error::StaleRevision);
     }
     // Discussion invalidations own their journal row. The bounded replay window doubles as

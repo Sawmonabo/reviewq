@@ -2,31 +2,29 @@
 
 use std::ops::Range;
 
-pub mod paged;
-
 use satteri_pulldown_cmark::{Alignment, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-pub const MIN_TABLE_BYTES: usize = 8 * 1024;
+pub(super) const MIN_TABLE_BYTES: usize = 8 * 1024;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_COLUMNS: usize = 16;
 const MAX_ROWS: usize = 129;
 const MAX_EVENTS: usize = 8_000;
 
-pub struct PreparedTable {
-    pub start: u32,
-    pub end: u32,
-    pub columns: Vec<Column>,
-    pub rows: Vec<Vec<Vec<Inline>>>,
+pub(super) struct PreparedTable {
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) columns: Vec<Column>,
+    pub(super) rows: Vec<Vec<Vec<Inline>>>,
 }
 
-pub enum Column {
+pub(super) enum Column {
     Default,
     Left,
     Center,
     Right,
 }
 
-pub enum Inline {
+pub(super) enum Inline {
     Text { start: u32, end: u32 },
     Code { start: u32, end: u32, text: String },
     Emphasis,
@@ -55,14 +53,14 @@ impl Coordinates<'_> {
 }
 
 /// The input is one verified top-level block. Unknown markup stays on the canonical path.
-pub fn prepare_table(source: &str) -> Option<PreparedTable> {
+pub(super) fn prepare_table(source: &str) -> Option<PreparedTable> {
     if source.len() < MIN_TABLE_BYTES {
         return None;
     }
     fragment(source)
 }
 
-fn fragment(source: &str) -> Option<PreparedTable> {
+pub(super) fn fragment(source: &str) -> Option<PreparedTable> {
     if source.len() > MAX_BYTES || source.contains('\\') {
         return None;
     }

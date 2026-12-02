@@ -11,7 +11,8 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
-use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
+use crate::settings;
+use crate::sqlite::workspace::{advance_queue, configured};
 
 impl TrackingStore for Core {
     fn track(
@@ -23,7 +24,7 @@ impl TrackingStore for Core {
             actor.require_operator()?;
             self.store().write(move |tx| {
                 let db = &**tx;
-                if settings_revision(db)? != input.settings {
+                if settings::revision(db)? != input.settings {
                     return Err(Error::StaleRevision);
                 }
                 if !configured(db, &input.review.identity)? {
@@ -89,10 +90,10 @@ impl TrackingStore for Core {
                      SELECT b.estimate_field FROM settings_boards b
                      WHERE b.enabled=1 AND b.estimate_field IS NOT NULL
                        AND NOT EXISTS (SELECT 1 FROM scoped_issues WHERE ticket_key=?1)
-                       AND (json_array_length(b.jira_projects)=0 OR ?2 IN (SELECT value FROM json_each(b.jira_projects)))
+                       AND (json_array_length(b.issue_tracker_projects)=0 OR ?2 IN (SELECT value FROM json_each(b.issue_tracker_projects)))
                        AND EXISTS (
                            SELECT 1 FROM retained_review_tickets t JOIN reviews r USING(review_id)
-                           JOIN configured_projects p USING(origin,project_id)
+                           JOIN settings_projects p USING(origin,project_id)
                            JOIN settings_repositories repo USING(project_id)
                            WHERE t.ticket_key=?1 AND (repo.board_selection='any'
                                OR r.project_id IN (SELECT value FROM json_each(b.projects)))
@@ -101,7 +102,7 @@ impl TrackingStore for Core {
                 )?;
                 let estimate_fields = stmt.query_map(params![key.as_str(), project], |row| row.get(0))?
                     .collect::<Result<Vec<String>,_>>()?;
-                snapshot(db, TicketAuthority { settings:settings_revision(db)?, estimate_fields })
+                snapshot(db, TicketAuthority { settings:settings::revision(db)?, estimate_fields })
             }).await
         })
     }

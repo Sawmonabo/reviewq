@@ -1,6 +1,5 @@
 //! External source and native integrations.
 
-mod checkout;
 mod claude;
 mod codex;
 mod desktop;

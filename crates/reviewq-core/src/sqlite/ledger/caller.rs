@@ -71,7 +71,7 @@ fn thread_lead(db: &Connection, thread: &str) -> Result<Option<LeadTarget>, Erro
         "SELECT s.session_key FROM sessions s
          JOIN runs u ON u.run_id=s.run_id AND u.lead_session_key=s.session_key
          JOIN reviews r ON r.review_id=u.review_id
-         JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+         JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
          WHERE s.provider='codex' AND s.native_id=?1
          LIMIT 2",
     )?;

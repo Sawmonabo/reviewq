@@ -407,9 +407,9 @@ async fn select_thread(store: &Core, receipt: &str) {
                  INSERT INTO followup_threads(review_id,generation,original_note_id,discussion_id,reviewer_id,selected)
                    VALUES('review',1,'9001','D1','7',0);
                  INSERT INTO followup_thread_findings VALUES('review',1,'9001','F-01');
-                 INSERT INTO settings(provider,origin,email,token_type,cloud_id,identity_id,identity_label)
-                   VALUES('jira','https://example.atlassian.net','reviewer@example.com','scoped',
-                     printf('%036d',0),'reviewer','Reviewer');
+                 INSERT INTO connections(kind,provider,origin,identity_id,identity_label,tenant,fields)
+                   VALUES('issue_tracker','jira','https://example.atlassian.net','reviewer','Reviewer',
+                     printf('%036d',0),json_object('email','reviewer@example.com','token_type','scoped'));
                  INSERT INTO scoped_issues(board_id,ticket_key,title,project_key,status_id,status)
                    VALUES(1,'RQ-41','Bound invoice retries','RQ',1,'Open');
                  INSERT INTO scoped_review_issues VALUES('review',1,'RQ-41');",

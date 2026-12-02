@@ -12,10 +12,11 @@ use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
 use crate::sqlite::hosts::bytes;
 use crate::sqlite::queue::identity_for_review;
-use crate::sqlite::workspace::{advance_queue, settings_revision};
+use crate::sqlite::workspace::advance_queue;
 use crate::workflow::{
     ReadyWorkflow, SelectedDiscussion, WorkflowAdmission, WorkflowBinding, WorkflowGuard,
     WorkflowRequirement, WorkflowRequirements,
@@ -188,13 +189,13 @@ pub(super) fn current(
     submission: &SubmissionId,
     guard: &WorkflowGuard,
 ) -> Result<bool, Error> {
-    if settings_revision(db)? != guard.settings
+    if settings::revision(db)? != guard.settings
         || authority_revision(db, &guard.binding)? != guard.authority_revision
     {
         return Ok(false);
     }
     let open: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
+        "SELECT EXISTS(SELECT 1 FROM reviews r JOIN settings_projects p USING(origin,project_id)
          WHERE r.review_id=?1 AND r.head_sha=?2 AND r.state='open')
          AND NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
              WHERE m.run_id=?3 AND m.session_key=?4 AND m.purpose IN ('user','report_feedback')

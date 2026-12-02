@@ -4,13 +4,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::providers::connections::{self, Connection, Identity};
 use reviewq_core::settings as app;
 use reviewq_core::settings::scope::{JiraTokenType, Provider};
 use reviewq_protocol::api::settings as dto;
-use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{PageCursor, ResourceId};
 use sha2::{Digest, Sha256};
 
@@ -35,23 +33,23 @@ pub(super) async fn test(
 ) -> Result<Json<dto::VerifiedConnectionResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::TestConnection = decode(&bytes)?;
-    let expected = request.expected_revision;
-    let saved = entry.store.read_credentials(actor.clone()).await?;
     let draft = draft(request.provider, request.connection, request.token)?;
-    let proof = app::verify_connection(
-        entry.settings_sources.as_ref(),
-        &saved.value,
-        expected,
-        draft,
-    )
-    .await?;
-    let current = revision_snapshot(&entry, actor, expected).await?;
+    let verified = entry
+        .core
+        .settings()
+        .test(
+            actor,
+            request.expected_revision,
+            draft,
+            entry.settings_sources.as_ref(),
+        )
+        .await?;
     Ok(Json(success(
         dto::VerifiedConnection {
             provider: request.provider,
-            identity: identity(proof.account.identity)?,
+            identity: identity(verified.value)?,
         },
-        current.cursor,
+        verified.cursor,
     )?))
 }
 
@@ -90,7 +88,11 @@ pub(super) async fn checkout_skills(
         input,
     )
     .await?;
-    revision_snapshot(&entry, actor.clone(), expected).await?;
+    entry
+        .core
+        .settings()
+        .revision_snapshot(actor.clone(), expected)
+        .await?;
     let verified = entry
         .settings_sources
         .verify_draft_checkout(&gitlab, project, checkout)
@@ -99,7 +101,11 @@ pub(super) async fn checkout_skills(
     if skills.len() > 256 {
         return Err(Error::PayloadTooLarge.into());
     }
-    let current = revision_snapshot(&entry, actor, expected).await?;
+    let current = entry
+        .core
+        .settings()
+        .revision_snapshot(actor, expected)
+        .await?;
     Ok(Json(success(
         dto::CheckoutSkills {
             settings_revision: request.expected_revision,
@@ -215,7 +221,11 @@ pub(super) async fn catalog(
     } else {
         entry.settings_sources.catalog(authority, query).await?
     };
-    let current = revision_snapshot(&entry, actor, expected).await?;
+    let current = entry
+        .core
+        .settings()
+        .revision_snapshot(actor, expected)
+        .await?;
     let next_cursor = found
         .next
         .map(|next| {
@@ -241,60 +251,32 @@ pub(super) async fn save(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::SaveSettings = decode(&bytes)?;
-    let expected = request.expected_revision;
-    let saved = entry.store.read_credentials(actor.clone()).await?;
     let workspace = scope::draft(
         request.draft.boards,
         request.draft.repositories,
         request.draft.additional_reviewer_ids,
     )?;
-    let gitlab_draft = draft(
+    let gitlab = draft(
         dto::Provider::Gitlab,
         dto::ConnectionDraft::Gitlab(request.draft.gitlab),
         request.tokens.gitlab,
     )?;
-    let jira_draft = draft(
+    let jira = draft(
         dto::Provider::Jira,
         dto::ConnectionDraft::Jira(request.draft.jira),
         request.tokens.jira,
     )?;
-    if let Some(reduced) = app::local_reduction(
-        entry.settings_sources.as_ref(),
-        &saved.value,
-        expected,
-        &gitlab_draft,
-        &jira_draft,
-        &workspace,
-    )? {
-        let stored = entry
-            .store
-            .reduce_workspace(actor, expected, reduced)
-            .await?;
-        entry.refresh_wakeup.notify_one();
-        return Ok(Json(view(stored)?));
-    }
-    let (gitlab, jira) = tokio::try_join!(
-        app::verify_connection(
-            entry.settings_sources.as_ref(),
-            &saved.value,
-            expected,
-            gitlab_draft,
-        ),
-        app::verify_connection(
-            entry.settings_sources.as_ref(),
-            &saved.value,
-            expected,
-            jira_draft,
-        ),
-    )?;
-    let verified = entry
-        .settings_sources
-        .verify_scope(&gitlab, &jira, workspace)
-        .await?;
-    entry.skills.verify(&verified).await?;
     let stored = entry
-        .store
-        .activate_connections(actor, expected, gitlab, jira, verified)
+        .core
+        .settings()
+        .save(
+            actor,
+            request.expected_revision,
+            [gitlab, jira],
+            workspace,
+            entry.settings_sources.as_ref(),
+            &entry.skills,
+        )
         .await?;
     entry.refresh_wakeup.notify_one();
     Ok(Json(view(stored)?))
@@ -307,25 +289,13 @@ pub(super) async fn disconnect(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::Disconnect = decode(&bytes)?;
-    let expected = request.expected_revision;
     Ok(Json(view(
         entry
-            .store
-            .disconnect(actor, expected, provider(request.provider))
+            .core
+            .settings()
+            .disconnect(actor, request.expected_revision, provider(request.provider))
             .await?,
     )?))
-}
-
-async fn revision_snapshot(
-    entry: &Entry,
-    actor: Actor,
-    expected: Revision,
-) -> Result<Snapshot<app::Connections>, Error> {
-    let current = entry.store.settings(actor).await?;
-    if current.value.revision != expected {
-        return Err(Error::StaleRevision);
-    }
-    Ok(current)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {

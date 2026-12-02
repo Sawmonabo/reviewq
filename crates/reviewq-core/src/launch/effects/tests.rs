@@ -24,7 +24,7 @@ use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{HostProof, ObservedInput};
 use crate::launch::{Blocked, Cause, Invocation, LaunchInput};
 use crate::queue::ReviewSource;
-use crate::settings::scope::CheckoutBinding;
+use crate::settings::workspace::CheckoutBinding;
 
 /// A store that admits every launch, records how each ended, and keeps its saved line.
 #[derive(Default)]

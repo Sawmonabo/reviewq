@@ -67,7 +67,7 @@ async fn open(path: AbsolutePath) -> Core {
         .store()
         .write(|tx| {
             tx.execute_batch(
-                "INSERT OR IGNORE INTO configured_projects VALUES('https://git.example',1);
+                "INSERT OR IGNORE INTO settings_projects VALUES('https://git.example',1);
                  INSERT OR IGNORE INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                    VALUES('review','https://git.example',1,7,'billing/api','Bound invoice retries',printf('%040d',0),'open',0);
                  INSERT OR IGNORE INTO runs VALUES('run','review','claude:lead',0);

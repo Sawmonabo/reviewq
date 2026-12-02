@@ -17,9 +17,10 @@ use crate::followups::{
 };
 use crate::reports::ReportReference;
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{advance_queue, settings_revision};
+use crate::sqlite::workspace::advance_queue;
 use crate::workflow::{SelectedNote, WorkflowAdmission, WorkflowBinding};
 
 mod idle;
@@ -31,7 +32,7 @@ const ELIGIBLE: &str = "
        m.state='enabled' AND coalesce(m.policy_override,(SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
   AND NOT EXISTS(SELECT 1 FROM followup_batches q WHERE q.review_id=b.review_id AND q.authority_verified=1
                  AND q.state IN ('reserved','executing'))
-  AND EXISTS(SELECT 1 FROM configured_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
+  AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
   AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.run_id=b.run_id AND s.session_key=b.lead_session_key
      AND s.actor_key IS NOT NULL AND s.state IN ('queued','dispatching','uncertain'))
   AND NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id=b.run_id AND p.kind='full_review'
@@ -146,7 +147,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
         unix_millis().ok_or(Error::Internal)?,
         u16::from(slots).min(limit)
     ])?;
-    let settings = settings_revision(db)?;
+    let settings = settings::revision(db)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
         let batch_id = text(row, 0)?.to_owned();
@@ -290,7 +291,7 @@ fn reserve(tx: &mut WriteTransaction<'_>, check: PreparedCheck) -> Result<(), Er
         |row| row.get(0),
     )?;
     if !current
-        || settings_revision(db)? != target.settings
+        || settings::revision(db)? != target.settings
         || lead_for_run(db, &target.run)?.as_ref() != Some(&pending.lead)
     {
         return Err(Error::StaleRevision);

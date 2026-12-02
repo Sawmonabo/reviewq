@@ -4,6 +4,7 @@ use rusqlite::Connection;
 
 use super::{Version, raw, read_count};
 use crate::Error;
+use crate::markdown::require_markdown_budget;
 use crate::reports::QuoteResolution;
 
 pub(super) fn resolve(
@@ -12,7 +13,7 @@ pub(super) fn resolve(
     text: &str,
 ) -> Result<QuoteResolution, Error> {
     let stats = &version.summary.stats;
-    stats.require_markdown_budget()?;
+    require_markdown_budget(stats)?;
     if text.trim().is_empty() {
         return Err(Error::InvalidRequest);
     }

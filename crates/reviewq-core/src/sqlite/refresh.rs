@@ -13,12 +13,12 @@ use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::MrIdentity;
+use crate::settings;
 use crate::sources::{
     MAX_PUBLICATION_REVIEWS, RefreshAdmission, RefreshAttempt, RefreshReceipt, RefreshState,
     SourceFailure, SourceObservation, SourceRefreshStore, SourceSync,
 };
 use crate::sqlite::queue::identity;
-use crate::sqlite::workspace::settings_revision;
 
 mod history;
 mod scope;
@@ -33,7 +33,7 @@ impl SourceRefreshStore for Core {
             actor.require_operator()?;
             self.store()
                 .read(move |db| {
-                    if settings_revision(db)? != settings {
+                    if settings::revision(db)? != settings {
                         return Err(Error::StaleRevision);
                     }
                     snapshot(db, read_sync(db, settings)?)
@@ -50,7 +50,7 @@ impl SourceRefreshStore for Core {
         Box::pin(async move {
             self.store().write(move |tx| {
                 actor.require_operator()?;
-                if settings_revision(tx)? != revision {
+                if settings::revision(tx)? != revision {
                     return Err(Error::StaleRevision);
                 }
                 let current = tx.query_row(
@@ -132,12 +132,12 @@ impl SourceRefreshStore for Core {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
-                    if settings_revision(db)? != attempt.settings_revision {
+                    if settings::revision(db)? != attempt.settings_revision {
                         return Err(Error::StaleRevision);
                     }
                     let mut query = db.prepare_cached(
                         "SELECT origin,project_id,iid FROM reviews AS r
-                     WHERE r.origin=(SELECT origin FROM settings WHERE provider='gitlab')
+                     WHERE r.origin=(SELECT origin FROM connections WHERE kind='git_hosting')
                      AND r.state<>'merged'
                      AND EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id)
                      ORDER BY r.review_id LIMIT ?1",
@@ -162,7 +162,7 @@ impl SourceRefreshStore for Core {
     ) -> BoxFuture<'_, Result<Vec<crate::sources::ScopedSprint>, Error>> {
         Box::pin(async move {
             self.store().read(move |db|{
-                if settings_revision(db)?!=attempt.settings_revision { return Err(Error::StaleRevision); }
+                if settings::revision(db)?!=attempt.settings_revision { return Err(Error::StaleRevision); }
                 let mut query=db.prepare_cached("SELECT board_id,sprint_id,label FROM loaded_sprints ORDER BY board_id,sprint_id")?;
                 let mut rows=query.query([])?;
                 let mut sprints=Vec::new();
@@ -206,7 +206,7 @@ fn finish(
     result: Result<SourceObservation, SourceFailure>,
 ) -> Result<(), Error> {
     let now = unix_millis().ok_or(Error::Internal)?;
-    if settings_revision(tx)? != attempt.settings_revision {
+    if settings::revision(tx)? != attempt.settings_revision {
         return supersede(tx, attempt, now);
     }
     let active = tx.query_row(

@@ -9,8 +9,8 @@ pub(super) fn draft(
     boards: Vec<dto::BoardScope>,
     repositories: Vec<dto::RepositoryBinding>,
     additional_reviewers: Vec<ResourceId>,
-) -> Result<reviewq_core::settings::scope::WorkspaceDraft, Error> {
-    Ok(reviewq_core::settings::scope::WorkspaceDraft {
+) -> Result<reviewq_core::settings::workspace::WorkspaceDraft, Error> {
+    Ok(reviewq_core::settings::workspace::WorkspaceDraft {
         boards: boards
             .into_iter()
             .map(board_draft)
@@ -25,8 +25,8 @@ pub(super) fn draft(
 
 fn board_draft(
     value: dto::BoardScope,
-) -> Result<reviewq_core::settings::scope::BoardSelectionDraft, Error> {
-    Ok(reviewq_core::settings::scope::BoardSelectionDraft {
+) -> Result<reviewq_core::settings::workspace::BoardSelectionDraft, Error> {
+    Ok(reviewq_core::settings::workspace::BoardSelectionDraft {
         scope_id: value.scope_id.as_str().to_owned(),
         board_id: parse(value.board_id.as_str())?,
         enabled: value.enabled,
@@ -43,12 +43,12 @@ fn board_draft(
 
 fn repo_draft(
     value: dto::RepositoryBinding,
-) -> Result<reviewq_core::settings::scope::RepositoryDraft, Error> {
-    Ok(reviewq_core::settings::scope::RepositoryDraft {
+) -> Result<reviewq_core::settings::workspace::RepositoryDraft, Error> {
+    Ok(reviewq_core::settings::workspace::RepositoryDraft {
         project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
         board_selection: value.board_selection,
-        default_skills: reviewq_core::settings::scope::DefaultSkills {
+        default_skills: reviewq_core::settings::workspace::DefaultSkills {
             codex: value.default_skills.codex.map(skill_draft).transpose()?,
             claude: value.default_skills.claude.map(skill_draft).transpose()?,
         },
@@ -62,11 +62,11 @@ pub(super) fn path(value: String) -> Result<AbsolutePath, Error> {
     AbsolutePath::from_canonical(value.into()).map_err(|_| Error::InvalidRequest)
 }
 
-fn skill_draft(value: dto::Skill) -> Result<reviewq_core::settings::scope::NativeSkill, Error> {
+fn skill_draft(value: dto::Skill) -> Result<reviewq_core::settings::NativeSkill, Error> {
     if value.name.is_empty() || value.name.len() > 256 || value.name.chars().any(char::is_control) {
         return Err(Error::InvalidRequest);
     }
-    Ok(reviewq_core::settings::scope::NativeSkill {
+    Ok(reviewq_core::settings::NativeSkill {
         name: value.name,
         path: path(value.path)?,
     })
@@ -101,7 +101,7 @@ pub(super) fn board(
 }
 
 pub(super) fn repo(
-    value: reviewq_core::settings::scope::RepositoryBinding,
+    value: reviewq_core::settings::workspace::RepositoryBinding,
 ) -> Result<dto::RepositoryBinding, Error> {
     Ok(dto::RepositoryBinding {
         project_id: value.project,
@@ -118,9 +118,7 @@ pub(super) fn repo(
     })
 }
 
-pub(super) fn skill(
-    value: reviewq_core::settings::scope::NativeSkill,
-) -> Result<dto::Skill, Error> {
+pub(super) fn skill(value: reviewq_core::settings::NativeSkill) -> Result<dto::Skill, Error> {
     Ok(dto::Skill {
         name: value.name,
         path: path_text(&value.path)?,

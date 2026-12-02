@@ -12,7 +12,8 @@ use crate::Error;
 use crate::access::{GITLAB, JIRA};
 use crate::git_hosting::MrIdentity;
 use crate::queue::{LoadedSprint, ReviewSource};
-use crate::settings::scope::{BoardScope, WorkspaceScope};
+use crate::settings::scope::BoardScope;
+use crate::settings::workspace::WorkspaceScope;
 use crate::workspace::ConfiguredProject;
 
 const MAX_PAGES: usize = 2_000;

@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_core::history::search::{DocumentMatch, DocumentMatchMode, SearchHit, SearchPoint};
-use reviewq_core::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
+use reviewq_core::markdown::displayed_markdown;
+use reviewq_core::search::{FoldedText, Literal, TextMatch};
 
 use super::{BODY_STEP, Body, CONTENT_BYTES, DECODE_BLOCK, check_cancel, file, native_string};
 
@@ -174,8 +175,8 @@ impl Matches<'_> {
         &mut self,
         text: &str,
         final_block: bool,
-    ) -> reviewq_core::reading::TextPoint {
-        use reviewq_core::reading::TextPoint;
+    ) -> reviewq_core::search::TextPoint {
+        use reviewq_core::search::TextPoint;
         let folded = FoldedText::new(text);
         let cut = if final_block {
             TextPoint {

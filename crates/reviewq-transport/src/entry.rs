@@ -45,7 +45,6 @@ mod changes;
 mod control;
 mod control_ops;
 mod diagrams;
-mod document_display;
 mod error;
 mod events;
 mod features;
@@ -60,7 +59,6 @@ mod refresh;
 mod settings;
 mod sources;
 mod system;
-mod tables;
 mod terminal;
 mod tracking;
 mod workspace;
@@ -166,7 +164,6 @@ pub(super) struct Entry {
     history_watches: history::Watchers,
     workflow: WorkflowIntegration,
     drawings: diagrams::Cache,
-    tables: tables::Cache,
     terminal: Arc<dyn NativeTerminal>,
     browser_desktop: Option<BrowserDesktop>,
     system: Option<Arc<dyn SystemControl>>,
@@ -274,7 +271,6 @@ pub fn router(
         history_watches: history::Watchers::default(),
         workflow: runtime.workflow,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
-        tables: tables::Cache::new(),
         terminal: runtime.terminal,
         browser_desktop: runtime.browser_desktop,
         system: runtime.system,

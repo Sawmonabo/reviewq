@@ -36,7 +36,7 @@ CREATE VIEW review_pending_followup_results AS
          ORDER BY started_at_ms DESC,run_id DESC LIMIT 1)
     LEFT JOIN review_reviewer_activity handoff ON handoff.review_id=result.review_id
         AND handoff.source_sha=review.head_sha
-        AND handoff.settings_revision=(SELECT settings_revision FROM service_state WHERE singleton=1)
+        AND handoff.settings_revision=(SELECT revision FROM settings_revision WHERE singleton=1)
     WHERE monitor.state='enabled' AND result.completed_at_ms>=latest.started_at_ms
       AND result.completed_at_ms>coalesce(handoff.latest_comment_at_ms,0)
       AND NOT EXISTS (SELECT 1 FROM review_handled_followup_results handled
@@ -51,7 +51,7 @@ CREATE VIEW review_pending_followup_results AS
 CREATE VIEW review_activity_evidence AS
     SELECT r.review_id, r.state='open' AS is_open,
       x.run_id, x.lead_session_key, lead.host_activity,
-      coalesce(r.author_id=(SELECT CAST(identity_id AS INTEGER) FROM settings WHERE provider='gitlab')
+      coalesce(r.author_id=(SELECT CAST(identity_id AS INTEGER) FROM connections WHERE kind='git_hosting')
          OR EXISTS (SELECT 1 FROM settings_reviewers u WHERE u.reviewer_id=r.author_id),0) AS own,
       s.personal_approval, coalesce(s.our_comments,0) AS our_comments,
       (SELECT count(*) FROM notifications n WHERE n.review_id=r.review_id AND n.source='gitlab'
@@ -84,7 +84,7 @@ CREATE VIEW review_activity_evidence AS
          WHERE pending.review_id=r.review_id LIMIT 1)) AS followup_state,
       EXISTS (SELECT 1 FROM messages m WHERE m.run_id=x.run_id AND m.state='uncertain') AS uncertain_delivery,
       (SELECT state FROM recovery_episodes k WHERE k.run_id=x.run_id AND k.lead_session_key=x.lead_session_key
-          AND k.head_sha=r.head_sha AND k.settings_revision=(SELECT settings_revision FROM service_state WHERE singleton=1)
+          AND k.head_sha=r.head_sha AND k.settings_revision=(SELECT revision FROM settings_revision WHERE singleton=1)
           ORDER BY k.observed_at_ms DESC,k.episode_id DESC LIMIT 1) AS recovery_state,
       EXISTS (SELECT 1 FROM notifications n WHERE n.review_id=r.review_id AND n.kind='approval_withdrawn'
          AND n.ordinal > coalesce(handled.source_ordinal,0)) AS approval_withdrawn,
@@ -127,9 +127,9 @@ CREATE VIEW review_activity_evidence AS
     LEFT JOIN review_decisions d ON d.review_id=r.review_id
     LEFT JOIN review_handled_frontiers handled ON handled.review_id=r.review_id
     LEFT JOIN review_source_signals s ON s.review_id=r.review_id AND s.source_sha=r.head_sha
-       AND s.settings_revision=(SELECT settings_revision FROM service_state WHERE singleton=1)
+       AND s.settings_revision=(SELECT revision FROM settings_revision WHERE singleton=1)
     LEFT JOIN review_reviewer_activity ra ON ra.review_id=r.review_id AND ra.source_sha=r.head_sha
-       AND ra.settings_revision=(SELECT settings_revision FROM service_state WHERE singleton=1)
+       AND ra.settings_revision=(SELECT revision FROM settings_revision WHERE singleton=1)
     LEFT JOIN report_heads h ON h.run_id=x.run_id
     LEFT JOIN report_versions report ON (report.run_id,report.receipt_id)=(h.run_id,h.receipt_id)
     LEFT JOIN action_heads ah ON ah.run_id=x.run_id

@@ -1,11 +1,12 @@
 //! Optional display metadata lives beside the authoritative database.
 
+use reviewq_protocol::api::reports::DisplayFallback;
 use reviewq_protocol::ids::{ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::Error;
-use crate::reports::{DisplayFallback, DisplayIndex};
+use crate::markdown::{DisplayIndex, require_markdown_budget};
 pub(crate) use window::Builds;
 
 use crate::Core;
@@ -109,7 +110,7 @@ impl Core {
             .store()
             .read(move |tx| -> Result<_, Error> {
                 let version = version(tx, &run, &receipt)?;
-                if version.summary.stats.require_markdown_budget().is_err() {
+                if require_markdown_budget(&version.summary.stats).is_err() {
                     return Ok(None);
                 }
                 let source = read_markdown(tx, &version)?;

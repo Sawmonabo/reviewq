@@ -17,6 +17,7 @@ use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::hosts::identity::NativeIdentity;
+use crate::settings;
 use crate::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceContext, WorkspaceStore};
 
 pub(crate) enum ReadScope {
@@ -56,7 +57,7 @@ fn native_review(connection: &Connection, native: &NativeIdentity) -> Result<Rev
 pub(crate) fn configured(connection: &Connection, identity: &MrIdentity) -> Result<bool, Error> {
     Ok(connection
         .query_row(
-            "SELECT 1 FROM configured_projects WHERE origin=?1 AND project_id=?2",
+            "SELECT 1 FROM settings_projects WHERE origin=?1 AND project_id=?2",
             params![
                 identity.origin().as_str(),
                 identity.project_id().as_sqlite_integer()
@@ -96,13 +97,6 @@ pub(crate) fn allow_review(
         return Err(Error::NotFound);
     }
     Ok(())
-}
-
-pub(crate) fn settings_revision(connection: &Connection) -> Result<Revision, Error> {
-    revision_column(
-        connection,
-        "SELECT settings_revision FROM service_state WHERE singleton=1",
-    )
 }
 
 pub(crate) fn queue_revision(connection: &Connection) -> Result<Revision, Error> {
@@ -155,13 +149,13 @@ impl WorkspaceStore for Core {
             self.store()
                 .write(move |tx| {
                     actor.require_operator()?;
-                    if settings_revision(tx)? != expected {
+                    if settings::revision(tx)? != expected {
                         return Err(Error::Conflict);
                     }
                     replace(tx, input)?;
                     let next = expected.checked_add(1).ok_or(Error::Internal)?;
                     tx.execute(
-                        "UPDATE service_state SET settings_revision=?1 WHERE singleton=1",
+                        "UPDATE settings_revision SET revision=?1 WHERE singleton=1",
                         [next.as_sqlite_integer()],
                     )?;
                     advance_queue(tx)?;
@@ -175,7 +169,7 @@ impl WorkspaceStore for Core {
 
 fn context(connection: &Connection) -> Result<WorkspaceContext, Error> {
     let mut statement = connection.prepare_cached(
-        "SELECT origin, project_id FROM configured_projects ORDER BY origin, project_id",
+        "SELECT origin, project_id FROM settings_projects ORDER BY origin, project_id",
     )?;
     let mut rows = statement.query([])?;
     let mut projects = Vec::new();
@@ -187,7 +181,7 @@ fn context(connection: &Connection) -> Result<WorkspaceContext, Error> {
         projects.push(ConfiguredProject { origin, project_id });
     }
     Ok(WorkspaceContext {
-        revision: settings_revision(connection)?,
+        revision: settings::revision(connection)?,
         projects,
     })
 }
@@ -197,10 +191,10 @@ fn replace(connection: &Connection, input: WorkspaceConfig) -> Result<(), Error>
     if projects.len() != input.projects.len() {
         return Err(Error::InvalidRequest);
     }
-    connection.execute("DELETE FROM configured_projects", [])?;
+    connection.execute("DELETE FROM settings_projects", [])?;
     for project in &input.projects {
         connection.execute(
-            "INSERT INTO configured_projects(origin, project_id) VALUES(?1, ?2)",
+            "INSERT INTO settings_projects(origin, project_id) VALUES(?1, ?2)",
             params![
                 project.origin.as_str(),
                 project.project_id.as_sqlite_integer()

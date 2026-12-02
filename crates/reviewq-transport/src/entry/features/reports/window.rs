@@ -6,9 +6,11 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
+use reviewq_core::markdown::{
+    DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_layout, remove_tables,
+};
 use reviewq_core::reports::{
-    DISPLAY_INDEX_FORMAT, DisplayBlockKind, DisplayWindowPosition, DisplayWindowState,
-    ReportReference,
+    DISPLAY_INDEX_FORMAT, DisplayWindowPosition, DisplayWindowState, ReportReference,
 };
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::ids::RunId;
@@ -16,9 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{cursor, summary};
 use crate::entry::diagrams::{self, Owner};
-use crate::entry::document_display::{
-    MAX_WINDOW_JSON_BYTES, project_block, project_fallback, project_layout, remove_tables,
-};
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
 use crate::entry::{ApiError, Entry};
@@ -113,10 +112,10 @@ pub(in crate::entry) async fn read(
                     && query
                         .table_byte_end
                         .is_none_or(|end| u64::from(block.span.byte_end) <= end)
-                    && let Some(table) = entry.tables.read(&block.markdown).await
+                    && let Some(table) = entry.core.markdown().table(&block.markdown).await
                 {
                     include_table = false;
-                    crate::entry::tables::attach(&mut display, table);
+                    attach(&mut display, table);
                 }
                 projected.push(project_block(block, display)?);
             }
@@ -129,9 +128,7 @@ pub(in crate::entry) async fn read(
             }
         }
         DisplayWindowState::Building => dto::DisplayResult::Building,
-        DisplayWindowState::Fallback(reason) => dto::DisplayResult::Fallback {
-            reason: project_fallback(reason),
-        },
+        DisplayWindowState::Fallback(reason) => dto::DisplayResult::Fallback { reason },
     };
     let mut response = success(
         dto::ReportWindow {

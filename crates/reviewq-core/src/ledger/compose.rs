@@ -26,12 +26,12 @@ use super::layout::{
     PUBLICATION_LABEL, REPLY_IN, REPLY_THREAD, SEPARATOR, SHORT_SHA_CHARS, THREAD_LINK,
     THREADS_HEADER, UNKNOWN_REVISION, blocking_word, outcome_label, scope, verdict_line,
 };
-use super::markdown::shift_headings;
 use super::{
     Composed, CoverFacts, FindingOutcome, NoteRecord, NoteSection, SnapshotFinding, VersionFacts,
     default_category,
 };
 use crate::ledger::rules::version_state;
+use crate::markdown::shift_headings;
 use crate::reports::{FindingLocation, RevisionEvidence};
 
 /// Bytes reserved per card or note beyond its record's own text: labels, the card line and

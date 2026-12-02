@@ -4,12 +4,6 @@ use icu_casemap::CaseMapper;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
-mod markdown;
-pub mod table;
-
-pub(crate) use markdown::displayed_document;
-pub use markdown::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text, displayed_markdown};
-
 const MAX_LITERAL_BYTES: usize = 256;
 
 #[derive(Clone)]

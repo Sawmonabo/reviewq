@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::Failure;
 use crate::Error;
-use crate::reports::{DisplayBlock, DisplayBlockKind, MAX_DISPLAY_HEADING_BYTES};
+use crate::markdown::{DisplayBlock, DisplayBlockKind, MAX_DISPLAY_HEADING_BYTES};
 
 pub(super) const WINDOW_BYTES: u32 = 64 * 1024;
 pub(super) const SPAN_COLUMNS: &str =

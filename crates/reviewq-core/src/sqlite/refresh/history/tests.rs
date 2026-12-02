@@ -49,7 +49,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
             .store()
             .write(|tx| {
                 tx.execute(
-                    "INSERT INTO configured_projects VALUES('https://git.example',1)",
+                    "INSERT INTO settings_projects VALUES('https://git.example',1)",
                     [],
                 )?;
                 Ok::<_, Error>(())
@@ -159,10 +159,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
         store
             .store()
             .write(|tx| {
-                tx.execute(
-                    "UPDATE service_state SET settings_revision=settings_revision+1",
-                    [],
-                )?;
+                tx.execute("UPDATE settings_revision SET revision=revision+1", [])?;
                 Ok::<_, Error>(())
             })
             .await

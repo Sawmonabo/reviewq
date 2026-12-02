@@ -15,5 +15,5 @@ mod notifications;
 pub(crate) mod queue;
 mod refresh;
 mod reports;
-mod settings;
-mod workspace;
+pub(crate) mod settings;
+pub(crate) mod workspace;

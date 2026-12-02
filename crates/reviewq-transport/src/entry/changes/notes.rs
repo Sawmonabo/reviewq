@@ -7,7 +7,7 @@ use reviewq_core::Error;
 use reviewq_core::changes::{
     DiscussionDraft, DiscussionInvalidation, DiscussionScope, DiscussionTarget, NoteAddress,
 };
-use reviewq_core::reading::displayed_markdown;
+use reviewq_core::markdown::displayed_markdown;
 use reviewq_protocol::api::changes::notes::{DiscussionDestination, DiscussionDestinationResponse};
 use reviewq_protocol::api::changes::{
     DiscussionResolution, NoteKind, PatchDiscussion, PatchDiscussionNote,

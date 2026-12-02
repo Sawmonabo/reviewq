@@ -10,7 +10,8 @@ use reviewq_core::history::search::{DocumentMatch, DocumentMatchMode, MAX_SEARCH
 use reviewq_core::history::{
     HistorySession, NativePosition, RpcContentRef, VisibleEntry, VisibleKind, VisiblePartKind,
 };
-use reviewq_core::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
+use reviewq_core::markdown::displayed_markdown;
+use reviewq_core::search::{FoldedText, Literal, TextMatch};
 use reviewq_protocol::ids::{InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
@@ -390,7 +391,7 @@ impl RpcMatches<'_> {
             let mut folded = FoldedText::new(&text[byte..end]);
             let done = end == text.len();
             let mut cut = if done {
-                reviewq_core::reading::TextPoint {
+                reviewq_core::search::TextPoint {
                     byte: end - byte,
                     utf16: text[byte..end].encode_utf16().count(),
                 }

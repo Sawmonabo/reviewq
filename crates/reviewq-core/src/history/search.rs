@@ -1,7 +1,7 @@
 use reviewq_protocol::ids::{InputId, ReportHash};
 
 use super::FileContentRef;
-use crate::reading::Literal;
+use crate::search::Literal;
 
 pub mod document;
 pub mod index;

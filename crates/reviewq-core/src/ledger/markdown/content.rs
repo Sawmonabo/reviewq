@@ -4,7 +4,7 @@ use satteri_pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 
 use super::shown::ShownText;
 use super::{FieldProblem, Parse, ProblemKind, line_of};
-use crate::reports::{diagram_source, is_mermaid, js_space, undrawable};
+use crate::markdown::{diagram_source, is_mermaid, js_space, reads_as_mermaid_fence, undrawable};
 
 /// The headings of the table of affected operations, as compared (`Table::headings`).
 const OPERATION_HEADINGS: [&str; 3] = ["affected operation", "what changes", "source"];
@@ -60,17 +60,6 @@ pub(super) fn diagram(text: &str) -> Result<(), FieldProblem> {
         (None, None) => (1, ProblemKind::NoDiagram),
     };
     Err(FieldProblem { line, kind })
-}
-
-/// Whether `line` would open a Mermaid fence if it were not indented: ```` ``` ```` or `~~~`,
-/// then an info string whose first word is `mermaid`.
-fn reads_as_mermaid_fence(line: &str) -> bool {
-    let line = line.trim_start();
-    let Some(marker @ ('`' | '~')) = line.chars().next() else {
-        return false;
-    };
-    let info = line.trim_start_matches(marker);
-    line.len() - info.len() >= 3 && info.trim_start().split([' ', '\t']).next() == Some("mermaid")
 }
 
 /// One top-level table: its header cells as compared, and whether it has a body row.

@@ -24,10 +24,9 @@ use crate::queue::{
     RunSummary, SessionPosition, SessionSummary,
 };
 use crate::rows::{parse, parsed, parsed_optional, path, text};
+use crate::settings;
 use crate::sqlite::decisions;
-use crate::sqlite::workspace::{
-    ReadScope, advance_queue, allow_review, queue_revision, scope, settings_revision,
-};
+use crate::sqlite::workspace::{ReadScope, advance_queue, allow_review, queue_revision, scope};
 
 mod archive;
 mod cached;
@@ -60,7 +59,7 @@ const CACHED_ITEM_FROM: &str = "FROM reviews AS r LEFT JOIN review_decisions AS 
                          JOIN queue_projection AS f ON f.review_id=r.review_id";
 const SCOPE_PREDICATE: &str =
     "(((?1 = 0 OR ?1 = 1)
-       AND EXISTS (SELECT 1 FROM configured_projects c WHERE c.origin=r.origin AND c.project_id=r.project_id)
+       AND EXISTS (SELECT 1 FROM settings_projects c WHERE c.origin=r.origin AND c.project_id=r.project_id)
        AND (EXISTS (SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
             OR EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id)))
       OR (?1 = 0 AND EXISTS (SELECT 1 FROM retained_reviews WHERE review_id=r.review_id))
@@ -74,10 +73,10 @@ impl QueueStore for Core {
         Box::pin(async move {
             actor.require_operator()?;
             self.store().read(|db| {
-                let settings = settings_revision(db)?;
+                let settings = settings::revision(db)?;
                 let (projects,total) = db.query_row(
-                    "SELECT (SELECT count(*) FROM configured_projects),
-                      (SELECT count(*) FROM reviews r JOIN configured_projects p USING(origin,project_id)
+                    "SELECT (SELECT count(*) FROM settings_projects),
+                      (SELECT count(*) FROM reviews r JOIN settings_projects p USING(origin,project_id)
                        WHERE r.state='open' AND (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
                             OR EXISTS(SELECT 1 FROM review_tracking t WHERE t.review_id=r.review_id)))",
                     [],
@@ -275,7 +274,7 @@ fn overview(
     } else {
         None
     };
-    let settings_revision = settings_revision(connection)?;
+    let settings_revision = settings::revision(connection)?;
     let our_discussions = connection
         .query_row(
             "SELECT our_threads, open_threads FROM review_source_signals

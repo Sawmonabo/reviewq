@@ -4,7 +4,8 @@ use reviewq_protocol::ids::numbers::Revision;
 
 use super::{ConnectionSources, DraftConnection, SavedCredentials, TokenChange};
 use crate::Error;
-use crate::settings::scope::{DefaultSkills, Provider, WorkspaceDraft, WorkspaceScope};
+use crate::settings::scope::Provider;
+use crate::settings::workspace::{DefaultSkills, WorkspaceDraft, WorkspaceScope};
 
 /// A subset of the already verified workspace. Only the local proof builds this value.
 pub struct ReducedWorkspace(WorkspaceScope);

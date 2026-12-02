@@ -70,7 +70,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, Error> {
     let mut statement=db.prepare_cached(
         "SELECT a.run_id FROM actions a JOIN action_heads h USING(run_id,action_id)
          JOIN runs q ON q.run_id=a.run_id JOIN reviews r ON r.review_id=q.review_id
-         JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+         JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
          WHERE a.authority_verified=1 AND a.state IN ('working','checking','retry_wait','needs_input')
            AND a.due_at_ms<=?1
          ORDER BY a.due_at_ms,a.action_id LIMIT ?2",

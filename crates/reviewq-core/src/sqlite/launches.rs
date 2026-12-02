@@ -26,10 +26,11 @@ use crate::launch::{
     QueuedCancel, QueuedLaunch,
 };
 use crate::rows::{parse, parsed, path, text};
+use crate::settings;
 use crate::sqlite::queue::{
     identity_for_review, lead_for_run, save_observations, source_for_review,
 };
-use crate::sqlite::workspace::{allow_review, configured, scope, settings_revision};
+use crate::sqlite::workspace::{allow_review, configured, scope};
 
 mod queue;
 
@@ -107,7 +108,7 @@ impl LaunchStore for Core {
                     if identity != input.source.identity || !configured(db, &identity)? {
                         return Err(Error::NotFound);
                     }
-                    if settings_revision(db)? != input.settings
+                    if settings::revision(db)? != input.settings
                         || input.source.state != MergeRequestState::Open
                     {
                         return Err(Error::StaleRevision);
@@ -331,7 +332,7 @@ impl LaunchStore for Core {
                 }
                 // The provider already created this job. Reconcile the old attempt even
                 // if its original MR head or settings changed after launch.
-                let settings = settings_revision(tx)?;
+                let settings = settings::revision(tx)?;
                 register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof)?;
                 let time = unix_millis().ok_or(Error::Internal)?;
                 tx.execute(
@@ -585,7 +586,7 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
         "SELECT a.review_id,a.settings_revision FROM launch_attempts a
          JOIN reviews r USING(review_id)
          JOIN settings_repositories b ON b.project_id=r.project_id AND b.checkout=a.checkout AND b.common_dir=a.common_dir
-         JOIN configured_projects p ON p.origin=r.origin AND p.project_id=r.project_id
+         JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
          WHERE a.id=?1 AND a.actor=?2 AND a.state='pending' AND r.state='open' AND r.head_sha=a.source_sha",
     )?;
     let mut rows = query.query(params![id.to_string(), actor.key().as_slice()])?;
@@ -593,7 +594,7 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
     let review = parse(text(row, 0)?)?;
     authorize(db, actor, &review)?;
     let settings = Revision::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?;
-    if settings_revision(db)? != settings {
+    if settings::revision(db)? != settings {
         return Err(Error::StaleRevision);
     }
     Ok(Bound { review, settings })
@@ -797,7 +798,7 @@ pub(crate) fn run_launch_details(
         invocation: match selection.invocation {
             StoredInvocation::Custom { prompt } => Invocation::Custom { prompt },
             StoredInvocation::Skill { path, name, args } => Invocation::Skill {
-                skill: crate::settings::scope::NativeSkill {
+                skill: crate::settings::NativeSkill {
                     name,
                     path: AbsolutePath::from_canonical(path).map_err(|_| Error::Internal)?,
                 },

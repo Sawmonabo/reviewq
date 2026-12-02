@@ -22,9 +22,10 @@ use crate::followups::{
 use crate::git_hosting::MrIdentity;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, text};
+use crate::settings;
 use crate::sources::WorkflowSnapshot;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
+use crate::sqlite::workspace::{advance_queue, configured};
 
 const SET_PREFERENCES: &str = "followup_preferences";
 const MONITOR: &str = "followup_monitor";
@@ -86,7 +87,7 @@ impl FollowupCommands for Core {
                 .read(move |db| {
                     authorize_command(db, &actor, &review)?;
                     let identity = identity_for_review(db, &review)?;
-                    Ok((identity, settings_revision(db)?))
+                    Ok((identity, settings::revision(db)?))
                 })
                 .await
         })
@@ -317,7 +318,7 @@ fn monitor(
     {
         return Err(Error::Conflict);
     }
-    if settings != settings_revision(db)?
+    if settings != settings::revision(db)?
         || input.expected_generation != previous.as_ref().map(|value| value.generation)
     {
         return Err(Error::StaleRevision);

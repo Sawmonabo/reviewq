@@ -1,21 +1,50 @@
-//! Bounded, whole-line windows and two-block settling.
+//! A long Markdown text cut into blocks for the browser's reader, and those blocks as the API's.
 //!
-//! The source stays verbatim. ReviewQ uses the pinned parser's native offset events,
-//! records block kinds and original source coordinates, and leaves unsafe cuts to the full reader.
+//! Bounded, whole-line windows and two-block settling. The source stays verbatim. ReviewQ uses
+//! the pinned parser's native offset events, records block kinds and original source
+//! coordinates, and leaves unsafe cuts to the full reader.
 
+use reviewq_protocol::api::reports::table::PreparedTable;
+use reviewq_protocol::api::reports::{self as dto, DisplayFallback, DocumentDisplay};
+use reviewq_protocol::ids::numbers::SafeCount;
 use satteri_pulldown_cmark::{Event, Parser, Tag};
 
-use super::{
-    DisplayLayout, MAX_DISPLAY_BLOCKS, MAX_DISPLAY_HEADING_BYTES, MAX_DISPLAY_HEADINGS_BYTES,
-};
-use crate::reports::{MAX_MARKDOWN_LINE_BYTES, REPORT_MARKDOWN};
+use super::parse::REPORT_MARKDOWN;
+use super::{MAX_MARKDOWN_LINE_BYTES, MAX_PARSE_NODES};
+use crate::Error;
 
+pub const MAX_DISPLAY_BLOCKS: usize = 512;
+pub const MAX_DISPLAY_HEADING_BYTES: usize = 1024;
+pub const MAX_DISPLAY_HEADINGS_BYTES: usize = 16 * 1024;
+/// Every card lead in a layout together, counted as escaped JSON text. A report over it
+/// carries no card leads, and the findings list reads the whole report instead. Sized by
+/// arithmetic, not measurement: with escaping growing other text at most sixfold, the
+/// largest opening window (64 KiB of blocks, 512 layout records, 16 KiB of headings and this
+/// budget) comes to about 590 KiB, under the route's 640 KiB answer.
+pub const MAX_DISPLAY_CARD_LEADS_BYTES: usize = 16 * 1024;
+pub const MAX_WINDOW_JSON_BYTES: usize = 640 * 1024;
 const CUT_WINDOW_BYTES: usize = 64 * 1024;
 const SETTLE_LAG_BLOCKS: usize = 2;
 const MAX_EVENTS: usize = 12_000;
 const MAX_DEPTH: usize = 48;
 const MAX_TABLE_ROWS: usize = 128;
-const MAX_BROWSER_NODES: usize = 60_000;
+
+pub enum DisplayIndex {
+    Indexed(DisplayLayout),
+    Fallback(DisplayFallback),
+}
+
+pub struct DisplayLayout {
+    pub byte_length: u32,
+    pub scalar_length: u32,
+    pub utf16_length: u32,
+    pub blocks: Vec<DisplayBlock>,
+}
+
+pub struct DisplayWindowBlock {
+    pub span: DisplayBlock,
+    pub markdown: String,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DisplayBlockKind {
@@ -42,18 +71,6 @@ pub struct DisplayBlock {
     pub card_markdown: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DisplayFallback {
-    DocumentBudget,
-    ParserBudget,
-    DocumentContext,
-    LayoutBudget,
-    UnsupportedSource,
-    InvalidBoundary,
-    ParserFailed,
-    CacheUnavailable,
-}
-
 struct BlockStart {
     byte: usize,
     kind: DisplayBlockKind,
@@ -63,6 +80,15 @@ struct BlockStart {
     table_cells: usize,
     expected_cells: usize,
     literal_markers: usize,
+}
+
+impl BlockStart {
+    fn browser_nodes(&self) -> usize {
+        // Budget for elements and whitespace introduced when converting Markdown
+        // to HTML, potential GFM literal links, and ragged table cell padding.
+        let missing_cells = self.expected_cells.saturating_sub(self.table_cells);
+        2 + 4 * (self.events + self.literal_markers) + 2 * missing_cells
+    }
 }
 
 /// How the caller's reader renders raw HTML, which decides whether HTML can be cut out of its
@@ -77,7 +103,120 @@ pub enum HtmlRendering {
     Markup,
 }
 
-pub(super) fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, DisplayFallback> {
+#[derive(Default)]
+struct Coordinate {
+    scalar: u32,
+    utf16: u32,
+}
+
+impl Coordinate {
+    fn advance(&mut self, source: &str) {
+        for ch in source.chars() {
+            self.scalar += 1;
+            self.utf16 += ch.len_utf16() as u32;
+        }
+    }
+}
+
+enum Marker {
+    Empty,
+    NoninitialOrdered,
+}
+
+/// The bytes `text` takes inside a JSON string.
+pub fn json_text_bytes(text: &str) -> usize {
+    text.bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..0x20 => 6,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// Index a complete, verified UTF-8 buffer already admitted by the rich source envelope,
+/// for a reader that renders raw HTML as markup, such as a transcript's: any HTML falls back
+/// to the whole document. Run this operation on a blocking worker.
+pub fn build_display_index(source: &str) -> DisplayIndex {
+    display_index(source, HtmlRendering::Markup)
+}
+
+/// Index `source` for a reader that renders raw HTML as `html` says: `build_display_index`
+/// for `Markup` and `build_report_display_index` for `Text`. For a caller that serves both.
+pub(crate) fn display_index(source: &str, html: HtmlRendering) -> DisplayIndex {
+    match cut(source, html) {
+        Ok(layout) => DisplayIndex::Indexed(layout),
+        Err(reason) => DisplayIndex::Fallback(reason),
+    }
+}
+
+pub fn remove_tables(blocks: &mut [dto::DisplayBlock]) {
+    for block in blocks {
+        if let Some(display) = &mut block.display {
+            display.table = None;
+            if display.drawings.is_empty() {
+                block.display = None;
+            }
+        }
+    }
+}
+
+pub fn project_block(
+    block: DisplayWindowBlock,
+    display: Option<dto::DocumentDisplay>,
+) -> Result<dto::DisplayBlock, Error> {
+    let (kind, heading_level) = project_kind(block.span.kind)?;
+    Ok(dto::DisplayBlock {
+        byte_start: count(u64::from(block.span.byte_start))?,
+        byte_end: count(u64::from(block.span.byte_end))?,
+        scalar_start: count(u64::from(block.span.scalar_start))?,
+        utf16_start: count(u64::from(block.span.utf16_start))?,
+        kind,
+        heading_level,
+        markdown: block.markdown,
+        display,
+    })
+}
+
+pub fn project_layout(layout: DisplayLayout) -> Result<dto::DisplayLayout, Error> {
+    Ok(dto::DisplayLayout {
+        byte_length: count(u64::from(layout.byte_length))?,
+        scalar_length: count(u64::from(layout.scalar_length))?,
+        utf16_length: count(u64::from(layout.utf16_length))?,
+        blocks: layout
+            .blocks
+            .into_iter()
+            .map(|block| {
+                let (kind, heading_level) = project_kind(block.kind)?;
+                Ok(dto::DisplayLayoutBlock {
+                    byte_start: count(u64::from(block.byte_start))?,
+                    byte_end: count(u64::from(block.byte_end))?,
+                    scalar_start: count(u64::from(block.scalar_start))?,
+                    utf16_start: count(u64::from(block.utf16_start))?,
+                    kind,
+                    heading_level,
+                    heading_markdown: block.heading_markdown,
+                    card_markdown: block.card_markdown,
+                })
+            })
+            .collect::<Result<_, Error>>()?,
+    })
+}
+
+pub fn attach(display: &mut Option<DocumentDisplay>, table: PreparedTable) {
+    display
+        .get_or_insert_with(|| DocumentDisplay {
+            drawings: Vec::new(),
+            table: None,
+        })
+        .table = Some(table);
+}
+
+pub(super) fn count(value: u64) -> Result<SafeCount, Error> {
+    SafeCount::new(value).ok_or(Error::Internal)
+}
+
+fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, DisplayFallback> {
     // The parser strips a leading BOM on each parse. Bare CR and NUL also need
     // special browser handling. Keep those inputs on the existing reader.
     if source.contains(['\u{feff}', '\0'])
@@ -178,7 +317,7 @@ pub(super) fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, Di
                 previous_end = end;
                 total_events += start.events;
                 browser_nodes += start.browser_nodes();
-                if total_events > MAX_EVENTS || browser_nodes > MAX_BROWSER_NODES {
+                if total_events > MAX_EVENTS || browser_nodes > MAX_PARSE_NODES {
                     return Err(DisplayFallback::ParserBudget);
                 }
             }
@@ -197,33 +336,25 @@ pub(super) fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, Di
     })
 }
 
-impl BlockStart {
-    fn browser_nodes(&self) -> usize {
-        // Budget for elements and whitespace introduced when converting Markdown
-        // to HTML, potential GFM literal links, and ragged table cell padding.
-        let missing_cells = self.expected_cells.saturating_sub(self.table_cells);
-        2 + 4 * (self.events + self.literal_markers) + 2 * missing_cells
-    }
-}
-
-#[derive(Default)]
-struct Coordinate {
-    scalar: u32,
-    utf16: u32,
-}
-
-impl Coordinate {
-    fn advance(&mut self, source: &str) {
-        for ch in source.chars() {
-            self.scalar += 1;
-            self.utf16 += ch.len_utf16() as u32;
-        }
-    }
-}
-
-enum Marker {
-    Empty,
-    NoninitialOrdered,
+fn project_kind(
+    kind: DisplayBlockKind,
+) -> Result<(dto::DisplayBlockKind, Option<SafeCount>), Error> {
+    use reviewq_protocol::api::reports::DisplayBlockKind as Kind;
+    let (kind, heading_level) = match kind {
+        DisplayBlockKind::Paragraph => (Kind::Paragraph, None),
+        DisplayBlockKind::Heading(level) => (Kind::Heading, Some(level)),
+        DisplayBlockKind::BlockQuote => (Kind::BlockQuote, None),
+        DisplayBlockKind::Code => (Kind::Code, None),
+        DisplayBlockKind::List => (Kind::List, None),
+        DisplayBlockKind::Rule => (Kind::Rule, None),
+        DisplayBlockKind::Table => (Kind::Table, None),
+    };
+    Ok((
+        kind,
+        heading_level
+            .map(|level| count(u64::from(level)))
+            .transpose()?,
+    ))
 }
 
 fn context_sensitive_marker(mut line: &str) -> Option<Marker> {

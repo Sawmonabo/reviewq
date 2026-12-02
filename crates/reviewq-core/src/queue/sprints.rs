@@ -9,7 +9,7 @@ use super::SprintPair;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::settings::scope::WorkspaceScope;
+use crate::settings::workspace::WorkspaceScope;
 use crate::sources::{ScopedSprint, TicketSourceReader};
 
 pub struct LoadedSprint {

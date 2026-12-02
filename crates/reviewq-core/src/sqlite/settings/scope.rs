@@ -8,16 +8,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::Error;
+use crate::hosts::identity::HostProvider;
 use crate::rows::path;
-use crate::settings::scope::{
-    BoardScope, BoardSelectionDraft, CheckoutBinding, DefaultSkills, NativeSkill,
-    RepositoryBinding, WorkspaceScope,
+use crate::settings::NativeSkill;
+use crate::settings::scope::BoardScope;
+use crate::settings::workspace::{
+    BoardSelectionDraft, CheckoutBinding, DefaultSkills, RepositoryBinding, WorkspaceScope,
 };
 
-pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
+pub(crate) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
     let mut query = db.prepare_cached(
-        "SELECT project_id,path,checkout,common_dir,board_selection,
-            codex_skill,codex_skill_path,claude_skill,claude_skill_path
+        "SELECT project_id,path,checkout,common_dir,board_selection
          FROM settings_repositories ORDER BY project_id",
     )?;
     let mut rows = query.query([])?;
@@ -34,8 +35,13 @@ pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
             (None, None) => None,
             _ => return Err(Error::Internal),
         };
+        let project = project(row.get(0)?)?;
+        let default_skills = read_skills(db, project)?;
+        if checkout.is_none() && default_skills != DefaultSkills::default() {
+            return Err(Error::Internal);
+        }
         repositories.push(RepositoryBinding {
-            project: project(row.get(0)?)?,
+            project,
             path: row.get(1)?,
             checkout,
             board_selection: match row.get::<_, String>(4)?.as_str() {
@@ -43,14 +49,11 @@ pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
                 "any" => BoardSelection::Any,
                 _ => return Err(Error::Internal),
             },
-            default_skills: DefaultSkills {
-                codex: read_skill(row, 5)?,
-                claude: read_skill(row, 7)?,
-            },
+            default_skills,
         });
     }
     let mut query = db.prepare_cached(
-        "SELECT scope_id,board_id,label,kind,enabled,projects,statuses,jira_projects,
+        "SELECT scope_id,board_id,label,kind,enabled,projects,statuses,issue_tracker_projects,
             filter_id,estimate_field FROM settings_boards ORDER BY board_id",
     )?;
     let mut rows = query.query([])?;
@@ -91,40 +94,48 @@ pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
     })
 }
 
-pub(super) fn replace(db: &Connection, origin: &str, scope: WorkspaceScope) -> Result<(), Error> {
+/// Replaces the workspace. A default skill needs a checkout: a repository with skills and no
+/// checkout is refused as `Internal`, the answer the table's own check gave before the skills
+/// had a table of their own.
+pub(crate) fn replace(db: &Connection, origin: &str, scope: WorkspaceScope) -> Result<(), Error> {
     db.execute_batch(
-        "DELETE FROM settings_repositories;
+        "DELETE FROM settings_repository_skills;
+         DELETE FROM settings_repositories;
          DELETE FROM settings_boards;
          DELETE FROM settings_reviewers;
-         DELETE FROM configured_projects;",
+         DELETE FROM settings_projects;",
     )?;
     for repo in scope.repositories {
         let id = repo.project.as_sqlite_integer();
         let (checkout, common) = repo.checkout.as_ref().map_or((None, None), |binding| {
             (Some(bytes(&binding.root)), Some(bytes(&binding.common_dir)))
         });
-        let (codex, codex_path) = skill_columns(repo.default_skills.codex.as_ref());
-        let (claude, claude_path) = skill_columns(repo.default_skills.claude.as_ref());
+        if repo.checkout.is_none() && repo.default_skills != DefaultSkills::default() {
+            return Err(Error::Internal);
+        }
         let selection = match repo.board_selection {
             BoardSelection::Selected => "selected",
             BoardSelection::Any => "any",
         };
         db.execute(
-            "INSERT INTO settings_repositories VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                id,
-                repo.path,
-                checkout,
-                common,
-                selection,
-                codex,
-                codex_path,
-                claude,
-                claude_path
-            ],
+            "INSERT INTO settings_repositories(project_id,path,checkout,common_dir,board_selection)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![id, repo.path, checkout, common, selection],
         )?;
+        for (agent, skill) in [
+            (HostProvider::Codex, repo.default_skills.codex.as_ref()),
+            (HostProvider::Claude, repo.default_skills.claude.as_ref()),
+        ] {
+            if let Some(skill) = skill {
+                db.execute(
+                    "INSERT INTO settings_repository_skills(project_id,provider,skill,skill_path)
+                     VALUES (?1,?2,?3,?4)",
+                    params![id, agent.as_str(), skill.name, bytes(&skill.path)],
+                )?;
+            }
+        }
         db.execute(
-            "INSERT INTO configured_projects VALUES (?1,?2)",
+            "INSERT INTO settings_projects(origin,project_id) VALUES (?1,?2)",
             params![origin, id],
         )?;
     }
@@ -140,7 +151,9 @@ pub(super) fn replace(db: &Connection, origin: &str, scope: WorkspaceScope) -> R
             BoardType::Kanban => "kanban",
         };
         db.execute(
-            "INSERT INTO settings_boards VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT INTO settings_boards(scope_id,board_id,label,kind,enabled,projects,statuses,
+                issue_tracker_projects,filter_id,estimate_field)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 selection.scope_id,
                 integer(selection.board_id)?,
@@ -157,19 +170,19 @@ pub(super) fn replace(db: &Connection, origin: &str, scope: WorkspaceScope) -> R
     }
     for reviewer in scope.additional_reviewers {
         db.execute(
-            "INSERT INTO settings_reviewers VALUES (?1)",
+            "INSERT INTO settings_reviewers(reviewer_id) VALUES (?1)",
             [integer(reviewer)?],
         )?;
     }
     db.execute(
         "DELETE FROM source_history_projects AS h WHERE NOT EXISTS(
-            SELECT 1 FROM configured_projects p WHERE (p.origin,p.project_id)=(h.origin,h.project_id))",
+            SELECT 1 FROM settings_projects p WHERE (p.origin,p.project_id)=(h.origin,h.project_id))",
         [],
     )?;
     Ok(())
 }
 
-pub(super) fn discovery_changed(db: &Connection, next: &WorkspaceScope) -> Result<bool, Error> {
+pub(crate) fn discovery_changed(db: &Connection, next: &WorkspaceScope) -> Result<bool, Error> {
     let previous = read(db)?;
     Ok(discovery(&previous) != discovery(next))
 }
@@ -192,21 +205,25 @@ fn discovery(scope: &WorkspaceScope) -> Vec<(BoardSelectionDraft, BoardType)> {
     selection
 }
 
-fn read_skill(row: &Row<'_>, col: usize) -> Result<Option<NativeSkill>, Error> {
-    match (row.get(col)?, row.get(col + 1)?) {
-        (Some(name), Some(bytes)) => Ok(Some(NativeSkill {
-            name,
-            path: path(bytes)?,
-        })),
-        (None, None) => Ok(None),
-        _ => Err(Error::Internal),
+/// The default skill of each agent for one repository.
+fn read_skills(db: &Connection, project: ProjectId) -> Result<DefaultSkills, Error> {
+    let mut query = db.prepare_cached(
+        "SELECT provider,skill,skill_path FROM settings_repository_skills WHERE project_id=?1",
+    )?;
+    let mut rows = query.query([project.as_sqlite_integer()])?;
+    let mut skills = DefaultSkills::default();
+    while let Some(row) = rows.next()? {
+        let slot = match row.get::<_, String>(0)?.parse::<HostProvider>() {
+            Ok(HostProvider::Codex) => &mut skills.codex,
+            Ok(HostProvider::Claude) => &mut skills.claude,
+            Err(_) => return Err(Error::Internal),
+        };
+        *slot = Some(NativeSkill {
+            name: row.get(1)?,
+            path: path(row.get(2)?)?,
+        });
     }
-}
-
-fn skill_columns(skill: Option<&NativeSkill>) -> (Option<&str>, Option<&[u8]>) {
-    skill.map_or((None, None), |skill| {
-        (Some(&skill.name), Some(bytes(&skill.path)))
-    })
+    Ok(skills)
 }
 
 fn bytes(path: &AbsolutePath) -> &[u8] {

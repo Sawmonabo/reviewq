@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
+use reviewq_core::markdown::project_table;
 use reviewq_core::reports::ReportReference;
 use reviewq_protocol::api::reports::table::{
     ReportTable, ReportTableContent, ReportTableRange, ReportTableResponse,
@@ -11,7 +12,6 @@ use reviewq_protocol::api::reports::table::{
 use reviewq_protocol::ids::{ResourceId, RunId};
 use serde::Deserialize;
 
-use crate::entry::document_display::project_table;
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
 use crate::entry::{ApiError, Entry};
@@ -57,8 +57,9 @@ pub(in crate::entry) async fn read(
     let mut table_start = None;
     let mut table_end = None;
     if let Some(index) = entry
-        .tables
-        .ranges(
+        .core
+        .markdown()
+        .table_pages(
             reference.hash.clone(),
             report.stats.byte_length,
             |ordinal| {

@@ -22,7 +22,8 @@ use rusqlite::{Connection, Row, params};
 use crate::Core;
 use crate::events::snapshot;
 use crate::rows::{parse, text};
-use crate::sqlite::workspace::{ReadScope, scope, settings_revision};
+use crate::settings;
+use crate::sqlite::workspace::{ReadScope, scope};
 
 impl InboxStore for Core {
     fn read_inbox_item(
@@ -109,7 +110,7 @@ impl InboxStore for Core {
 }
 
 const SCOPE_PREDICATE: &str = "(?1=0 OR (?1=1 AND EXISTS(
-        SELECT 1 FROM configured_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id
+        SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id
       )) OR (?1=2 AND n.review_id=?2))";
 
 const JOIN_SCOPE: &str = "FROM notifications n JOIN reviews r ON r.review_id=n.review_id
@@ -225,7 +226,7 @@ fn page(
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
     let mut digest = Sha256::new();
     digest.update(actor.key());
-    digest.update(settings_revision(db)?.get().to_be_bytes());
+    digest.update(settings::revision(db)?.get().to_be_bytes());
     let scope_key: [u8; 32] = digest.finalize().into();
     let revision = Revision::try_from(db.query_row(
         "SELECT inbox_revision FROM service_state WHERE singleton=1",
