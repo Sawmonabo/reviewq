@@ -4,10 +4,7 @@ mod desktop;
 mod native;
 pub use desktop::{DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop};
 use futures_util::future::BoxFuture;
-pub use native::{
-    DiscoveredChildren, NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence,
-    TrackedNative, poll_native_attention,
-};
+pub use native::{NativeAttentionStore, NativeOccurrence, poll_native_attention};
 
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::ids::numbers::Revision;

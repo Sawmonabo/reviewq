@@ -31,7 +31,7 @@ use crate::{Core, Error};
 pub use checkout::read_checkout;
 pub use reduction::{ReducedWorkspace, local_reduction};
 pub use runtime::{ActiveSource, RuntimeSources, SourceLease};
-pub use skills::{NativeSkill, NativeSkillOption, NativeSkillReader, NativeSkills};
+pub use skills::{NativeSkill, NativeSkills};
 
 mod checkout;
 mod reduction;

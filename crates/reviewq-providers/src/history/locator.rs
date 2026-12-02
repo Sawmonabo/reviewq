@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession, SourceAnchor};
-use reviewq_core::hosts::HostProof;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::provider::SessionProof;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 use rustix::fs::{self as secure, Mode, OFlags, ResolveFlags};
@@ -128,7 +128,7 @@ pub(crate) fn inspect_claude_lead(
     profile: AbsolutePath,
     native: AgentSessionId,
     cancelled: &AtomicBool,
-) -> Result<HostProof, Error> {
+) -> Result<SessionProof, Error> {
     let identity = AgentIdentity::new(HostProvider::Claude, profile, native);
     let profile_root = identity.profile().as_path();
     let projects = profile_root.join("projects");
@@ -197,7 +197,7 @@ pub(crate) fn inspect_claude_lead(
             if found.is_some() {
                 return Err(Error::Conflict);
             }
-            found = Some(HostProof {
+            found = Some(SessionProof {
                 binding,
                 source: Some(source),
                 activity: None,

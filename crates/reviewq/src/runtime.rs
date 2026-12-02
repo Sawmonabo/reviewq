@@ -11,14 +11,13 @@ use data_encoding::HEXLOWER;
 use reviewq_core::actor::Actor;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, recover_delivery};
-use reviewq_core::launch::{
-    LaunchStore, NativeLauncher, NativeLaunchers, NativeModelReader, NativeModels,
-};
+use reviewq_core::launch::{LaunchStore, NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::notifications::DesktopStore;
+use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
 use reviewq_core::providers::git_hosting::provider::GitHostingConnection;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::reports::DrawingRenderer;
-use reviewq_core::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
+use reviewq_core::settings::{NativeSkills, RuntimeSources};
 use reviewq_core::sources::SourceRefreshStore;
 use reviewq_core::workspace::{WorkspaceConfig, WorkspaceStore};
 use reviewq_core::{Core, Options};
@@ -270,20 +269,20 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .transpose()?
         .map(Arc::new);
     let skills = NativeSkills {
-        codex: codex.clone().map(|host| host as Arc<dyn NativeSkillReader>),
+        codex: codex.clone().map(|host| host as Arc<dyn AgentLauncher>),
         claude: claude_cli
             .clone()
-            .map(|host| host as Arc<dyn NativeSkillReader>),
+            .map(|host| host as Arc<dyn AgentLauncher>),
     };
     let models = NativeModels {
-        codex: codex.clone().map(|host| host as Arc<dyn NativeModelReader>),
+        codex: codex.clone().map(|host| host as Arc<dyn AgentLauncher>),
         claude: claude_cli
             .clone()
-            .map(|host| host as Arc<dyn NativeModelReader>),
+            .map(|host| host as Arc<dyn AgentLauncher>),
     };
     let claude_interrupt = claude_cli
         .clone()
-        .map(|cli| cli as Arc<dyn reviewq_core::hosts::recovery::NativeJobInterrupt>);
+        .map(|cli| cli as Arc<dyn AgentInterrupts>);
     let launchers = NativeLaunchers {
         codex: codex.map(|host| host as Arc<dyn NativeLauncher>),
         claude: claude_cli.map(|host| host as Arc<dyn NativeLauncher>),

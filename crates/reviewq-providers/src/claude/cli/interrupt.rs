@@ -4,15 +4,14 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::recovery::{
-    InterruptClaim, InterruptGuard, InterruptState, NativeJobInterrupt,
-};
+use reviewq_core::hosts::recovery::{InterruptClaim, InterruptGuard, InterruptState};
+use reviewq_core::providers::agents::provider::AgentInterrupts;
 
 use super::ClaudeCli;
 use crate::claude::jobs::{Job, JobKind, claude_job};
 
-impl NativeJobInterrupt for ClaudeCli {
-    fn interrupt_job(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
+impl AgentInterrupts for ClaudeCli {
+    fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
         Box::pin(async move {
             use InterruptState::{Deferred, Interrupted, Rejected, Uncertain};
             let claim = guard.claim();
@@ -59,7 +58,7 @@ impl NativeJobInterrupt for ClaudeCli {
         })
     }
 
-    fn observe_stopped_job(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
+    fn observe_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             Ok(self
                 .managed_job(&claim)

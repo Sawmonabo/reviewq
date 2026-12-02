@@ -8,7 +8,7 @@ use super::{activity_columns, bytes, metadata};
 use crate::Error;
 use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
-use crate::notifications::DiscoveredChildren;
+use crate::providers::agents::provider::DiscoveredChildren;
 use crate::rows::parse;
 
 pub(crate) fn record(

@@ -8,9 +8,10 @@ use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionAccess, QuestionAnswer, QuestionForm,
-    QuestionMode, QuestionStatus, QuestionsPort, claude_answer_digest,
+    QuestionMode, QuestionStatus, claude_answer_digest,
 };
 use reviewq_core::providers::agents::identity::AgentIdentity;
+use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -139,7 +140,7 @@ impl Claude {
     }
 }
 
-impl QuestionsPort for Claude {
+impl AgentQuestions for Claude {
     fn supports_questions(&self, identity: &AgentIdentity) -> bool {
         identity.provider() == HostProvider::Claude && identity.profile() == &self.profile
     }

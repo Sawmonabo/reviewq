@@ -2,7 +2,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use reviewq_core::Core;
-use reviewq_core::hosts::HookApproval;
+use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;

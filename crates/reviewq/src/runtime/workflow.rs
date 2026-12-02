@@ -7,8 +7,8 @@ use reviewq_core::hosts::recovery::run_due_recoveries;
 use reviewq_core::ledger::publish::settle_due;
 use reviewq_core::notifications::poll_native_attention;
 use reviewq_core::settings::RuntimeSources;
-use reviewq_core::workflow::NativeWorkflowProof;
 use reviewq_core::{Core, WATCH_TICK};
+use reviewq_providers::Workflows;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -25,7 +25,7 @@ use tokio::time::MissedTickBehavior;
 pub(super) async fn run(
     store: Arc<Core>,
     sources: Arc<RuntimeSources>,
-    native: Arc<dyn NativeWorkflowProof>,
+    native: Arc<Workflows>,
     settle_only: bool,
     shutdown: watch::Receiver<bool>,
 ) {
@@ -50,7 +50,7 @@ async fn watch_companions(store: Arc<Core>) {
 async fn work(
     store: Arc<Core>,
     sources: Arc<RuntimeSources>,
-    native: Arc<dyn NativeWorkflowProof>,
+    native: Arc<Workflows>,
     settle_only: bool,
     mut shutdown: watch::Receiver<bool>,
 ) {

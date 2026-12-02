@@ -8,17 +8,8 @@ use reviewq_protocol::ids::{ActionId, GitSha, InputId, SubmissionId, TurnId};
 use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{MessageBody, MessagePurpose};
+use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeCall {
-    pub lead: LeadTarget,
-    pub turn_id: TurnId,
-    pub call_id: String,
-    pub source_generation: String,
-    pub source_position: u64,
-    pub request_entry_id: Option<InputId>,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReadyWorkflow {
@@ -196,21 +187,6 @@ impl WorkflowRequirements {
 }
 
 pub trait NativeWorkflowProof: Send + Sync {
-    fn prepare_recovery(
-        &self,
-        _candidate: &crate::hosts::recovery::Candidate,
-    ) -> BoxFuture<'_, Result<(crate::hosts::recovery::RecoveryAuthorization, ReadyWorkflow), Error>>
-    {
-        Box::pin(async { Err(crate::Error::Unavailable) })
-    }
-
-    fn observe_attention(
-        &self,
-        _target: crate::notifications::TrackedNative,
-    ) -> BoxFuture<'_, Result<Option<crate::notifications::NativeAttention>, Error>> {
-        Box::pin(async { Ok(None) })
-    }
-
     /// Proves current idle eligibility and exact effective settings without starting or resuming a turn.
     fn dispatch_readiness(
         &self,
@@ -241,5 +217,5 @@ pub trait NativeWorkflowProof: Send + Sync {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> BoxFuture<'_, Result<NativeCall, Error>>;
+    ) -> BoxFuture<'_, Result<ActiveCall, Error>>;
 }

@@ -9,8 +9,9 @@ use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
-    QuestionReceipt, QuestionStatus, QuestionsPort,
+    QuestionReceipt, QuestionStatus,
 };
+use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::retry::until_recorded;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
@@ -52,7 +53,7 @@ struct NativeForm {
     questions: Vec<NativeQuestion>,
 }
 
-impl QuestionsPort for Codex {
+impl AgentQuestions for Codex {
     fn supports_questions(
         &self,
         identity: &reviewq_core::providers::agents::identity::AgentIdentity,

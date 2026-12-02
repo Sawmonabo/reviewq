@@ -9,8 +9,10 @@ use reviewq_core::launch::{
     Invocation, LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult, NativeLauncher,
     ObservedLaunchSettings,
 };
+use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
+use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
@@ -59,15 +61,25 @@ struct StartedThread {
     reasoning_effort: Option<String>,
 }
 
-impl NativeLauncher for Codex {
+impl AgentLauncher for Codex {
+    fn models(&self, _checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {
+        self.list_models()
+    }
+
+    fn skills(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
+        self.list_skills(checkout)
+    }
+
     fn launch(
         &self,
         input: LaunchInput,
         progress: LaunchProgress,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NativeLaunchResult> + Send + '_>> {
+    ) -> BoxFuture<'_, NativeLaunchResult> {
         Box::pin(self.start_review(input, progress))
     }
+}
 
+impl NativeLauncher for Codex {
     fn reconcile(
         &self,
         target: LeadTarget,

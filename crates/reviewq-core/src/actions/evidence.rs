@@ -12,11 +12,12 @@ use super::{Action, Actions, CommentTarget, project};
 use crate::Error;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
+use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::{
     ReviewListing, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot,
 };
-use crate::workflow::{NativeCall, NativeWorkflowProof};
+use crate::workflow::NativeWorkflowProof;
 
 pub struct ActionWork {
     pub target: LeadTarget,
@@ -48,7 +49,7 @@ impl Actions<'_> {
         &self,
         proof: &dyn NativeWorkflowProof,
         source: &dyn ReviewListing,
-        call: NativeCall,
+        call: ActiveCall,
     ) -> Result<Option<Snapshot<PublicationAction>>, Error> {
         let Some(work) = self.current_action_work(call.lead.clone()).await? else {
             return Ok(None);

@@ -432,15 +432,3 @@ pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32]
     }
     Ok(digest.finalize().into())
 }
-
-pub trait QuestionsPort: Send + Sync {
-    fn supports_questions(&self, identity: &AgentIdentity) -> bool;
-
-    fn questions(
-        &self,
-        access: QuestionAccess,
-        request: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>>;
-    fn answer_question(&self, answer: QuestionAnswer)
-    -> BoxFuture<'_, Result<QuestionForm, Error>>;
-}

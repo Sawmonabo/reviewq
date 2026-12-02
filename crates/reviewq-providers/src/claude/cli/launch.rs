@@ -3,14 +3,15 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::HostProof;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
-    NativeLauncher, NativeModelReader,
+    NativeLauncher,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
 use reviewq_core::settings::read_checkout;
+use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
 
 use super::super::jobs::claude_launch_job;
@@ -20,12 +21,20 @@ use crate::history::verified_claude_source;
 
 const ACK_LIMIT: u64 = 32 * 1024;
 
-impl NativeLauncher for ClaudeCli {
+impl AgentLauncher for ClaudeCli {
+    fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {
+        self.list_models(checkout)
+    }
+
+    fn skills(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
+        self.list_skills(checkout)
+    }
+
     fn launch(
         &self,
         input: LaunchInput,
         progress: LaunchProgress,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NativeLaunchResult> + Send + '_>> {
+    ) -> BoxFuture<'_, NativeLaunchResult> {
         Box::pin(async move {
             // Nothing is started before the spawn: a busy ReviewQ leaves the launch to be
             // started again, and any other refusal ends it.
@@ -131,12 +140,14 @@ impl NativeLauncher for ClaudeCli {
             }
         })
     }
+}
 
+impl NativeLauncher for ClaudeCli {
     fn reconcile_job(
         &self,
         locator: ClaudeLaunchLocator,
         created_at_ms: i64,
-    ) -> BoxFuture<'_, Result<Option<(HostProof, String)>, Error>> {
+    ) -> BoxFuture<'_, Result<Option<(SessionProof, String)>, Error>> {
         Box::pin(async move { self.observe_launch_job(&locator, created_at_ms).await })
     }
 }
@@ -146,7 +157,7 @@ impl ClaudeCli {
         &self,
         locator: &ClaudeLaunchLocator,
         attempt_started_at_ms: i64,
-    ) -> Result<Option<(HostProof, String)>, Error> {
+    ) -> Result<Option<(SessionProof, String)>, Error> {
         if locator.profile != self.profile {
             return Err(Error::Forbidden);
         }
@@ -194,7 +205,7 @@ impl ClaudeCli {
             reviewq_core::providers::safe_label(display, 512).ok()
         });
         Ok(Some((
-            HostProof {
+            SessionProof {
                 binding,
                 source,
                 activity: None,
@@ -220,19 +231,17 @@ impl ClaudeCli {
         if checkout != input.checkout {
             return Err(Error::StaleRevision);
         }
-        if let Invocation::Skill { skill, .. } = &input.invocation {
-            use reviewq_core::settings::NativeSkillReader;
-            if !self
-                .skills(input.checkout.root.clone())
+        if let Invocation::Skill { skill, .. } = &input.invocation
+            && !self
+                .list_skills(input.checkout.root.clone())
                 .await?
                 .iter()
                 .any(|option| &option.skill == skill)
-            {
-                return Err(Error::StaleRevision);
-            }
+        {
+            return Err(Error::StaleRevision);
         }
         if input.model.is_some() || input.effort.is_some() {
-            let models = self.models(input.checkout.root.clone()).await?;
+            let models = self.list_models(input.checkout.root.clone()).await?;
             let current = models
                 .iter()
                 .find(|model| {

@@ -154,11 +154,16 @@ async fn read_response(
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use reviewq_core::launch::{NativeModel, NativeModelReader};
-use reviewq_core::settings::{NativeSkill, NativeSkillOption, NativeSkillReader};
+use reviewq_core::providers::agents::provider;
+use reviewq_core::providers::agents::provider::SkillOption;
+use reviewq_core::settings::NativeSkill;
 
-impl NativeModelReader for ClaudeCli {
-    fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>> {
+impl ClaudeCli {
+    /// The models Claude Code offers in `checkout`.
+    pub(super) fn list_models(
+        &self,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'_, Result<Vec<provider::Model>, Error>> {
         Box::pin(async move {
             let catalogue = self.catalogue(checkout).await?;
             let mut models = Vec::new();
@@ -180,7 +185,7 @@ impl NativeModelReader for ClaudeCli {
                     })
                     .cloned()
                     .collect();
-                models.push(NativeModel {
+                models.push(provider::Model {
                     id: model.value.clone(),
                     label: model.display_name.clone(),
                     is_default: model.value == "default",
@@ -196,11 +201,12 @@ impl NativeModelReader for ClaudeCli {
     }
 }
 
-impl NativeSkillReader for ClaudeCli {
-    fn skills(
+impl ClaudeCli {
+    /// The skills Claude Code offers in `checkout`, each with the file that defines it.
+    pub(super) fn list_skills(
         &self,
         checkout: AbsolutePath,
-    ) -> BoxFuture<'_, Result<Vec<NativeSkillOption>, Error>> {
+    ) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
         Box::pin(async move {
             let catalogue = self.catalogue(checkout.clone()).await?;
             let mut names = BTreeSet::new();
@@ -211,7 +217,7 @@ impl NativeSkillReader for ClaudeCli {
                     continue;
                 }
                 if let Some(path) = skill_path(self, &checkout, name).await? {
-                    output.push(NativeSkillOption::new(
+                    output.push(SkillOption::new(
                         NativeSkill {
                             name: name.to_owned(),
                             path,

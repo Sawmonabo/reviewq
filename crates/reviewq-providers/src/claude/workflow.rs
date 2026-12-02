@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::ClaudeWorkflowStore;
 use reviewq_core::hosts::identity::LeadTarget;
-use reviewq_core::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
+use reviewq_core::providers::agents::provider::ActiveCall;
+use reviewq_core::providers::agents::services::Presence;
+use reviewq_core::workflow::{NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
 use reviewq_protocol::ids::TurnId;
 
 use super::Claude;
@@ -12,11 +13,11 @@ use crate::history::claude_workflow_opening;
 
 pub struct ClaudeWorkflow {
     native: Arc<Claude>,
-    state: Arc<dyn ClaudeWorkflowStore>,
+    state: Arc<dyn Presence>,
 }
 
 impl ClaudeWorkflow {
-    pub fn new(native: Arc<Claude>, state: Arc<dyn ClaudeWorkflowStore>) -> Self {
+    pub fn new(native: Arc<Claude>, state: Arc<dyn Presence>) -> Self {
         Self { native, state }
     }
 }
@@ -51,7 +52,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> BoxFuture<'_, Result<NativeCall, Error>> {
+    ) -> BoxFuture<'_, Result<ActiveCall, Error>> {
         Box::pin(async move {
             let context = self
                 .state
@@ -71,7 +72,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
             if context.request.is_none() || context.request != opening.request {
                 return Err(Error::Forbidden);
             }
-            Ok(NativeCall {
+            Ok(ActiveCall {
                 lead,
                 turn_id,
                 call_id,

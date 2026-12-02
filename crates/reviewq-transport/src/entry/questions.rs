@@ -11,9 +11,10 @@ use reviewq_core::history::HistoryBookmark;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ObservedAsyncQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
-    QuestionStatus, QuestionsPort,
+    QuestionStatus,
 };
 use reviewq_core::providers::agents::identity::AgentIdentity;
+use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_protocol::api::sessions::{QuestionState, questions as dto};
 use reviewq_protocol::ids::{
     InputId, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId, TurnId,
@@ -362,8 +363,8 @@ pub(super) fn project_question(value: &Question) -> dto::Question {
     }
 }
 
-fn question_port<'a>(entry: &'a Entry, identity: &AgentIdentity) -> Option<&'a dyn QuestionsPort> {
-    let port: &dyn QuestionsPort = match identity.provider() {
+fn question_port<'a>(entry: &'a Entry, identity: &AgentIdentity) -> Option<&'a dyn AgentQuestions> {
+    let port: &dyn AgentQuestions = match identity.provider() {
         HostProvider::Codex => entry.host.as_deref()?,
         HostProvider::Claude => entry.claude.as_deref()?,
     };

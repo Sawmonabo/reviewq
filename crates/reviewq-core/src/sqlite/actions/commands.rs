@@ -18,6 +18,7 @@ use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
+use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
 use crate::rows::parse;
@@ -27,7 +28,7 @@ use crate::sqlite::hosts::claude::watch;
 use crate::sqlite::notifications::insert_notification;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, configured};
-use crate::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
+use crate::workflow::{WorkflowAdmission, WorkflowBinding};
 
 impl Actions<'_> {
     /// The lead of the run whose registered lead is `session`, or `NotFound`.
@@ -53,7 +54,7 @@ impl Actions<'_> {
 
     pub(crate) async fn declared_action(
         &self,
-        call: NativeCall,
+        call: ActiveCall,
         digest: ReportHash,
     ) -> Result<Option<Snapshot<Action>>, Error> {
         self.core
@@ -69,7 +70,7 @@ impl Actions<'_> {
 
     pub(crate) async fn declare_action(
         &self,
-        call: NativeCall,
+        call: ActiveCall,
         input: ActionDeclaration,
         digest: ReportHash,
         observed: WorkflowSnapshot,
@@ -140,7 +141,7 @@ fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, Error
 
 fn replay(
     db: &Connection,
-    call: &NativeCall,
+    call: &ActiveCall,
     digest: &ReportHash,
 ) -> Result<Option<Action>, Error> {
     let previous = db.query_row(
@@ -165,7 +166,7 @@ fn replay(
 
 fn declare(
     tx: &mut WriteTransaction<'_>,
-    call: NativeCall,
+    call: ActiveCall,
     input: ActionDeclaration,
     digest: ReportHash,
     observed: WorkflowSnapshot,

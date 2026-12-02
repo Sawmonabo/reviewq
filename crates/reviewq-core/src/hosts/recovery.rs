@@ -12,8 +12,9 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
+use crate::providers::agents::provider::LostSessionRecovery;
 use crate::providers::git_hosting::provider::ReviewListing;
-use crate::workflow::{NativeWorkflowProof, ReadyWorkflow};
+use crate::workflow::ReadyWorkflow;
 
 labelled!(RecoveryKind { UsageLimit=>"usage_limit",ModelCapacity=>"model_capacity",Access=>"access" });
 labelled!(RecoveryState {
@@ -105,11 +106,6 @@ impl InterruptGuard {
     }
 }
 
-pub trait NativeJobInterrupt: Send + Sync {
-    fn interrupt_job(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>>;
-    fn observe_stopped_job(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>>;
-}
-
 pub trait RecoveryStore: Send + Sync {
     fn recovery_preferences(
         &self,
@@ -167,7 +163,7 @@ pub trait RecoveryStore: Send + Sync {
 pub async fn run_due_recoveries(
     store: &dyn RecoveryStore,
     source: &dyn ReviewListing,
-    native: &dyn NativeWorkflowProof,
+    native: &dyn LostSessionRecovery,
     active_settings: Revision,
 ) -> Result<(), crate::Error> {
     for candidate in store.due_recovery().await? {

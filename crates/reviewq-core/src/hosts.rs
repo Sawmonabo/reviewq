@@ -1,6 +1,7 @@
 //! Lead registration, durable admission and claimed native delivery ports.
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::numbers::{DeliveryFence, Revision};
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, InputId, ReceiptId, ReportHash, ReviewId, RunId, SessionKey,
@@ -15,7 +16,9 @@ use crate::events::Snapshot;
 use crate::history::HistorySession;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::identity::{AgentBinding, SessionTarget};
-use crate::providers::agents::provider::TranscriptAnchor;
+use crate::providers::agents::provider::{
+    AgentInterrupts, AgentQuestions, DirectSend, HookTrust, PolledSend, SessionProof,
+};
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
@@ -35,8 +38,7 @@ mod work;
 pub use claude::{
     ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeHeartbeat,
     ClaudeHeartbeatResult, ClaudeHost, ClaudeOffer, ClaudeQuestionAddress, ClaudeQuestionAnswers,
-    ClaudeSend, ClaudeStore, ClaudeTurnResult, ClaudeWorkflowContext, ClaudeWorkflowStore,
-    ProvenClaudeChild, claude_answer_digest,
+    ClaudeSend, ClaudeTurnResult, ClaudeWorkflowContext, ProvenClaudeChild, claude_answer_digest,
 };
 pub use messages::{
     MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageHistory, MessageHistoryStore,
@@ -45,7 +47,7 @@ pub use messages::{
 pub use questions::{
     AsyncQuestionDispatch, ObservedAsyncQuestion, Question, QuestionAccess, QuestionAdmission,
     QuestionAnchor, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode, QuestionOption,
-    QuestionReceipt, QuestionStatus, QuestionStore, QuestionsPort, answer_digest,
+    QuestionReceipt, QuestionStatus, QuestionStore, answer_digest,
 };
 pub use work::{
     DELIVERY_LIMIT, DispatchGuard, FollowupResume, receipt, recover_delivery, send_message,
@@ -57,15 +59,6 @@ const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 pub const MAX_RECOVERY_LIMIT: u16 = 128;
 /// A committed change to the delivery outbox, which wakes the delivery dispatcher.
 pub const DELIVERY: Topic = Topic::new("hosts.delivery");
-
-/// Read-only provider proof of the exact native conversation and working directory.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HostProof {
-    pub binding: AgentBinding,
-    pub source: Option<AbsolutePath>,
-    pub activity: Option<HostActivity>,
-    pub metadata: NativeSessionMetadata,
-}
 
 /// Bounded presentation facts observed from the exact native session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -91,50 +84,14 @@ pub enum HostPhase {
     Failed,
 }
 
-pub trait NativeHost: QuestionsPort + LiveTranscript + Send + Sync {
-    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>>;
+pub trait NativeHost:
+    AgentQuestions + LiveTranscript + DirectSend + HookTrust + AgentInterrupts + Send + Sync
+{
+    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>>;
     fn interruptible_turn(
         &self,
         target: LeadTarget,
     ) -> BoxFuture<'_, Result<Option<TurnId>, Error>>;
-
-    fn observe_interrupt(
-        &self,
-        _target: LeadTarget,
-        _turn: TurnId,
-    ) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn interrupt_managed(
-        &self,
-        _target: LeadTarget,
-        _turn: TurnId,
-    ) -> BoxFuture<'_, Result<recovery::InterruptState, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn dispatch(
-        &self,
-        target: LeadTarget,
-        delivery: DeliveryId,
-        text: MessageBody,
-        report: Option<ReportRef>,
-        guard: DispatchGuard,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryObservation> + Send + '_>>;
-    fn observe(
-        &self,
-        target: LeadTarget,
-        delivery: DeliveryId,
-        cursor: Option<String>,
-        require_new_turn: bool,
-        latest_only: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryObservation> + Send + '_>>;
-
-    /// Asks the host to trust ReviewQ's own hooks in its profile, and only those, and returns
-    /// what the host says of them. Cheap when nothing that decides trust changed since the
-    /// last check. The host logs a failure.
-    fn approve_hooks(&self) -> BoxFuture<'_, Result<HookApproval, Error>>;
 
     /// Whether the open conversation `thread` runs ReviewQ's approved hooks now. A host that
     /// holds it without them is asked once to reload them first.
@@ -156,41 +113,20 @@ pub enum LiveHooks {
     Unconfirmed { predates_trust: bool },
 }
 
-/// What asking a host to trust ReviewQ's own hooks found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HookApproval {
-    /// The host now trusts this many hooks it did not trust before.
-    Approved(usize),
-    /// The host already trusted every hook of ReviewQ's it lists.
-    AlreadyTrusted,
-    /// The host lists no hook of ReviewQ's.
-    NotListed,
-    /// This host version cannot say or record which hooks it trusts.
-    Unsupported,
-}
-
 /// Resolves the companion's identity against the service-selected Claude profile.
-pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
+pub trait ClaudeCompanion: AgentQuestions + PolledSend + Send + Sync {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool;
-    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>>;
+    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>>;
     /// Proves the lead conversation `context` names from the rows of its file, at the place
     /// the context names or wherever it is found, or names only that place while Claude Code
     /// has written the conversation nowhere. `NotFound` when the named file holds another
     /// conversation or folder, or no place is named and no file is found.
-    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<HostProof, Error>>;
+    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<SessionProof, Error>>;
     fn prove_child(
         &self,
         root: HistorySession,
         child: ClaudeChild,
     ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>>;
-    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>>;
-    fn confirm_prompt(
-        &self,
-        session: HistorySession,
-        anchor: TranscriptAnchor,
-        entry: InputId,
-        text: MessageBody,
-    ) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Opens a response channel for one witnessed native user question.
     fn open_question(
@@ -225,18 +161,6 @@ pub trait NativeTerminal: Send + Sync {
     ) -> BoxFuture<'_, Result<TerminalHandoff, Error>>;
 }
 
-pub enum TerminalHandoff {
-    Command { command: String, opened: bool },
-    Instruction(TerminalInstruction),
-}
-
-pub enum TerminalInstruction {
-    RestoreCheckout,
-    ConfigureProvider,
-    ForegroundClaude,
-    InspectParent,
-}
-
 pub enum NativeLink {
     Linked(Snapshot<LeadTarget>),
     Ambiguous(Vec<String>),
@@ -263,7 +187,7 @@ pub async fn link_codex(
 pub async fn link_proven(
     store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
     source: &dyn ReviewListing,
-    proof: HostProof,
+    proof: SessionProof,
     target: String,
 ) -> Result<NativeLink, Error> {
     let workspace = store

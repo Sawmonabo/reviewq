@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::launch::{NativeModel, NativeModelReader};
-use reviewq_core::settings::{NativeSkill, NativeSkillOption, NativeSkillReader};
+use reviewq_core::providers::agents::provider;
+use reviewq_core::providers::agents::provider::SkillOption;
+use reviewq_core::settings::NativeSkill;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -81,8 +82,9 @@ struct Effort {
     reasoning_effort: String,
 }
 
-impl NativeModelReader for Codex {
-    fn models(&self, _checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>> {
+impl Codex {
+    /// The models Codex offers, every page of them, without the hidden ones.
+    pub(super) fn list_models(&self) -> BoxFuture<'_, Result<Vec<provider::Model>, Error>> {
         Box::pin(async move {
             let mut models = Vec::new();
             let mut seen = HashSet::new();
@@ -120,7 +122,7 @@ impl NativeModelReader for Codex {
                     {
                         return Err(UNUSABLE);
                     }
-                    models.push(NativeModel {
+                    models.push(provider::Model {
                         id: row.model,
                         label: row.display_name,
                         is_default: row.is_default,
@@ -145,11 +147,12 @@ fn visible(text: &str, limit: usize) -> bool {
     !text.is_empty() && text.len() <= limit && !text.chars().any(char::is_control)
 }
 
-impl NativeSkillReader for Codex {
-    fn skills(
+impl Codex {
+    /// The enabled skills Codex lists for `checkout`.
+    pub(super) fn list_skills(
         &self,
         checkout: AbsolutePath,
-    ) -> BoxFuture<'_, Result<Vec<NativeSkillOption>, Error>> {
+    ) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
         Box::pin(async move {
             let reply: Catalog = self
                 .connection
@@ -188,7 +191,7 @@ impl NativeSkillReader for Codex {
                 }
                 let path = AbsolutePath::from_canonical(skill.path).map_err(|_| UNUSABLE)?;
                 if seen.insert((skill.name.clone(), path.clone())) {
-                    result.push(NativeSkillOption::new(
+                    result.push(SkillOption::new(
                         NativeSkill {
                             name: skill.name,
                             path,

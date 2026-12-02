@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::SessionKey;
+use reviewq_protocol::ids::{SessionKey, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{OptionalExtension, params};
@@ -16,9 +16,11 @@ use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{
-    ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeStore, HostPhase,
+    ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeTurnResult,
+    ClaudeWorkflowContext, HostPhase,
 };
 use crate::providers::agents::identity::SessionTarget;
+use crate::providers::agents::services::{Polling, Presence, QuestionCallbacks, SessionCallbacks};
 use crate::rows::parse;
 use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::workspace::advance_queue;
@@ -83,75 +85,7 @@ impl Core {
     }
 }
 
-impl ClaudeStore for Core {
-    fn fence_claude_question(
-        &self,
-        lead: LeadTarget,
-        address: ClaudeQuestionAddress,
-        invalidate: bool,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, Error> {
-                workflow::ensure_lead(db, &lead)?;
-                let active: bool = db.prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM claude_companions c JOIN sessions s USING(session_key)
-                     WHERE c.session_key=?1 AND c.generation=?2 AND c.turn_id=?3
-                       AND reviewq_companion_live(c.seen_at_ms) AND s.host_activity IN ('working','blocked')
-                       AND NOT EXISTS(SELECT 1 FROM claude_turns t WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id))",
-                )?.query_row(params![
-                    lead.session_key().as_str(), address.generation, address.turn.as_str(),
-                ], |row| row.get(0))?;
-                if !active {
-                    return Err(Error::StaleRevision);
-                }
-                Ok(lead)
-            };
-            if invalidate {
-                self.store()
-                    .write(move |tx| {
-                        let lead = verify(tx)?;
-                        crate::events::record(
-                            tx,
-                            &[ResourceKey::Session(Some(lead.session_key().clone()))],
-                        )?;
-                        Ok(())
-                    })
-                    .await
-            } else {
-                self.store().read(move |db| verify(db).map(|_| ())).await
-            }
-        })
-    }
-
-    fn claude_companion_available(
-        &self,
-        actor: Actor,
-        target: SessionTarget,
-    ) -> BoxFuture<'_, Result<Option<bool>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    let lead = lead_for_run(db, target.run_id())?.ok_or(Error::NotFound)?;
-                    if lead.target() != &target {
-                        return Err(Error::NotFound);
-                    }
-                    allow_target(db, &actor, &lead)?;
-                    if lead.binding().identity().provider() != HostProvider::Claude {
-                        return Ok(None);
-                    }
-                    // It tells the model the session is there, so it needs a live companion.
-                    let fresh = db
-                        .prepare_cached(
-                            "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1
-                       AND reviewq_companion_live(seen_at_ms))",
-                        )?
-                        .query_row([target.session_key().as_str()], |row| row.get(0))?;
-                    Ok(Some(fresh))
-                })
-                .await
-        })
-    }
-
+impl SessionCallbacks for Core {
     fn pending_claude_launch(
         &self,
         context: crate::hosts::ClaudeContext,
@@ -189,6 +123,73 @@ impl ClaudeStore for Core {
         })
     }
 
+    fn record_claude_child(
+        &self,
+        lead: LeadTarget,
+        child: crate::hosts::ProvenClaudeChild,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| child::record(tx, lead, child))
+                .await
+        })
+    }
+}
+
+impl Presence for Core {
+    fn claude_workflow_context(
+        &self,
+        lead: LeadTarget,
+        turn: Option<TurnId>,
+    ) -> BoxFuture<'_, Result<ClaudeWorkflowContext, Error>> {
+        Box::pin(async move {
+            self.store()
+                .read(move |db| workflow::context(db, lead, turn))
+                .await
+        })
+    }
+
+    fn record_claude_turn(
+        &self,
+        lead: LeadTarget,
+        result: ClaudeTurnResult,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| workflow::finish_turn(tx, &lead, result))
+                .await
+        })
+    }
+
+    fn claude_companion_available(
+        &self,
+        actor: Actor,
+        target: SessionTarget,
+    ) -> BoxFuture<'_, Result<Option<bool>, Error>> {
+        Box::pin(async move {
+            self.store()
+                .read(move |db| {
+                    let lead = lead_for_run(db, target.run_id())?.ok_or(Error::NotFound)?;
+                    if lead.target() != &target {
+                        return Err(Error::NotFound);
+                    }
+                    allow_target(db, &actor, &lead)?;
+                    if lead.binding().identity().provider() != HostProvider::Claude {
+                        return Ok(None);
+                    }
+                    // It tells the model the session is there, so it needs a live companion.
+                    let fresh = db
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1
+                       AND reviewq_companion_live(seen_at_ms))",
+                        )?
+                        .query_row([target.session_key().as_str()], |row| row.get(0))?;
+                    Ok(Some(fresh))
+                })
+                .await
+        })
+    }
+
     fn record_claude_classic(
         &self,
         lead: LeadTarget,
@@ -201,18 +202,49 @@ impl ClaudeStore for Core {
         })
     }
 
-    fn record_claude_child(
+    fn prove_claude_companion(
         &self,
-        lead: LeadTarget,
-        child: crate::hosts::ProvenClaudeChild,
+        session: SessionKey,
+        proof: Option<[u8; 32]>,
+        admit_gone: bool,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.store()
-                .write(move |tx| child::record(tx, lead, child))
-                .await
+            self.store().read(move |db| {
+                let (stored, gone, known): (Option<Vec<u8>>, Option<bool>, bool) = db
+                    .prepare_cached(
+                        "SELECT (SELECT proof_sha256 FROM claude_companions WHERE session_key=?1),
+                           (SELECT reviewq_companion_gone(seen_at_ms) FROM claude_companions WHERE session_key=?1),
+                           EXISTS(SELECT 1 FROM sessions WHERE session_key=?1)",
+                    )?
+                    .query_row([session.as_str()], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+                match stored {
+                    Some(stored) if proof.is_some_and(|proof| stored == proof) => Ok(()),
+                    Some(_) if admit_gone && gone == Some(true) => Ok(()),
+                    None if admit_gone || !known => Ok(()),
+                    _ => Err(Error::Unauthorized),
+                }
+            })
+            .await
         })
     }
 
+    fn record_claude_heartbeat(
+        &self,
+        lead: LeadTarget,
+        observation: ClaudeHeartbeat,
+    ) -> BoxFuture<'_, Result<Snapshot<ClaudeHeartbeatResult>, Error>> {
+        Box::pin(async move {
+            observation.validate()?;
+            self.store()
+                .write(move |tx| heartbeat(tx, lead, observation))
+                .await?
+        })
+    }
+}
+
+impl Polling for Core {
     fn offer_claude_delivery(
         &self,
         lead: LeadTarget,
@@ -276,45 +308,45 @@ impl ClaudeStore for Core {
                 .await
         })
     }
+}
 
-    fn prove_claude_companion(
-        &self,
-        session: SessionKey,
-        proof: Option<[u8; 32]>,
-        admit_gone: bool,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store().read(move |db| {
-                let (stored, gone, known): (Option<Vec<u8>>, Option<bool>, bool) = db
-                    .prepare_cached(
-                        "SELECT (SELECT proof_sha256 FROM claude_companions WHERE session_key=?1),
-                           (SELECT reviewq_companion_gone(seen_at_ms) FROM claude_companions WHERE session_key=?1),
-                           EXISTS(SELECT 1 FROM sessions WHERE session_key=?1)",
-                    )?
-                    .query_row([session.as_str()], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?;
-                match stored {
-                    Some(stored) if proof.is_some_and(|proof| stored == proof) => Ok(()),
-                    Some(_) if admit_gone && gone == Some(true) => Ok(()),
-                    None if admit_gone || !known => Ok(()),
-                    _ => Err(Error::Unauthorized),
-                }
-            })
-            .await
-        })
-    }
-
-    fn record_claude_heartbeat(
+impl QuestionCallbacks for Core {
+    fn fence_claude_question(
         &self,
         lead: LeadTarget,
-        observation: ClaudeHeartbeat,
-    ) -> BoxFuture<'_, Result<Snapshot<ClaudeHeartbeatResult>, Error>> {
+        address: ClaudeQuestionAddress,
+        invalidate: bool,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            observation.validate()?;
-            self.store()
-                .write(move |tx| heartbeat(tx, lead, observation))
-                .await?
+            let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, Error> {
+                workflow::ensure_lead(db, &lead)?;
+                let active: bool = db.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM claude_companions c JOIN sessions s USING(session_key)
+                     WHERE c.session_key=?1 AND c.generation=?2 AND c.turn_id=?3
+                       AND reviewq_companion_live(c.seen_at_ms) AND s.host_activity IN ('working','blocked')
+                       AND NOT EXISTS(SELECT 1 FROM claude_turns t WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id))",
+                )?.query_row(params![
+                    lead.session_key().as_str(), address.generation, address.turn.as_str(),
+                ], |row| row.get(0))?;
+                if !active {
+                    return Err(Error::StaleRevision);
+                }
+                Ok(lead)
+            };
+            if invalidate {
+                self.store()
+                    .write(move |tx| {
+                        let lead = verify(tx)?;
+                        crate::events::record(
+                            tx,
+                            &[ResourceKey::Session(Some(lead.session_key().clone()))],
+                        )?;
+                        Ok(())
+                    })
+                    .await
+            } else {
+                self.store().read(move |db| verify(db).map(|_| ())).await
+            }
         })
     }
 }

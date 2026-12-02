@@ -1,42 +1,18 @@
-use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::TurnId;
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::delivery::fresh;
-use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext, ClaudeWorkflowStore};
+use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext};
 use crate::rows::parse;
 use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::allow_target;
 use crate::sqlite::queue::lead_for_run;
 
-impl ClaudeWorkflowStore for Core {
-    fn claude_workflow_context(
-        &self,
-        lead: LeadTarget,
-        turn: Option<TurnId>,
-    ) -> BoxFuture<'_, Result<ClaudeWorkflowContext, Error>> {
-        Box::pin(async move { self.store().read(move |db| context(db, lead, turn)).await })
-    }
-
-    fn record_claude_turn(
-        &self,
-        lead: LeadTarget,
-        result: ClaudeTurnResult,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| finish_turn(tx, &lead, result))
-                .await
-        })
-    }
-}
-
-fn context(
+pub(super) fn context(
     db: &Connection,
     lead: LeadTarget,
     turn: Option<TurnId>,
@@ -114,7 +90,7 @@ fn context(
     })
 }
 
-fn finish_turn(
+pub(super) fn finish_turn(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     result: ClaudeTurnResult,

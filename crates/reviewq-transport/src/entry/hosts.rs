@@ -8,9 +8,10 @@ use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::hosts::{
-    ClaudeContext, HookApproval, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
+    ClaudeContext, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
 };
 use reviewq_core::ledger::readback::RULE;
+use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::{Failure, Success};

@@ -4,9 +4,8 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::hosts::DispatchGuard;
 use reviewq_core::hosts::identity::LeadTarget;
-use reviewq_core::workflow::{
-    NativeCall, NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness,
-};
+use reviewq_core::providers::agents::provider::ActiveCall;
+use reviewq_core::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
 use reviewq_protocol::ids::{InputId, TurnId};
 use tokio::time::Instant;
 
@@ -56,7 +55,7 @@ impl NativeWorkflowProof for Codex {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> BoxFuture<'_, Result<NativeCall, Error>> {
+    ) -> BoxFuture<'_, Result<ActiveCall, Error>> {
         Box::pin(async move {
             let (thread, active) = self.active_workflow_turn(&lead, turn.as_ref()).await?;
             let index = call_position(&active, &call_id).ok_or(Error::NotFound)?;
@@ -71,7 +70,7 @@ impl NativeWorkflowProof for Codex {
             {
                 return Err(Error::Conflict);
             }
-            Ok(NativeCall {
+            Ok(ActiveCall {
                 lead,
                 turn_id: active.id.parse().map_err(|_| Error::Unavailable)?,
                 call_id,

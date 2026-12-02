@@ -4,11 +4,15 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, NativeHistoryPage, NativePosition};
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_core::hosts::recovery::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::hosts::{
-    DeliveryObservation, DispatchGuard, FollowupResume, HookApproval, HostActivity, HostPhase,
-    HostProof, LiveHooks, MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
+    DeliveryObservation, DispatchGuard, FollowupResume, HostActivity, HostPhase, LiveHooks,
+    MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::provider::{
+    AgentInterrupts, DirectSend, HookApproval, HookTrust, SessionProof,
+};
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
@@ -148,7 +152,7 @@ impl LiveTranscript for Codex {
 }
 
 impl NativeHost for Codex {
-    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>> {
+    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(async move {
             validate_native_id(&native_id)?;
             let thread = self.read_thread(&native_id).await?;
@@ -166,31 +170,32 @@ impl NativeHost for Codex {
         Box::pin(async move { self.active_managed_turn(&target).await })
     }
 
-    fn observe_interrupt(
-        &self,
-        target: LeadTarget,
-        turn: TurnId,
-    ) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(self.observe_exact_interrupt(target, turn))
+    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
+        Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
+    }
+}
+
+impl AgentInterrupts for Codex {
+    fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
+        let claim = guard.claim();
+        Box::pin(self.stop_exact_turn(claim.target.clone(), claim.turn.clone()))
     }
 
-    fn interrupt_managed(
-        &self,
-        target: LeadTarget,
-        turn: TurnId,
-    ) -> BoxFuture<'_, Result<reviewq_core::hosts::recovery::InterruptState, Error>> {
-        Box::pin(self.stop_exact_turn(target, turn))
+    fn observe_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(self.observe_exact_interrupt(claim.target, claim.turn))
     }
+}
 
+impl DirectSend for Codex {
     fn dispatch(
         &self,
         target: LeadTarget,
         delivery: DeliveryId,
-        text: MessageBody,
+        body: MessageBody,
         report: Option<ReportRef>,
         guard: DispatchGuard,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryObservation> + Send + '_>> {
-        Box::pin(self.send_to_thread(target, delivery, text, report, guard))
+    ) -> BoxFuture<'_, DeliveryObservation> {
+        Box::pin(self.send_to_thread(target, delivery, body, report, guard))
     }
 
     fn observe(
@@ -200,16 +205,14 @@ impl NativeHost for Codex {
         cursor: Option<String>,
         require_new_turn: bool,
         latest_only: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = DeliveryObservation> + Send + '_>> {
+    ) -> BoxFuture<'_, DeliveryObservation> {
         Box::pin(self.find_input(target, delivery, cursor, require_new_turn, latest_only))
     }
+}
 
+impl HookTrust for Codex {
     fn approve_hooks(&self) -> BoxFuture<'_, Result<HookApproval, Error>> {
         Box::pin(self.approve_own_hooks())
-    }
-
-    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
-        Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
     }
 }
 
@@ -218,7 +221,7 @@ impl Codex {
         &self,
         thread: Thread,
         native_id: AgentSessionId,
-    ) -> Result<HostProof, Error> {
+    ) -> Result<SessionProof, Error> {
         self.prove_thread(thread, native_id, None).await
     }
 
@@ -227,7 +230,7 @@ impl Codex {
         thread: Thread,
         native_id: AgentSessionId,
         parent: Option<reviewq_core::history::HistoryParent>,
-    ) -> Result<HostProof, Error> {
+    ) -> Result<SessionProof, Error> {
         validate_native_id(&native_id)?;
         if thread.id != native_id.as_str()
             || thread.parent_thread_id.as_deref()
@@ -250,7 +253,7 @@ impl Codex {
             }
             None => None,
         };
-        Ok(HostProof {
+        Ok(SessionProof {
             binding,
             source,
             activity: thread.status.activity(),

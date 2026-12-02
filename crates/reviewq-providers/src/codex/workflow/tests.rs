@@ -7,8 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::HostPhase;
 use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::notifications::TrackedNative;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use reviewq_core::providers::agents::provider::TrackedSession;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
@@ -139,7 +139,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     // the lock cannot be read, and idle once no process holds it, as after a killed process.
     // Each observation of a lead that settling waits on reads one turn; any other session's
     // reads none.
-    let tracked = |idle_decides| TrackedNative {
+    let tracked = |idle_decides| TrackedSession {
         session: HistorySession {
             target: lead.target().clone(),
             binding: lead.binding().clone(),

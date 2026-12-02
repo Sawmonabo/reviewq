@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::NativeTerminal;
 use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{NativeTerminal, TerminalHandoff, TerminalInstruction};
 use reviewq_platform::terminal::open_in_windows_terminal;
+use reviewq_protocol::api::sessions::TerminalHandoff;
 
 use crate::claude::jobs::{Job, JobKind, claude_job, native_command};
 
@@ -44,16 +45,15 @@ impl NativeTerminal for Terminal {
         open: bool,
     ) -> BoxFuture<'_, Result<TerminalHandoff, Error>> {
         Box::pin(async move {
-            use TerminalHandoff::Instruction;
             if session.parent.is_some() {
-                return Ok(Instruction(TerminalInstruction::InspectParent));
+                return Ok(TerminalHandoff::InspectParent);
             }
             let cwd = session.binding.cwd().as_path();
             if !tokio::fs::canonicalize(cwd)
                 .await
                 .is_ok_and(|path| path == cwd && path.is_dir())
             {
-                return Ok(Instruction(TerminalInstruction::RestoreCheckout));
+                return Ok(TerminalHandoff::RestoreCheckout);
             }
             let native = session.binding.identity();
             let id = native.native_id().as_str();
@@ -67,19 +67,19 @@ impl NativeTerminal for Terminal {
                 HostProvider::Claude => (self.claude.as_ref(), "CLAUDE_CONFIG_DIR"),
             };
             let Some(provider) = provider else {
-                return Ok(Instruction(TerminalInstruction::ConfigureProvider));
+                return Ok(TerminalHandoff::ConfigureProvider);
             };
             let profile = tokio::fs::canonicalize(&provider.profile)
                 .await
                 .map_err(|_| Error::Unavailable)?;
             if profile != native.profile().as_path() {
-                return Ok(Instruction(TerminalInstruction::ConfigureProvider));
+                return Ok(TerminalHandoff::ConfigureProvider);
             }
             let Ok(executable) = tokio::fs::canonicalize(&provider.executable).await else {
-                return Ok(Instruction(TerminalInstruction::ConfigureProvider));
+                return Ok(TerminalHandoff::ConfigureProvider);
             };
             if !executable.is_file() {
-                return Ok(Instruction(TerminalInstruction::ConfigureProvider));
+                return Ok(TerminalHandoff::ConfigureProvider);
             }
             let config_dir = provider.profile_is_explicit.then_some(profile.as_path());
             let (operation, argument) = match native.provider() {
@@ -90,7 +90,7 @@ impl NativeTerminal for Terminal {
                             kind: JobKind::Interactive,
                             pid: Some(_),
                             ..
-                        }) => return Ok(Instruction(TerminalInstruction::ForegroundClaude)),
+                        }) => return Ok(TerminalHandoff::ForegroundClaude),
                         Some(Job {
                             kind: JobKind::Background,
                             id: Some(job),

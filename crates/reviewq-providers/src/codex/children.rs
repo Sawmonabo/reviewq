@@ -1,7 +1,7 @@
 //! Discover direct descendants through the exact registered Codex parent.
 use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession};
-use reviewq_core::notifications::{DiscoveredChildren, NativeChildCursor};
+use reviewq_core::providers::agents::provider::{DiscoveredChildren, NativeChildCursor};
 use serde::Deserialize;
 use serde_json::json;
 

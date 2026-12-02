@@ -5,7 +5,11 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_core::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
+use reviewq_core::hosts::recovery::{Candidate, RecoveryAuthorization};
+use reviewq_core::providers::agents::provider::{
+    ActiveCall, Attention, AttentionPoll, LostSessionRecovery, TrackedSession,
+};
+use reviewq_core::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
 use reviewq_protocol::ids::TurnId;
 
 use crate::Codex;
@@ -57,20 +61,11 @@ impl Workflows {
     }
 }
 
-impl NativeWorkflowProof for Workflows {
+impl LostSessionRecovery for Workflows {
     fn prepare_recovery(
         &self,
-        candidate: &reviewq_core::hosts::recovery::Candidate,
-    ) -> BoxFuture<
-        '_,
-        Result<
-            (
-                reviewq_core::hosts::recovery::RecoveryAuthorization,
-                reviewq_core::workflow::ReadyWorkflow,
-            ),
-            Error,
-        >,
-    > {
+        candidate: &Candidate,
+    ) -> BoxFuture<'_, Result<(RecoveryAuthorization, ReadyWorkflow), Error>> {
         let lead = candidate.lead.clone();
         let id = candidate.episode.id.clone();
         let turn = candidate.episode.turn.clone();
@@ -85,11 +80,13 @@ impl NativeWorkflowProof for Workflows {
                 .await
         })
     }
+}
 
+impl AttentionPoll for Workflows {
     fn observe_attention(
         &self,
-        target: reviewq_core::notifications::TrackedNative,
-    ) -> BoxFuture<'_, Result<Option<reviewq_core::notifications::NativeAttention>, Error>> {
+        target: TrackedSession,
+    ) -> BoxFuture<'_, Result<Option<Attention>, Error>> {
         Box::pin(async move {
             match target.session.binding.identity().provider() {
                 HostProvider::Codex => {
@@ -103,7 +100,9 @@ impl NativeWorkflowProof for Workflows {
             }
         })
     }
+}
 
+impl NativeWorkflowProof for Workflows {
     fn dispatch_readiness(
         &self,
         lead: LeadTarget,
@@ -127,7 +126,7 @@ impl NativeWorkflowProof for Workflows {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> BoxFuture<'_, Result<NativeCall, Error>> {
+    ) -> BoxFuture<'_, Result<ActiveCall, Error>> {
         Box::pin(async move {
             self.reader(&lead)?
                 .verify_active_call(lead, turn, call_id)

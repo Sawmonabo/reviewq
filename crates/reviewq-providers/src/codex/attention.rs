@@ -6,7 +6,8 @@ use std::time::Duration;
 use reviewq_core::Error;
 use reviewq_core::hosts::recovery::{NativeFailure, RecoveryKind};
 use reviewq_core::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
-use reviewq_core::notifications::{NativeAttention, NativeOccurrence, TrackedNative};
+use reviewq_core::notifications::NativeOccurrence;
+use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
 use reviewq_platform::process;
 use reviewq_protocol::api::notifications::NotificationKind;
 use serde::Deserialize;
@@ -25,8 +26,8 @@ pub(super) const RESTORE_GRACE: Duration = Duration::from_secs(120);
 impl Codex {
     pub(crate) async fn attention(
         &self,
-        target: TrackedNative,
-    ) -> Result<Option<NativeAttention>, Error> {
+        target: TrackedSession,
+    ) -> Result<Option<Attention>, Error> {
         let thread = match self.bound_history_thread(&target.session).await {
             Ok(thread) => thread,
             Err(Error::Unavailable) => return self.without_daemon(target).await,
@@ -142,7 +143,7 @@ impl Codex {
         )
         .await
         .unwrap_or_default();
-        Ok(Some(NativeAttention {
+        Ok(Some(Attention {
             activity,
             metadata,
             children,
@@ -167,10 +168,7 @@ impl Codex {
     /// connection belongs to a daemon that runs, even one too busy to answer discovery in time.
     /// The observation carries no thread data, so the stored name, status and start time stay.
     /// Otherwise the read fails and nothing is stored.
-    async fn without_daemon(
-        &self,
-        target: TrackedNative,
-    ) -> Result<Option<NativeAttention>, Error> {
+    async fn without_daemon(&self, target: TrackedSession) -> Result<Option<Attention>, Error> {
         let thread = target.session.binding.identity().native_id().as_str();
         if matches!(self.connection.reach(), Reach::Bound(_)) {
             return Err(Error::Unavailable);
@@ -207,7 +205,7 @@ impl Codex {
         )
         .await
         .unwrap_or_default();
-        Ok(Some(NativeAttention {
+        Ok(Some(Attention {
             activity: Some(HostActivity {
                 phase: HostPhase::Idle,
                 has_questions: false,

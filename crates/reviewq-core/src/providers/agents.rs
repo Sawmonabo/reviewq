@@ -6,4 +6,5 @@ pub mod descriptor;
 pub mod identity;
 pub mod provider;
 pub mod registry;
+pub mod services;
 pub mod transcript;

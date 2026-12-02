@@ -1,11 +1,12 @@
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 
-use super::{HostProof, LeadStore, RegisterLead};
+use super::{LeadStore, RegisterLead};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
+use crate::providers::agents::provider::SessionProof;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue::ReviewLookup;
 use crate::workspace::WorkspaceStore;
@@ -36,7 +37,7 @@ pub async fn authorize_registration(
 /// One binding operation for operator selection and host-issued terminal links.
 pub async fn register_proven(
     store: &(impl LeadStore + ?Sized),
-    proof: HostProof,
+    proof: SessionProof,
     review: ReviewSource,
     expected_settings: Revision,
 ) -> Result<Snapshot<LeadTarget>, Error> {

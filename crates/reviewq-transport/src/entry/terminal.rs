@@ -5,10 +5,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{TerminalHandoff, TerminalInstruction};
-use reviewq_protocol::api::sessions::{
-    HostProviderDto, TerminalHandoff as HandoffDto, TerminalResponse, TerminalResult,
-};
+use reviewq_protocol::api::sessions::{HostProviderDto, TerminalResponse, TerminalResult};
 use reviewq_protocol::ids::{ResourceId, RunId, SessionKey};
 
 use super::error::ApiPath as Path;
@@ -49,15 +46,7 @@ async fn resolve(
         HostProvider::Claude => HostProviderDto::Claude,
     };
     let native_id = ResourceId::new(identity.native_id().as_str()).map_err(|_| Error::Internal)?;
-    let handoff = match entry.terminal.terminal(found.value, open).await? {
-        TerminalHandoff::Command { command, opened } => HandoffDto::Command { command, opened },
-        TerminalHandoff::Instruction(instruction) => match instruction {
-            TerminalInstruction::RestoreCheckout => HandoffDto::RestoreCheckout,
-            TerminalInstruction::ConfigureProvider => HandoffDto::ConfigureProvider,
-            TerminalInstruction::ForegroundClaude => HandoffDto::ForegroundClaude,
-            TerminalInstruction::InspectParent => HandoffDto::InspectParent,
-        },
-    };
+    let handoff = entry.terminal.terminal(found.value, open).await?;
     Ok(Json(success(
         TerminalResult {
             run_id: RunId::new(&run).map_err(|_| Error::Internal)?,

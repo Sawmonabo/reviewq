@@ -11,10 +11,10 @@ use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
     ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress, ClaudeQuestionAnswers,
-    HostProof, MessageBody, ProvenClaudeChild, QuestionStatus,
+    MessageBody, ProvenClaudeChild, QuestionStatus,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
-use reviewq_core::providers::agents::provider::TranscriptAnchor;
+use reviewq_core::providers::agents::provider::{PolledSend, SessionProof, TranscriptAnchor};
 use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
@@ -84,11 +84,31 @@ impl Claude {
     }
 }
 
+impl PolledSend for Claude {
+    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>> {
+        self.read_native(session, |session, cancelled| {
+            claude_anchor(&session, cancelled)
+        })
+    }
+
+    fn confirm_prompt(
+        &self,
+        session: HistorySession,
+        anchor: TranscriptAnchor,
+        input: InputId,
+        body: MessageBody,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        self.read_native(session, move |session, cancelled| {
+            claude_confirm_prompt(&session, &anchor, &input, &body, cancelled)
+        })
+    }
+}
+
 impl ClaudeCompanion for Claude {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
         profile == &self.profile
     }
-    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>> {
+    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(async move {
             validate_id(&session)?;
             let permit = reviewq_utils::wait::owned_until(
@@ -142,24 +162,6 @@ impl ClaudeCompanion for Claude {
         })
     }
 
-    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>> {
-        self.read_native(session, |session, cancelled| {
-            claude_anchor(&session, cancelled)
-        })
-    }
-
-    fn confirm_prompt(
-        &self,
-        session: HistorySession,
-        anchor: TranscriptAnchor,
-        entry: InputId,
-        text: MessageBody,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        self.read_native(session, move |session, cancelled| {
-            claude_confirm_prompt(&session, &anchor, &entry, &text, cancelled)
-        })
-    }
-
     fn open_question(
         &self,
         session: HistorySession,
@@ -179,7 +181,7 @@ impl ClaudeCompanion for Claude {
         self.settle_question(session, address, status, answer_digest)
     }
 
-    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<HostProof, Error>> {
+    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<SessionProof, Error>> {
         Box::pin(async move {
             if context.profile != self.profile {
                 return Err(Error::Forbidden);
@@ -199,7 +201,7 @@ impl ClaudeCompanion for Claude {
                 let binding = AgentBinding::new(identity, context.cwd);
                 let source = claude_lead_source(&binding, context.transcript.as_ref(), &stopped)?
                     .ok_or(Error::NotFound)?;
-                Ok(HostProof {
+                Ok(SessionProof {
                     binding,
                     source: Some(source),
                     activity: None,

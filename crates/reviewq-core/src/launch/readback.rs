@@ -76,22 +76,28 @@ mod tests {
     use crate::hosts::identity::{HostProvider, LeadTarget};
     use crate::launch::{LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult};
     use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+    use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 
     /// A conversation that shows no turn, or, once `started`, the review's turn.
     struct Host {
         started: Mutex<bool>,
     }
 
-    impl super::NativeLauncher for Host {
-        fn launch(
-            &self,
-            _: LaunchInput,
-            _: LaunchProgress,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NativeLaunchResult> + Send + '_>>
-        {
+    impl AgentLauncher for Host {
+        fn models(&self, _: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {
             unreachable!()
         }
 
+        fn skills(&self, _: AbsolutePath) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
+            unreachable!()
+        }
+
+        fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
+            unreachable!()
+        }
+    }
+
+    impl super::NativeLauncher for Host {
         fn reconcile(
             &self,
             _: LeadTarget,

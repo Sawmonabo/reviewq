@@ -11,8 +11,9 @@ use super::LaunchInput;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::hosts::ObservedInput;
 use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{HostProof, ObservedInput};
+use crate::providers::agents::provider::{AgentLauncher, SessionProof};
 use crate::retry::until_recorded;
 
 mod line;
@@ -135,7 +136,7 @@ pub trait LaunchStore: Send + Sync {
         &self,
         actor: Actor,
         id: DeliveryId,
-        proof: HostProof,
+        proof: SessionProof,
         job: Option<String>,
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<(), Error>>;
@@ -150,7 +151,7 @@ pub trait LaunchStore: Send + Sync {
         &self,
         actor: Actor,
         id: DeliveryId,
-        proof: HostProof,
+        proof: SessionProof,
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>>;
 
@@ -159,7 +160,7 @@ pub trait LaunchStore: Send + Sync {
         actor: Actor,
         review: ReviewId,
         submission: SubmissionId,
-        proof: HostProof,
+        proof: SessionProof,
         job: String,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
@@ -218,13 +219,7 @@ pub trait LaunchStore: Send + Sync {
     ) -> BoxFuture<'_, Result<LaunchRecord, Error>>;
 }
 
-pub trait NativeLauncher: Send + Sync {
-    fn launch(
-        &self,
-        input: LaunchInput,
-        progress: LaunchProgress,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NativeLaunchResult> + Send + '_>>;
-
+pub trait NativeLauncher: AgentLauncher {
     /// What the conversation `target` shows of the launch attempt `id`.
     fn reconcile(
         &self,
@@ -238,7 +233,7 @@ pub trait NativeLauncher: Send + Sync {
         &self,
         _locator: ClaudeLaunchLocator,
         _created_at_ms: i64,
-    ) -> BoxFuture<'_, Result<Option<(HostProof, String)>, Error>> {
+    ) -> BoxFuture<'_, Result<Option<(SessionProof, String)>, Error>> {
         Box::pin(async { Ok(None) })
     }
 }
@@ -287,7 +282,7 @@ impl LaunchProgress {
 
     pub async fn register(
         &self,
-        proof: HostProof,
+        proof: SessionProof,
         settings: Option<ObservedLaunchSettings>,
     ) -> Result<LeadTarget, Error> {
         self.store
@@ -308,7 +303,7 @@ impl LaunchProgress {
 
     pub async fn record_observed_native(
         &self,
-        proof: HostProof,
+        proof: SessionProof,
         job: Option<String>,
     ) -> Result<(), Error> {
         self.store

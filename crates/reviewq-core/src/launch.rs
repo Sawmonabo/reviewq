@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
@@ -12,9 +11,9 @@ use reviewq_utils::fs::AbsolutePath;
 use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::ledger::readback::append_rule;
+use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::settings::NativeSkill;
-use crate::settings::NativeSkillOption;
 use crate::settings::workspace::CheckoutBinding;
 
 mod effects;
@@ -27,34 +26,22 @@ pub use effects::{
 };
 pub use readback::NeverStartedReads;
 
-pub trait NativeModelReader: Send + Sync {
-    fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>>;
-}
-
 #[derive(Default)]
 pub struct NativeModels {
-    pub codex: Option<Arc<dyn NativeModelReader>>,
-    pub claude: Option<Arc<dyn NativeModelReader>>,
+    pub codex: Option<Arc<dyn AgentLauncher>>,
+    pub claude: Option<Arc<dyn AgentLauncher>>,
 }
 
 impl NativeModels {
     /// The model reader of `provider`: `PreconditionFailed` when this installation has none
     /// set up, which no retry changes.
-    pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeModelReader, Error> {
+    pub fn reader(&self, provider: HostProvider) -> Result<&dyn AgentLauncher, Error> {
         match provider {
             HostProvider::Codex => self.codex.as_deref(),
             HostProvider::Claude => self.claude.as_deref(),
         }
         .ok_or(Error::PreconditionFailed)
     }
-}
-
-pub struct NativeModel {
-    pub id: String,
-    pub label: String,
-    pub is_default: bool,
-    pub default_effort: Option<String>,
-    pub efforts: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -179,8 +166,8 @@ pub struct LaunchPreparation {
     pub provider: HostProvider,
     pub checkout: CheckoutBinding,
     pub default_skill: Option<NativeSkill>,
-    pub models: Vec<NativeModel>,
-    pub skills: Vec<NativeSkillOption>,
+    pub models: Vec<Model>,
+    pub skills: Vec<SkillOption>,
 }
 
 impl LaunchPreparation {
@@ -235,11 +222,11 @@ impl LaunchPreparation {
 }
 
 fn select_model(
-    models: &[NativeModel],
+    models: &[Model],
     requested: Option<&str>,
     effort: Option<&str>,
 ) -> Result<(), Error> {
-    let matches = |model: &&NativeModel| requested.map_or(model.is_default, |id| model.id == id);
+    let matches = |model: &&Model| requested.map_or(model.is_default, |id| model.id == id);
     if requested.is_none() && effort.is_none() {
         return Ok(());
     }

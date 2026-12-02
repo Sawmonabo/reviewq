@@ -19,12 +19,13 @@ use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{HostProof, ObservedInput, RegisterLead};
+use crate::hosts::{ObservedInput, RegisterLead};
 use crate::launch::{
     ClaudeLaunchLocator, Invocation, LaunchClaim, LaunchDetails, LaunchInput, LaunchReceipt,
     LaunchRecord, LaunchRequest, LaunchStore, NativeLaunchResult, ObservedLaunchSettings,
     QueuedCancel, QueuedLaunch,
 };
+use crate::providers::agents::provider::SessionProof;
 use crate::rows::{parse, parsed, path, text};
 use crate::settings;
 use crate::sqlite::queue::{
@@ -216,7 +217,7 @@ impl LaunchStore for Core {
         &self,
         actor: Actor,
         id: DeliveryId,
-        proof: HostProof,
+        proof: SessionProof,
         job: Option<String>,
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<(), Error>> {
@@ -280,7 +281,7 @@ impl LaunchStore for Core {
         &self,
         actor: Actor,
         id: DeliveryId,
-        proof: HostProof,
+        proof: SessionProof,
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         Box::pin(async move {
@@ -300,7 +301,7 @@ impl LaunchStore for Core {
         actor: Actor,
         review: ReviewId,
         submission: SubmissionId,
-        proof: HostProof,
+        proof: SessionProof,
         job: String,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         Box::pin(async move {
@@ -513,7 +514,7 @@ fn register_bound(
     actor: Actor,
     id: &DeliveryId,
     bound: Bound,
-    proof: HostProof,
+    proof: SessionProof,
 ) -> Result<LeadTarget, Error> {
     let found = tx.query_row(
         "SELECT run_id FROM launch_attempts WHERE id=?1",

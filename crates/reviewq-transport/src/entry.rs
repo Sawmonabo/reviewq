@@ -15,12 +15,15 @@ use reviewq_core::events::EventLog;
 use reviewq_core::followups::FollowupCommands;
 use reviewq_core::history::{HistoryStore, NativeHistoryReader};
 use reviewq_core::hosts::{
-    ClaudeCompanion, ClaudeStore, ClaudeWorkflowStore, LeadStore, MessageHistoryStore, NativeHost,
-    NativeTerminal,
+    ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
 };
 use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
 use reviewq_core::ledger::LedgerStore;
 use reviewq_core::notifications::InboxStore;
+use reviewq_core::providers::agents::provider::AgentInterrupts;
+use reviewq_core::providers::agents::services::{
+    Polling, Presence, QuestionCallbacks, SessionCallbacks,
+};
 use reviewq_core::queue::{
     ArchiveStore, QueueStore, ReviewLookup, SprintStore, TrackingStore, WorkspaceQueue,
 };
@@ -82,8 +85,10 @@ pub trait Store:
     + EventLog
     + DiscussionEpochStore
     + LeadStore
-    + ClaudeStore
-    + ClaudeWorkflowStore
+    + SessionCallbacks
+    + Presence
+    + Polling
+    + QuestionCallbacks
     + HistoryStore
     + reviewq_core::hosts::QuestionStore
     + SourceRefreshStore
@@ -110,8 +115,10 @@ impl<
         + EventLog
         + DiscussionEpochStore
         + LeadStore
-        + ClaudeStore
-        + ClaudeWorkflowStore
+        + SessionCallbacks
+        + Presence
+        + Polling
+        + QuestionCallbacks
         + HistoryStore
         + reviewq_core::hosts::QuestionStore
         + SourceRefreshStore
@@ -152,7 +159,7 @@ pub(super) struct Entry {
     archive_metadata: workspace::ArchiveCache,
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
-    claude_interrupt: Option<Arc<dyn reviewq_core::hosts::recovery::NativeJobInterrupt>>,
+    claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
     file_history: Arc<dyn NativeHistoryReader>,
     history_watches: history::Watchers,
     workflow: WorkflowIntegration,
@@ -220,7 +227,7 @@ pub struct ServiceRuntime<'a> {
     pub launchers: NativeLaunchers,
     pub launches_allowed: bool,
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
-    pub claude_interrupt: Option<Arc<dyn reviewq_core::hosts::recovery::NativeJobInterrupt>>,
+    pub claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
     pub workflow: WorkflowIntegration,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
     pub terminal: Arc<dyn NativeTerminal>,

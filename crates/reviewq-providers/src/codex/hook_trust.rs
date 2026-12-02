@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use reviewq_core::Error;
-use reviewq_core::hosts::HookApproval;
+use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

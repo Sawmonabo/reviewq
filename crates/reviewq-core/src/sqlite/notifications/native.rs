@@ -15,11 +15,9 @@ use crate::actor::Actor;
 use crate::history::HistorySession;
 use crate::hosts::NativeSessionMetadata;
 use crate::hosts::identity::HostProvider;
-use crate::notifications::{
-    NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence, Observation,
-    TrackedNative,
-};
+use crate::notifications::{NativeAttentionStore, NativeOccurrence, Observation};
 use crate::providers::agents::identity::SessionTarget;
+use crate::providers::agents::provider::{Attention, NativeChildCursor, TrackedSession};
 use crate::rows::parse;
 use crate::sqlite::history::history_session;
 use crate::sqlite::workspace::advance_queue;
@@ -28,14 +26,14 @@ impl NativeAttentionStore for Core {
     fn tracked_native(
         &self,
         after: Option<SessionKey>,
-    ) -> BoxFuture<'_, Result<Vec<TrackedNative>, Error>> {
+    ) -> BoxFuture<'_, Result<Vec<TrackedSession>, Error>> {
         Box::pin(async move { self.store().read(move |db| tracked(db, after)).await })
     }
 
     fn record_native_attention(
         &self,
         target: HistorySession,
-        observed: NativeAttention,
+        observed: Attention,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
@@ -48,7 +46,7 @@ impl NativeAttentionStore for Core {
 /// One page of tracked Codex sessions: the ones after `after` in key order, continuing from
 /// the first once the end is reached, so a poll observes a page whenever any session is
 /// tracked and no session twice in one page.
-fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNative>, Error> {
+fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedSession>, Error> {
     let idle_decides = crate::sqlite::ledger::passes::awaits_idle_lead("s.run_id");
     let mut statement = db.prepare_cached(&format!(
         "SELECT s.run_id,s.session_key,f.native_turn_id,s.child_scan_cursor,s.child_scan_archived,x.started_at_ms,
@@ -75,7 +73,7 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNati
         let (run, key, failure, cursor, archived, started_at_ms, idle_decides) = row?;
         let session = history_session(db, &Actor::local_operator(), parse(&run)?, parse(&key)?)?;
         let questions = crate::sqlite::hosts::questions::active_async(db, &session)?;
-        output.push(TrackedNative {
+        output.push(TrackedSession {
             session,
             questions,
             started_at_ms,
@@ -93,7 +91,7 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNati
 fn record(
     tx: &mut WriteTransaction<'_>,
     session: HistorySession,
-    observed: NativeAttention,
+    observed: Attention,
 ) -> Result<(), Error> {
     let target = &session.target;
     let db = &**tx;

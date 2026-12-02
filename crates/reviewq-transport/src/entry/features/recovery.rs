@@ -6,6 +6,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::Error;
 use reviewq_core::hosts::recovery as app;
+use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_protocol::api::sessions::recovery::{
     CancelRecovery, CancelRecoveryResponse, Episode, InterruptReceipt, InterruptRequest,
     InterruptResponse, InterruptTarget, InterruptTargetResponse, RecoveryPreferences,
@@ -151,21 +152,12 @@ async fn interrupt(
         )
         .await?;
     let state = if claim.acquired {
-        let observed = if claim.claude_job.is_some() {
-            let guard = app::InterruptGuard::new(entry.store.clone(), claim.clone());
-            match entry.claude_interrupt.as_ref() {
-                Some(host) => host
-                    .interrupt_job(guard)
-                    .await
-                    .unwrap_or(app::InterruptState::Deferred),
-                None => app::InterruptState::Deferred,
-            }
-        } else if let Some(host) = entry.host.as_ref() {
-            host.interrupt_managed(claim.target.clone(), claim.turn.clone())
+        let observed = match interrupter(&entry, &claim) {
+            Some(agent) => agent
+                .interrupt(app::InterruptGuard::new(entry.store.clone(), claim.clone()))
                 .await
-                .unwrap_or(app::InterruptState::Deferred)
-        } else {
-            app::InterruptState::Deferred
+                .unwrap_or(app::InterruptState::Deferred),
+            None => app::InterruptState::Deferred,
         };
         entry.store.finish_interrupt(claim, observed).await?
     } else if matches!(
@@ -196,20 +188,28 @@ async fn interrupt(
 }
 
 async fn stopped_job(entry: &Entry, claim: &app::InterruptClaim) -> bool {
-    if claim.claude_job.is_some() {
-        match entry.claude_interrupt.as_ref() {
-            Some(host) => host
-                .observe_stopped_job(claim.clone())
-                .await
-                .unwrap_or(false),
-            None => false,
-        }
-    } else if let Some(host) = entry.host.as_ref() {
-        host.observe_interrupt(claim.target.clone(), claim.turn.clone())
+    match interrupter(entry, claim) {
+        Some(agent) => agent
+            .observe_interrupt(claim.clone())
             .await
-            .unwrap_or(false)
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+/// The agent that stops the claimed turn: the one that launched its job, or the one hosting
+/// its session.
+fn interrupter<'a>(
+    entry: &'a Entry,
+    claim: &app::InterruptClaim,
+) -> Option<&'a dyn AgentInterrupts> {
+    if claim.claude_job.is_some() {
+        entry.claude_interrupt.as_deref()
     } else {
-        false
+        entry
+            .host
+            .as_deref()
+            .map(|host| host as &dyn AgentInterrupts)
     }
 }
 

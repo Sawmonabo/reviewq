@@ -12,11 +12,11 @@ use crate::actor::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
-    ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeStore, ClaudeTurnResult,
-    ClaudeWorkflowStore, HostActivity, HostPhase, LeadStore, MessageBody, MessagePurpose,
-    SubmitMessage,
+    ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeTurnResult, HostActivity, HostPhase,
+    LeadStore, MessageBody, MessagePurpose, SubmitMessage,
 };
 use crate::providers::agents::provider::TranscriptAnchor;
+use crate::providers::agents::services::{Polling, Presence};
 use crate::sqlite::queue::lead_for_run;
 
 pub(super) async fn restarted_companion(store: &Core) {

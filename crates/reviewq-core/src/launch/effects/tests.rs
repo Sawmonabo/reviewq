@@ -19,9 +19,10 @@ use super::{
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::hosts::ObservedInput;
 use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{HostProof, ObservedInput};
 use crate::launch::{Blocked, Cause, Invocation, LaunchInput};
+use crate::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::settings::workspace::CheckoutBinding;
@@ -122,7 +123,7 @@ impl LaunchStore for Store {
         &self,
         _: Actor,
         _: DeliveryId,
-        _: HostProof,
+        _: SessionProof,
         _: Option<String>,
         _: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<(), Error>> {
@@ -141,7 +142,7 @@ impl LaunchStore for Store {
         &self,
         _: Actor,
         _: DeliveryId,
-        _: HostProof,
+        _: SessionProof,
         _: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         unreachable!()
@@ -152,7 +153,7 @@ impl LaunchStore for Store {
         _: Actor,
         _: ReviewId,
         _: SubmissionId,
-        _: HostProof,
+        _: SessionProof,
         _: String,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         unreachable!()
@@ -225,12 +226,16 @@ struct Host {
 
 const TAKES: Duration = Duration::from_secs(60);
 
-impl NativeLauncher for Host {
-    fn launch(
-        &self,
-        _: LaunchInput,
-        _: LaunchProgress,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NativeLaunchResult> + Send + '_>> {
+impl AgentLauncher for Host {
+    fn models(&self, _: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {
+        unreachable!()
+    }
+
+    fn skills(&self, _: AbsolutePath) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
+        unreachable!()
+    }
+
+    fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
         Box::pin(async move {
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
@@ -240,6 +245,8 @@ impl NativeLauncher for Host {
         })
     }
 }
+
+impl NativeLauncher for Host {}
 
 /// More launches than slots, started together, each run once a slot frees, however long the
 /// ones ahead take, instead of being refused for having waited: with launches that take longer
