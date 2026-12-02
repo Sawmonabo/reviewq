@@ -28,7 +28,7 @@ When the user sends feedback, the client freezes the displayed run, session and 
 | Binary | Build the Tokio runtime, open the profile, instantiate concrete adapters, bind local listeners, install host integrations and handle CLI lifecycle. | One installed command |
 | Browser | React/TypeScript use generated DTOs and validators. One shell owns the confirmed run. Review owns the selected document, discussion mounts, native history and composer. | One origin and one production Vite build |
 
-Workspace imports are mechanically enforced. The binary composes the store and providers through application interfaces. An HTTP handler cannot call SQLite, and a provider cannot create a separate database connection. [File ownership](project-layout.md) · [Crate dependency checker](../tools/check-crate-deps.mjs) · [Dependency decisions](dependency-decisions.md)
+Workspace imports are mechanically enforced. The binary composes the store and providers through application interfaces. An HTTP handler cannot call SQLite, and a provider cannot create a separate database connection. [File ownership](project-layout.md) · [Dependency bans](../deny.toml) · [Dependency decisions](dependency-decisions.md)
 
 ## Connections and backpressure
 

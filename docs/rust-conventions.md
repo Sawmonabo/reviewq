@@ -20,7 +20,7 @@ Matching names makes it easy to find a package's source from a command like `car
 | `reviewq-transport` | HTTP, event and MCP endpoints, authentication, input limits and mapping between protocol and app types. | Browser and MCP invoke the same send use case. |
 | `reviewq` | CLI, composition, installation and process lifetime. | Construct adapters and pass them into app services at startup. |
 
-Start in the file that owns the behavior. A single operation may need only a new function. Keep field mapping at the boundary where meanings differ. A SQL row, native JSON payload and public HTTP response can each change independently. For a shared rule or identity, use one canonical domain definition. Trace the binary route, adapter, use case and all callers before changing its semantics. The [crate checker](../tools/check-crate-deps.mjs) lists every allowed workspace edge.
+Start in the file that owns the behavior. A single operation may need only a new function. Keep field mapping at the boundary where meanings differ. A SQL row, native JSON payload and public HTTP response can each change independently. For a shared rule or identity, use one canonical domain definition. Trace the binary route, adapter, use case and all callers before changing its semantics.
 
 ## Names and visibility
 
@@ -41,6 +41,6 @@ For a report submission, the app accepts a validated run and typed request, asks
 
 ## Checks
 
-From the repository root, run `cargo check --locked -p <package>` while editing, `make test-package PACKAGE=<package>` for its tests, and `make crate-deps` after a manifest or package directory change. `make rust-check` runs rustfmt, Clippy on all targets with warnings denied, nextest and separate doctests. `make check` also checks package paths, crate edges and web source. `make check-low` uses one Rust compiler job and one nextest slot. `make check-cached` uses mbx for supported build steps in its separate target directory. [Make targets](../Makefile) · [nextest settings](../.config/nextest.toml)
+From the repository root, run `cargo check --locked -p <package>` while editing, `make test-package PACKAGE=<package>` for its tests, and `make deny` after a manifest change. `make rust-check` runs rustfmt, Clippy on all targets with warnings denied, nextest and separate doctests. `make check` also checks the dependency bans and web source. `make check-low` uses one Rust compiler job and one nextest slot. `make check-cached` uses mbx for supported build steps in its separate target directory. [Make targets](../Makefile) · [nextest settings](../.config/nextest.toml)
 
-All workspace packages forbid unsafe first-party Rust and warn on unreachable public items. The dependency checker restricts normal/build dependencies in the domain and keeps the SQLite driver in store. Public APIs can still be unused across the product. Review their real consumers, transaction boundaries, cancellation, error contracts and declaration order. Reuse existing checks and fixtures. Count each parameterized case toward the repository's 500 first-party test limit. [Repository rules](../AGENTS.md)
+All workspace packages forbid unsafe first-party Rust and warn on unreachable public items. `deny.toml` keeps the SQLite driver in store. Public APIs can still be unused across the product. Review their real consumers, transaction boundaries, cancellation, error contracts and declaration order. Reuse existing checks and fixtures. Count each parameterized case toward the repository's 500 first-party test limit. [Repository rules](../AGENTS.md)

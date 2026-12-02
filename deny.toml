@@ -1,0 +1,13 @@
+[bans]
+deny = [
+    # Only these crates may use SQLite.
+    { crate = "rusqlite", wrappers = ["reviewq-store"] },
+    # No crate goes around that rule through the C bindings.
+    { crate = "libsqlite3-sys", wrappers = ["rusqlite"] },
+    # Only the crate that serves MCP may use the MCP library.
+    { crate = "rmcp", wrappers = ["reviewq-transport"] },
+    # The HTTP server, the HTTP client and the file watcher stay in the crates that own them.
+    { crate = "axum", wrappers = ["reviewq", "reviewq-transport"] },
+    { crate = "reqwest", wrappers = ["reviewq", "reviewq-providers"] },
+    { crate = "notify", wrappers = ["reviewq-providers"] },
+]

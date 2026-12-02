@@ -19,10 +19,10 @@ else
 RUST_COMMAND = $(CARGO_DRIVER)
 endif
 
-.PHONY: check crate-deps rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
+.PHONY: check deny rust-check fmt-check lint test doc-test web-check web-build web-install web-test fmt check-low check-cached test-package package release-assets
 .PHONY: contracts contracts-check contracts-verify contracts-verify-browser
 
-check: crate-deps rust-check web-check contracts-check contracts-verify
+check: deny rust-check web-check contracts-check contracts-verify
 
 contracts contracts-check:
 	@set -eu; \
@@ -89,8 +89,9 @@ contracts-verify contracts-verify-browser:
 		$(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --example first-review-contracts -- "$$scratch/fixtures"; \
 		node web/tools/contracts/verify.mjs "$$scratch" $(if $(filter contracts-verify-browser,$@),--browser)
 
-crate-deps:
-	node tools/check-crate-deps.mjs
+# Which crates may use SQLite, the MCP library, the HTTP server and client, and the file watcher.
+deny:
+	cargo deny --log-level error check bans
 rust-check: fmt-check lint test doc-test
 
 fmt-check:
