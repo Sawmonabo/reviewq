@@ -1,5 +1,6 @@
 //! The draft's statements behind `Reports`: each method is one short transaction or one read,
-//! and attributes its caller inside it.
+//! and finds its caller inside it. A caller tied to no review, or a subagent calling a
+//! lead-only tool, is refused there with the sentence for the calling agent.
 
 pub(crate) mod caller;
 mod pages;
@@ -7,10 +8,12 @@ pub(crate) mod passes;
 pub(crate) mod records;
 
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::CallerLookup;
 use crate::reports::{
-    CallBinding, ClosingRead, DraftPage, DraftRead, DraftSnapshot, GateAnswer, GateRequest,
-    HoldReceipt, HookSession, HostSession, PublishCommit, PublishOutcome, ReadBack, RecordWrite,
-    Recorded, Reports, WriteRefusal,
+    ClosingRead, DraftPage, DraftRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt,
+    HookSession, PublishCommit, PublishOutcome, ReadBack, RecordWrite, Recorded, Reports,
+    WriteRefusal,
 };
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReceiptId, RunId};
@@ -30,12 +33,13 @@ impl Reports<'_> {
     /// disposition.
     pub(crate) async fn write_record(
         self,
-        binding: CallBinding,
+        provider: HostProvider,
+        caller: CallerLookup,
         write: RecordWrite,
     ) -> Result<Result<Recorded, WriteRefusal>, Error> {
         self.core
             .store()
-            .write(move |tx| records::write(tx, &binding, write))
+            .write(move |tx| records::write(tx, provider, &caller, write))
             .await
     }
 
@@ -46,26 +50,28 @@ impl Reports<'_> {
     /// `CursorExpired` when the draft sequence moved since `after` was issued.
     pub(crate) async fn draft_page(
         self,
-        session: HostSession,
+        provider: HostProvider,
+        caller: CallerLookup,
         read: DraftRead,
     ) -> Result<DraftPage, Error> {
         self.core
             .store()
-            .read(move |db| pages::read(db, &session, read))
+            .read(move |db| pages::read(db, provider, &caller, read))
             .await
     }
 
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
-    /// returns `None` with no pass open. `Forbidden` for a child. A known call returns its
+    /// returns `None` with no pass open. A child is refused. A known call returns its
     /// stored result. Completes no assessment.
     pub(crate) async fn hold_pass(
         self,
-        binding: CallBinding,
+        provider: HostProvider,
+        caller: CallerLookup,
         question: String,
     ) -> Result<Option<HoldReceipt>, Error> {
         self.core
             .store()
-            .write(move |tx| passes::hold(tx, &binding, &question))
+            .write(move |tx| passes::hold(tx, provider, &caller, &question))
             .await
     }
 
@@ -93,12 +99,16 @@ impl Reports<'_> {
     /// Reads what `submit_review` composes from. A known call returns `Replayed`. A call from
     /// a run's lead returns `Current`, or `Refused` when the run's workspace or
     /// settings authority or its follow-up binding changed; the caller then records
-    /// `closing_refused` and refuses the call. A call from a child is `Forbidden`, and so is one attributed to no
-    /// run's lead or child; neither records a failure.
-    pub(crate) async fn closing_snapshot(self, binding: CallBinding) -> Result<ClosingRead, Error> {
+    /// `closing_refused` and refuses the call. A call from a child, or one tied to no run's
+    /// lead or child, is refused with its sentence; neither records a failure.
+    pub(crate) async fn closing_snapshot(
+        self,
+        provider: HostProvider,
+        caller: CallerLookup,
+    ) -> Result<ClosingRead, Error> {
         self.core
             .store()
-            .read(move |db| snapshot::closing(db, &binding))
+            .read(move |db| snapshot::closing(db, provider, &caller))
             .await
     }
 

@@ -2096,6 +2096,7 @@ dependencies = [
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

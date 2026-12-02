@@ -1,11 +1,17 @@
 //! The agent contract: what core asks of each agent, and the values only those calls carry.
 
+use std::sync::Arc;
+
 use futures_util::future::BoxFuture;
-use reviewq_protocol::ids::{DeliveryId, InputId, TurnId};
+use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
+use reviewq_protocol::tools::calls::CallerBinding;
 use reviewq_utils::fs::AbsolutePath;
+use rusqlite::Connection;
+use serde_json::{Map, Value};
 
 use crate::Result;
-use crate::hosts::identity::LeadTarget;
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::recovery::{
     Candidate, InterruptClaim, InterruptGuard, InterruptState, NativeFailure, RecoveryAuthorization,
 };
@@ -26,6 +32,9 @@ use crate::workflow::ReadyWorkflow;
 /// optional part, and `None` is the answer core acts on.
 pub trait AgentProvider: Send + Sync {
     fn descriptor(&self) -> &'static AgentDescriptor;
+
+    /// Who made a tool call.
+    fn sessions(&self) -> &dyn AgentSessions;
 
     /// Models, skills and starting a session.
     fn launcher(&self) -> &dyn AgentLauncher;
@@ -65,6 +74,13 @@ pub trait AgentProvider: Send + Sync {
     fn live_transcript(&self) -> Option<&dyn LiveTranscript> {
         None
     }
+}
+
+/// The agent's sessions as tool calls name them.
+pub trait AgentSessions: Send + Sync {
+    /// Reads who made a tool call from `claim` alone, with no lookup. `Forbidden` when the
+    /// claim names no caller or no call, `InvalidRequest` when an ID in it does not parse.
+    fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup>;
 }
 
 /// The models and skills a launch offers, and starting the session.
@@ -189,6 +205,76 @@ pub struct ActiveCall {
     pub source_generation: String,
     pub source_position: u64,
     pub request_entry_id: Option<InputId>,
+}
+
+/// Who a tool call says made it, before anything is looked up. Only the agent reads it.
+#[derive(Debug)]
+pub enum CallerClaim {
+    /// The MCP request's `_meta`.
+    Mcp(Map<String, Value>),
+    /// The caller the agent's plugin proves on a tool route.
+    Bound(CallerBinding),
+}
+
+/// A tool call's caller as the agent read it from the claim.
+#[derive(Clone)]
+pub struct CallerLookup {
+    /// The agent's ID for the call, recorded with every reviewing call.
+    pub call_id: String,
+    /// The turn the call belongs to, when the agent names it.
+    pub turn: Option<TurnId>,
+    /// Ties the caller to its run's lead inside the read or write the call guards: the lead,
+    /// and the calling subagent when not the lead. `Forbidden` when it ties to none. It reads
+    /// only through core's public reads and makes no network or provider call.
+    pub find: CallerFind,
+}
+
+/// The agent's step that finds a caller's lead and subagent.
+pub type CallerFind =
+    Arc<dyn Fn(&Connection) -> Result<(LeadTarget, Option<AgentSessionId>)> + Send + Sync>;
+
+/// The caller core found for a tool call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolCaller {
+    /// The run's registered lead.
+    pub lead: LeadTarget,
+    /// The calling subagent, by its own session ID; `None` for the lead itself.
+    pub child: Option<AgentSessionId>,
+    pub call_id: String,
+    pub turn: Option<TurnId>,
+}
+
+impl ToolCaller {
+    /// Runs `lookup`'s step on `db`.
+    pub fn find(db: &Connection, lookup: &CallerLookup) -> Result<Self> {
+        let (lead, child) = (lookup.find)(db)?;
+        Ok(Self {
+            lead,
+            child,
+            call_id: lookup.call_id.clone(),
+            turn: lookup.turn.clone(),
+        })
+    }
+
+    /// `Lead` only for the lead itself; every subagent is a child.
+    pub fn role(&self) -> CallerRole {
+        if self.child.is_some() {
+            CallerRole::Child
+        } else {
+            CallerRole::Lead
+        }
+    }
+
+    pub fn provider(&self) -> HostProvider {
+        self.lead.binding().identity().provider()
+    }
+
+    /// The session the call came from: the subagent's own, or the lead's.
+    pub fn agent_session(&self) -> &AgentSessionId {
+        self.child
+            .as_ref()
+            .unwrap_or_else(|| self.lead.binding().identity().native_id())
+    }
 }
 
 /// A model the launch form offers, with its efforts.

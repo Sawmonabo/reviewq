@@ -15,7 +15,7 @@ use reviewq_core::hosts::{
     ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
 };
 use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
-use reviewq_core::providers::agents::provider::AgentInterrupts;
+use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
@@ -121,6 +121,10 @@ pub(super) struct Entry {
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
     claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
+    /// Who made a Claude Code tool call.
+    claude_sessions: Arc<dyn AgentSessions>,
+    /// Who made a Codex tool call.
+    codex_sessions: Arc<dyn AgentSessions>,
     file_transcripts: Arc<FileTranscripts>,
     async_questions: Arc<dyn AsyncQuestionReads>,
     history_watches: history::Watchers,
@@ -188,6 +192,8 @@ pub struct ServiceRuntime<'a> {
     pub launches_allowed: bool,
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
     pub claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
+    pub claude_sessions: Arc<dyn AgentSessions>,
+    pub codex_sessions: Arc<dyn AgentSessions>,
     pub workflow: WorkflowIntegration,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
     pub terminal: Arc<dyn NativeTerminal>,
@@ -225,6 +231,8 @@ pub fn router(
         host,
         claude: runtime.claude,
         claude_interrupt: runtime.claude_interrupt,
+        claude_sessions: runtime.claude_sessions,
+        codex_sessions: runtime.codex_sessions,
         file_transcripts,
         async_questions,
         history_watches: history::Watchers::default(),

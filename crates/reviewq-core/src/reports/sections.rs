@@ -14,10 +14,10 @@ use super::field_checks::MarkdownField;
 use super::findings::field_error;
 use super::record_rows::{self, NOTE_COLUMNS, note_title};
 use super::records::{Subject, blank, checked, write_record};
-use super::{
-    CallBinding, Caller, RecordField, RecordWrite, Recorded, Reports, WriteRefusal, capitalized,
-};
+use super::{RecordField, RecordWrite, Recorded, Reports, WriteRefusal, capitalized};
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::sqlite::report_drafts::count;
 use crate::sqlite::report_drafts::records::{Planned, author};
 
@@ -124,7 +124,8 @@ pub(super) fn named(missing: &[NoteSection]) -> Option<String> {
 /// Other store errors pass through.
 pub async fn save_section(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     mut note: NoteWrite,
 ) -> Result<Recorded, Error> {
     if blank(&note.body) {
@@ -159,7 +160,14 @@ pub async fn save_section(
         errors.extend(field_error("/body", field, &note.body));
     }
     checked(errors)?;
-    write_record(reports, binding, subject, RecordWrite::WriteNote(note)).await
+    write_record(
+        reports,
+        provider,
+        caller,
+        subject,
+        RecordWrite::WriteNote(note),
+    )
+    .await
 }
 
 pub(crate) fn write_note(
@@ -254,7 +262,7 @@ pub(crate) fn write_note(
 
 pub(crate) fn put_note(
     db: &Connection,
-    caller: &Caller,
+    caller: &ToolCaller,
     sequence: Revision,
     key: &NoteKey,
     revision: RecordRevision,

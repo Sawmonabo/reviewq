@@ -44,7 +44,7 @@ pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt};
 pub(crate) use discussions::{
     DiscussionInvalidation, discussion_epoch, invalidate_discussions, record_discussions,
 };
-pub(crate) use overview::lead_for_run;
+pub use overview::lead_for_run;
 pub(crate) use reviews::{
     ReadScope, allow_review, check_observation, configured, identity, save_observations,
     save_review, scope, source,

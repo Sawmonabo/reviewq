@@ -7,10 +7,12 @@ use reviewq_protocol::api::reports::{PassKind, PassState};
 use reviewq_protocol::ids::{GitSha, InvalidId, TurnId};
 use reviewq_protocol::tools::Tool;
 
-use super::refusals::{for_agent, root};
+use super::refusals::root;
 use super::rules::GateDecision;
-use super::{CallBinding, FindingLine, HookSession, Reports, capitalized, push_quoted, sections};
+use super::{FindingLine, HookSession, Reports, capitalized, push_quoted, sections};
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::CallerLookup;
 
 /// The store's identity of one pass.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -102,17 +104,18 @@ pub struct ReadBack {
 /// errors pass through.
 pub async fn wait_for_user(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     question: String,
 ) -> Result<HoldReceipt, Error> {
-    let session = binding.session.clone();
-    match reports.hold_pass(binding, question).await {
-        Ok(Some(receipt)) => Ok(receipt),
-        Ok(None) => Err(root(
-            "No review is open, so there is nothing to pause. Ask your question in your reply instead.",
-        )),
-        Err(error) => Err(for_agent(reports, &session, Tool::WaitForUser, error).await),
-    }
+    reports
+        .hold_pass(provider, caller, question)
+        .await?
+        .ok_or_else(|| {
+            root(
+                "No review is open, so there is nothing to pause. Ask your question in your reply instead.",
+            )
+        })
 }
 
 /// Answers a host's stop hook. The store applies `rules::gate` to its stored facts and records

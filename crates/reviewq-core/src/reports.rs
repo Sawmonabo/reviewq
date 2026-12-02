@@ -40,9 +40,9 @@ pub use publishing::{
 };
 pub use record_rows::RecordField;
 pub use records::{
-    Author, CallBinding, Caller, CallingAgent, DraftCursor, DraftEntries, DraftPage, DraftRead,
-    DraftSelection, FindingLine, HookSession, HostSession, MAX_DRAFT_PAGE_BYTES, NoteLine,
-    RecordReceipt, RecordWrite, Recorded, WriteRefusal, read_draft,
+    Author, DraftCursor, DraftEntries, DraftPage, DraftRead, DraftSelection, FindingLine,
+    HookSession, MAX_DRAFT_PAGE_BYTES, NoteLine, RecordReceipt, RecordWrite, Recorded,
+    WriteRefusal, read_draft,
 };
 pub use revision::{FindingEdit, ReportEdits};
 pub use sections::{MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, save_section};
@@ -52,6 +52,7 @@ pub use snapshot::{
     ParentVersion, RefusedClosing, ReportAuthority, RevisionEvidence, SnapshotFinding,
     SnapshotGuard,
 };
+pub use tool_calls::runs_called_from;
 pub(crate) use versions::{authorize_feedback, authorize_run};
 
 use crate::actor::Actor;
@@ -74,7 +75,7 @@ pub(crate) mod publishing;
 mod quotes;
 pub(crate) mod record_rows;
 mod records;
-mod refusals;
+pub(crate) mod refusals;
 pub mod reminder;
 mod required;
 mod revision;

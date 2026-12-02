@@ -75,10 +75,8 @@ pub struct RunDetail {
     pub request_evidence: Option<crate::launch::RequestEvidence>,
 }
 
-pub(crate) fn lead_for_run(
-    connection: &Connection,
-    run_id: &RunId,
-) -> Result<Option<LeadTarget>, Error> {
+/// The registered lead of `run_id`, or `None` for a run with none.
+pub fn lead_for_run(connection: &Connection, run_id: &RunId) -> Result<Option<LeadTarget>, Error> {
     let mut statement = connection.prepare_cached(
         "SELECT r.review_id, r.lead_session_key, s.provider, s.profile, s.native_id, s.cwd
          FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key

@@ -14,11 +14,12 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::reports::{self, CallBinding, GateRequest, HookSession, HostSession};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::providers::agents::provider::{CallerClaim, CallerLookup};
+use reviewq_core::reports::{self, GateRequest, HookSession};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::{
-    CallerBinding, CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest,
-    ToolCallRequest,
+    CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest, ToolCallRequest,
 };
 use reviewq_protocol::tools::reviewing::ReviewingInput;
 use reviewq_protocol::tools::reviewing::results::{
@@ -77,16 +78,16 @@ pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
     })
 }
 
-/// Runs one ledger tool call for `binding`: checks `input` with the protocol's validator, maps
-/// it to the app's request, makes the app call and maps its result.
+/// Runs one ledger tool call from `caller`, an agent of `provider`: checks `input` with the
+/// protocol's validator, maps it to the app's request, makes the app call and maps its result.
 ///
 /// Fails with `InvalidFields` listing every refused field, from the validator or from the
-/// app, uncapped: the reply writer caps the list. A call the store cannot attribute to a
-/// run's lead or a verified child fails with the app's error for it, and the app's other
-/// errors pass through.
+/// app, uncapped: the reply writer caps the list. A call core cannot tie to a run's lead or a
+/// verified child fails with the app's error for it, and the app's other errors pass through.
 pub(in crate::entry) async fn call(
     entry: &Entry,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     tool: Tool,
     input: &Value,
 ) -> Result<LedgerResult, Error> {
@@ -96,29 +97,36 @@ pub(in crate::entry) async fn call(
     Ok(match input {
         ReviewingInput::SaveFinding(input) => {
             let recorded =
-                reports::save_finding(&reports, binding, inputs::finding(input)?).await?;
+                reports::save_finding(&reports, provider, caller, inputs::finding(input)?).await?;
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::SetFindingOutcome(input) => {
-            let recorded =
-                reports::set_finding_outcome(&reports, binding, inputs::assessment(input)?).await?;
+            let recorded = reports::set_finding_outcome(
+                &reports,
+                provider,
+                caller,
+                inputs::assessment(input)?,
+            )
+            .await?;
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::SaveSection(input) => {
-            let recorded = reports::save_section(&reports, binding, inputs::note(input)?).await?;
+            let recorded =
+                reports::save_section(&reports, provider, caller, inputs::note(input)?).await?;
             results::receipt(recorded.receipt)?
         }
         ReviewingInput::ReadDraft(input) => {
             let read = inputs::read(core, input)?;
-            let page = reports::read_draft(&reports, binding, read).await?;
+            let page = reports::read_draft(&reports, provider, caller, read).await?;
             LedgerResult::Page(results::page(core, page)?)
         }
         ReviewingInput::SubmitReview(input) => {
-            let receipt = reports::submit_review(&reports, binding, inputs::submit(input)?).await?;
+            let receipt =
+                reports::submit_review(&reports, provider, caller, inputs::submit(input)?).await?;
             LedgerResult::Submitted(results::submit(receipt)?)
         }
         ReviewingInput::WaitForUser(input) => {
-            let held = reports::wait_for_user(&reports, binding, input.question).await?;
+            let held = reports::wait_for_user(&reports, provider, caller, input.question).await?;
             LedgerResult::Held(results::held(held))
         }
     })
@@ -160,28 +168,13 @@ async fn tool_route(
     tool: Tool,
 ) -> Result<Json<Success<LedgerResult>>, ApiError> {
     let request: ToolCallRequest = bridge.command(&bytes, MAX_TOOL_BODY_BYTES)?;
-    let binding = claude_binding(request.binding)?;
-    if let HostSession::Claude { session, .. } = &binding.session {
-        require_companion(&entry, &headers, session).await?;
-    }
-    let result = call(&entry, binding, tool, &request.input).await?;
+    let session = request.binding.session_key.clone();
+    let caller = entry
+        .claude_sessions
+        .read_caller(CallerClaim::Bound(request.binding))?;
+    require_companion(&entry, &headers, &session).await?;
+    let result = call(&entry, HostProvider::Claude, caller, tool, &request.input).await?;
     Ok(Json(success(result, entry.committed()?)?))
-}
-
-/// The Claude caller the plugin proves: the linked session, the subagent's ID when one calls,
-/// the tool-use ID and the active turn.
-fn claude_binding(binding: CallerBinding) -> Result<CallBinding, Error> {
-    Ok(CallBinding {
-        session: HostSession::Claude {
-            session: parse(binding.session_key.as_str())?,
-            agent: binding.agent_id.map(|agent| agent.as_str().to_owned()),
-        },
-        call_id: binding.call_id.as_str().to_owned(),
-        turn: binding
-            .turn_id
-            .map(|turn| parse(turn.as_str()))
-            .transpose()?,
-    })
 }
 
 /// `gate`: the Codex `Stop` hook asks whether the thread's turn may end.

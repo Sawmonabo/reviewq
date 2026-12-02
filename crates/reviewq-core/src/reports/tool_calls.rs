@@ -1,25 +1,43 @@
-//! The stored result of each accepted reviewing tool call, keyed by provider, native session and call
+//! The stored result of each accepted reviewing tool call, keyed by provider, agent session and call
 //! ID, so a repeat of the call returns it unchanged.
 
 use reviewq_protocol::api::reports::PassKind;
-use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{AgentSessionId, FindingId, RunId};
 use reviewq_protocol::tools::Tool;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::record_rows::{finding_id, from_json, note_key, note_title};
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::ToolCaller;
 use crate::reports::Assessment;
-use crate::reports::{Caller, ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt};
+use crate::reports::{ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt};
 use crate::rows::{parse, stored};
 use reviewq_protocol::api::followups::NextAction;
+
+/// The runs that accepted a tool call from `session`, a session of `provider`: at most two.
+pub fn runs_called_from(
+    db: &Connection,
+    provider: HostProvider,
+    session: &AgentSessionId,
+) -> Result<Vec<RunId>, Error> {
+    let mut statement = db.prepare_cached(
+        "SELECT DISTINCT run_id FROM report_tool_calls WHERE provider=?1 AND agent_session_id=?2
+         LIMIT 2",
+    )?;
+    let rows = statement.query_map(params![provider.as_str(), session.as_str()], |row| {
+        row.get::<_, String>(0)
+    })?;
+    rows.map(|run| parse(&run?)).collect()
+}
 
 /// The result stored for `caller`'s call, or `None` for a new call. `IdempotencyConflict`
 /// when the same call made another kind of call or named another record.
 pub(crate) fn replay(
     db: &Connection,
-    caller: &Caller,
+    caller: &ToolCaller,
     tool: Tool,
     target: &str,
 ) -> Result<Option<(Value, Revision)>, Error> {
@@ -31,7 +49,7 @@ pub(crate) fn replay(
         .query_row(
             params![
                 caller.provider().as_str(),
-                caller.native_session().as_str(),
+                caller.agent_session().as_str(),
                 caller.call_id
             ],
             |row| {
@@ -79,7 +97,7 @@ pub(crate) fn last_ordinal(run: &str) -> String {
 /// next call in order.
 pub(crate) fn store(
     db: &Connection,
-    caller: &Caller,
+    caller: &ToolCaller,
     tool: Tool,
     target: &str,
     sequence: Revision,
@@ -93,7 +111,7 @@ pub(crate) fn store(
     ))?
     .execute(params![
         caller.provider().as_str(),
-        caller.native_session().as_str(),
+        caller.agent_session().as_str(),
         caller.call_id,
         caller.lead.run_id().as_str(),
         tool.as_str(),

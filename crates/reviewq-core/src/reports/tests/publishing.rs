@@ -18,6 +18,7 @@ use super::{
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
+use crate::hosts::identity::HostProvider::Claude;
 use crate::queue::ManagementFilter;
 use crate::reports::{
     ArtifactStats, Assessment, Collection, ContextRequest, Descriptor, DispositionEdit,
@@ -43,7 +44,7 @@ fn publish_is_conditional() {
         let actor = Actor::local_operator();
         let run_id: RunId = "run".parse().unwrap();
         file(&store, "file", &fields().title, true).await;
-        let page = store.reports().draft_page(lead(), short());
+        let page = store.reports().draft_page(Claude, lead(), short());
         let pass = page.await.unwrap().pass.unwrap();
         store
             .reports()
@@ -87,7 +88,7 @@ fn publish_is_conditional() {
         let view = view.await.unwrap().value;
         assert_eq!(view.report.unwrap().reference.receipt_id, receipt);
         assert_eq!(view.delivery.unwrap().state, ReportDeliveryState::Saved);
-        let page = store.reports().draft_page(lead(), short());
+        let page = store.reports().draft_page(Claude, lead(), short());
         assert!(page.await.unwrap().pass.is_none());
         let history = store.read_report_history(actor.clone(), run_id.clone(), None, 10);
         let history = history.await.unwrap();
@@ -291,7 +292,12 @@ fn publish_is_conditional() {
 }
 
 async fn closing(store: &Core, id: &str) -> ClosingSnapshot {
-    match store.reports().closing_snapshot(call(id)).await.unwrap() {
+    match store
+        .reports()
+        .closing_snapshot(Claude, call(id))
+        .await
+        .unwrap()
+    {
         ClosingRead::Current(snapshot) => *snapshot,
         _ => panic!("the lead's new closing call reads a snapshot"),
     }
@@ -453,7 +459,7 @@ async fn assess(store: &Core, id: &str, revision: i64) {
     };
     store
         .reports()
-        .write_record(call(id), RecordWrite::SetFindingOutcome(assessment))
+        .write_record(Claude, call(id), RecordWrite::SetFindingOutcome(assessment))
         .await
         .unwrap()
         .unwrap();
@@ -468,7 +474,7 @@ async fn file(store: &Core, id: &str, title: &str, commented: bool) {
     let create = RecordWrite::CreateFinding(Box::new(fields));
     store
         .reports()
-        .write_record(call(id), create)
+        .write_record(Claude, call(id), create)
         .await
         .unwrap()
         .unwrap();
@@ -482,7 +488,7 @@ async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReceipt, Err
         full_review: true,
         assessments: Vec::new(),
     };
-    submit_review(&store.reports(), call(id), input).await
+    submit_review(&store.reports(), Claude, call(id), input).await
 }
 
 /// The lead's `submit_review` with no input, which restates the current version.
@@ -493,7 +499,7 @@ async fn restate(store: &Core, id: &str) -> Result<SubmitReceipt, Error> {
         full_review: false,
         assessments: Vec::new(),
     };
-    submit_review(&store.reports(), call(id), input).await
+    submit_review(&store.reports(), Claude, call(id), input).await
 }
 
 /// The lead sets F-02's severity, expecting `revision`.
@@ -514,7 +520,7 @@ async fn change(store: &Core, id: &str, revision: i64, patch: FindingPatch) {
     };
     store
         .reports()
-        .write_record(call(id), change)
+        .write_record(Claude, call(id), change)
         .await
         .unwrap()
         .unwrap();

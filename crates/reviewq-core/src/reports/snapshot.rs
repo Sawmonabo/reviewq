@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use reviewq_protocol::api::reports::{CallerRole, VersionKind};
+use reviewq_protocol::api::reports::VersionKind;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId, TicketKey, TurnId};
@@ -15,18 +15,20 @@ use sha2::{Digest, Sha256};
 use super::record_rows::{
     self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, finding_id, section_order,
 };
+use super::refusals;
 use super::tool_calls::{self, submit_from};
 use super::{
-    Assessment, CallBinding, Caller, FindingDisposition, FindingRecord, MAX_TICKET_LINKS,
-    NoteRecord, OpenPass, PassId, ReportLinks, ReportSummary, SubmitReceipt,
+    Assessment, FindingDisposition, FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId,
+    ReportLinks, ReportSummary, SubmitReceipt,
 };
 use crate::Error;
-use crate::hosts::identity::LeadTarget;
+use crate::hosts::identity::{HostProvider, LeadTarget};
+use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, parsed_optional, stored, text};
 use crate::sqlite::report_drafts::passes::{self, PassRow, RUN_TARGET};
-use crate::sqlite::report_drafts::{caller, sequence};
+use crate::sqlite::report_drafts::sequence;
 
 /// What `submit_review` reads before composing.
 pub enum ClosingRead {
@@ -54,7 +56,7 @@ pub struct RefusedClosing {
 /// A new closing call with the snapshot it composes from.
 pub struct ClosingSnapshot {
     /// The run's lead, as the store attributed the call.
-    pub caller: Caller,
+    pub caller: ToolCaller,
     /// The lead's last closing call on the run that committed.
     pub last_closing: Option<LastClosing>,
     pub snapshot: DraftSnapshot,
@@ -191,11 +193,12 @@ pub struct ParentFinding {
 
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
 /// the caller records.
-pub(crate) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingRead, Error> {
-    let caller = caller::resolve(db, binding)?;
-    if caller.role() != CallerRole::Lead {
-        return Err(Error::Forbidden);
-    }
+pub(crate) fn closing(
+    db: &Connection,
+    provider: HostProvider,
+    lookup: &CallerLookup,
+) -> Result<ClosingRead, Error> {
+    let caller = refusals::caller(db, provider, lookup, Tool::SubmitReview)?;
     if let Some((stored, _)) = tool_calls::replay(db, &caller, Tool::SubmitReview, RUN_TARGET)? {
         return Ok(ClosingRead::Replayed(submit_from(&stored)?.0));
     }
@@ -203,7 +206,7 @@ pub(crate) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
         return Ok(ClosingRead::Refused(refused(
             db,
             caller.lead.run_id().clone(),
-            binding,
+            &caller,
         )?));
     };
     if let Some(batch) = &snapshot.guard.batch {
@@ -224,7 +227,7 @@ pub(crate) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
             return Ok(ClosingRead::Refused(refused(
                 db,
                 caller.lead.run_id().clone(),
-                binding,
+                &caller,
             )?));
         }
     }
@@ -245,12 +248,12 @@ pub(crate) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
     })))
 }
 
-fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<RefusedClosing, Error> {
+fn refused(db: &Connection, run: RunId, caller: &ToolCaller) -> Result<RefusedClosing, Error> {
     let pass = passes::current(db, run.as_str())?.map(|row| row.id);
     Ok(RefusedClosing {
         sequence: sequence(db, run.as_str())?,
         run,
-        turn: binding.turn.clone(),
+        turn: caller.turn.clone(),
         pass,
     })
 }

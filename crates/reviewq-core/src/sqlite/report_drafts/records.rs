@@ -10,14 +10,16 @@ use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
-use super::{caller, passes, unpublished};
+use super::{passes, unpublished};
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::queue;
-use crate::reports::rules::{may_call, record_opens_pass};
+use crate::reports::rules::record_opens_pass;
 use crate::reports::tool_calls::{self, NEW_FINDING, finding_target, note_target};
 use crate::reports::{
-    Author, CallBinding, Caller, FindingRecord, NoteKey, RecordReceipt, RecordWrite, Recorded,
-    WriteRefusal, findings, sections,
+    Author, FindingRecord, NoteKey, RecordReceipt, RecordWrite, Recorded, WriteRefusal, findings,
+    refusals, sections,
 };
 
 /// A write that passed every rule: the record to store, or the stored one when the write
@@ -39,15 +41,13 @@ pub(crate) enum Planned {
 
 pub(super) fn write(
     tx: &mut WriteTransaction<'_>,
-    binding: &CallBinding,
+    provider: HostProvider,
+    lookup: &CallerLookup,
     write: RecordWrite,
 ) -> Result<Result<Recorded, WriteRefusal>, Error> {
     let db = &**tx;
-    let caller = caller::resolve(db, binding)?;
     let tool = write.tool();
-    if !may_call(tool, caller.role()) {
-        return Err(Error::Forbidden);
-    }
+    let caller = refusals::caller(db, provider, lookup, tool)?;
     let run = caller.lead.run_id().clone();
     let target = match &write {
         RecordWrite::CreateFinding(_) => NEW_FINDING.to_owned(),
@@ -139,7 +139,7 @@ fn advance(db: &Connection, run: &str) -> Result<Revision, Error> {
 }
 
 /// The change row's call identity: provider, native session, turn, call and author.
-pub(crate) fn author(caller: &Caller) -> Option<String> {
+pub(crate) fn author(caller: &ToolCaller) -> Option<String> {
     match Author::of(caller) {
         Author::Lead => None,
         Author::Subagent(agent) => Some(agent),
@@ -147,7 +147,12 @@ pub(crate) fn author(caller: &Caller) -> Option<String> {
 }
 
 /// Opens a full-review pass for a record saved on a run with no version and no open pass.
-fn open_pass(db: &Connection, caller: &Caller, sequence: Revision, time: i64) -> Result<(), Error> {
+fn open_pass(
+    db: &Connection,
+    caller: &ToolCaller,
+    sequence: Revision,
+    time: i64,
+) -> Result<(), Error> {
     let run = caller.lead.run_id().as_str();
     let has_version: bool = db
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM report_heads WHERE run_id=?1)")?

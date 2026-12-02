@@ -27,10 +27,12 @@ use crate::history::{
     verified_claude_child,
 };
 
+mod caller;
 mod cli;
 pub(crate) mod jobs;
 mod questions;
 mod workflow;
+pub use caller::ClaudeSessions;
 pub use cli::ClaudeCli;
 pub use workflow::ClaudeWorkflow;
 

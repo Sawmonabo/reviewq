@@ -12,10 +12,12 @@ use super::field_checks::{FieldProblem, MarkdownField, check_field};
 use super::record_rows::{self, FINDING_COLUMNS, finding_changes, locations_json};
 use super::records::{Subject, blank, checked, write_record};
 use super::{
-    Author, CallBinding, Caller, FindingBasis, FindingDetails, FindingLocation, RecordWrite,
-    Recorded, Reports, WriteRefusal,
+    Author, FindingBasis, FindingDetails, FindingLocation, RecordWrite, Recorded, Reports,
+    WriteRefusal,
 };
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::sqlite::report_drafts::active_findings;
 use crate::sqlite::report_drafts::records::{Planned, author};
 
@@ -174,7 +176,8 @@ pub fn default_category(kind: FindingKind) -> &'static str {
 /// verified child of it. Other store errors pass through.
 pub async fn save_finding(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     input: FindingInput,
 ) -> Result<Recorded, Error> {
     let (subject, write) = match input {
@@ -209,7 +212,7 @@ pub async fn save_finding(
             (Subject::Finding(id), write)
         }
     };
-    write_record(reports, binding, subject, write).await
+    write_record(reports, provider, caller, subject, write).await
 }
 
 /// Records what became of a finding already on the run. A retiring outcome removes it from
@@ -220,13 +223,15 @@ pub async fn save_finding(
 /// store errors pass through.
 pub async fn set_finding_outcome(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     assessment: FindingAssessment,
 ) -> Result<Recorded, Error> {
     let subject = Subject::Finding(assessment.id);
     write_record(
         reports,
-        binding,
+        provider,
+        caller,
         subject,
         RecordWrite::SetFindingOutcome(assessment),
     )
@@ -235,7 +240,7 @@ pub async fn set_finding_outcome(
 
 pub(crate) fn create(
     db: &Connection,
-    caller: &Caller,
+    caller: &ToolCaller,
     fields: FindingFields,
 ) -> Result<Result<Planned, WriteRefusal>, Error> {
     if replies_without_comment(&fields) {
@@ -368,7 +373,7 @@ pub(crate) fn assess(
 
 pub(crate) fn record_finding(
     db: &Connection,
-    caller: &Caller,
+    caller: &ToolCaller,
     sequence: Revision,
     record: &FindingRecord,
     assessed: bool,

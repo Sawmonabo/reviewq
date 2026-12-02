@@ -244,7 +244,7 @@ impl ServerHandler for Server {
         let answered = self.entry.dispatcher.in_turn(
             &name,
             arrived,
-            self.call(request, &meta, actor, Dispatcher::cut(&name, arrived)),
+            self.call(request, meta, actor, Dispatcher::cut(&name, arrived)),
         );
         let text = tokio::select! {
             _ = cancelled.cancelled() => return Err(ErrorData::internal_error("request cancelled", None)),
@@ -274,7 +274,7 @@ impl Server {
     async fn call(
         &self,
         request: CallToolRequestParams,
-        meta: &RequestMetaObject,
+        meta: RequestMetaObject,
         actor: Actor,
         until: Instant,
     ) -> Result<CallToolResult, Error> {

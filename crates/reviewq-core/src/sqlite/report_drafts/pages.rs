@@ -7,25 +7,24 @@ use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{caller, passes, sequence};
+use super::{passes, sequence};
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::CallerLookup;
 use crate::reports::record_rows::{self, FINDING_COLUMNS, NOTE_COLUMNS, section_order};
-use crate::reports::rules::may_call;
 use crate::reports::{
-    DraftCursor, DraftEntries, DraftPage, DraftRead, DraftSelection, FindingRecord, HostSession,
-    MAX_DRAFT_PAGE_BYTES, NoteKey, NoteLine, NoteRecord,
+    DraftCursor, DraftEntries, DraftPage, DraftRead, DraftSelection, FindingRecord,
+    MAX_DRAFT_PAGE_BYTES, NoteKey, NoteLine, NoteRecord, refusals,
 };
 use crate::rows::{parse, stored, text};
 
 pub(super) fn read(
     db: &Connection,
-    session: &HostSession,
+    provider: HostProvider,
+    lookup: &CallerLookup,
     read: DraftRead,
 ) -> Result<DraftPage, Error> {
-    let (lead, agent) = caller::attribute(db, session)?;
-    if !may_call(Tool::ReadDraft, agent.role()) {
-        return Err(Error::Forbidden);
-    }
+    let lead = refusals::caller(db, provider, lookup, Tool::ReadDraft)?.lead;
     let run = lead.run_id();
     let sequence = sequence(db, run.as_str())?;
     let DraftRead { selection, after } = read;

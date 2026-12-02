@@ -22,11 +22,10 @@ use crate::followups::{assessment_errors, complete_batch, edit_errors, frozen};
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
 use crate::notifications::{publish, record_notification, withdraw};
+use crate::providers::agents::provider::ToolCaller;
 use crate::queue;
 use crate::reports::RevisionEvidence;
-use crate::reports::{
-    Assessment, Caller, ClosingSummary, ReportNotice, SnapshotGuard, SubmitReceipt,
-};
+use crate::reports::{Assessment, ClosingSummary, ReportNotice, SnapshotGuard, SubmitReceipt};
 use crate::rows::parse;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
@@ -55,7 +54,7 @@ pub enum CommitKind {
 /// What a closing call commits.
 #[derive(Debug)]
 pub struct ClosingCommit {
-    pub call: Caller,
+    pub call: ToolCaller,
     pub summary: ClosingSummary,
     /// Only in a selected-thread pass.
     pub assessments: Vec<Assessment>,

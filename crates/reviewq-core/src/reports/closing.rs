@@ -11,13 +11,14 @@ use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
-use super::refusals::{for_agent, root};
+use super::refusals::root;
 use super::{
-    CallBinding, Caller, ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, DraftSnapshot,
-    FailureRecord, NewVersion, PublishCommit, PublishOutcome, Reports, SnapshotGuard, VersionFacts,
-    required,
+    ClosingCommit, ClosingRead, ClosingSnapshot, CommitKind, DraftSnapshot, FailureRecord,
+    NewVersion, PublishCommit, PublishOutcome, Reports, SnapshotGuard, VersionFacts, required,
 };
 use crate::Error;
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::reports::rules::{ClosingError, ClosingFacts, closing_kind};
 use crate::reports::{Assessment, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence};
 use reviewq_protocol::api::followups::ResultKind;
@@ -106,25 +107,13 @@ fn kept_changing_for_agent() -> String {
 /// race on its own run recomposes.
 pub async fn submit_review(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     input: SubmitReview,
 ) -> Result<SubmitReceipt, Error> {
-    let session = binding.session.clone();
-    match close(reports, binding, &input).await {
-        Err(error) => Err(for_agent(reports, &session, Tool::SubmitReview, error).await),
-        closed => closed,
-    }
-}
-
-/// `submit_review` up to its refusals for a caller the store cannot bind, which it returns
-/// as the store's `Forbidden`.
-async fn close(
-    reports: &Reports<'_>,
-    binding: CallBinding,
-    input: &SubmitReview,
-) -> Result<SubmitReceipt, Error> {
+    let input = &input;
     for _ in 0..=MAX_RECOMPOSES {
-        let closing = match reports.closing_snapshot(binding.clone()).await? {
+        let closing = match reports.closing_snapshot(provider, caller.clone()).await? {
             ClosingRead::Replayed(ack) => return Ok(ack),
             ClosingRead::Refused(refused) => {
                 reports
@@ -353,7 +342,7 @@ fn prepare_closing(
 /// The conditional commit of `caller`'s closing call on `guard`, with what its
 /// acknowledgement and a refusal need.
 fn prepared(
-    caller: Caller,
+    caller: ToolCaller,
     guard: SnapshotGuard,
     summary: ClosingSummary,
     assessments: Vec<Assessment>,

@@ -51,6 +51,10 @@ pub use work::{
     DELIVERY_LIMIT, DispatchGuard, FollowupResume, receipt, recover_delivery, send_message,
 };
 
+pub use crate::sqlite::report_drafts::caller::{
+    lead_of_registered_session, run_lead, runs_with_subagent, subagent_recordings,
+};
+
 const MAX_MESSAGE_CHARACTERS: usize = 12_000;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// Maximum size of a startup delivery scan page.

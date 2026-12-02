@@ -15,16 +15,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{active_findings, caller, sequence, unpublished};
 use crate::Error;
 use crate::followups::{frozen, hold_executing_batch};
+use crate::hosts::identity::HostProvider;
 use crate::notifications::Observation;
 use crate::notifications::{publish, record_notification};
+use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::reports::record_rows::LINE_COLUMNS;
-use crate::reports::rules::{GateDecision, GateFacts, gate, may_call};
+use crate::reports::rules::{GateDecision, GateFacts, gate};
 use crate::reports::{
-    CallBinding, FindingLine, FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession,
-    OpenPass, PassId, ReadBack, ReportNotice,
+    FindingLine, FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession, OpenPass, PassId,
+    ReadBack, ReportNotice,
 };
-use crate::reports::{record_rows, tool_calls};
+use crate::reports::{record_rows, refusals, tool_calls};
 use crate::rows::{parse, text};
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
@@ -294,14 +296,12 @@ pub(crate) fn reopen(
 /// question.
 pub(crate) fn hold(
     tx: &mut WriteTransaction<'_>,
-    binding: &CallBinding,
+    provider: HostProvider,
+    lookup: &CallerLookup,
     question: &str,
 ) -> Result<Option<HoldReceipt>, Error> {
     let db = &**tx;
-    let caller = caller::resolve(db, binding)?;
-    if !may_call(Tool::WaitForUser, caller.role()) {
-        return Err(Error::Forbidden);
-    }
+    let caller = refusals::caller(db, provider, lookup, Tool::WaitForUser)?;
     if let Some((stored, _)) = tool_calls::replay(db, &caller, Tool::WaitForUser, RUN_TARGET)? {
         return tool_calls::hold_from(&stored);
     }

@@ -1,6 +1,7 @@
 //! The draft's record writes, passes and publishing, on a store opened in a temporary folder.
 
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 
 use reviewq_protocol::api::reports::{
     FindingBasisKind, FindingKind, NoteSection, PassKind, PassState, Severity,
@@ -9,11 +10,14 @@ use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_utils::fs::AbsolutePath;
 
+use crate::hosts::identity::HostProvider::Claude;
+use crate::hosts::run_lead;
+use crate::providers::agents::provider::CallerLookup;
 use crate::reports::rules::{Settlement, settle};
 use crate::reports::{
-    CallBinding, DraftEntries, DraftRead, DraftSelection, FindingBasis, FindingDetails,
-    FindingFields, FindingLocation, FindingPatch, HostSession, NoteKey, NoteWrite, RecordField,
-    RecordReceipt, RecordWrite, WriteRefusal,
+    DraftEntries, DraftRead, DraftSelection, FindingBasis, FindingDetails, FindingFields,
+    FindingLocation, FindingPatch, NoteKey, NoteWrite, RecordField, RecordReceipt, RecordWrite,
+    WriteRefusal,
 };
 use crate::{Core, Error};
 
@@ -56,18 +60,17 @@ async fn open(path: AbsolutePath) -> Core {
     store
 }
 
-fn lead() -> HostSession {
-    HostSession::Claude {
-        session: "claude:lead".parse().unwrap(),
-        agent: None,
-    }
+/// A read by the lead, which is not replayed.
+fn lead() -> CallerLookup {
+    call("read")
 }
 
-fn call(id: &str) -> CallBinding {
-    CallBinding {
-        session: lead(),
+/// A call by the lead's own Claude session, as Claude's lookup finds it.
+fn call(id: &str) -> CallerLookup {
+    CallerLookup {
         call_id: id.into(),
         turn: Some("turn-1".parse().unwrap()),
+        find: Arc::new(|db| Ok((run_lead(db, &"claude:lead".parse().unwrap())?, None))),
     }
 }
 
@@ -138,7 +141,7 @@ async fn file_notes(store: &Core, sections: &[NoteSection]) {
         let id = format!("note-{section}");
         store
             .reports()
-            .write_record(call(&id), write)
+            .write_record(Claude, call(&id), write)
             .await
             .unwrap()
             .unwrap();
@@ -184,12 +187,16 @@ fn pass_hold_and_start_follow_lead_activity() {
         // sight of that turn, and reopens when the next turn starts without any call.
         store
             .reports()
-            .hold_pass(call("ask"), "Which branch is the base?".into())
+            .hold_pass(Claude, call("ask"), "Which branch is the base?".into())
             .await
             .unwrap()
             .unwrap();
         let state = async || {
-            let page = store.reports().draft_page(lead(), short()).await.unwrap();
+            let page = store
+                .reports()
+                .draft_page(Claude, lead(), short())
+                .await
+                .unwrap();
             page.pass.map(|pass| (pass.state, pass.question))
         };
         // The question is read back while the pass waits and kept once it reopens, so what
@@ -212,7 +219,11 @@ fn pass_hold_and_start_follow_lead_activity() {
         activity(&store, "idle").await;
         store
             .reports()
-            .write_record(call("file"), RecordWrite::CreateFinding(Box::new(fields())))
+            .write_record(
+                Claude,
+                call("file"),
+                RecordWrite::CreateFinding(Box::new(fields())),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -239,13 +250,21 @@ fn draft_writes_are_idempotent() {
         let store = open(path.clone()).await;
         let first = store
             .reports()
-            .write_record(call("file"), RecordWrite::CreateFinding(Box::new(fields())))
+            .write_record(
+                Claude,
+                call("file"),
+                RecordWrite::CreateFinding(Box::new(fields())),
+            )
             .await
             .unwrap()
             .unwrap();
         let replayed = store
             .reports()
-            .write_record(call("file"), RecordWrite::CreateFinding(Box::new(fields())))
+            .write_record(
+                Claude,
+                call("file"),
+                RecordWrite::CreateFinding(Box::new(fields())),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -253,6 +272,7 @@ fn draft_writes_are_idempotent() {
         let equal = store
             .reports()
             .write_record(
+                Claude,
                 call("file-again"),
                 RecordWrite::CreateFinding(Box::new(fields())),
             )
@@ -268,7 +288,9 @@ fn draft_writes_are_idempotent() {
             ..FindingPatch::default()
         };
         let write = |name: &'static str, at: RecordRevision, patch| {
-            store.reports().write_record(call(name), change(at, patch))
+            store
+                .reports()
+                .write_record(Claude, call(name), change(at, patch))
         };
         let commented = FindingPatch {
             proposed_comment: Some(Some("Reuse the stored key.".into())),
@@ -314,7 +336,7 @@ fn draft_writes_are_idempotent() {
         let create = RecordWrite::CreateFinding(Box::new(orphan));
         let orphan = store
             .reports()
-            .write_record(call("orphan"), create)
+            .write_record(Claude, call("orphan"), create)
             .await
             .unwrap();
         assert_eq!(orphan, Err(WriteRefusal::ReplyWithoutComment));
@@ -324,7 +346,7 @@ fn draft_writes_are_idempotent() {
         };
         let DraftEntries::Full { findings, .. } = store
             .reports()
-            .draft_page(lead(), full)
+            .draft_page(Claude, lead(), full)
             .await
             .unwrap()
             .entries
@@ -340,7 +362,11 @@ fn draft_writes_are_idempotent() {
         store.close().await.unwrap();
 
         let store = open(path).await;
-        let page = store.reports().draft_page(lead(), short()).await.unwrap();
+        let page = store
+            .reports()
+            .draft_page(Claude, lead(), short())
+            .await
+            .unwrap();
         let DraftEntries::Short { findings, notes } = page.entries else {
             panic!("a short read returns lines");
         };
@@ -353,51 +379,6 @@ fn draft_writes_are_idempotent() {
         );
         assert_eq!(notes.len(), 1);
         assert_eq!(page.pass.map(|pass| pass.kind), Some(PassKind::FullReview));
-        store.close().await.unwrap();
-    });
-}
-
-/// A Codex call is bound by its thread alone, with no credential of its own: the thread that
-/// leads a run of a configured project files in that run. A thread two profiles registered
-/// cannot be told apart, so its call is refused.
-#[test]
-fn a_codex_call_binds_by_its_thread() {
-    run(async {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = AbsolutePath::from_canonical(temp.path().join("reports.sqlite3")).unwrap();
-        let store = open(path).await;
-        let lead = |run: &str, profile: &str| {
-            format!(
-                "INSERT INTO runs VALUES('{run}','review','codex:{run}',0);
-                 INSERT INTO sessions(session_key,run_id,provider,profile,native_id,cwd,host_activity)
-                   VALUES('codex:{run}','{run}','codex',CAST('{profile}' AS BLOB),'thread',CAST('/work' AS BLOB),'idle');"
-            )
-        };
-        let register = |sql: String| {
-            store.store().write(move |tx| {
-                tx.execute_batch(&sql)?;
-                Ok::<_, Error>(())
-            })
-        };
-        let call = |id: &str| CallBinding {
-            session: HostSession::Codex {
-                thread: "thread".parse().unwrap(),
-                parent: None,
-            },
-            call_id: id.into(),
-            turn: Some("turn-1".parse().unwrap()),
-        };
-        let file = |id: &'static str| {
-            store
-                .reports()
-                .write_record(call(id), RecordWrite::CreateFinding(Box::new(fields())))
-        };
-        register(lead("codex-run", "/codex")).await.unwrap();
-        let filed = file("codex-file").await.unwrap().unwrap();
-        assert_eq!(filed.run, "codex-run".parse().unwrap());
-        register(lead("other-run", "/other-codex")).await.unwrap();
-        assert!(matches!(file("codex-again").await, Err(Error::Forbidden)));
         store.close().await.unwrap();
     });
 }

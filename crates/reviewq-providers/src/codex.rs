@@ -6,6 +6,7 @@ use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_utils::fs::AbsolutePath;
 
 mod attention;
+mod caller;
 mod catalog;
 mod children;
 mod connection;
@@ -24,6 +25,7 @@ mod session;
 mod turn_lookup;
 mod workflow;
 
+pub use caller::CodexSessions;
 pub use hook_trust::{HookRevocation, approve_hooks, revoke_hooks};
 
 /// The name of ReviewQ's MCP server in Codex: its key in the `.mcp.json` of the Codex plugin

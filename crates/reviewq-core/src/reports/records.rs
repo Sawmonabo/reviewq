@@ -10,52 +10,23 @@ use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
 
-use reviewq_protocol::api::reports::{CallerRole, NoteSection, Severity};
+use reviewq_protocol::api::reports::{NoteSection, Severity};
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{AgentSessionId, ReceiptId, RunId, SessionKey, TurnId};
+use reviewq_protocol::ids::{AgentSessionId, ReceiptId, RunId, SessionKey};
 
-use super::refusals::for_agent;
 use super::{
     FindingAssessment, FindingFields, FindingPatch, FindingRecord, MAX_ACTIVE_FINDINGS,
     MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, OpenPass, RecordField, Reports, capitalized,
 };
 use crate::Error;
-use crate::hosts::identity::{HostProvider, LeadTarget};
+use crate::hosts::identity::HostProvider;
+use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 
 /// Budget of one `read_draft` page: the sum of the UTF-8 bytes of the text fields of the
 /// records on it. A page holds whole records within the budget, and always at least one: a
 /// record whose fields are all at their limits can exceed the budget alone, and then fills a
 /// page by itself.
 pub const MAX_DRAFT_PAGE_BYTES: usize = 64 * 1024;
-
-/// The calling session as a tool call names it. The store attributes the call to the run's
-/// lead or to a verified child of it, or refuses it.
-///
-/// | Caller | Claude | Codex |
-/// |---|---|---|
-/// | Lead | the lead's session, no agent ID | the lead's own thread |
-/// | Child | the lead's session and the subagent's ID | its own thread, whose parent is the lead |
-/// | Grandchild | the lead's session and its own subagent ID | its own thread, whose parent is a child |
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HostSession {
-    /// Claude's plugin: the ReviewQ session key of the linked lead conversation, which every
-    /// subagent of it calls through too, and the subagent's ID when a subagent calls. A call
-    /// without an agent ID is the lead's own.
-    Claude {
-        session: SessionKey,
-        agent: Option<String>,
-    },
-    /// Codex's MCP request: the calling thread and its parent thread from the turn metadata
-    /// when present. The store binds by thread alone, as the Codex hooks do, on a review of a
-    /// configured project; a thread registered under two profiles is refused. The calling
-    /// thread is the lead when it is the lead's registered thread. Any other thread is a child,
-    /// verified as descending from the lead: through `parent` when that is the lead or an
-    /// already bound child of the run, otherwise through the children ReviewQ discovered.
-    Codex {
-        thread: AgentSessionId,
-        parent: Option<AgentSessionId>,
-    },
-}
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
 /// always speaks for the session's own agent, never for a subagent, so only a run's lead
@@ -68,73 +39,6 @@ pub enum HookSession {
     Codex(AgentSessionId),
 }
 
-/// One tool call's identity. A repeat with the same session and call ID returns the stored
-/// result.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CallBinding {
-    /// Who calls, as the call names it. The store decides from it whether the lead or a
-    /// child calls.
-    pub session: HostSession,
-    /// Claude's tool-use ID, or the Codex MCP call ID.
-    pub call_id: String,
-    /// The native turn the call belongs to, when the host names it.
-    pub turn: Option<TurnId>,
-}
-
-/// Which agent of a run made a call, as the store attributed it from the `HostSession`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CallingAgent {
-    /// The run's registered lead itself: a Claude call without a subagent ID, or a Codex call
-    /// from the lead's registered thread.
-    Lead,
-    /// A Claude subagent at any depth, by the ID the plugin supplied. It calls through the
-    /// lead's session.
-    ClaudeSubagent(String),
-    /// A Codex child or grandchild, by its own thread, which descends from the lead's thread.
-    CodexThread(AgentSessionId),
-}
-
-/// A call the store attributed to a run's lead or to one of its verified children.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Caller {
-    /// The run's registered lead.
-    pub lead: LeadTarget,
-    pub agent: CallingAgent,
-    pub call_id: String,
-    pub turn: Option<TurnId>,
-}
-
-impl CallingAgent {
-    /// `Lead` only for the lead itself; every subagent and descendant thread is a child.
-    pub fn role(&self) -> CallerRole {
-        match self {
-            Self::Lead => CallerRole::Lead,
-            Self::ClaudeSubagent(_) | Self::CodexThread(_) => CallerRole::Child,
-        }
-    }
-}
-
-impl Caller {
-    pub fn role(&self) -> CallerRole {
-        self.agent.role()
-    }
-
-    pub fn provider(&self) -> HostProvider {
-        self.lead.binding().identity().provider()
-    }
-
-    /// The native session the call came from: the lead's own for the lead and for a Claude
-    /// subagent, and the child's thread for a Codex child.
-    pub fn native_session(&self) -> &AgentSessionId {
-        match &self.agent {
-            CallingAgent::Lead | CallingAgent::ClaudeSubagent(_) => {
-                self.lead.binding().identity().native_id()
-            }
-            CallingAgent::CodexThread(thread) => thread,
-        }
-    }
-}
-
 /// Who last changed a record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Author {
@@ -145,12 +49,10 @@ pub enum Author {
 
 impl Author {
     /// The author of a change `caller` made.
-    pub fn of(caller: &Caller) -> Self {
-        match &caller.agent {
-            CallingAgent::Lead => Self::Lead,
-            CallingAgent::ClaudeSubagent(agent) => Self::Subagent(agent.clone()),
-            CallingAgent::CodexThread(thread) => Self::Subagent(thread.as_str().to_owned()),
-        }
+    pub fn of(caller: &ToolCaller) -> Self {
+        caller.child.as_ref().map_or(Self::Lead, |child| {
+            Self::Subagent(child.as_str().to_owned())
+        })
     }
 }
 
@@ -307,25 +209,25 @@ pub struct NoteLine {
     pub characters: u32,
 }
 
-/// Reads one page of the run's draft for the calling lead or child. A read is not replayed,
-/// so only the binding's session is used.
+/// Reads one page of the run's draft for the calling lead or child of `provider`. A read is
+/// not replayed, so only the caller's lead and role are used.
 ///
 /// Fails with `InvalidFields` for a requested ID that names no finding of the run or a cursor
 /// issued for another read, with a field error at `/cursor` when the draft changed since the
-/// cursor was issued, and with a root field error for a caller the store cannot bind. Other
+/// cursor was issued, and with a root field error for a caller tied to no review. Other
 /// store errors pass through.
 pub async fn read_draft(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     read: DraftRead,
 ) -> Result<DraftPage, Error> {
-    match reports.draft_page(binding.session.clone(), read).await {
-        Ok(page) => Ok(page),
+    match reports.draft_page(provider, caller, read).await {
         Err(Error::CursorExpired) => Err(Error::InvalidFields(vec![FieldError::new(
             "/cursor",
             "A finding or section was saved or changed after this cursor was issued. Read again without cursor to start from the first page.",
         )])),
-        Err(error) => Err(for_agent(reports, &binding.session, Tool::ReadDraft, error).await),
+        page => page,
     }
 }
 
@@ -351,22 +253,20 @@ impl Subject {
     }
 }
 
-/// Makes the store call and words its refusal, or a caller it cannot bind, as the one field
-/// error of the call.
+/// Makes the store call and words its refusal as the one field error of the call. A caller
+/// tied to no review is refused inside the write.
 pub(super) async fn write_record(
     reports: &Reports<'_>,
-    binding: CallBinding,
+    provider: HostProvider,
+    caller: CallerLookup,
     subject: Subject,
     write: RecordWrite,
 ) -> Result<Recorded, Error> {
-    let session = binding.session.clone();
-    let tool = write.tool();
     let sent = sent_revision(&write);
-    match reports.write_record(binding, write).await {
-        Ok(written) => written
-            .map_err(|refusal| Error::InvalidFields(vec![refusal_error(&refusal, &subject, sent)])),
-        Err(error) => Err(for_agent(reports, &session, tool, error).await),
-    }
+    reports
+        .write_record(provider, caller, write)
+        .await?
+        .map_err(|refusal| Error::InvalidFields(vec![refusal_error(&refusal, &subject, sent)]))
 }
 
 /// The revision a write names as the one its caller last read.
