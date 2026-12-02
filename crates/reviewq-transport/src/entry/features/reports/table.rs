@@ -3,17 +3,13 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::Error;
-use reviewq_core::markdown::project_table;
 use reviewq_core::reports::ReportReference;
-use reviewq_protocol::api::reports::table::{
-    ReportTable, ReportTableContent, ReportTableRange, ReportTableResponse,
-};
-use reviewq_protocol::ids::{ResourceId, RunId};
+use reviewq_protocol::api::reports::table::ReportTableResponse;
+use reviewq_protocol::ids::RunId;
 use serde::Deserialize;
 
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
-use crate::entry::pages::{count, parse, success};
+use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
 
 #[derive(Deserialize)]
@@ -36,87 +32,10 @@ pub(in crate::entry) async fn read(
         receipt_id: parse(&receipt)?,
         hash: parse(&query.sha256)?,
     };
-    let authorized = entry
-        .store
-        .read_report(
-            actor.clone(),
-            run.clone(),
-            Some(reference.receipt_id.clone()),
-            false,
-        )
-        .await?;
-    let report = authorized.value.report.ok_or(Error::NotFound)?;
-    if report.reference != reference {
-        return Err(Error::PreconditionFailed.into());
-    }
-    if query.byte_offset > report.stats.byte_length {
-        return Err(Error::InvalidRequest.into());
-    }
-    let mut cursor = authorized.cursor;
-    let mut range = None;
-    let mut table_start = None;
-    let mut table_end = None;
-    if let Some(index) = entry
+    let stored = entry
         .core
-        .markdown()
-        .table_pages(
-            reference.hash.clone(),
-            report.stats.byte_length,
-            |ordinal| {
-                let (entry, actor, run, reference) =
-                    (entry.clone(), actor.clone(), run.clone(), reference.clone());
-                async move {
-                    entry
-                        .store
-                        .read_report_chunk(actor, run, reference, ordinal)
-                        .await
-                }
-            },
-        )
-        .await?
-    {
-        table_start = Some(count(index.start)?);
-        table_end = Some(count(index.end)?);
-        let context = index.report_context(query.byte_offset, report.stats.byte_length);
-        let group = context
-            .is_none()
-            .then(|| index.report_group(query.byte_offset));
-        let (bytes, previous, next) = if let Some(context) = context {
-            (context.bytes, context.previous, context.next)
-        } else {
-            let group = group.as_ref().ok_or(Error::Internal)?;
-            (group.bytes.clone(), group.previous, group.next)
-        };
-        let source = entry
-            .store
-            .read_report_bytes(actor, run, reference.clone(), bytes.clone())
-            .await?;
-        cursor = source.cursor;
-        let content = match group {
-            Some(group) => ReportTableContent::Table {
-                page: project_table(index.page(&group, source.value.markdown))?,
-            },
-            None => ReportTableContent::Markdown {
-                markdown: source.value.markdown,
-            },
-        };
-        range = Some(ReportTableRange {
-            byte_start: count(bytes.start)?,
-            byte_end: count(bytes.end)?,
-            scalar_start: count(source.value.scalar_start)?,
-            previous_byte: previous.map(count).transpose()?,
-            next_byte: next.map(count).transpose()?,
-            content,
-        });
-    }
-    Ok(Json(success(
-        ReportTable {
-            receipt_id: ResourceId::new(&receipt).map_err(|_| Error::Internal)?,
-            sha256: reference.hash.clone(),
-            table_start,
-            table_end,
-            range,
-        },
-        cursor,
-    )?))
+        .reports()
+        .read_table(actor, run, reference, query.byte_offset)
+        .await?;
+    Ok(Json(success(stored.value, stored.cursor)?))
 }

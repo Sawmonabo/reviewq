@@ -3,7 +3,8 @@
 use serde::Serialize;
 
 /// An RFC 3339 UTC timestamp with exact millisecond precision and a trailing Z.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+// Its text has one width, so it orders as text in time order.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct Timestamp(#[schemars(schema_with = "timestamp_schema")] Box<str>);
 

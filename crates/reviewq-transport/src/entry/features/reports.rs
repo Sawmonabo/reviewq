@@ -21,19 +21,19 @@ use futures_util::stream::try_unfold;
 use reviewq_core::Error;
 use reviewq_core::markdown::attach;
 use reviewq_core::reports::{
-    self as app, ContextKey, ContextPosition, ContextRequest, Descriptor, MAX_REPORT_PAGE,
-    ReportPosition,
+    self as app, ContextKey, ContextPosition, ContextRequest, FindingSelection, HistoryPosition,
+    PageLimit,
 };
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
-use reviewq_protocol::ids::{PageCursor, ReceiptId, ReportHash, ResourceId, RunId};
+use reviewq_protocol::ids::{PageCursor, ReceiptId, RunId};
 use reviewq_protocol::reply::{Page, Success};
-use reviewq_protocol::timestamp::Timestamp;
+use reviewq_protocol::tools::managing::FindingState;
 use serde::{Deserialize, Serialize};
 
 use crate::entry::diagrams::{self, Owner};
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
-use crate::entry::pages::{count, parse, success};
+use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
 
 #[derive(Default, Deserialize)]
@@ -147,25 +147,26 @@ async fn view(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let font = diagrams::client_font(&headers);
     let stored = entry
-        .store
-        .read_report(
+        .core
+        .reports()
+        .read_version(
             actor.clone(),
             run.clone(),
             receipt,
             matches!(view, View::Markdown),
         )
         .await?;
+    let mut body = stored.value;
     let mut display = None;
-    if let Some((report, markdown)) = stored
-        .value
-        .report
-        .as_ref()
-        .zip(stored.value.markdown.as_deref())
-    {
+    if let Some((report, markdown)) = body.report.as_ref().zip(body.markdown.as_deref()) {
         display = diagrams::observe(
             &entry,
             &actor,
-            Owner::report(&run, &report.reference),
+            Owner::report(
+                &run,
+                report.reference.receipt_id.as_str(),
+                &report.reference.sha256,
+            ),
             markdown,
             font.as_ref(),
         );
@@ -173,18 +174,8 @@ async fn view(
             attach(&mut display, table);
         }
     }
-    let mut body = project_view(stored.value)?;
     body.display = display;
     Ok(Json(success(body, stored.cursor)?))
-}
-
-pub(in crate::entry) fn project_view(value: app::ReportView) -> Result<dto::ReportView, Error> {
-    Ok(dto::ReportView {
-        report: value.report.map(summary).transpose()?,
-        delivery: value.delivery.map(delivery).transpose()?,
-        markdown: value.markdown,
-        display: None,
-    })
 }
 
 pub(super) async fn history(
@@ -194,48 +185,38 @@ pub(super) async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let limit = page_limit(query.limit)?;
-    let scope = format!("browser-report-history:{limit}:{run}");
+    let limit = PageLimit::new(query.limit)?;
+    let scope = format!("browser-report-history:{}:{run}", limit.get());
     let core = &entry.core;
     let after = query
         .cursor
         .as_deref()
         .map(|cursor| {
             let HistoryCursor(time, receipt) = core.decode_cursor(scope.as_bytes(), cursor)?;
-            Ok::<_, Error>(ReportPosition {
+            Ok::<_, Error>(HistoryPosition {
                 published_at_ms: time,
                 receipt_id: parse(&receipt)?,
             })
         })
         .transpose()?;
-    let stored = entry
-        .store
-        .read_report_history(actor, parse(&run)?, after, limit)
+    let stored = core
+        .reports()
+        .read_history(actor, parse(&run)?, after, limit)
         .await?;
     let data = stored.value;
-    let current_receipt_id = data
-        .current_receipt_id
-        .map(|id| resource(id.as_str()))
-        .transpose()?;
-    let delivery = data.delivery.map(delivery).transpose()?;
-    let items = data
-        .items
-        .into_iter()
-        .map(|item| {
-            let position =
-                HistoryCursor(item.published_at_ms, item.reference.receipt_id.to_string());
-            Ok::<_, Error>((summary(item)?, position))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(encode_page(
-        &items,
-        data.next.is_some(),
+        &data.items,
+        data.more,
         stored.cursor,
-        |position| cursor(core.encode_cursor(scope.as_bytes(), position)?),
+        |position| {
+            let position = HistoryCursor(position.published_at_ms, position.receipt_id.to_string());
+            PageCursor::new(&core.encode_cursor(scope.as_bytes(), &position)?)
+                .map_err(|_| Error::Internal)
+        },
         |page| dto::ReportHistory {
             page,
-            current_receipt_id: current_receipt_id.clone(),
-            delivery: delivery.clone(),
+            current_receipt_id: data.current_receipt_id.clone(),
+            delivery: data.delivery.clone(),
         },
     )?)
 }
@@ -247,14 +228,17 @@ pub(super) async fn context(
     Query(query): Query<ContextQuery>,
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let limit = page_limit(query.limit)?;
+    let limit = PageLimit::new(query.limit)?;
     let collection = match query.collection {
         Collection::Dispositions => app::Collection::Dispositions,
         Collection::Findings => app::Collection::Findings,
         Collection::Changes => app::Collection::Changes,
         Collection::Sections => app::Collection::Sections,
     };
-    let scope = format!("browser-report-context:{collection:?}:{limit}:{run}");
+    let scope = format!(
+        "browser-report-context:{collection:?}:{}:{run}",
+        limit.get()
+    );
     let core = &entry.core;
     let after = query
         .cursor
@@ -276,52 +260,47 @@ pub(super) async fn context(
         })
         .transpose()?;
     let receipt = query.receipt_id.as_deref().map(parse).transpose()?;
-    let stored = entry
-        .store
-        .read_report_context(
+    let stored = core
+        .reports()
+        .read_context(
             actor,
             parse(&run)?,
             ContextRequest {
                 receipt,
                 collection,
-                findings: app::FindingSelection::default(),
+                findings: FindingSelection {
+                    state: FindingState::Open,
+                    kind: None,
+                    full_text: false,
+                },
                 after,
                 limit,
             },
         )
         .await?;
     let data = stored.value;
-    let items = data
-        .items
-        .into_iter()
-        .map(|item| {
-            let key = match item.key() {
-                ContextKey::Identity(value) => CursorKey::Identity(value),
-                ContextKey::Offset(value) => CursorKey::Offset(value),
-            };
-            Ok::<_, Error>((descriptor(item)?, key))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let base_report = data.report.as_ref().cloned().map(reference).transpose()?;
-    let user_disposition_version = data.disposition_version;
     Ok(encode_page(
-        &items,
-        data.next.is_some(),
+        &data.items,
+        data.more,
         stored.cursor,
         |key| {
             let report = data.report.as_ref().ok_or(Error::Internal)?;
             let position = ContextCursor {
                 receipt: report.receipt_id.to_string(),
-                hash: report.hash.to_string(),
+                hash: report.sha256.to_string(),
                 revision: data.disposition_version.get(),
-                key: key.clone(),
+                key: match key {
+                    ContextKey::Identity(value) => CursorKey::Identity(value.clone()),
+                    ContextKey::Offset(value) => CursorKey::Offset(*value),
+                },
             };
-            cursor(core.encode_cursor(scope.as_bytes(), &position)?)
+            PageCursor::new(&core.encode_cursor(scope.as_bytes(), &position)?)
+                .map_err(|_| Error::Internal)
         },
         |page| dto::ReportContext {
             page,
-            base_report: base_report.clone(),
-            user_disposition_version,
+            base_report: data.report.clone(),
+            user_disposition_version: data.disposition_version,
         },
     )?)
 }
@@ -335,8 +314,9 @@ pub(super) async fn section(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let receipt = query.receipt_id.as_deref().map(parse).transpose()?;
     let stored = entry
-        .store
-        .read_report_section(
+        .core
+        .reports()
+        .read_section(
             actor,
             parse(&run)?,
             receipt,
@@ -344,10 +324,7 @@ pub(super) async fn section(
             query.characters.unwrap_or(6000),
         )
         .await?;
-    Ok(Json(success(
-        project_section(stored.value)?,
-        stored.cursor,
-    )?))
+    Ok(Json(success(stored.value, stored.cursor)?))
 }
 
 pub(super) async fn source(
@@ -363,20 +340,24 @@ pub(super) async fn source(
     let run: RunId = parse(&run)?;
     let receipt: ReceiptId = parse(&receipt)?;
     let stored = entry
-        .store
-        .read_report(actor.clone(), run.clone(), Some(receipt), false)
+        .core
+        .reports()
+        .read_version(actor.clone(), run.clone(), Some(receipt.clone()), false)
         .await?;
     let report = stored.value.report.ok_or(Error::NotFound)?;
-    let etag = format!("\"{}\"", report.reference.hash);
+    let etag = format!("\"{}\"", report.reference.sha256);
     if headers
         .get(header::IF_MATCH)
         .is_some_and(|value| value.as_bytes() != etag.as_bytes())
     {
         return Err(Error::PreconditionFailed.into());
     }
-    let len = report.stats.byte_length;
-    let reference = report.reference;
-    let receipt_value = reference.receipt_id.to_string();
+    let len = report.stats.byte_length.get();
+    let receipt_value = report.reference.receipt_id.to_string();
+    let reference = app::ReportReference {
+        receipt_id: receipt,
+        hash: report.reference.sha256,
+    };
     let body = Body::from_stream(try_unfold((0_u64, len), move |(ordinal, remaining)| {
         let (entry, actor, run, reference) =
             (entry.clone(), actor.clone(), run.clone(), reference.clone());
@@ -385,8 +366,9 @@ pub(super) async fn source(
                 return Ok(None);
             }
             let chunk = entry
-                .store
-                .read_report_chunk(actor, run, reference, ordinal)
+                .core
+                .reports()
+                .read_chunk(actor, run, reference, ordinal)
                 .await?
                 .ok_or(Error::Internal)?;
             let next = remaining
@@ -407,14 +389,6 @@ pub(super) async fn source(
         .header("x-reviewq-report-receipt", receipt_value)
         .body(body)
         .map_err(|_| Error::Internal.into())
-}
-
-fn page_limit(limit: Option<u16>) -> Result<u16, Error> {
-    let limit = limit.unwrap_or(MAX_REPORT_PAGE);
-    (1..=MAX_REPORT_PAGE)
-        .contains(&limit)
-        .then_some(limit)
-        .ok_or(Error::InvalidRequest)
 }
 
 fn encode_page<'a, T, K, D: Serialize>(
@@ -449,160 +423,6 @@ fn encode_page<'a, T, K, D: Serialize>(
         }
         length /= 2;
     }
-}
-
-fn cursor(value: String) -> Result<PageCursor, Error> {
-    PageCursor::new(&value).map_err(|_| Error::Internal)
-}
-
-fn hash(value: &str) -> Result<ReportHash, Error> {
-    ReportHash::new(value).map_err(|_| Error::Internal)
-}
-
-fn resource(value: &str) -> Result<ResourceId, Error> {
-    ResourceId::new(value).map_err(|_| Error::Internal)
-}
-
-fn reference(value: app::ReportReference) -> Result<dto::ReportReference, Error> {
-    Ok(dto::ReportReference {
-        receipt_id: resource(value.receipt_id.as_str())?,
-        sha256: hash(value.hash.as_str())?,
-    })
-}
-
-fn stats(value: app::ArtifactStats) -> Result<dto::ArtifactStats, Error> {
-    Ok(dto::ArtifactStats {
-        byte_length: count(value.byte_length)?,
-        total_code_points: count(value.total_code_points)?,
-        line_count: count(value.line_count)?,
-        max_line_bytes: count(value.max_line_bytes)?,
-    })
-}
-
-pub(in crate::entry) fn project_section(
-    value: app::ReportSection,
-) -> Result<dto::ReportSection, Error> {
-    Ok(dto::ReportSection {
-        report: reference(value.report)?,
-        text: value.text,
-        offset: count(value.offset)?,
-        next_offset: value.next_offset.map(count).transpose()?,
-        total_code_points: count(value.total_code_points)?,
-        offset_unit: dto::OffsetUnit::UnicodeCodepoints,
-    })
-}
-
-pub(in crate::entry) fn summary(value: app::ReportSummary) -> Result<dto::ReportSummary, Error> {
-    Ok(dto::ReportSummary {
-        reference: reference(value.reference)?,
-        parent_receipt_id: value
-            .parent_receipt_id
-            .map(|id| resource(id.as_str()))
-            .transpose()?,
-        attention_receipt_id: resource(value.attention_receipt_id.as_str())?,
-        reviewed_sha: value.reviewed_sha,
-        revision_reason: value.revision_reason,
-        full_mr_reviewed_sha: value.full_mr_reviewed_sha,
-        coverage_source_sha: value.coverage_source_sha,
-        coverage_target_sha: value.coverage_target_sha,
-        coverage: value.coverage,
-        verdict: value.verdict,
-        finding_count: count(value.finding_count)?,
-        change_count: count(value.change_count)?,
-        published_at: Timestamp::from_unix_milliseconds(value.published_at_ms)
-            .ok_or(Error::Internal)?,
-        stats: stats(value.stats)?,
-    })
-}
-
-fn delivery(value: app::ReportDelivery) -> Result<dto::ReportDelivery, Error> {
-    Ok(dto::ReportDelivery {
-        receipt_id: value
-            .receipt_id
-            .as_ref()
-            .map(|id| resource(id.as_str()))
-            .transpose()?,
-        state: value.state,
-        reason: value.reason,
-    })
-}
-
-fn descriptor(value: Descriptor) -> Result<dto::Descriptor, Error> {
-    let range = |range: app::SourceRange| -> Result<dto::SourceRange, Error> {
-        Ok(dto::SourceRange {
-            offset: count(range.offset)?,
-            length: count(range.length)?,
-            sha256: hash(range.hash.as_str())?,
-        })
-    };
-    Ok(match value {
-        Descriptor::Finding {
-            id,
-            title,
-            severity,
-            blocking,
-            source,
-            details,
-            disposition,
-            ..
-        } => dto::Descriptor::Finding {
-            finding_id: id,
-            title,
-            severity,
-            blocking,
-            // The panel reads only the findings a version shows, each with its card.
-            source: range(source.ok_or(Error::Internal)?)?,
-            disposition: disposition.map(|value| {
-                Box::new(dto::FindingDisposition {
-                    blocking: value.blocking,
-                    publication: value.publication,
-                    reason: value.reason,
-                })
-            }),
-            details: details.map(|details| {
-                Box::new(dto::FindingDetails {
-                    locations: details
-                        .locations
-                        .into_iter()
-                        .map(project_location)
-                        .collect(),
-                    consequence: details.consequence,
-                    evidence: project_basis(details.evidence),
-                })
-            }),
-        },
-        Descriptor::Section { title, source, .. } => dto::Descriptor::Section {
-            title,
-            source: range(source)?,
-        },
-        Descriptor::Change {
-            id,
-            conclusion,
-            reason,
-            checked_sha,
-            discussion_ids,
-        } => dto::Descriptor::Change {
-            finding_id: id,
-            reason,
-            checked_sha,
-            discussion_ids: discussion_ids
-                .iter()
-                .map(|id| resource(id))
-                .collect::<Result<_, _>>()?,
-            conclusion,
-        },
-        Descriptor::Disposition {
-            id,
-            blocking,
-            publication,
-            reason,
-        } => dto::Descriptor::Disposition {
-            finding_id: id,
-            blocking,
-            reason,
-            publication,
-        },
-    })
 }
 
 pub(in crate::entry) fn project_location(value: app::FindingLocation) -> dto::FindingLocation {

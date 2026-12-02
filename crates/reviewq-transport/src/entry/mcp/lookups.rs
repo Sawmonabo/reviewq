@@ -10,8 +10,8 @@ use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::reports::{
-    self as app, Collection, ContextKey, ContextPosition, ContextRequest, Descriptor,
-    FindingSelection, ReportPosition,
+    self as app, Collection, ContextKey, ContextPosition, ContextRequest, FindingSelection,
+    HistoryPosition, PageLimit, PublishedFinding,
 };
 use reviewq_protocol::api::transcripts::Direction;
 use reviewq_protocol::ids::numbers::Revision;
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::operations::{fit, select};
-use crate::entry::features::reports::{project_basis, project_location, summary};
+use crate::entry::features::reports::{project_basis, project_location};
 use crate::entry::pages::parse;
 use crate::entry::{Entry, history};
 
@@ -52,13 +52,8 @@ pub(super) async fn findings(
     // The run `get_review` would return a report for: the session's, or the lead's.
     let (run, session) = select(entry, &actor, review, session).await?;
     let limit = page_limit(args.limit, DEFAULT_FINDINGS)?;
-    let state = args.state.unwrap_or(FindingState::All);
     let selection = FindingSelection {
-        state: match state {
-            FindingState::Open => app::FindingState::Open,
-            FindingState::Retired => app::FindingState::Retired,
-            FindingState::All => app::FindingState::All,
-        },
+        state: args.state.unwrap_or(FindingState::All),
         kind: args.kind,
         full_text: true,
     };
@@ -81,9 +76,9 @@ pub(super) async fn findings(
         })
         .transpose()?;
     let receipt: Option<ReceiptId> = args.receipt_id.map(|id| parse(id.as_str())).transpose()?;
-    let context = entry
-        .store
-        .read_report_context(
+    let context = core
+        .reports()
+        .read_findings(
             actor,
             run.clone(),
             ContextRequest {
@@ -91,7 +86,7 @@ pub(super) async fn findings(
                 collection: Collection::Findings,
                 findings: selection,
                 after,
-                limit,
+                limit: PageLimit::new(Some(limit))?,
             },
         )
         .await?
@@ -112,8 +107,7 @@ pub(super) async fn findings(
         return Ok(page(Value::Null, Vec::new(), None));
     };
     let mut items = Vec::with_capacity(context.items.len());
-    for item in context.items {
-        let key = item.key();
+    for (item, key) in context.items {
         let ContextKey::Identity(id) = key else {
             return Err(Error::Internal);
         };
@@ -124,14 +118,15 @@ pub(super) async fn findings(
             purpose.as_bytes(),
             &FindingsCursor {
                 receipt: report.receipt_id.to_string(),
-                hash: report.hash.to_string(),
+                hash: report.sha256.to_string(),
                 revision: context.disposition_version.get(),
                 after: id.clone(),
             },
         )
     };
-    let version = json!({"receiptId": report.receipt_id.as_str(), "sha256": report.hash.as_str()});
-    fit_items(&items, context.next.is_some(), cursor, |findings, next| {
+    let version =
+        json!({"receiptId": report.receipt_id.as_str(), "sha256": report.sha256.as_str()});
+    fit_items(&items, context.more, cursor, |findings, next| {
         page(version.clone(), findings, next)
     })
 }
@@ -139,8 +134,8 @@ pub(super) async fn findings(
 /// One finding as `get_findings` returns it. `card` is the range of its card in this
 /// version's text, in code points, which `get_review` reads with `report.kind` `section`; a
 /// retired finding's card is in the parent version.
-fn finding(item: Descriptor) -> Result<Value, Error> {
-    let Descriptor::Finding {
+fn finding(item: PublishedFinding) -> Result<Value, Error> {
+    let PublishedFinding {
         id,
         title,
         severity,
@@ -150,10 +145,7 @@ fn finding(item: Descriptor) -> Result<Value, Error> {
         disposition,
         retired,
         outcome,
-    } = item
-    else {
-        return Err(Error::Internal);
-    };
+    } = item;
     let details = details.ok_or(Error::Internal)?;
     Ok(json!({
         "findingId": id,
@@ -198,29 +190,33 @@ pub(super) async fn versions(
         .as_deref()
         .map(|token| {
             let (time, receipt): (i64, String) = core.decode_cursor(purpose.as_bytes(), token)?;
-            Ok::<_, Error>(ReportPosition {
+            Ok::<_, Error>(HistoryPosition {
                 published_at_ms: time,
                 receipt_id: parse(&receipt)?,
             })
         })
         .transpose()?;
-    let history = entry
-        .store
-        .read_report_history(actor, run, after, limit)
+    let history = core
+        .reports()
+        .read_history(actor, run, after, PageLimit::new(Some(limit))?)
         .await?
         .value;
     let current = history.current_receipt_id.map(|id| id.to_string());
     let items = history
         .items
         .into_iter()
-        .map(|item| {
-            let position = (item.published_at_ms, item.reference.receipt_id.to_string());
-            let value = serde_json::to_value(summary(item)?).map_err(|_| Error::Internal)?;
+        .map(|(item, position)| {
+            let value = serde_json::to_value(item).map_err(|_| Error::Internal)?;
             Ok::<_, Error>((value, position))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let cursor = |position: &(i64, String)| core.encode_cursor(purpose.as_bytes(), position);
-    fit_items(&items, history.next.is_some(), cursor, |versions, next| {
+    let cursor = |position: &HistoryPosition| {
+        core.encode_cursor(
+            purpose.as_bytes(),
+            &(position.published_at_ms, position.receipt_id.as_str()),
+        )
+    };
+    fit_items(&items, history.more, cursor, |versions, next| {
         json!({
             "kind": "versions",
             "value": {

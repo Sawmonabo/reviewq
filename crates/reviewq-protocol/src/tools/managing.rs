@@ -126,7 +126,7 @@ pub struct GetFindings {
 /// Which findings of a published version a read returns. A version shows its open findings
 /// and records the outcome that retired each finding it closed; it holds nothing about a
 /// finding retired by an earlier version.
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum FindingState {

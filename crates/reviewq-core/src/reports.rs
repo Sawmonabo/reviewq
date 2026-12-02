@@ -7,12 +7,9 @@
 
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::{
-    Coverage, FindingBasisKind, FindingConclusion, FindingKind, Publication, ReportDeliveryState,
-    Severity, Verdict,
+    Coverage, FindingBasisKind, FindingConclusion, Publication, Verdict,
 };
-use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
 use reviewq_store::{Cache, CacheSpec, Schema};
 
@@ -53,11 +50,15 @@ pub use snapshot::{
     SnapshotGuard,
 };
 pub use tool_calls::runs_called_from;
+pub use version_context::{
+    Collection, ContextKey, ContextPosition, ContextRequest, FindingChange, FindingPreview,
+    FindingSelection, PublishedFinding, ReportContextRows,
+};
+pub use versions::{HistoryPosition, ReportHistoryRows};
 pub(crate) use versions::{authorize_feedback, authorize_run};
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::hosts::MessageBody;
 use crate::{Core, Error};
 use display_index::Builds;
 
@@ -103,7 +104,6 @@ pub(crate) const DISPLAY_CACHE: CacheSpec = CacheSpec {
     max_pages: 4096,
 };
 
-pub const MAX_REPORT_PAGE: u16 = 50;
 pub const MAX_SECTION_SCALARS: u32 = 12_000;
 /// Largest stored chunk of a report's text.
 pub const CHUNK_BYTES: usize = 64 * 1024;
@@ -118,6 +118,27 @@ pub struct Reports<'a> {
 impl Core {
     pub fn reports(&self) -> Reports<'_> {
         Reports { core: self }
+    }
+}
+
+/// A report page's length: none is the longest, 50; outside 1 to 50 is `InvalidRequest`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageLimit(u16);
+
+impl PageLimit {
+    /// The longest page, and the length of a page the caller does not size.
+    const MAX: u16 = 50;
+
+    pub fn new(limit: Option<u16>) -> Result<Self, Error> {
+        let limit = limit.unwrap_or(Self::MAX);
+        (1..=Self::MAX)
+            .contains(&limit)
+            .then_some(Self(limit))
+            .ok_or(Error::InvalidRequest)
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
     }
 }
 
@@ -212,97 +233,6 @@ pub struct ReportSummary {
     pub stats: ArtifactStats,
 }
 
-pub struct ReportDelivery {
-    pub receipt_id: Option<ReceiptId>,
-    pub state: ReportDeliveryState,
-    pub reason: Option<String>,
-}
-
-pub struct ReportView {
-    pub report: Option<ReportSummary>,
-    pub delivery: Option<ReportDelivery>,
-    pub markdown: Option<String>,
-}
-
-#[derive(Clone)]
-pub struct ReportPosition {
-    pub published_at_ms: i64,
-    pub receipt_id: ReceiptId,
-}
-
-pub struct ReportHistory {
-    pub items: Vec<ReportSummary>,
-    pub next: Option<ReportPosition>,
-    pub current_receipt_id: Option<ReceiptId>,
-    pub delivery: Option<ReportDelivery>,
-}
-
-pub struct ReportSection {
-    pub report: ReportReference,
-    pub text: String,
-    pub offset: u64,
-    pub next_offset: Option<u64>,
-    pub total_code_points: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum Collection {
-    #[default]
-    Dispositions,
-    Findings,
-    Changes,
-    Sections,
-}
-
-#[derive(Clone)]
-pub enum ContextKey {
-    Identity(String),
-    Offset(u64),
-}
-
-pub struct ContextPosition {
-    pub report: ReportReference,
-    pub disposition_version: Revision,
-    pub key: ContextKey,
-}
-
-pub struct ContextRequest {
-    pub receipt: Option<ReceiptId>,
-    pub collection: Collection,
-    /// Which findings a `Findings` read returns; other collections ignore it.
-    pub findings: FindingSelection,
-    pub after: Option<ContextPosition>,
-    pub limit: u16,
-}
-
-/// Which findings of a version a `Findings` read returns, and how much of each.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FindingSelection {
-    pub state: FindingState,
-    pub kind: Option<FindingKind>,
-    /// Whether each finding carries its issue, proposed comment and the note that comment
-    /// replies to. The Findings panel leaves them out, as it shows them from the report text.
-    pub full_text: bool,
-}
-
-/// A finding's place in one version, from what the version records. `Open`: the version shows
-/// it. `Retired`: the version records an outcome that retires a finding its parent showed. A
-/// finding retired by an earlier version is in neither set.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum FindingState {
-    #[default]
-    Open,
-    Retired,
-    All,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SourceRange {
-    pub offset: u64,
-    pub length: u64,
-    pub hash: ReportHash,
-}
-
 /// A file a finding points at, with an optional 1-based line.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FindingLocation {
@@ -331,201 +261,11 @@ pub struct FindingDetails {
     pub details: Option<String>,
 }
 
-/// A finding's fields at the record revision a version published. The Findings panel shows
-/// all but `issue`, `proposed_comment` and `reply_to_note` beside its title and badges, and
-/// reads the rest in the report text at the descriptor's `source`; a full-text read fills
-/// those three as well.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FindingPreview {
-    pub kind: FindingKind,
-    pub locations: Vec<FindingLocation>,
-    pub consequence: String,
-    pub evidence: FindingBasis,
-    pub issue: Option<String>,
-    pub proposed_comment: Option<String>,
-    pub reply_to_note: Option<String>,
-}
-
-/// The outcome a version records for one of its findings.
-#[derive(Clone)]
-pub struct FindingChange {
-    pub conclusion: FindingConclusion,
-    pub reason: String,
-    pub checked_sha: Option<GitSha>,
-}
-
 #[derive(Clone)]
 pub struct FindingDisposition {
     pub blocking: Option<bool>,
     pub publication: Option<Publication>,
     pub reason: String,
-}
-
-#[derive(Clone)]
-pub enum Descriptor {
-    Finding {
-        id: String,
-        title: String,
-        severity: Severity,
-        blocking: bool,
-        /// The card's range in this version's text; `None` for a retired finding, whose card
-        /// is in the parent version.
-        source: Option<SourceRange>,
-        details: Option<Box<FindingPreview>>,
-        disposition: Option<Box<FindingDisposition>>,
-        retired: bool,
-        outcome: Option<Box<FindingChange>>,
-    },
-    Change {
-        id: String,
-        conclusion: FindingConclusion,
-        reason: String,
-        checked_sha: Option<GitSha>,
-        discussion_ids: Vec<String>,
-    },
-    Disposition {
-        id: String,
-        blocking: Option<bool>,
-        publication: Option<Publication>,
-        reason: String,
-    },
-    Section {
-        title: String,
-        source: SourceRange,
-        cursor_offset: u64,
-    },
-}
-
-impl Descriptor {
-    pub fn key(&self) -> ContextKey {
-        match self {
-            Self::Finding { id, .. } | Self::Change { id, .. } | Self::Disposition { id, .. } => {
-                ContextKey::Identity(id.clone())
-            }
-            Self::Section { cursor_offset, .. } => ContextKey::Offset(*cursor_offset),
-        }
-    }
-}
-
-pub struct ReportContext {
-    pub report: Option<ReportReference>,
-    pub disposition_version: Revision,
-    pub items: Vec<Descriptor>,
-    pub next: Option<ContextPosition>,
-}
-
-pub enum QuoteResolution {
-    Missing,
-    Ambiguous,
-    Unique { offset: u64, length: u64 },
-}
-
-pub struct ReportSourceRange {
-    pub markdown: String,
-    pub scalar_start: u64,
-}
-
-pub trait ReportStore: Send + Sync {
-    fn read_report(
-        &self,
-        actor: Actor,
-        run: RunId,
-        receipt: Option<ReceiptId>,
-        markdown: bool,
-    ) -> BoxFuture<'_, Result<Snapshot<ReportView>, Error>>;
-    fn read_report_window(
-        &self,
-        actor: Actor,
-        run: RunId,
-        report: ReportReference,
-        position: DisplayWindowPosition,
-    ) -> BoxFuture<'_, Result<Snapshot<DisplayWindow>, Error>>;
-    fn resolve_report_quote(
-        &self,
-        actor: Actor,
-        run: RunId,
-        report: ReportReference,
-        text: MessageBody,
-    ) -> BoxFuture<'_, Result<Snapshot<QuoteResolution>, Error>>;
-    fn read_report_history(
-        &self,
-        actor: Actor,
-        run: RunId,
-        after: Option<ReportPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ReportHistory>, Error>>;
-    fn read_report_context(
-        &self,
-        actor: Actor,
-        run: RunId,
-        request: ContextRequest,
-    ) -> BoxFuture<'_, Result<Snapshot<ReportContext>, Error>>;
-    fn read_report_section(
-        &self,
-        actor: Actor,
-        run: RunId,
-        receipt: Option<ReceiptId>,
-        offset: u64,
-        characters: u32,
-    ) -> BoxFuture<'_, Result<Snapshot<ReportSection>, Error>>;
-    fn read_report_bytes(
-        &self,
-        actor: Actor,
-        run: RunId,
-        report: ReportReference,
-        bytes: std::ops::Range<u64>,
-    ) -> BoxFuture<'_, Result<Snapshot<ReportSourceRange>, Error>>;
-    fn read_report_chunk(
-        &self,
-        actor: Actor,
-        run: RunId,
-        report: ReportReference,
-        ordinal: u64,
-    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>>;
-}
-
-#[derive(Clone)]
-pub struct DispositionEdit {
-    pub run: RunId,
-    pub receipt: ReceiptId,
-    pub expected_revision: Revision,
-    pub finding_id: String,
-    pub submission: SubmissionId,
-    pub blocking: Option<bool>,
-    pub publication: Option<Publication>,
-    pub reason: String,
-}
-
-pub struct DispositionReceipt {
-    pub receipt_id: ReceiptId,
-    pub disposition_version: Revision,
-    pub finding: Descriptor,
-}
-
-pub struct ViewedReport {
-    pub run: RunId,
-    pub receipt: ReceiptId,
-    pub submission: SubmissionId,
-    pub rendered_batch_id: Option<String>,
-}
-
-pub struct ViewReceipt {
-    pub receipt_id: ReceiptId,
-    pub previous_receipt_id: Option<ReceiptId>,
-    pub rendered_batch_id: Option<String>,
-}
-
-pub trait ReportMutationStore: Send + Sync {
-    fn set_disposition(
-        &self,
-        actor: Actor,
-        edit: DispositionEdit,
-    ) -> BoxFuture<'_, Result<Snapshot<DispositionReceipt>, Error>>;
-    fn mark_report_viewed(
-        &self,
-        actor: Actor,
-        view: ViewedReport,
-    ) -> BoxFuture<'_, Result<Snapshot<ViewReceipt>, Error>>;
 }
 
 pub async fn send_feedback(

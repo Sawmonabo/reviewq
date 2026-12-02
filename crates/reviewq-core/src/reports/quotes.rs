@@ -1,11 +1,11 @@
 //! Find the unique exact passage in a published report.
 
+use reviewq_protocol::api::reports::{OffsetUnit, QuoteResolution};
 use rusqlite::Connection;
 
-use super::versions::{Version, raw, read_count};
+use super::versions::{Version, count, raw, read_count};
 use crate::Error;
 use crate::markdown::require_markdown_budget;
-use crate::reports::QuoteResolution;
 
 pub(super) fn resolve(
     connection: &Connection,
@@ -69,8 +69,9 @@ pub(super) fn resolve(
     }
     Ok(match first {
         Some(offset) => QuoteResolution::Unique {
-            offset,
-            length: text.chars().count() as u64,
+            offset: count(offset)?,
+            length: count(text.chars().count() as u64)?,
+            unit: OffsetUnit::UnicodeCodepoints,
         },
         None => QuoteResolution::Missing,
     })

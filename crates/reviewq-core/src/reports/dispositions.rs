@@ -1,56 +1,107 @@
-use futures_util::future::BoxFuture;
-use reviewq_protocol::api::reports::Publication;
+//! A user's disposition of a finding and the record that a user viewed a version, each
+//! replayed by its submission.
+
+use std::str::FromStr;
+
+use reviewq_protocol::api::reports::{
+    Descriptor, DispositionReceipt, DispositionRequest, Publication, ViewedReceipt, ViewedRequest,
+};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{FindingId, ReceiptId, RunId};
+use reviewq_protocol::ids::{FindingId, ReceiptId, ResourceId, RunId, SubmissionId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use super::versions::authorize_run;
-use crate::Core;
+use super::versions::{authorize_run, resource};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
-use crate::events::Snapshot;
-use crate::events::snapshot;
+use crate::events::{Snapshot, snapshot};
 use crate::followups::mark_result_read;
 use crate::receipts::{record_receipt, verify_replay};
-use crate::reports::{
-    Descriptor, DispositionEdit, DispositionReceipt, ReportMutationStore, ViewReceipt, ViewedReport,
-};
+use crate::reports::Reports;
 use crate::rows::{parse, parsed_optional, text};
 
 const DISPOSITION: &str = "report_disposition";
 const VIEWED: &str = "report_viewed";
 
-impl ReportMutationStore for Core {
-    fn set_disposition(
-        &self,
+/// One disposition edit of `run`, from the request body.
+struct DispositionEdit {
+    run: RunId,
+    receipt: ReceiptId,
+    expected_revision: Revision,
+    finding_id: FindingId,
+    submission: SubmissionId,
+    blocking: Option<bool>,
+    publication: Option<Publication>,
+    reason: String,
+}
+
+/// One record that the user viewed a version of `run`, from the request body.
+struct ViewedReport {
+    run: RunId,
+    receipt: ReceiptId,
+    submission: SubmissionId,
+    rendered_batch_id: Option<ResourceId>,
+}
+
+impl Reports<'_> {
+    /// Sets the user's blocking or publication choice on a finding of the run's current
+    /// version, at the disposition version the request expects. A replayed submission
+    /// returns its stored result.
+    pub async fn set_disposition(
+        self,
         actor: Actor,
-        edit: DispositionEdit,
-    ) -> BoxFuture<'_, Result<Snapshot<DispositionReceipt>, Error>> {
-        Box::pin(async move {
-            if edit.finding_id.parse::<FindingId>().is_err()
-                || edit.reason.trim().is_empty()
-                || edit.reason.len() > 384
-                || (edit.blocking.is_none() && edit.publication.is_none())
-            {
-                return Err(Error::InvalidRequest);
-            }
-            self.store()
-                .write(move |tx| disposition(tx, actor, edit))
-                .await
-        })
+        run: RunId,
+        request: DispositionRequest,
+    ) -> Result<Snapshot<DispositionReceipt>, Error> {
+        let patch = request.disposition;
+        let edit = DispositionEdit {
+            run,
+            receipt: field(request.receipt_id.as_str())?,
+            expected_revision: request
+                .expected_version
+                .get()
+                .try_into()
+                .map_err(|_| Error::InvalidRequest)?,
+            finding_id: request.finding_id,
+            submission: field(request.submission_id.as_str())?,
+            blocking: patch.blocking,
+            publication: patch.publication,
+            reason: patch.reason,
+        };
+        if edit.reason.trim().is_empty()
+            || edit.reason.len() > 384
+            || (edit.blocking.is_none() && edit.publication.is_none())
+        {
+            return Err(Error::InvalidRequest);
+        }
+        self.core
+            .store()
+            .write(move |tx| disposition(tx, actor, edit))
+            .await
     }
 
-    fn mark_report_viewed(
-        &self,
+    /// Records that the user viewed a version of the run, and read the follow-up result the
+    /// request names. A replayed submission returns its stored result.
+    pub async fn mark_viewed(
+        self,
         actor: Actor,
-        view: ViewedReport,
-    ) -> BoxFuture<'_, Result<Snapshot<ViewReceipt>, Error>> {
-        Box::pin(async move { self.store().write(move |tx| viewed(tx, actor, view)).await })
+        run: RunId,
+        request: ViewedRequest,
+    ) -> Result<Snapshot<ViewedReceipt>, Error> {
+        let view = ViewedReport {
+            run,
+            receipt: field(request.receipt_id.as_str())?,
+            submission: field(request.submission_id.as_str())?,
+            rendered_batch_id: request.rendered_batch_id,
+        };
+        self.core
+            .store()
+            .write(move |tx| viewed(tx, actor, view))
+            .await
     }
 }
 
@@ -68,9 +119,7 @@ fn disposition(
 ) -> Result<Snapshot<DispositionReceipt>, Error> {
     let db = &**tx;
     authorize(db, &actor, &edit.run)?;
-    // An ID that is not a finding's names none: a replay of it has no stored row, and an edit
-    // of it finds no published finding.
-    let finding = edit.finding_id.parse::<FindingId>().ok();
+    let finding = edit.finding_id;
     let digest = disposition_digest(&edit);
     let key = actor.key();
     if verify_replay(db, &key, DISPOSITION, &edit.submission, &digest)? {
@@ -80,7 +129,6 @@ fn disposition(
             params![key.as_slice(), DISPOSITION, edit.submission.as_str()],
             |row| row.get::<_, i64>(0),
         )?;
-        let finding = finding.ok_or(Error::Internal)?;
         return report_disposition(db, &edit.run, edit.receipt, finding, revision);
     }
     let head: Option<(String, i64)> = db
@@ -96,9 +144,6 @@ fn disposition(
     if receipt != edit.receipt.as_str() || revision != edit.expected_revision.as_sqlite_integer() {
         return Err(Error::StaleRevision);
     }
-    let Some(finding) = finding else {
-        return Err(Error::NotFound);
-    };
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding=?3)",
         params![edit.run.as_str(), edit.receipt.as_str(), finding.number()], |row| row.get(0),
@@ -152,7 +197,7 @@ fn disposition_digest(edit: &DispositionEdit) -> [u8; 32] {
     for field in [
         edit.run.as_str(),
         edit.receipt.as_str(),
-        &edit.finding_id,
+        &edit.finding_id.to_string(),
         &edit.reason,
     ] {
         update_framed(&mut digest, field.as_bytes());
@@ -176,6 +221,7 @@ fn report_disposition(
     id: FindingId,
     revision: i64,
 ) -> Result<Snapshot<DispositionReceipt>, Error> {
+    let receipt_id = resource(&receipt)?;
     let mut statement = db.prepare_cached(
         "SELECT blocking, publication, reason FROM finding_dispositions
          WHERE run_id=?1 AND disposition_version=?2 AND finding=?3",
@@ -185,10 +231,10 @@ fn report_disposition(
     snapshot(
         db,
         DispositionReceipt {
-            receipt_id: receipt,
-            disposition_version: Revision::try_from(revision).map_err(|_| Error::Internal)?,
+            receipt_id,
+            user_disposition_version: Revision::try_from(revision).map_err(|_| Error::Internal)?,
             finding: Descriptor::Disposition {
-                id: id.to_string(),
+                finding_id: id.to_string(),
                 blocking: row.get(0)?,
                 publication: parsed_optional::<Publication>(row, 1)?,
                 reason: row.get(2)?,
@@ -201,14 +247,16 @@ fn viewed(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     view: ViewedReport,
-) -> Result<Snapshot<ViewReceipt>, Error> {
+) -> Result<Snapshot<ViewedReceipt>, Error> {
     let db = &**tx;
     authorize(db, &actor, &view.run)?;
     let mut hash = Sha256::new();
     for field in [
         view.run.as_str(),
         view.receipt.as_str(),
-        view.rendered_batch_id.as_deref().unwrap_or(""),
+        view.rendered_batch_id
+            .as_ref()
+            .map_or("", ResourceId::as_str),
     ] {
         update_framed(&mut hash, field.as_bytes());
     }
@@ -228,9 +276,9 @@ fn viewed(
     if let Some(batch) = &view.rendered_batch_id {
         let review = db.query_row(
             "SELECT review_id FROM followup_results WHERE run_id=?1 AND receipt_id=?2 AND batch_id=?3",
-            params![view.run.as_str(), view.receipt.as_str(), batch], |row| row.get::<_, String>(0),
+            params![view.run.as_str(), view.receipt.as_str(), batch.as_str()], |row| row.get::<_, String>(0),
         ).optional()?.ok_or(Error::NotFound)?;
-        if mark_result_read(db, &key, &review, batch, time)? {
+        if mark_result_read(db, &key, &review, batch.as_str(), time)? {
             keys.push(ResourceKey::Followup(Some(parse(&review)?)));
         }
     }
@@ -247,15 +295,15 @@ fn viewed(
         "INSERT INTO report_mutation_receipts(actor_key, operation, submission_id, run_id, receipt_id,
              previous_receipt_id, rendered_batch_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![key.as_slice(), VIEWED, view.submission.as_str(), view.run.as_str(),
-            view.receipt.as_str(), previous, view.rendered_batch_id],
+            view.receipt.as_str(), previous, view.rendered_batch_id.as_ref().map(ResourceId::as_str)],
     )?;
     if !keys.is_empty() {
         crate::events::record(tx, &keys)?;
     }
     snapshot(
         tx,
-        ViewReceipt {
-            receipt_id: view.receipt,
+        ViewedReceipt {
+            receipt_id: resource(&view.receipt)?,
             previous_receipt_id: previous.as_deref().map(parse).transpose()?,
             rendered_batch_id: view.rendered_batch_id,
         },
@@ -266,7 +314,7 @@ fn replay_viewed(
     db: &Connection,
     key: &[u8; 32],
     view: &ViewedReport,
-) -> Result<Snapshot<ViewReceipt>, Error> {
+) -> Result<Snapshot<ViewedReceipt>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT receipt_id, previous_receipt_id, rendered_batch_id FROM report_mutation_receipts
          WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
@@ -275,10 +323,15 @@ fn replay_viewed(
     let row: &Row<'_> = rows.next()?.ok_or(Error::Internal)?;
     snapshot(
         db,
-        ViewReceipt {
+        ViewedReceipt {
             receipt_id: parse(text(row, 0)?)?,
             previous_receipt_id: parsed_optional(row, 1)?,
-            rendered_batch_id: row.get(2)?,
+            rendered_batch_id: parsed_optional(row, 2)?,
         },
     )
+}
+
+/// A request body's ID, which `InvalidRequest` refuses when it does not parse.
+fn field<T: FromStr>(value: &str) -> Result<T, Error> {
+    value.parse().map_err(|_| Error::InvalidRequest)
 }

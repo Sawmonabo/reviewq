@@ -19,7 +19,6 @@ use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
-use reviewq_core::reports::{ReportMutationStore, ReportStore};
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::AsyncQuestionReads;
@@ -76,8 +75,6 @@ pub trait Store:
     + Polling
     + QuestionCallbacks
     + reviewq_core::hosts::QuestionStore
-    + ReportStore
-    + ReportMutationStore
     + MessageHistoryStore
     + LaunchStore
     + reviewq_core::hosts::recovery::RecoveryStore
@@ -91,8 +88,6 @@ impl<
         + Polling
         + QuestionCallbacks
         + reviewq_core::hosts::QuestionStore
-        + ReportStore
-        + ReportMutationStore
         + MessageHistoryStore
         + LaunchStore
         + reviewq_core::hosts::recovery::RecoveryStore,

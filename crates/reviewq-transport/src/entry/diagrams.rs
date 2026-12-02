@@ -14,7 +14,7 @@ use reviewq_core::actor::Actor;
 /// The key of a drawing made ahead, owned with the diagram source it digests.
 pub(super) use reviewq_core::markdown::drawing_digest as digest;
 use reviewq_core::markdown::{DRAWING_RECIPE, mermaid_sources};
-use reviewq_core::reports::{DrawingOutput, ReportReference};
+use reviewq_core::reports::DrawingOutput;
 use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
 use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
 use serde::{Deserialize, Serialize};
@@ -98,11 +98,11 @@ struct Locator {
 }
 
 impl Owner {
-    pub(super) fn report(run: &RunId, reference: &ReportReference) -> Self {
+    pub(super) fn report(run: &RunId, receipt: &str, hash: &ReportHash) -> Self {
         Self::Report {
             run: run.to_string(),
-            receipt: reference.receipt_id.to_string(),
-            report_hash: reference.hash.to_string(),
+            receipt: receipt.to_owned(),
+            report_hash: hash.to_string(),
         }
     }
 }
@@ -324,13 +324,14 @@ async fn authorized(entry: &Entry, actor: Actor, owner: &Owner, hash: &str) -> R
             report_hash,
         } => {
             let value = entry
-                .store
-                .read_report(actor, parse(run)?, Some(parse(receipt)?), false)
+                .core
+                .reports()
+                .read_version(actor, parse(run)?, Some(parse(receipt)?), false)
                 .await?
                 .value;
             if value
                 .report
-                .is_none_or(|report| report.reference.hash.as_str() != report_hash)
+                .is_none_or(|report| report.reference.sha256.as_str() != report_hash)
             {
                 return Err(Error::CursorExpired);
             }

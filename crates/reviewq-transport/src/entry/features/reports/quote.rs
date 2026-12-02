@@ -7,13 +7,12 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::hosts::MessageBody;
-use reviewq_core::reports::{QuoteResolution, ReportReference};
-use reviewq_protocol::api::reports::{OffsetUnit, QuoteResolveRequest, ResolvedQuote};
+use reviewq_core::reports::ReportReference;
+use reviewq_protocol::api::reports::{QuoteResolveRequest, ResolvedQuote};
 use reviewq_protocol::reply::Success;
 
-use super::resource;
 use crate::entry::error::{ApiBytes, ApiPath as Path};
-use crate::entry::pages::{count, parse, success};
+use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
 
 pub(in crate::entry) async fn resolve(
@@ -30,31 +29,14 @@ pub(in crate::entry) async fn resolve(
         hash: parse(input.sha256.as_str())?,
     };
     let stored = entry
-        .store
-        .resolve_report_quote(
+        .core
+        .reports()
+        .resolve_quote(
             actor,
             parse(&run)?,
-            reference.clone(),
+            reference,
             MessageBody::new(input.text.as_str())?,
         )
         .await?;
-    let result = match stored.value {
-        QuoteResolution::Missing => reviewq_protocol::api::reports::QuoteResolution::Missing,
-        QuoteResolution::Ambiguous => reviewq_protocol::api::reports::QuoteResolution::Ambiguous,
-        QuoteResolution::Unique { offset, length } => {
-            reviewq_protocol::api::reports::QuoteResolution::Unique {
-                offset: count(offset)?,
-                length: count(length)?,
-                unit: OffsetUnit::UnicodeCodepoints,
-            }
-        }
-    };
-    Ok(Json(success(
-        ResolvedQuote {
-            receipt_id: resource(reference.receipt_id.as_str())?,
-            sha256: input.sha256,
-            result,
-        },
-        stored.cursor,
-    )?))
+    Ok(Json(success(stored.value, stored.cursor)?))
 }

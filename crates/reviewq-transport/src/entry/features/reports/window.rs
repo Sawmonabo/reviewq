@@ -13,10 +13,9 @@ use reviewq_core::reports::{
     DISPLAY_INDEX_FORMAT, DisplayWindowPosition, DisplayWindowState, ReportReference,
 };
 use reviewq_protocol::api::reports as dto;
-use reviewq_protocol::ids::RunId;
+use reviewq_protocol::ids::{PageCursor, RunId};
 use serde::{Deserialize, Serialize};
 
-use super::{cursor, summary};
 use crate::entry::diagrams::{self, Owner};
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
@@ -84,11 +83,12 @@ pub(in crate::entry) async fn read(
         (Some(from), Some(to), None, false) => DisplayWindowPosition::Exact { from, to },
         _ => return Err(Error::InvalidRequest.into()),
     };
-    let stored = entry
-        .store
-        .read_report_window(actor.clone(), run.clone(), report.clone(), position)
+    let stored = core
+        .reports()
+        .read_window(actor.clone(), run.clone(), report.clone(), position)
         .await?;
-    let result = match stored.value.state {
+    let (summary, state) = stored.value;
+    let result = match state {
         DisplayWindowState::Ready {
             total_blocks,
             blocks,
@@ -96,14 +96,17 @@ pub(in crate::entry) async fn read(
             next,
             layout,
         } => {
-            let token = |position| cursor(core.encode_cursor(scope.as_bytes(), &position)?);
+            let token = |position| {
+                PageCursor::new(&core.encode_cursor(scope.as_bytes(), &position)?)
+                    .map_err(|_| Error::Internal)
+            };
             let mut projected = Vec::with_capacity(blocks.len());
             let mut include_table = true;
             for block in blocks {
                 let mut display = diagrams::observe(
                     &entry,
                     &actor,
-                    Owner::report(&run, &report),
+                    Owner::report(&run, report.receipt_id.as_str(), &report.hash),
                     &block.markdown,
                     font.as_ref(),
                 );
@@ -132,7 +135,7 @@ pub(in crate::entry) async fn read(
     };
     let mut response = success(
         dto::ReportWindow {
-            report: summary(stored.value.report)?,
+            report: summary,
             index_format: count(u64::from(DISPLAY_INDEX_FORMAT))?,
             result,
         },

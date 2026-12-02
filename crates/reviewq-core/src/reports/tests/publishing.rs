@@ -4,11 +4,12 @@ use std::os::unix::fs::PermissionsExt;
 
 use reviewq_protocol::api::notifications::{InboxView, NotificationKind};
 use reviewq_protocol::api::reports::{
-    Coverage, FailureKind, FindingConclusion, NoteSection, PassKind, ReportDeliveryState, Severity,
-    Verdict, VersionKind,
+    Coverage, Descriptor, DispositionPatch, DispositionRequest, FailureKind, FindingConclusion,
+    NoteSection, PassKind, ReportDeliveryState, Severity, Verdict, VersionKind,
 };
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::{FindingId, GitSha, ReportHash, RunId};
+use reviewq_protocol::tools::managing::FindingState;
 use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
@@ -21,9 +22,8 @@ use crate::actor::Actor;
 use crate::hosts::identity::HostProvider::Claude;
 use crate::queue::ManagementFilter;
 use crate::reports::{
-    ArtifactStats, Assessment, Collection, ContextRequest, Descriptor, DispositionEdit,
-    FindingSelection, FindingState, ReportEdits, ReportMutationStore, ReportStore,
-    RevisionEvidence,
+    ArtifactStats, Assessment, Collection, ContextRequest, FindingSelection, PageLimit,
+    PublishedFinding, ReportEdits, RevisionEvidence,
 };
 use crate::reports::{
     CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind, Composed,
@@ -67,7 +67,9 @@ fn publish_is_conditional() {
         file_notes(&store, &[NoteSection::Summary]).await;
         let outcome = store.reports().commit_publish(full_review(early)).await;
         assert_eq!(outcome.unwrap(), PublishOutcome::Stale);
-        let view = store.read_report(actor.clone(), run_id.clone(), None, false);
+        let view = store
+            .reports()
+            .read_version(actor.clone(), run_id.clone(), None, false);
         let view = view.await.unwrap().value;
         assert!(view.report.is_none());
         assert_eq!(view.delivery.unwrap().state, ReportDeliveryState::Failed);
@@ -84,37 +86,50 @@ fn publish_is_conditional() {
             panic!("a current snapshot publishes");
         };
         assert_eq!(inbox(&store).await, [NotificationKind::ReportReady]);
-        let view = store.read_report(actor.clone(), run_id.clone(), None, false);
+        let view = store
+            .reports()
+            .read_version(actor.clone(), run_id.clone(), None, false);
         let view = view.await.unwrap().value;
-        assert_eq!(view.report.unwrap().reference.receipt_id, receipt);
+        assert_eq!(
+            view.report.unwrap().reference.receipt_id.as_str(),
+            receipt.as_str()
+        );
         assert_eq!(view.delivery.unwrap().state, ReportDeliveryState::Saved);
         let page = store.reports().draft_page(Claude, lead(), short());
         assert!(page.await.unwrap().pass.is_none());
-        let history = store.read_report_history(actor.clone(), run_id.clone(), None, 10);
-        let history = history.await.unwrap();
-        assert_eq!(history.value.items.len(), 1);
-        assert_eq!(history.value.items[0].verdict, Verdict::RequestChanges);
+        let history = history_page(&store, &run_id).await;
+        assert_eq!(history.items.len(), 1);
+        assert_eq!(history.items[0].0.verdict, Verdict::RequestChanges);
+        let findings = FindingSelection {
+            state: FindingState::Open,
+            kind: None,
+            full_text: false,
+        };
         let context = store
-            .read_report_context(
+            .reports()
+            .read_context(
                 actor.clone(),
                 run_id.clone(),
                 ContextRequest {
                     receipt: None,
                     collection: Collection::Findings,
-                    findings: Default::default(),
+                    findings,
                     after: None,
-                    limit: 10,
+                    limit: PageLimit::new(Some(10)).unwrap(),
                 },
             )
             .await
             .unwrap()
             .value;
         let [
-            Descriptor::Finding {
-                id,
-                details: Some(details),
-                ..
-            },
+            (
+                Descriptor::Finding {
+                    finding_id: id,
+                    details: Some(details),
+                    ..
+                },
+                _,
+            ),
         ] = context.items.as_slice()
         else {
             panic!("the version's finding has its details");
@@ -127,25 +142,27 @@ fn publish_is_conditional() {
         // A disposition saved after the snapshot makes the commit stale.
         let raced = closing(&store, "finish-again").await;
         store
+            .reports()
             .set_disposition(
                 actor.clone(),
-                DispositionEdit {
-                    run: run_id.clone(),
-                    receipt: receipt.clone(),
-                    expected_revision: Revision::try_from(0_i64).unwrap(),
-                    finding_id: "F-01".into(),
-                    submission: uuid::Uuid::new_v4().to_string().parse().unwrap(),
-                    blocking: Some(false),
-                    publication: None,
-                    reason: "Accepted risk for this release.".into(),
+                run_id.clone(),
+                DispositionRequest {
+                    submission_id: uuid::Uuid::new_v4().to_string().parse().unwrap(),
+                    expected_version: Revision::try_from(0_i64).unwrap(),
+                    receipt_id: receipt.as_str().parse().unwrap(),
+                    finding_id: "F-01".parse().unwrap(),
+                    disposition: DispositionPatch {
+                        blocking: Some(false),
+                        publication: None,
+                        reason: "Accepted risk for this release.".into(),
+                    },
                 },
             )
             .await
             .unwrap();
         let outcome = store.reports().commit_publish(full_review(raced)).await;
         assert_eq!(outcome.unwrap(), PublishOutcome::Stale);
-        let history = store.read_report_history(actor.clone(), run_id.clone(), None, 10);
-        assert_eq!(history.await.unwrap().value.items.len(), 1);
+        assert_eq!(history_page(&store, &run_id).await.items.len(), 1);
 
         // A selected-thread close that changed nothing completes the batch as unchanged.
         // The idle lead has not started the delivered batch, so the run does not settle yet.
@@ -184,11 +201,7 @@ fn publish_is_conditional() {
             store.reports().commit_publish(commit).await.unwrap(),
             PublishOutcome::Unchanged
         );
-        let history = store
-            .read_report_history(actor, run_id, None, 10)
-            .await
-            .unwrap();
-        assert_eq!(history.value.items.len(), 1);
+        assert_eq!(history_page(&store, &run_id).await.items.len(), 1);
         let completed: (String, String) = store
             .store()
             .read(|db| {
@@ -537,6 +550,15 @@ async fn untouched(store: &Core, id: &str) -> Vec<String> {
         .collect()
 }
 
+/// The first page of the run's versions, newest first.
+async fn history_page(store: &Core, run: &RunId) -> crate::reports::ReportHistoryRows {
+    let limit = PageLimit::new(Some(10)).unwrap();
+    let page = store
+        .reports()
+        .read_history(Actor::local_operator(), run.clone(), None, limit);
+    page.await.unwrap().value
+}
+
 /// The kinds of the run's versions, oldest first.
 async fn versions(store: &Core) -> Vec<String> {
     store
@@ -571,22 +593,25 @@ async fn published_findings(store: &Core) -> Vec<(String, String, bool)> {
         collection: Collection::Findings,
         findings,
         after: None,
-        limit: 10,
+        limit: PageLimit::new(Some(10)).unwrap(),
     };
     let context = store
-        .read_report_context(Actor::local_operator(), "run".parse().unwrap(), request)
+        .reports()
+        .read_findings(Actor::local_operator(), "run".parse().unwrap(), request)
         .await
         .unwrap();
     context
         .value
         .items
         .into_iter()
-        .map(|item| match item {
-            Descriptor::Finding {
-                id, title, outcome, ..
-            } => (id, title, outcome.is_some()),
-            _ => panic!("a findings read returns findings"),
-        })
+        .map(
+            |(
+                PublishedFinding {
+                    id, title, outcome, ..
+                },
+                _,
+            )| (id, title, outcome.is_some()),
+        )
         .collect()
 }
 

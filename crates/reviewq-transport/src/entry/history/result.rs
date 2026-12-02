@@ -34,17 +34,19 @@ pub(super) async fn read(
     let failure = match result.as_ref().and_then(|native| native.failure.as_ref()) {
         Some(failure) if source.value.parent.is_some() => {
             let report = entry
-                .store
-                .read_report(actor.clone(), run.clone(), None, false)
+                .core
+                .reports()
+                .read_version(actor.clone(), run.clone(), None, false)
                 .await?;
+            let completed_at = Timestamp::from_unix_milliseconds(failure.completed_at_ms)
+                .ok_or(Error::Internal)?;
             Some(ChildResultFailure {
                 turn_id: failure.turn.clone(),
-                completed_at: Timestamp::from_unix_milliseconds(failure.completed_at_ms)
-                    .ok_or(Error::Internal)?,
                 followed_by_lead_report: report
                     .value
                     .report
-                    .is_some_and(|report| report.published_at_ms > failure.completed_at_ms),
+                    .is_some_and(|report| report.published_at > completed_at),
+                completed_at,
             })
         }
         _ => None,

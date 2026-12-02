@@ -5,13 +5,11 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use reviewq_core::Error;
 use reviewq_core::hosts::{MessageBody, ReportQuote, ReportRef};
-use reviewq_core::reports::{DispositionEdit, ViewedReport};
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::api::sessions::DeliveryReceiptResponse;
 use reviewq_protocol::ids::{ReportHash, ResourceId};
 use reviewq_protocol::reply::Success;
 
-use super::{descriptor, resource};
 use crate::entry::error::{ApiBytes, ApiPath as Path};
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
@@ -26,33 +24,11 @@ pub(in crate::entry::features) async fn set_disposition(
     let input: dto::DispositionRequest =
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
-        .store
-        .set_disposition(
-            actor,
-            DispositionEdit {
-                run: parse(&run)?,
-                receipt: parse(input.receipt_id.as_str())?,
-                expected_revision: input
-                    .expected_version
-                    .get()
-                    .try_into()
-                    .map_err(|_| Error::InvalidRequest)?,
-                finding_id: input.finding_id.to_string(),
-                submission: parse(input.submission_id.as_str())?,
-                blocking: input.disposition.blocking,
-                publication: input.disposition.publication,
-                reason: input.disposition.reason,
-            },
-        )
+        .core
+        .reports()
+        .set_disposition(actor, parse(&run)?, input)
         .await?;
-    Ok(Json(success(
-        dto::DispositionReceipt {
-            receipt_id: resource(stored.value.receipt_id.as_str())?,
-            user_disposition_version: stored.value.disposition_version,
-            finding: descriptor(stored.value.finding)?,
-        },
-        stored.cursor,
-    )?))
+    Ok(Json(success(stored.value, stored.cursor)?))
 }
 
 pub(in crate::entry::features) async fn viewed(
@@ -65,33 +41,11 @@ pub(in crate::entry::features) async fn viewed(
     let input: dto::ViewedRequest =
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
-        .store
-        .mark_report_viewed(
-            actor,
-            ViewedReport {
-                run: parse(&run)?,
-                receipt: parse(input.receipt_id.as_str())?,
-                submission: parse(input.submission_id.as_str())?,
-                rendered_batch_id: input.rendered_batch_id.map(|id| id.as_str().to_owned()),
-            },
-        )
+        .core
+        .reports()
+        .mark_viewed(actor, parse(&run)?, input)
         .await?;
-    Ok(Json(success(
-        dto::ViewedReceipt {
-            receipt_id: resource(stored.value.receipt_id.as_str())?,
-            previous_receipt_id: stored
-                .value
-                .previous_receipt_id
-                .map(|id| resource(id.as_str()))
-                .transpose()?,
-            rendered_batch_id: stored
-                .value
-                .rendered_batch_id
-                .map(|id| resource(&id))
-                .transpose()?,
-        },
-        stored.cursor,
-    )?))
+    Ok(Json(success(stored.value, stored.cursor)?))
 }
 
 pub(in crate::entry::features) async fn feedback(

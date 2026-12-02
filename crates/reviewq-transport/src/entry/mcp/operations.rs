@@ -248,8 +248,12 @@ async fn read_report(
     match report.unwrap_or(ReportRead::Summary { receipt_id: None }) {
         ReportRead::Summary { receipt_id } => {
             let receipt = receipt_id.map(|id| parse(id.as_str())).transpose()?;
-            let stored = entry.store.read_report(actor, run, receipt, false).await?;
-            Ok(json!({"kind":"summary","value":reports::project_view(stored.value)?}))
+            let stored = entry
+                .core
+                .reports()
+                .read_version(actor, run, receipt, false)
+                .await?;
+            Ok(json!({"kind":"summary","value":stored.value}))
         }
         ReportRead::Section {
             receipt_id,
@@ -258,8 +262,9 @@ async fn read_report(
         } => {
             let receipt = receipt_id.map(|id| parse(id.as_str())).transpose()?;
             let stored = entry
-                .store
-                .read_report_section(
+                .core
+                .reports()
+                .read_section(
                     actor,
                     run,
                     receipt,
@@ -267,7 +272,7 @@ async fn read_report(
                     characters.unwrap_or(6000),
                 )
                 .await?;
-            Ok(json!({"kind":"section","value":reports::project_section(stored.value)?}))
+            Ok(json!({"kind":"section","value":stored.value}))
         }
         ReportRead::Versions { cursor, limit } => {
             super::lookups::versions(entry, actor, run, cursor, limit).await
