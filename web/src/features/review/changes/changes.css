@@ -8,6 +8,7 @@
 }
 .changes .discussion-list {
   overflow-anchor: none;
+  margin-block: 12px;
 }
 .file-stream-list {
   margin-top: 13px;
@@ -19,6 +20,7 @@
   width: 100%;
   padding-bottom: 11px;
 }
+/* `patch-waiting` is named in patch/readiness.ts. */
 .file-stream-slot:has(.patch-waiting) > .selected-patch {
   min-height: calc(var(--file-estimate) - 11px);
 }
@@ -29,7 +31,6 @@
   overflow-anchor: none;
 }
 .changes {
-  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   gap: 0;
 }
 .changes-top {
@@ -154,14 +155,9 @@
 }
 .diff-count {
   white-space: nowrap;
-  font-variant-numeric: tabular-nums;
 }
-.diff-count > span:first-child,
 .approval-person svg {
   color: var(--green);
-}
-.diff-count > span:last-child {
-  color: var(--rose);
 }
 .changes-conversation-empty {
   display: grid;
@@ -193,6 +189,9 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.changes-monitor > button:hover:not(:disabled) {
+  background: transparent;
+}
 @media (max-width: 760px) {
   .changes-top {
     padding-top: 15px;
@@ -204,8 +203,4 @@
 }
 .approval-card .approval-met {
   color: light-dark(var(--green), #a9cdb7);
-}
-
-.changes .discussion-list {
-  margin-block: 12px;
 }

@@ -2,14 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import { locatePatchPath, PATCH_FILES_PER_PAGE, readPatchFiles } from "../../../api/changes";
 import type { PatchFileIndex, PatchPath } from "../../../api/generated";
 import { observeSnapshot } from "../../../api/events";
+import { describeError } from "../../../lib/presentation";
 
-const RETAINED_PAGES = 5;
+/**
+ * The file index's reads: none running, one running, or the last one failed. A failure stays
+ * until the reader retries or another read starts.
+ */
+type PatchPagesState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "reading" }
+  | { readonly kind: "failed"; readonly message: string };
 
 type Lookup =
   | { readonly page: number; readonly cursor: string }
   | { readonly path: PatchPath }
   | { readonly fileId: string }
   | { readonly paths: Pick<PatchPath, "oldPath" | "newPath"> };
+
+const RETAINED_PAGES = 5;
+const IDLE: PatchPagesState = { kind: "idle" };
+const READING: PatchPagesState = { kind: "reading" };
 
 export function usePatchPages(
   reviewId: string,
@@ -23,8 +35,7 @@ export function usePatchPages(
   }, [pinned]);
   const [pages, setPages] = useState(() => new Map([[initial.pageNumber, initial]]));
   const [tail, setTail] = useState(() => pageBoundary(initial));
-  const [error, setError] = useState<string>();
-  const [pending, setPending] = useState(false);
+  const [state, setState] = useState<PatchPagesState>(IDLE);
   const request = useRef<
     { readonly controller: AbortController; readonly manual: boolean } | undefined
   >(undefined);
@@ -32,6 +43,7 @@ export function usePatchPages(
   useEffect(() => () => request.current?.controller.abort(), []);
 
   async function load(lookup: Lookup, manual: boolean) {
+    // An automatic read never replaces one that is running.
     if (!manual && request.current) return;
     if ("page" in lookup) {
       const known = pages.get(lookup.page);
@@ -40,8 +52,7 @@ export function usePatchPages(
     request.current?.controller.abort();
     const controller = new AbortController();
     request.current = { controller, manual };
-    setPending(true);
-    setError(undefined);
+    setState(READING);
     try {
       const path =
         "paths" in lookup
@@ -92,13 +103,14 @@ export function usePatchPages(
       return data;
     } catch (failure) {
       if (!controller.signal.aborted)
-        setError(
-          failure instanceof Error ? failure.message : "ReviewQ could not load changed files.",
-        );
+        setState({
+          kind: "failed",
+          message: describeError(failure, "ReviewQ could not load changed files."),
+        });
     } finally {
       if (!controller.signal.aborted) {
         request.current = undefined;
-        setPending(false);
+        setState(finished);
       }
     }
   }
@@ -122,19 +134,27 @@ export function usePatchPages(
     if (!request.current?.manual) return;
     request.current.controller.abort();
     request.current = undefined;
-    setPending(false);
+    setState(finished);
   }
 
   return {
     pages,
     tail,
-    pending,
-    error,
+    pending: state.kind === "reading",
+    error: state.kind === "failed" ? state.message : undefined,
     load,
     lookupPage,
     cancelManual,
-    retry: () => setError(undefined),
+    retry: () => setState(retried),
   };
+}
+
+export function pageStart(page: number) {
+  return (page - 1) * PATCH_FILES_PER_PAGE;
+}
+
+export function pageAt(index: number) {
+  return Math.floor(index / PATCH_FILES_PER_PAGE) + 1;
 }
 
 function pageBoundary(index: PatchFileIndex) {
@@ -148,10 +168,12 @@ function pageCursors(index: PatchFileIndex) {
   return cursors;
 }
 
-export function pageStart(page: number) {
-  return (page - 1) * PATCH_FILES_PER_PAGE;
+/** A read that ends stops `reading`; a failure it recorded stays. */
+function finished(state: PatchPagesState) {
+  return state.kind === "reading" ? IDLE : state;
 }
 
-export function pageAt(index: number) {
-  return Math.floor(index / PATCH_FILES_PER_PAGE) + 1;
+/** A retry clears the failure, so the next read may start. */
+function retried(state: PatchPagesState) {
+  return state.kind === "failed" ? IDLE : state;
 }

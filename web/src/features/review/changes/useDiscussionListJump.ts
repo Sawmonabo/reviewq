@@ -1,8 +1,9 @@
 import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
 import type { DiscussionDestination } from "../../../api/generated";
-import { highlightNote, noteMatch } from "./note-highlight";
 import { drawerScroller } from "../../../lib/drawer-scroller";
+import { highlightNote, noteMatch } from "./note-highlight";
+import { changesHeader, readingTop } from "./reading-top";
 
 export type DiscussionReadingPosition = {
   readonly thread: string;
@@ -16,7 +17,7 @@ export function discussionReadingPosition(
 ): DiscussionReadingPosition | undefined {
   const viewport = drawerScroller(root);
   if (!root || !viewport) return;
-  const top = readingTop(viewport);
+  const top = readingTop(viewport.getBoundingClientRect().top, changesHeader(root));
   const bottom = viewport.getBoundingClientRect().bottom;
   for (const thread of root.querySelectorAll<HTMLElement>("[data-discussion-id]")) {
     const id = thread.dataset.discussionId;
@@ -52,13 +53,10 @@ export function restoreDiscussionReading(
     : undefined;
   const element = note ?? thread;
   if (!element) return;
-  viewport.scrollTop += element.getBoundingClientRect().top - readingTop(viewport) - position.inset;
-}
-
-function readingTop(viewport: HTMLElement) {
-  const top = viewport.getBoundingClientRect().top;
-  const toolbar = viewport.querySelector(".changes-header")?.getBoundingClientRect().bottom ?? top;
-  return Math.max(top, toolbar);
+  viewport.scrollTop +=
+    element.getBoundingClientRect().top -
+    readingTop(viewport.getBoundingClientRect().top, changesHeader(root)) -
+    position.inset;
 }
 
 export function useDiscussionListJump(
@@ -78,11 +76,12 @@ export function useDiscussionListJump(
       frame = 0;
       if (!note || !root || !viewport) return;
       const match = noteMatch(root, note);
-      if (!match) return;
+      if (match?.kind !== "found") return;
       const rect = match.range.getClientRects()[0];
       if (!rect) return;
       const before = viewport.scrollTop;
-      viewport.scrollTop += rect.top - readingTop(viewport) - 5;
+      viewport.scrollTop +=
+        rect.top - readingTop(viewport.getBoundingClientRect().top, changesHeader(root)) - 5;
       if (Math.abs(viewport.scrollTop - before) > 1) {
         schedule();
         return;

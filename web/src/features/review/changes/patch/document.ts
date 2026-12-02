@@ -1,17 +1,19 @@
-import type { PatchFile } from "../../../api/generated";
+import type { PatchFile } from "../../../../api/generated";
+import { drawerScroller } from "../../../../lib/drawer-scroller";
+import { changesHeader, readingTop } from "../reading-top";
 import {
   decoratePatchRow,
   keepSplitMatch,
   positionPatchRow,
   releasePatchDecoration,
   releasePatchMatch,
-} from "./patch-decoration";
-import type { PatchDecoration } from "./patch-decoration";
-import { indexAtByte, patchRows, utf8Length } from "./patch-rows";
-import type { PatchRow } from "./patch-rows";
-import { patchTextOffset, setPatchTextRange, splitPatchText } from "./patch/text";
-import type { PatchText } from "./patch/text";
-import { drawerScroller } from "../../../lib/drawer-scroller";
+} from "./decoration";
+import type { PatchDecoration } from "./decoration";
+import { PATCH_PREPARED } from "./readiness";
+import { indexAtByte, patchRows, utf8Length } from "./rows";
+import type { PatchRow } from "./rows";
+import { patchTextOffset, setPatchTextRange, splitPatchText } from "./text";
+import type { PatchText } from "./text";
 
 const ROWS_PER_BLOCK = 96;
 const EXTRA_HUNK_BLOCKS = 32;
@@ -99,7 +101,7 @@ export function mountPatchDocument(
   const newLines = new Map<number, number>();
   const anchors = new Map<number, HTMLElement>();
   const scroller = drawerScroller(host);
-  const controls = host.closest(".changes")?.querySelector(".changes-header");
+  const controls = changesHeader(host);
   const root = document.createDocumentFragment();
   const watched = new Set<Segment>();
   const geometryRange = new Range();
@@ -168,7 +170,7 @@ export function mountPatchDocument(
   resize.observe(host);
   scroller?.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", requestDecoration);
-  host.dataset.patchPrepared = "";
+  host.setAttribute(PATCH_PREPARED, "");
 
   const handle: PatchDocument = {
     line(line) {
@@ -286,7 +288,7 @@ export function mountPatchDocument(
       if (documents.get(host) === handle) {
         documents.delete(host);
         host.replaceChildren();
-        delete host.dataset.patchPrepared;
+        host.removeAttribute(PATCH_PREPARED);
       }
     },
   };
@@ -496,9 +498,7 @@ export function mountPatchDocument(
     frame = requestAnimationFrame(() => {
       frame = 0;
       const view = scroller?.getBoundingClientRect();
-      const top =
-        Math.max(view?.top ?? 0, controls?.getBoundingClientRect().bottom ?? 0) -
-        (backwards ? AHEAD_PX : BEHIND_PX);
+      const top = readingTop(view?.top ?? 0, controls, 0) - (backwards ? AHEAD_PX : BEHIND_PX);
       const bottom = (view?.bottom ?? window.innerHeight) + (backwards ? BEHIND_PX : AHEAD_PX);
 
       // Read each block's layout before adding children or styling any markers.

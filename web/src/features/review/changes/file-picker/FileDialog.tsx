@@ -1,43 +1,38 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode, RefObject } from "react";
-import { PATH_MATCHES_PER_PAGE, readPatchPathMatches } from "../../../api/changes";
-import type { readPatchPathCatalog } from "../../../api/changes";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, RefObject } from "react";
+import { PATH_MATCHES_PER_PAGE, readPatchPathMatches } from "../../../../api/changes";
+import type { readPatchPathCatalog } from "../../../../api/changes";
 import type {
   DiscussionSearchMatch,
   PatchFile,
   PatchFileIndex,
   PatchPath,
   PatchSearchMatch,
-} from "../../../api/generated";
-import { Icon } from "../../../components/Icon";
-import { Loading } from "../../../components/Loading";
-import { Notice } from "../../../components/Notice";
-import { useResource } from "../../../hooks/useResource";
-import { pathMatch, splitPath } from "./file-search";
-import type { MatchRange } from "./file-search";
-import { usePatchSearch } from "./usePatchSearch";
-import { useDiscussionSearch } from "./useDiscussionSearch";
-import { drawerScroller } from "../../../lib/drawer-scroller";
+} from "../../../../api/generated";
+import { Icon } from "../../../../components/Icon";
+import { Loading } from "../../../../components/Loading";
+import { Notice } from "../../../../components/Notice";
+import { useResource } from "../../../../hooks/useResource";
+import { DiffCount } from "../DiffCount";
+import { fileKind } from "../file-kind";
+import { pathMatch, splitPath } from "../file-search";
+import type { MatchRange } from "../file-search";
+import { usePatchSearch } from "../usePatchSearch";
+import { useDiscussionSearch } from "../useDiscussionSearch";
+import { Marked } from "./Marked";
+import { useDialogPlacement } from "./useDialogPlacement";
 
-type Props = {
+/** What the file dialog lists and what choosing one of its results does. */
+export type FileChoices = {
   readonly reviewId: string;
   readonly index: PatchFileIndex;
   readonly files: ReadonlyMap<number, PatchFile>;
   readonly selected: PatchFile | undefined;
-  readonly position: number;
-  readonly total: string | undefined;
-  readonly pending: boolean;
   readonly catalog: {
     readonly data?: Awaited<ReturnType<typeof readPatchPathCatalog>>["data"] | null;
     readonly error?: string;
     readonly retry: () => void;
   };
-  readonly navigation: {
-    readonly previous: boolean;
-    readonly next: boolean;
-    readonly onStep: (direction: -1 | 1) => void;
-  };
-  readonly onOpen: () => void;
   readonly onChooseFile: (file: PatchFile) => void;
   readonly onChoosePath: (path: PatchPath) => void;
   readonly onChooseMatch: (match: PatchSearchMatch, sourceText: string) => void;
@@ -59,89 +54,7 @@ type Entry = {
 
 const SEARCH_QUIET_MS = 60;
 
-export function ChangedFilePicker(props: Props) {
-  const { selected, position, total, pending, navigation, onOpen } = props;
-  const id = useId();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [opening, setOpening] = useState<{ fileId: string | undefined }>();
-  const fileName = selected
-    ? splitPath(selected.newPath).name
-    : pending
-      ? "Loading files…"
-      : "Changed files";
-  const ordinal =
-    total === "0" ? undefined : total ? `${position} of ${total}` : `File ${position}`;
-
-  return (
-    <nav
-      className="changes-file-nav"
-      aria-label="Changed file navigation"
-      onKeyDown={(event) => {
-        if (event.target instanceof Element && event.target.closest("dialog")) return;
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        navigation.onStep(event.key === "ArrowLeft" ? -1 : 1);
-      }}
-    >
-      <button
-        type="button"
-        className="changes-picker-trigger"
-        ref={trigger}
-        aria-haspopup="dialog"
-        aria-controls={opening ? id : undefined}
-        aria-expanded={Boolean(opening)}
-        aria-label="Choose a changed file"
-        aria-describedby={`${id}-position`}
-        title={selected?.newPath}
-        onClick={() => {
-          onOpen();
-          setOpening({ fileId: selected?.fileId });
-        }}
-      >
-        <Icon name="file" size={13} />
-        <span className="changes-current-name" aria-hidden="true">
-          {fileName}
-        </span>
-        <span className="changes-picker-position" aria-hidden="true">
-          {ordinal}
-          <Icon name="chevron" size={12} />
-        </span>
-      </button>
-      <span id={`${id}-position`} hidden>
-        {[selected?.newPath, ordinal].filter(Boolean).join(" · ")}
-      </span>
-      {(["Previous", "Next"] as const).map((label) => {
-        const previous = label === "Previous";
-        const available = previous ? navigation.previous : navigation.next;
-        return (
-          <button
-            key={label}
-            type="button"
-            className="changes-file-step"
-            aria-label={`${label} file`}
-            aria-keyshortcuts={previous ? "ArrowLeft" : "ArrowRight"}
-            aria-disabled={!available}
-            title={`${label} file (${previous ? "←" : "→"} when focused here)`}
-            onClick={() => available && navigation.onStep(previous ? -1 : 1)}
-          >
-            <Icon name={previous ? "chevronLeft" : "chevronRight"} size={14} />
-          </button>
-        );
-      })}
-      {opening && (
-        <FileDialog
-          id={id}
-          trigger={trigger}
-          visibleFileId={opening.fileId}
-          onClose={() => setOpening(undefined)}
-          picker={props}
-        />
-      )}
-    </nav>
-  );
-}
-
-function FileDialog({
+export function FileDialog({
   id,
   trigger,
   visibleFileId,
@@ -152,7 +65,7 @@ function FileDialog({
   readonly trigger: RefObject<HTMLButtonElement | null>;
   readonly visibleFileId: string | undefined;
   readonly onClose: () => void;
-  readonly picker: Props;
+  readonly picker: FileChoices;
 }) {
   const { reviewId, index, files, selected, catalog, onChooseFile, onChoosePath, onChooseMatch } =
     picker;
@@ -174,58 +87,7 @@ function FileDialog({
     return () => window.clearTimeout(timer);
   }, [query, searchReady]);
 
-  useEffect(() => {
-    const anchor = trigger.current;
-    const element = dialog.current;
-    if (!anchor || !element) return;
-    function place() {
-      if (!anchor || !element) return;
-      const viewport = window.visualViewport;
-      const height = viewport?.height ?? window.innerHeight;
-      const box = anchor.getBoundingClientRect();
-      const header = anchor.closest(".changes-header")?.getBoundingClientRect();
-      const width = Math.min(414, window.innerWidth - 24);
-      const spaceBelow = window.innerHeight - box.bottom - 18;
-      element.style.setProperty("--dialog-visible-height", `${height}px`);
-      element.style.setProperty(
-        "--dialog-keyboard-inset",
-        `${Math.max(0, window.innerHeight - height - (viewport?.offsetTop ?? 0))}px`,
-      );
-      const above = spaceBelow < 260 && box.top > spaceBelow;
-      element.style.setProperty(
-        "--dialog-left",
-        `${Math.min(window.innerWidth - width - 12, Math.max(12, box.right - width))}px`,
-      );
-      element.style.setProperty("--dialog-top", above ? "auto" : `${box.bottom + 6}px`);
-      element.style.setProperty(
-        "--dialog-bottom",
-        above ? `${window.innerHeight - box.top + 6}px` : "auto",
-      );
-      element.style.setProperty(
-        "--dialog-height",
-        `${Math.min(window.innerHeight * 0.66, above ? box.top - 18 : spaceBelow)}px`,
-      );
-      element.style.setProperty("--dialog-attachment", `${(header?.bottom ?? box.bottom) + 6}px`);
-    }
-    const observer = new ResizeObserver(place);
-    observer.observe(anchor);
-    window.addEventListener("resize", place);
-    window.visualViewport?.addEventListener("resize", place);
-    window.visualViewport?.addEventListener("scroll", place);
-    const scroller = drawerScroller(anchor);
-    scroller?.addEventListener("scroll", place, { passive: true });
-    place();
-    element.showModal();
-    input.current?.focus();
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", place);
-      window.visualViewport?.removeEventListener("resize", place);
-      window.visualViewport?.removeEventListener("scroll", place);
-      scroller?.removeEventListener("scroll", place);
-      if (element.open) element.close();
-    };
-  }, [trigger]);
+  useDialogPlacement(trigger, dialog, input);
 
   const scanned = useResource(
     JSON.stringify(["file-search", reviewId, index.revision, scanQuery, offset]),
@@ -699,29 +561,6 @@ function FileDialog({
   );
 }
 
-function Marked({
-  text,
-  ranges,
-}: {
-  readonly text: string;
-  readonly ranges: readonly MatchRange[];
-}) {
-  let end = 0;
-  const pieces: ReactNode[] = [];
-  for (const [start, finish] of ranges) {
-    const from = Math.max(start, end);
-    if (finish <= from) continue;
-    pieces.push(text.slice(end, from), <mark key={from}>{text.slice(from, finish)}</mark>);
-    end = finish;
-  }
-  return (
-    <>
-      {pieces}
-      {text.slice(end)}
-    </>
-  );
-}
-
 function matchKey(match: PatchSearchMatch) {
   return `match:${match.fileId}:${match.sourceStart}:${match.sourceEnd}`;
 }
@@ -735,22 +574,4 @@ function findPath(path: Pick<PatchPath, "oldPath" | "newPath">, text: string) {
 
 function pathKey({ oldPath, newPath }: Pick<PatchPath, "oldPath" | "newPath">) {
   return JSON.stringify([oldPath, newPath]);
-}
-
-export function DiffCount({ file }: { readonly file: PatchFile }) {
-  const { additions, deletions } = file;
-  if (additions == null || deletions == null) return null;
-  return (
-    <small className="diff-count" aria-label={`${additions} additions, ${deletions} deletions`}>
-      <span className="plus">+{additions}</span> <span className="minus">−{deletions}</span>
-    </small>
-  );
-}
-
-export function FileKind({ file }: { readonly file: PatchFile }) {
-  return fileKind(file);
-}
-
-function fileKind(file: PatchFile) {
-  return file.deleted ? "Deleted" : file.created ? "Added" : file.renamed ? "Renamed" : "Modified";
 }

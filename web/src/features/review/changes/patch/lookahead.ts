@@ -1,3 +1,4 @@
+import { sourceTargetKind } from "./source-page";
 import type { SourcePage, SourceTarget } from "./source-page";
 
 type ReadSource = (target: SourceTarget, signal: AbortSignal) => Promise<SourcePage>;
@@ -83,8 +84,15 @@ export function createPatchLookahead() {
 }
 
 export function sourceTargetKey(target: SourceTarget) {
-  if ("row" in target) return `row:${target.row}`;
-  if ("before" in target) return `before:${target.before}`;
-  if ("offset" in target) return `byte:${target.offset}`;
-  return "end";
+  const point = sourceTargetKind(target);
+  switch (point.kind) {
+    case "row":
+      return `row:${point.at}`;
+    case "before":
+      return `before:${point.at}`;
+    case "offset":
+      return `byte:${point.at}`;
+    case "last":
+      return "end";
+  }
 }

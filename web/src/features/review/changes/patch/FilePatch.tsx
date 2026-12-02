@@ -1,26 +1,28 @@
 import { memo, useEffect, useState } from "react";
-import { ResponseSizeLimit } from "../../../api/bounded-bytes";
+import { ResponseSizeLimit } from "../../../../api/bounded-bytes";
 import {
   downloadPatchUrl,
   isPatchScopeChanged,
   isRichPatch,
   PatchFormattingLimit,
   readPatch,
-} from "../../../api/changes";
-import type { PatchDiscussion, PatchFile } from "../../../api/generated";
-import { Icon } from "../../../components/Icon";
-import { Empty } from "../../../components/Empty";
-import { Loading } from "../../../components/Loading";
-import { Notice } from "../../../components/Notice";
-import { useResource } from "../../../hooks/useResource";
-import { DiffCount, FileKind } from "./ChangedFilePicker";
-import { ChangesThread } from "./ChangesThread";
-import { splitPath } from "./file-search";
+} from "../../../../api/changes";
+import type { PatchDiscussion, PatchFile } from "../../../../api/generated";
+import { Icon } from "../../../../components/Icon";
+import { Empty } from "../../../../components/Empty";
+import { Loading } from "../../../../components/Loading";
+import { Notice } from "../../../../components/Notice";
+import { useResource } from "../../../../hooks/useResource";
+import { ChangesThread } from "../ChangesThread";
+import { DiffCount } from "../DiffCount";
+import { FileKind } from "../FileKind";
+import { splitPath } from "../file-search";
 import { PatchDocumentView } from "./PatchDocumentView";
 import { PatchSource } from "./PatchSource";
-import type { PatchLine, SourcePosition } from "./patch-position";
-import type { PatchReadQueue } from "./patch/read-queue";
-import type { PatchScroll } from "./patch/usePatchScroll";
+import type { PatchLine, SourcePosition } from "./position";
+import type { PatchReadQueue } from "./read-queue";
+import { PATCH_WAITING } from "./readiness";
+import type { PatchScroll } from "./usePatchScroll";
 import "./patch.css";
 
 export const FilePatch = memo(function FilePatch({
@@ -54,7 +56,6 @@ export const FilePatch = memo(function FilePatch({
     <section
       className="selected-patch"
       aria-label={`Patch for ${file.newPath}`}
-      data-file-id={file.fileId}
       data-file-position={position}
     >
       <header className="patch-toolbar">
@@ -112,7 +113,7 @@ export const FilePatch = memo(function FilePatch({
           onSourceChanged={onSourceChanged}
         />
       ) : (
-        <div className="patch-waiting" aria-hidden="true" />
+        <div className={PATCH_WAITING} aria-hidden="true" />
       )}
       {file.availability !== "complete" &&
         threads.map((thread) => (
@@ -203,7 +204,7 @@ function RichPatch({
     <>
       {patch.error && !stale && <Notice retry={patch.retry}>{patch.error}</Notice>}
       {(patch.pending || (body && !ready)) && (
-        <div className="patch-waiting">
+        <div className={PATCH_WAITING}>
           {patch.pending && visible && <Loading label="Loading patch…" />}
         </div>
       )}

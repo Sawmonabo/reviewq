@@ -5,8 +5,20 @@ import type { DiscussionDestination, DiscussionSearchMatch } from "../../../api/
 import { describeError } from "../../../lib/presentation";
 import { highlightNote } from "./note-highlight";
 
+/**
+ * The note the reader chose from a search: none, being confirmed (the previous choice still
+ * shown), confirmed, being checked again after the discussions changed, or failed.
+ */
+type SelectionState =
+  | { readonly kind: "none" }
+  | { readonly kind: "confirming"; readonly prior: Confirmed | undefined }
+  | { readonly kind: "confirmed"; readonly confirmed: Confirmed }
+  | { readonly kind: "rechecking"; readonly confirmed: Confirmed }
+  | { readonly kind: "failed"; readonly message: string };
+
 type Confirmed = { readonly value: DiscussionDestination; readonly hit: string };
 
+const NONE: SelectionState = { kind: "none" };
 const readingKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 export function useDiscussionSelection(
@@ -19,16 +31,15 @@ export function useDiscussionSelection(
   const listener = useRef<ReturnType<typeof watchResources>>(undefined);
   const [generation, setGeneration] = useState(0);
   const [authority, setAuthority] = useState(0);
-  const [error, setError] = useState<string>();
-  const [selected, setSelected] = useState<Confirmed>();
+  const [selection, setSelection] = useState<SelectionState>(NONE);
+  const selected = shown(selection);
   const invalidate = useEffectEvent((authorityChanged: boolean) => {
     setGeneration((value) => value + 1);
     if (authorityChanged) setAuthority((value) => value + 1);
     active.current?.abort();
     recheck.current?.abort();
     highlightNote();
-    setSelected(undefined);
-    setError(undefined);
+    setSelection(NONE);
   });
   const resume = useEffectEvent(() => {
     setGeneration((value) => value + 1);
@@ -37,10 +48,14 @@ export function useDiscussionSelection(
     if (!selected || !revision || selected.value.revision !== revision) return;
     const controller = new AbortController();
     recheck.current = controller;
+    const confirmed = selected;
+    setSelection((state) =>
+      shown(state) === confirmed ? { kind: "rechecking", confirmed } : state,
+    );
     function clearConfirmed() {
       if (controller.signal.aborted) return;
       highlightNote();
-      setSelected(undefined);
+      setSelection(NONE);
     }
     void readDiscussionDestination(reviewId, revision, selected.hit, controller.signal, true).then(
       ({ data, cursor }) => {
@@ -52,6 +67,12 @@ export function useDiscussionSelection(
           JSON.stringify(data.thread.anchor) !== JSON.stringify(previous.anchor)
         )
           clearConfirmed();
+        else
+          setSelection((state) =>
+            state.kind === "rechecking" && state.confirmed === confirmed
+              ? { kind: "confirmed", confirmed }
+              : state,
+          );
       },
       clearConfirmed,
     );
@@ -97,14 +118,14 @@ export function useDiscussionSelection(
     generation,
     authority,
     selected: selected?.value.revision === revision ? selected?.value : undefined,
-    error,
+    error: selection.kind === "failed" ? selection.message : undefined,
     confirm: async (hit: DiscussionSearchMatch) => {
       active.current?.abort();
       recheck.current?.abort();
       if (!revision) return;
       const controller = new AbortController();
       active.current = controller;
-      setError(undefined);
+      setSelection((state) => ({ kind: "confirming", prior: shown(state) }));
       try {
         const result = await readDiscussionDestination(
           reviewId,
@@ -117,13 +138,11 @@ export function useDiscussionSelection(
         controller.signal.throwIfAborted();
         listener.current?.snapshot(result.cursor);
         highlightNote();
-        setSelected({ value: result.data, hit: hit.hit });
+        setSelection({ kind: "confirmed", confirmed: { value: result.data, hit: hit.hit } });
         open(result.data);
       } catch (error) {
-        if (!controller.signal.aborted) {
-          setSelected(undefined);
-          setError(describeError(error));
-        }
+        if (!controller.signal.aborted)
+          setSelection({ kind: "failed", message: describeError(error) });
       } finally {
         if (active.current === controller) active.current = null;
       }
@@ -132,9 +151,21 @@ export function useDiscussionSelection(
       active.current?.abort();
       recheck.current?.abort();
       highlightNote();
-      setSelected(undefined);
-      setError(undefined);
+      setSelection(NONE);
     },
     cancel: () => active.current?.abort(),
   };
+}
+
+/** The confirmed note the screen keeps showing in `state`. */
+function shown(state: SelectionState) {
+  switch (state.kind) {
+    case "confirming":
+      return state.prior;
+    case "confirmed":
+    case "rechecking":
+      return state.confirmed;
+    default:
+      return undefined;
+  }
 }

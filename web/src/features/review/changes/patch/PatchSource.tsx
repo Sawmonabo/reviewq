@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { isPatchScopeChanged, PatchRangeUnavailable } from "../../../api/changes";
-import type { PatchRange } from "../../../api/changes";
-import type { PatchDiscussion, PatchFile } from "../../../api/generated";
-import { Empty } from "../../../components/Empty";
-import { Loading } from "../../../components/Loading";
-import { Notice } from "../../../components/Notice";
+import { isPatchScopeChanged, PatchRangeUnavailable } from "../../../../api/changes";
+import type { PatchRange } from "../../../../api/changes";
+import type { PatchDiscussion, PatchFile } from "../../../../api/generated";
+import { Empty } from "../../../../components/Empty";
+import { Loading } from "../../../../components/Loading";
+import { Notice } from "../../../../components/Notice";
+import { drawerScroller } from "../../../../lib/drawer-scroller";
+import { describeError } from "../../../../lib/presentation";
 import { PatchDocumentView } from "./PatchDocumentView";
-import { copyPatchRange } from "./patch/copy-range";
-import { createPatchLookahead, sourceTargetKey } from "./patch/lookahead";
-import type { PatchReadQueue } from "./patch/read-queue";
-import { readSourcePage } from "./patch/source-page";
-import type { SourcePage } from "./patch/source-page";
-import type { PatchScroll } from "./patch/usePatchScroll";
-import { patchDocument } from "./patch-document";
-import { sourceReadingTop } from "./patch-position";
-import type { PatchLine, SourcePosition } from "./patch-position";
-import { indexAtByte } from "./patch-rows";
-import { drawerScroller } from "../../../lib/drawer-scroller";
+import { copyPatchRange, pageText } from "./copy-range";
+import { createPatchLookahead, sourceTargetKey } from "./lookahead";
+import type { PatchReadQueue } from "./read-queue";
+import { readSourcePage } from "./source-page";
+import type { SourcePage } from "./source-page";
+import type { PatchScroll } from "./usePatchScroll";
+import { patchDocument } from "./document";
+import { sourceReadingTop } from "./position";
+import type { PatchLine, SourcePosition } from "./position";
+import { PATCH_RICH, PATCH_WAITING, SOURCE_SEEK } from "./readiness";
 
 type Move = {
   readonly range: PatchRange;
@@ -162,7 +163,7 @@ export function PatchSource({
     } catch (error) {
       setFailure({
         move: target,
-        message: error instanceof Error ? error.message : "The patch range could not be loaded.",
+        message: describeError(error, "The patch range could not be loaded."),
       });
     }
     setMove(undefined);
@@ -231,7 +232,7 @@ export function PatchSource({
         }
         setFailure({
           move,
-          message: error instanceof Error ? error.message : "The patch range could not be loaded.",
+          message: describeError(error, "The patch range could not be loaded."),
           rangeUnavailable: error instanceof PatchRangeUnavailable,
         });
         setMove(undefined);
@@ -522,7 +523,7 @@ export function PatchSource({
     <>
       {!head && notice}
       {!head && !failure && !stale && (
-        <div className="patch-waiting">
+        <div className={PATCH_WAITING}>
           <Loading label="Loading patch…" />
         </div>
       )}
@@ -566,7 +567,7 @@ export function PatchSource({
               className="patch-source-window"
               tabIndex={0}
               ref={attach}
-              data-source-seek={seeking}
+              {...{ [SOURCE_SEEK]: seeking }}
               aria-label="Selectable unified patch"
               aria-busy={Boolean(move)}
               onCopy={(event) => {
@@ -640,7 +641,7 @@ export function PatchSource({
               tabIndex={0}
               ref={attach}
               data-patch-etag={head.etag}
-              data-source-seek={seeking}
+              {...{ [SOURCE_SEEK]: seeking }}
               aria-label="Patch source"
               aria-busy={Boolean(move?.direction || move?.byte !== undefined)}
               onCopy={(event) => {
@@ -723,7 +724,7 @@ function heldEndpoint(element: Element) {
 }
 
 function sourceByte(node: Node, offset: number) {
-  const host = node.parentElement?.closest<HTMLElement>(".patch-rich");
+  const host = node.parentElement?.closest<HTMLElement>(`.${PATCH_RICH}`);
   return host ? patchDocument(host)?.sourceByte(node, offset) : undefined;
 }
 
@@ -734,10 +735,9 @@ function copyLoadedPages(pages: readonly SourcePage[], from: number, to: number)
     if (page.next <= next) continue;
     if (page.first > next) break;
     const end = Math.min(page.next, to);
-    const startIndex = indexAtByte(page.text, next - page.first);
-    const endIndex = indexAtByte(page.text, end - page.first);
-    if (startIndex === undefined || endIndex === undefined) return;
-    parts.push(page.text.slice(startIndex, endIndex));
+    const text = pageText(page, next, end);
+    if (text === undefined) return;
+    parts.push(text);
     if (end === to) return parts.join("");
     next = end;
   }

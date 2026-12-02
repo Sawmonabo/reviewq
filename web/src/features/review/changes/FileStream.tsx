@@ -10,7 +10,6 @@ import {
 } from "react";
 import type { CSSProperties, RefObject } from "react";
 import { createPortal } from "react-dom";
-import { isRichPatch, PATCH_SOURCE_WINDOW_BYTES, PATCH_WINDOW_BYTES } from "../../../api/changes";
 import type { readPatchPathCatalog } from "../../../api/changes";
 import type {
   DiscussionDestination,
@@ -19,33 +18,25 @@ import type {
   PatchFile,
   PatchFileIndex,
   PatchPath,
-  PatchSearchMatch,
 } from "../../../api/generated";
 import { Empty } from "../../../components/Empty";
 import { Notice } from "../../../components/Notice";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 import { safeUrl } from "../../../lib/presentation";
-import { ChangedFilePicker } from "./ChangedFilePicker";
-import { FilePatch } from "./FilePatch";
-import { highlightNote, noteMatch } from "./note-highlight";
-import { FILE_NAVIGATION, FILE_NAVIGATION_CHANGE } from "./OtherDiscussions";
-import { setPatchMatch } from "./patch-decoration";
-import {
-  lineAt,
-  matchingFile,
-  patchLineTarget,
-  patchMatchRanges,
-  sourceAt,
-  sourceRect,
-  sourceRanges,
-  storedFile,
-  storedPatch,
-  storePatch,
-} from "./patch-position";
-import type { PatchLine, SourcePosition, ThreadJump } from "./patch-position";
+import { ChangedFilePicker } from "./file-picker/ChangedFilePicker";
+import { READING_DISCUSSIONS, setFileNavigation } from "./file-navigation";
+import { FilePatch } from "./patch/FilePatch";
+import { setPatchMatch } from "./patch/decoration";
+import { matchingFile, storedFile, storedPatch } from "./patch/position";
+import type { PatchLine, SourcePosition, ThreadJump } from "./patch/position";
 import { createPatchReadQueue } from "./patch/read-queue";
 import { usePatchScroll } from "./patch/usePatchScroll";
+import { CHANGES_HEADER } from "./reading-top";
+import { admitPatches, estimateFile } from "./stream/admission";
+import { useFilePins } from "./stream/useFilePins";
+import { useJumpLanding } from "./stream/useJumpLanding";
+import type { CodeTarget, Jump } from "./stream/useJumpLanding";
 import { pageAt, pageStart, usePatchPages } from "./usePatchPages";
-import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Props = {
   readonly reviewId: string;
@@ -73,19 +64,16 @@ type Props = {
   readonly onNoteFallback: (target: DiscussionDestination) => void;
 };
 
-type Jump = {
-  readonly index: number;
-  readonly inset: number;
-  readonly focus: boolean;
-  readonly line?: PatchLine | undefined;
-  readonly source?: SourcePosition | undefined;
-  readonly match?: CodeTarget | undefined;
-  readonly note?: DiscussionDestination | undefined;
+/**
+ * The file navigation: the last error shown, where the last jump landed, and the jump that is
+ * still on its way. A move returns the same state when it changes nothing.
+ */
+type FileNavigationState = {
+  readonly error: string | undefined;
+  readonly landed: { readonly index: number; readonly offset: number } | undefined;
+  readonly jump: Jump | undefined;
 };
-type CodeTarget = { readonly match: PatchSearchMatch; readonly query: string };
-const MAX_ACTIVE_PATCHES = 8;
-const MAX_ACTIVE_BYTES = 4 * 1024 * 1024;
-const MAX_AHEAD_BYTES = 256 * 1024;
+
 const EMPTY_THREADS: readonly PatchDiscussion[] = [];
 
 export function FileStream({
@@ -117,29 +105,50 @@ export function FileStream({
   const index = usePatchPages(reviewId, initial, pinned, visibleOrdinals);
   const generation = useRef(0);
   const advanceGeneration = useCallback(() => ++generation.current, []);
-  const [navigationError, setNavigationError] = useState<string>();
+  const [navigationState, setNavigationState] = useState<FileNavigationState>(() => ({
+    error: undefined,
+    landed: undefined,
+    jump: savedJump(reviewId, initial, restore, threadJump),
+  }));
+  const { error: navigationError, landed, jump } = navigationState;
   useEffect(() => () => setPatchMatch([]), []);
-  const [landed, setLanded] = useState<{ readonly index: number; readonly offset: number }>();
-  const [jump, setJump] = useState<Jump | undefined>(() => {
-    if (!restore || threadJump) return;
-    const saved = storedPatch(reviewId, initial.revision);
-    const file = initial.items.findIndex(
-      (entry) => entry.fileId === (saved?.fileId ?? storedFile(reviewId)),
-    );
-    if (
-      file < 0 ||
-      (!saved?.inset && !saved?.line && !saved?.source && initial.pageNumber === 1 && file === 0)
-    )
-      return;
-    return {
-      index: pageStart(initial.pageNumber) + file,
-      inset: saved?.inset ?? 0,
-      focus: false,
-      ...(saved?.line && { line: saved.line }),
-      ...(saved?.source && { source: saved.source }),
-    };
-  });
   const scroller = drawerScroller(host);
+  const navigate = useMemo(
+    () => ({
+      started() {
+        setFileNavigation(scroller, true);
+        setNavigationState((state) =>
+          update(state, { ...state, error: undefined, jump: undefined }),
+        );
+      },
+      jumped(jump: Jump) {
+        setNavigationState((state) => update(state, { ...state, jump }));
+      },
+      dropped() {
+        setNavigationState((state) => update(state, { ...state, jump: undefined }));
+        setFileNavigation(scroller, false);
+      },
+      failed(error: string) {
+        setNavigationState((state) => update(state, { ...state, error, jump: undefined }));
+        setFileNavigation(scroller, false);
+      },
+      refused(error: string) {
+        setNavigationState((state) => update(state, { ...state, error }));
+        setFileNavigation(scroller, false);
+      },
+      landed(index: number, offset: number) {
+        setNavigationState((state) => ({ ...state, landed: { index, offset }, jump: undefined }));
+        setFileNavigation(scroller, false);
+      },
+      errorCleared() {
+        setNavigationState((state) => update(state, { ...state, error: undefined }));
+      },
+      ended() {
+        setFileNavigation(scroller, false);
+      },
+    }),
+    [scroller],
+  );
   const patchScroll = usePatchScroll(host, scroller, toolbar);
   const end = pageStart(index.tail.pageNumber) + index.tail.length;
   const count = index.tail.nextCursor
@@ -272,143 +281,21 @@ export function FileStream({
     }
   }, [files, list]);
 
-  useLayoutEffect(() => {
-    if (!jump || !host || !scroller || !files.has(jump.index)) return;
-    const scroll = scroller;
-    if (files.get(jump.index)?.availability === "complete" && !wanted.has(jump.index)) {
-      setNavigationError("Clear the current selection to open another patch.");
-      setJump(undefined);
-      setFileNavigation(scroll, false);
-      return;
-    }
-    const file = host.querySelector<HTMLElement>(`[data-file-position="${jump.index + 1}"]`);
-    if (!file) return;
-    const requested = generation.current;
-    let frame = 0;
-    const observer = new ResizeObserver(schedule);
-    const mutations = new MutationObserver(schedule);
-    observer.observe(file);
-    mutations.observe(file, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-patch-prepared", "data-source-seek"],
-    });
-    schedule();
-    return () => {
-      cancelAnimationFrame(frame);
-      mutations.disconnect();
-      observer.disconnect();
-    };
-
-    function schedule() {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (requested !== generation.current || !file?.isConnected) return;
-        if (file.querySelector(".patch-waiting, .patch-rich:not([data-patch-prepared])")) return;
-        // A newly pinned file can paint beyond its estimated slot before ResizeObserver
-        // commits the real size. Scrolling there early can push the sticky header out of its parent.
-        const slot = file.parentElement;
-        const placement = virtual.find((item) => item.index === jump?.index);
-        if (slot && placement && Math.abs(slot.offsetHeight - placement.size) > 1) return;
-        if (file.querySelector("[data-source-seek='pending']")) return;
-        const line = jump?.line && patchLineTarget(file, jump.line);
-        const note = jump?.note;
-        if (note && note !== noteTarget) {
-          setJump(undefined);
-          setFileNavigation(scroll, false);
-          return;
-        }
-        const foundNote = note && noteMatch(file, note);
-        if (note && !foundNote) {
-          if (!line && foundNote === undefined) onNoteFallback(note);
-          else if (foundNote === null)
-            setNavigationError("This note occurrence is no longer available.");
-          else return;
-          setJump(undefined);
-          setFileNavigation(scroll, false);
-          return;
-        }
-        const row = line?.element;
-        const source = jump?.source && sourceRect(file, jump.source);
-        const code = jump?.match;
-        const ranges = code
-          ? patchMatchRanges(file, {
-              line: { side: code.match.side, number: code.match.line },
-              hunk: code.match.hunk,
-              start: code.match.sourceStart,
-              end: code.match.sourceEnd,
-            })
-          : [];
-        if (!ranges.length && code && jump.source)
-          ranges.push(...sourceRanges(file, jump.source, code.match.sourceEnd));
-        const confirmedMatch =
-          code && ranges.map((range) => range.toString()).join("") === code.query;
-        const target =
-          (foundNote && foundNote.range.getClientRects()[0]) ||
-          (confirmedMatch && ranges[0]?.getClientRects()[0]) ||
-          source ||
-          line?.rect;
-        if ((code && !confirmedMatch) || (!target && jump?.focus && (jump.line || jump.source))) {
-          setNavigationError(
-            code
-              ? "The match is outside the available patch."
-              : "This line is outside the available patch.",
-          );
-          setJump(undefined);
-          setFileNavigation(scroll, false);
-          return;
-        }
-        const viewTop = scroll.getBoundingClientRect().top;
-        const readingTop = () =>
-          Math.max(viewTop, toolbar.current?.getBoundingClientRect().bottom ?? viewTop);
-        const inset = target
-          ? -(jump?.focus ? 5 : (jump?.source?.inset ?? jump?.line?.inset ?? 0))
-          : Math.min(jump?.inset ?? 0, Math.max(0, file.offsetHeight - 30));
-        const before = scroll.scrollTop;
-        const destination = (target?.top ?? file.getBoundingClientRect().top) + inset;
-        patchScroll.move(scroll.scrollTop + destination - readingTop());
-        // The header can move from its natural position to sticky during landing.
-        const residual = destination - (scroll.scrollTop - before) - readingTop();
-        if (Math.abs(residual) > 0.5) patchScroll.move(scroll.scrollTop + residual);
-        // A distant seek changes which neighboring files the virtualizer measures.
-        // Confirm the glyph against the updated viewport before handing keyboard focus to it.
-        if (target && jump?.focus && Math.abs(scroll.scrollTop - before) > 1) {
-          schedule();
-          return;
-        }
-        setPatchMatch(confirmedMatch ? ranges : []);
-        if (foundNote) highlightNote(foundNote.range);
-        if (jump?.focus) {
-          const focus =
-            (foundNote && foundNote.article) ||
-            row ||
-            (confirmedMatch &&
-              file.querySelector<HTMLElement>(".patch-source-window, pre[data-patch-etag]")) ||
-            file.querySelector<HTMLElement>(".patch-file-title");
-          if (focus) {
-            focus.tabIndex = -1;
-            focus.focus({ preventScroll: true });
-          }
-        }
-        setLanded({ index: jump!.index, offset: scroll.scrollTop });
-        setJump(undefined);
-        setFileNavigation(scroll, false);
-      });
-    }
-  }, [
-    files,
-    geometry.toolbar,
-    host,
+  useJumpLanding({
     jump,
+    host,
+    scroller,
+    files,
+    wanted,
+    virtual,
+    generation,
+    toolbar,
+    toolbarHeight: geometry.toolbar,
+    patchScroll,
     noteTarget,
     onNoteFallback,
-    patchScroll,
-    scroller,
-    toolbar,
-    virtual,
-    wanted,
-  ]);
+    navigate,
+  });
 
   const cancelNavigation = useEffectEvent((event: Event) => {
     if (!event.isTrusted) return;
@@ -422,7 +309,7 @@ export function FileStream({
     if (
       event instanceof PointerEvent &&
       event.target instanceof Element &&
-      event.target.closest(".changes-header, .changes-conversation")
+      event.target.closest(`${CHANGES_HEADER}, .changes-conversation`)
     )
       return;
     interruptNavigation();
@@ -436,91 +323,28 @@ export function FileStream({
     return () => {
       signals.abort();
       advanceGeneration();
-      setFileNavigation(scroller, false);
+      navigate.ended();
     };
-  }, [advanceGeneration, scroller]);
+  }, [advanceGeneration, navigate, scroller]);
 
-  const remember = useEffectEvent(() => {
-    if (
-      !active ||
-      !scroller ||
-      !host?.isConnected ||
-      jump ||
-      scroller.scrollTop + geometry.toolbar < geometry.margin - 2
-    )
-      return;
-    const item = host.querySelector<HTMLElement>(`[data-file-position="${first + 1}"]`);
-    if (item && !item.querySelector(".patch-waiting")) {
-      const viewTop = scroller.getBoundingClientRect().top;
-      const top = Math.max(viewTop, toolbar.current?.getBoundingClientRect().bottom ?? viewTop);
-      const inset = top - item.getBoundingClientRect().top;
-      const line = lineAt(item, scroller, top - viewTop);
-      const source = sourceAt(item, scroller, top - viewTop);
-      storePatch(reviewId, initial.revision, {
-        fileId: active.fileId,
-        inset: Math.max(0, inset),
-        ...(line && { line }),
-        ...(source && { source }),
-      });
-    }
+  useFilePins({
+    host,
+    scroller,
+    active,
+    first,
+    jumping: Boolean(jump),
+    geometry,
+    toolbar,
+    reviewId,
+    revision: initial.revision,
+    setPinned,
   });
-
-  useEffect(() => {
-    if (!scroller || !host) return;
-    const element = host;
-    const scroll = scroller;
-    let timer: number | undefined;
-    function record() {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(remember, 160);
-    }
-    function keepLiveNodes() {
-      const selection = getSelection();
-      const start = fileIndex(selection?.anchorNode);
-      const end = fileIndex(selection?.focusNode);
-      const focus = fileIndex(document.activeElement);
-      const held = new Set<number>();
-      if (focus !== undefined && element.contains(document.activeElement)) held.add(focus);
-      if (
-        selection &&
-        !selection.isCollapsed &&
-        start !== undefined &&
-        end !== undefined &&
-        element.contains(selection.anchorNode) &&
-        element.contains(selection.focusNode)
-      ) {
-        const low = Math.min(start, end);
-        const high = Math.max(start, end);
-        for (const row of element.querySelectorAll("[data-file-position]")) {
-          const ordinal = fileIndex(row);
-          if (ordinal !== undefined && ordinal >= low && ordinal <= high) held.add(ordinal);
-        }
-      }
-      setPinned((current) =>
-        current.length === held.size && current.every((item) => held.has(item))
-          ? current
-          : [...held],
-      );
-    }
-    scroll.addEventListener("scroll", record, { passive: true });
-    window.addEventListener("pagehide", remember);
-    document.addEventListener("selectionchange", keepLiveNodes);
-    document.addEventListener("focusin", keepLiveNodes);
-    return () => {
-      window.clearTimeout(timer);
-      remember();
-      scroll.removeEventListener("scroll", record);
-      window.removeEventListener("pagehide", remember);
-      document.removeEventListener("selectionchange", keepLiveNodes);
-      document.removeEventListener("focusin", keepLiveNodes);
-    };
-  }, [host, scroller]);
 
   const pastFiles = offset + geometry.toolbar >= geometry.margin + list.getTotalSize();
   const fetchNearby = useEffectEvent(() => {
     if (index.pending || index.error || !scroller || !count || jump) return;
     if (
-      scroller.hasAttribute("data-reading-discussions") ||
+      scroller.hasAttribute(READING_DISCUSSIONS) ||
       (pastFiles && scroller.querySelector(".discussion-list .changes-conversation"))
     )
       return;
@@ -556,22 +380,19 @@ export function FileStream({
   ]);
 
   function beginNavigation() {
-    setFileNavigation(scroller, true);
+    navigate.started();
     index.cancelManual();
-    setNavigationError(undefined);
-    setJump(undefined);
     return advanceGeneration();
   }
 
   function interruptNavigation() {
     advanceGeneration();
     index.cancelManual();
-    setJump(undefined);
-    setFileNavigation(scroller, false);
+    navigate.dropped();
   }
 
   function goTo(ordinal: number, focus: boolean, line?: PatchLine, source?: SourcePosition) {
-    setJump({ index: ordinal, inset: 0, focus, line, source });
+    navigate.jumped({ index: ordinal, inset: 0, focus, line, source });
   }
 
   function chooseFile(file: PatchFile) {
@@ -581,7 +402,7 @@ export function FileStream({
         goTo(ordinal, true);
         return;
       }
-    setFileNavigation(scroller, false);
+    navigate.ended();
   }
 
   async function chooseTarget(
@@ -610,18 +431,17 @@ export function FileStream({
     if (page && offset >= 0) openTarget(pageStart(page.pageNumber) + offset, page.items[offset]!);
     else {
       if (note) onNoteFallback(note);
-      setFileNavigation(scroller, false);
+      navigate.ended();
     }
 
     function openTarget(ordinal: number, file: PatchFile) {
       if (!match) {
-        if (note) setJump({ index: ordinal, inset: 0, focus: true, line, note });
+        if (note) navigate.jumped({ index: ordinal, inset: 0, focus: true, line, note });
         else goTo(ordinal, true, line);
         return;
       }
       if (file.patchETag !== match.match.patchETag) {
-        setNavigationError("The patch changed since this match. Search again.");
-        setFileNavigation(scroller, false);
+        navigate.refused("The patch changed since this match. Search again.");
         return;
       }
       const source = file.patchETag
@@ -633,7 +453,7 @@ export function FileStream({
             inset: 0,
           }
         : undefined;
-      setJump({ index: ordinal, inset: 0, focus: true, line, source, match });
+      navigate.jumped({ index: ordinal, inset: 0, focus: true, line, source, match });
     }
   }
 
@@ -667,7 +487,7 @@ export function FileStream({
         return;
       }
     }
-    setFileNavigation(scroller, false);
+    navigate.ended();
   }
 
   return (
@@ -691,7 +511,7 @@ export function FileStream({
             onOpen={() => {
               interruptNavigation();
               onCancelNote();
-              setNavigationError(undefined);
+              navigate.errorCleared();
             }}
             onChooseFile={(file) => {
               onClearNote();
@@ -799,64 +619,34 @@ export function FileStream({
   );
 }
 
-function setFileNavigation(scroller: Element | null, pending: boolean) {
-  if (!scroller || scroller.hasAttribute(FILE_NAVIGATION) === pending) return;
-  scroller.toggleAttribute(FILE_NAVIGATION, pending);
-  scroller.dispatchEvent(new Event(FILE_NAVIGATION_CHANGE));
-}
-
-function fileIndex(node: Node | null | undefined) {
-  const element = node instanceof Element ? node : node?.parentElement;
-  const position = element?.closest<HTMLElement>("[data-file-position]")?.dataset.filePosition;
-  return position === undefined ? undefined : Number(position) - 1;
-}
-
-function estimateFile(file: PatchFile | undefined) {
-  return 95 + (file && isRichPatch(file) ? Math.max(1, file.lineCount ?? 1) * 21 : 60);
-}
-
-function admitPatches(
-  files: ReadonlyMap<number, PatchFile>,
-  first: number,
-  last: number,
-  backwards: boolean,
-  pinned: readonly number[],
-  jump: number | undefined,
-  warmLarge: number | undefined,
-) {
-  const visible = Array.from(
-    { length: Math.min(last - first + 1, MAX_ACTIVE_PATCHES) },
-    (_, n) => first + n,
+/** The jump back to the review's bookmarked reading position, when the stream opens on it. */
+function savedJump(
+  reviewId: string,
+  initial: PatchFileIndex,
+  restore: boolean,
+  threadJump: ThreadJump | undefined,
+): Jump | undefined {
+  if (!restore || threadJump) return;
+  const saved = storedPatch(reviewId, initial.revision);
+  const file = initial.items.findIndex(
+    (entry) => entry.fileId === (saved?.fileId ?? storedFile(reviewId)),
   );
-  const ahead = backwards ? [first - 1, first - 2, last + 1] : [last + 1, last + 2, first - 1];
-  const candidates = [
-    ...pinned,
-    first,
-    ...(jump === undefined ? [] : [jump]),
-    ...visible,
-    ...ahead,
-  ];
-  const admitted = new Set<number>();
-  let bytes = 0;
-  for (const ordinal of candidates) {
-    if (admitted.size >= MAX_ACTIVE_PATCHES) break;
-    const file = files.get(ordinal);
-    if (!file || admitted.has(ordinal) || file.availability !== "complete") continue;
-    const rangeBytes = file.patchETag ? PATCH_SOURCE_WINDOW_BYTES * 8 : PATCH_WINDOW_BYTES * 4;
-    const size = isRichPatch(file)
-      ? (file.byteLength ?? MAX_ACTIVE_BYTES)
-      : Math.min(file.byteLength ?? Infinity, rangeBytes);
-    if (bytes + size > MAX_ACTIVE_BYTES) continue;
-    if (
-      !(ordinal >= first && ordinal <= last) &&
-      ordinal !== jump &&
-      ordinal !== warmLarge &&
-      !pinned.includes(ordinal) &&
-      size > MAX_AHEAD_BYTES
-    )
-      continue;
-    admitted.add(ordinal);
-    bytes += size;
-  }
-  return admitted;
+  if (
+    file < 0 ||
+    (!saved?.inset && !saved?.line && !saved?.source && initial.pageNumber === 1 && file === 0)
+  )
+    return;
+  return {
+    index: pageStart(initial.pageNumber) + file,
+    inset: saved?.inset ?? 0,
+    focus: false,
+    ...(saved?.line && { line: saved.line }),
+    ...(saved?.source && { source: saved.source }),
+  };
+}
+
+function update(state: FileNavigationState, next: FileNavigationState) {
+  return state.error === next.error && state.landed === next.landed && state.jump === next.jump
+    ? state
+    : next;
 }

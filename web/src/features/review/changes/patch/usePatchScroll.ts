@@ -1,7 +1,9 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
-import { sourceAt, sourceRect } from "../patch-position";
-import type { SourcePosition } from "../patch-position";
+import { READING_DISCUSSIONS } from "../file-navigation";
+import { readingTop } from "../reading-top";
+import { sourceAt, sourceRect } from "./position";
+import type { SourcePosition } from "./position";
 
 type Reading = {
   readonly file: HTMLElement;
@@ -37,18 +39,14 @@ export function usePatchScroll(
     resize.observe(scroll);
     if (controls) resize.observe(controls);
 
-    function readingTop(clip: DOMRect) {
-      return Math.max(clip.top, controls?.getBoundingClientRect().bottom ?? clip.top);
-    }
-
     function anchored() {
-      return Boolean(reading?.file.isConnected) && !scroll.hasAttribute("data-reading-discussions");
+      return Boolean(reading?.file.isConnected) && !scroll.hasAttribute(READING_DISCUSSIONS);
     }
 
     function capture() {
       reading = undefined;
       const clip = scroll.getBoundingClientRect();
-      const top = readingTop(clip);
+      const top = readingTop(clip.top, controls);
       for (const inset of [0, 12, 30]) {
         const y = top + inset;
         if (y + 1 >= clip.bottom) break;
@@ -72,7 +70,8 @@ export function usePatchScroll(
       if (!reading || !anchored()) return;
       const rect = sourceRect(reading.file, reading.position);
       if (!rect?.height) return;
-      const delta = rect.top - readingTop(scroll.getBoundingClientRect()) - reading.inset;
+      const delta =
+        rect.top - readingTop(scroll.getBoundingClientRect().top, controls) - reading.inset;
       if (Math.abs(delta) > 0.5) {
         scroll.scrollTop += delta;
         programmatic = scroll.scrollTop;

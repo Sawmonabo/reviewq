@@ -1,4 +1,4 @@
-import type { PatchSourceRow } from "../../../api/generated";
+import type { PatchSourceRow } from "../../../../api/generated";
 
 const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 

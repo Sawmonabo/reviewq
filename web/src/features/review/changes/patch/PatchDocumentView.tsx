@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import type { PatchDiscussion, PatchFile } from "../../../api/generated";
-import { ChangesThread, useExpandedChangesThread } from "./ChangesThread";
-import { discussionPreview } from "./discussion-preview";
-import { mountPatchDocument } from "./patch-document";
-import type { PatchDocument } from "./patch-document";
-import { threadLine } from "./patch-position";
-import type { PatchRow } from "./patch-rows";
-import { createThreadViewport } from "./patch/thread-viewport";
+import type { PatchDiscussion, PatchFile } from "../../../../api/generated";
+import { ChangesThread } from "../ChangesThread";
+import { discussionPreview } from "../discussion-preview";
+import { useExpandedChangesThread } from "../useExpandedChangesThread";
+import { mountPatchDocument } from "./document";
+import type { PatchDocument } from "./document";
+import { threadLine } from "./position";
+import { PATCH_RICH } from "./readiness";
+import type { PatchRow } from "./rows";
+import { createThreadViewport } from "./thread-viewport";
 
 type Props = {
   readonly file: PatchFile;
@@ -15,6 +17,15 @@ type Props = {
   readonly discussions: readonly PatchDiscussion[];
   readonly fragments?: readonly PatchRow[] | undefined;
 };
+
+/** Where a thread is drawn: not decided yet, below the patch, or inside the patch at its line. */
+type ThreadSlot =
+  | { readonly kind: "waiting" }
+  | { readonly kind: "outside" }
+  | { readonly kind: "inline"; readonly element: HTMLElement };
+
+const WAITING: ThreadSlot = { kind: "waiting" };
+const OUTSIDE: ThreadSlot = { kind: "outside" };
 
 export function PatchDocumentView({ file, text, discussions, fragments }: Props) {
   const { oldPath, newPath, created, deleted } = file;
@@ -49,7 +60,7 @@ export function PatchDocumentView({ file, text, discussions, fragments }: Props)
         ))}
       <div
         ref={mount}
-        className="patch-source patch-rich"
+        className={`patch-source ${PATCH_RICH}`}
         data-patch-etag={file.patchETag}
         tabIndex={fragments ? undefined : 0}
         aria-label={fragments ? undefined : "Selectable unified patch"}
@@ -76,34 +87,43 @@ function ThreadPortal({
   readonly thread: PatchDiscussion;
   readonly observe: ReturnType<typeof createThreadViewport>;
 }) {
-  const [slot, setSlot] = useState<HTMLElement | null>();
+  const [slot, setSlot] = useState<ThreadSlot>(WAITING);
   const [near, setNear] = useState(false);
   const expanded = useExpandedChangesThread(thread.discussionId);
+  const inline = slot.kind === "inline" ? slot.element : undefined;
   useEffect(() => {
-    if (slot) return observe(slot, setNear);
-  }, [observe, slot]);
+    if (inline) return observe(inline, setNear);
+  }, [observe, inline]);
   const position = threadLine(thread);
   const side = position?.side;
   const line = position?.number;
   const attach = useCallback(
     (marker: HTMLSpanElement | null) => {
       if (!marker) return;
-      setSlot(side !== undefined && line !== undefined ? (patch.anchor(side, line) ?? null) : null);
+      const element =
+        side !== undefined && line !== undefined ? patch.anchor(side, line) : undefined;
+      setSlot((current) =>
+        element
+          ? current.kind === "inline" && current.element === element
+            ? current
+            : { kind: "inline", element }
+          : OUTSIDE,
+      );
     },
     [patch, side, line],
   );
   return (
     <>
       <span ref={attach} hidden />
-      {slot &&
+      {inline &&
         createPortal(
           <ChangesThread
             thread={thread}
             previewNote={near || expanded ? undefined : discussionPreview}
           />,
-          slot,
+          inline,
         )}
-      {slot === null && <ChangesThread thread={thread} outside />}
+      {slot.kind === "outside" && <ChangesThread thread={thread} outside />}
     </>
   );
 }

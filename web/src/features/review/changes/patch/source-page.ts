@@ -7,9 +7,9 @@ import {
 import type { PatchRange, PatchSourceTarget, PatchWindow } from "../../../../api/changes";
 import { ApiResponseError } from "../../../../api/client";
 import type { PatchFile } from "../../../../api/generated";
-import type { PatchLine } from "../patch-position";
-import { patchSourceRows } from "../patch-rows";
-import type { PatchRow } from "../patch-rows";
+import type { PatchLine } from "./position";
+import { patchSourceRows } from "./rows";
+import type { PatchRow } from "./rows";
 
 export type SourcePage = PatchWindow & {
   readonly rows?: readonly PatchRow[];
@@ -33,7 +33,8 @@ export async function readSourcePage(
     } catch (error) {
       if (!recoverEnd || !(error instanceof PatchRangeUnavailable)) throw error;
       const length = error.reportedLength;
-      if (length === undefined || (length > 0 && "last" in range)) throw error;
+      if (length === undefined || (length > 0 && sourceTargetKind(range).kind === "last"))
+        throw error;
       signal.throwIfAborted();
       // The failure advertises a length. Only the exact patch response proves its identity.
       const resized = { ...file, byteLength: length, patchETag: range.etag ?? null };
@@ -67,10 +68,25 @@ export async function readSourcePage(
   };
 }
 
+/** Which way `target` points into the patch, with its row or byte. */
+export function sourceTargetKind(target: SourceTarget) {
+  if ("row" in target) return { kind: "row", at: target.row } as const;
+  if ("offset" in target) return { kind: "offset", at: target.offset } as const;
+  if ("before" in target) return { kind: "before", at: target.before } as const;
+  return { kind: "last" } as const;
+}
+
 function target(range: SourceTarget, line?: PatchLine): PatchSourceTarget {
   if (line) return { side: line.side, line: line.number };
-  if ("row" in range) return { row: range.row };
-  if ("offset" in range) return { byte: range.offset };
-  if ("before" in range) return { before: range.before };
-  return { last: true };
+  const point = sourceTargetKind(range);
+  switch (point.kind) {
+    case "row":
+      return { row: point.at };
+    case "offset":
+      return { byte: point.at };
+    case "before":
+      return { before: point.at };
+    case "last":
+      return { last: true };
+  }
 }

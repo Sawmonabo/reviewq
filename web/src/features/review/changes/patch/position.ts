@@ -1,8 +1,10 @@
-import type { DiscussionDestination, PatchDiscussion, PatchPath } from "../../../api/generated";
-import { removeValue, savedValue, saveValue } from "../../../lib/view-preferences";
-import { patchDocument } from "./patch-document";
-import type { PatchDocument } from "./patch-document";
-import { indexAtByte, utf8Length } from "./patch-rows";
+import type { DiscussionDestination, PatchDiscussion, PatchPath } from "../../../../api/generated";
+import { removeValue, savedValue, saveValue } from "../../../../lib/view-preferences";
+import { changesHeader, readingTop } from "../reading-top";
+import { patchDocument } from "./document";
+import type { PatchDocument } from "./document";
+import { PATCH_RICH } from "./readiness";
+import { indexAtByte, utf8Length } from "./rows";
 
 export type SourcePosition = {
   readonly first: number;
@@ -54,23 +56,6 @@ export function storedPatch(reviewId: string, revision: string): Bookmark | unde
       ...(source && { source }),
     };
   }
-  const fileId = storedFile(reviewId);
-  if (!fileId) return;
-  const legacy = savedValue(`patch.scroll.${reviewId}.${revision}.${fileId}`);
-  if (
-    typeof legacy !== "object" ||
-    !legacy ||
-    !("line" in legacy) ||
-    typeof legacy.line !== "string"
-  )
-    return;
-  const [side, number] = legacy.line.split(":");
-  const line = readLine({
-    side,
-    number: Number(number),
-    inset: "inset" in legacy ? legacy.inset : 0,
-  });
-  if (line) return { fileId, inset: 0, line };
 }
 
 export function storePatch(reviewId: string, revision: string, position: Bookmark) {
@@ -95,7 +80,7 @@ export function lineAt(
   toolbar: number,
 ): PatchLine | undefined {
   const top = scroll.getBoundingClientRect().top + toolbar;
-  for (const rich of file.querySelectorAll<HTMLElement>(".patch-rich")) {
+  for (const rich of file.querySelectorAll<HTMLElement>(`.${PATCH_RICH}`)) {
     if (rich.closest(".patch-window-held")) continue;
     const line = patchDocument(rich)?.readingLine(top);
     if (line) return line;
@@ -103,7 +88,7 @@ export function lineAt(
 }
 
 export function patchLineTarget(file: HTMLElement, line: PatchLine) {
-  for (const rich of file.querySelectorAll<HTMLElement>(".patch-rich")) {
+  for (const rich of file.querySelectorAll<HTMLElement>(`.${PATCH_RICH}`)) {
     if (rich.closest(".patch-window-held")) continue;
     const target = patchDocument(rich)?.line(line);
     if (target) return target;
@@ -112,7 +97,7 @@ export function patchLineTarget(file: HTMLElement, line: PatchLine) {
 
 export function patchMatchRanges(file: HTMLElement, match: Parameters<PatchDocument["match"]>[0]) {
   const ranges: Range[] = [];
-  for (const rich of file.querySelectorAll<HTMLElement>(".patch-rich")) {
+  for (const rich of file.querySelectorAll<HTMLElement>(`.${PATCH_RICH}`)) {
     if (rich.closest(".patch-window-held")) continue;
     const range = patchDocument(rich)?.match(match);
     if (range) ranges.push(range);
@@ -210,7 +195,7 @@ export function sourceAt(
   toolbar: number,
 ): SourcePosition | undefined {
   const top = scroll.getBoundingClientRect().top + toolbar;
-  for (const rich of file.querySelectorAll<HTMLElement>(".patch-rich[data-patch-etag]")) {
+  for (const rich of file.querySelectorAll<HTMLElement>(`.${PATCH_RICH}[data-patch-etag]`)) {
     if (rich.closest(".patch-window-held")) continue;
     const page = rich.closest<HTMLElement>("[data-source-start]");
     if (!rich.dataset.patchEtag) continue;
@@ -252,19 +237,12 @@ export function sourceAt(
 }
 
 export function sourceReadingTop(pre: HTMLElement, scroll: HTMLElement) {
-  const controls = pre
-    .closest(".file-stream")
-    ?.closest(".changes")
-    ?.querySelector(".changes-header");
-  return Math.max(
-    scroll.getBoundingClientRect().top,
-    controls?.getBoundingClientRect().bottom ?? 0,
-  );
+  return readingTop(scroll.getBoundingClientRect().top, changesHeader(pre), 0);
 }
 
 export function sourceRect(file: HTMLElement, source: SourcePosition) {
   let ending: DOMRect | undefined;
-  for (const rich of file.querySelectorAll<HTMLElement>(".patch-rich[data-patch-etag]")) {
+  for (const rich of file.querySelectorAll<HTMLElement>(`.${PATCH_RICH}[data-patch-etag]`)) {
     if (rich.closest(".patch-window-held")) continue;
     if (rich.dataset.patchEtag !== source.etag) continue;
     const range = patchDocument(rich)?.sourceRange(source.byte);

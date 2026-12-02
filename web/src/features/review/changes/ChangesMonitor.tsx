@@ -35,7 +35,7 @@ export function ChangesMonitor({
       : readable(monitor.state).toLowerCase();
   return (
     <div className="changes-monitor">
-      <button type="button" popoverTarget={id} aria-haspopup="dialog" className="quiet-button">
+      <button type="button" popoverTarget={id} aria-haspopup="dialog">
         Auto-review {state}
         {queued && " · Update queued"}
       </button>

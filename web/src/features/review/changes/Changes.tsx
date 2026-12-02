@@ -22,13 +22,15 @@ import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { Approvals } from "./Approvals";
-import { ConversationFilters, DEFAULT_FILTERS } from "./ConversationFilters";
-import type { ConversationFilterValues } from "./ConversationFilters";
-import { ChangesThread, ChangesThreadExpansion } from "./ChangesThread";
+import { DEFAULT_FILTERS, filtersActive, resetFilters } from "./conversation-filter";
+import type { ConversationFilterValues } from "./conversation-filter";
+import { ConversationFilters } from "./ConversationFilters";
+import { ChangesThread } from "./ChangesThread";
+import { ChangesThreadExpansion } from "./ChangesThreadExpansion";
 import { FileStream } from "./FileStream";
 import { OtherDiscussions } from "./OtherDiscussions";
-import { matchingFile, storedFile, threadLine } from "./patch-position";
-import type { ThreadJump } from "./patch-position";
+import { matchingFile, storedFile, threadLine } from "./patch/position";
+import type { ThreadJump } from "./patch/position";
 import { usePatchDiscussions } from "./usePatchDiscussions";
 import { useDiscussionSelection } from "./useDiscussionSelection";
 import {
@@ -113,7 +115,7 @@ export default function Changes({
     readonly cursor: string;
     readonly manual: boolean;
   }>();
-  const filtering = involving || status !== "any";
+  const filtering = filtersActive(filters) > 0;
   const note = useDiscussionSelection(reviewId, revision, openNote);
   const [discussionGeneration, setDiscussionGeneration] = useState(note.authority);
   if (note.authority !== discussionGeneration) {
@@ -338,7 +340,7 @@ export default function Changes({
                 <span className="changes-tab-short" aria-hidden="true">
                   {compactLabel}
                 </span>
-                {counts[id] && <small className="changes-count">{counts[id]}</small>}
+                {counts[id] && <small>{counts[id]}</small>}
               </button>
             ))}
           </div>
@@ -413,13 +415,7 @@ export default function Changes({
                 {filtering && <p className="meta">Try changing your filters.</p>}
               </div>
               {filtering && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    changeFilters(DEFAULT_FILTERS);
-                    filterButton.current?.focus({ preventScroll: true });
-                  }}
-                >
+                <button type="button" onClick={() => resetFilters(changeFilters, filterButton)}>
                   Clear filters
                 </button>
               )}

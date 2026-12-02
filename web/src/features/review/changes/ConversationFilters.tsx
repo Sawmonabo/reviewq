@@ -1,14 +1,9 @@
 import { useId } from "react";
 import type { RefObject } from "react";
 import { Icon } from "../../../components/Icon";
+import { CONVERSATION_STATUSES, filtersActive, resetFilters } from "./conversation-filter";
+import type { ConversationFilterValues } from "./conversation-filter";
 import "./conversation-filters.css";
-
-export type ConversationFilterValues = {
-  readonly involving: boolean;
-  readonly status: "any" | "open" | "resolved";
-};
-
-export const DEFAULT_FILTERS: ConversationFilterValues = { involving: false, status: "any" };
 
 export function ConversationFilters({
   value,
@@ -20,7 +15,7 @@ export function ConversationFilters({
   readonly trigger: RefObject<HTMLButtonElement | null>;
 }) {
   const id = useId();
-  const active = Number(value.involving) + Number(value.status !== "any");
+  const active = filtersActive(value);
   const description = [
     value.involving && "Involving you",
     value.status === "open" && "Open",
@@ -65,8 +60,7 @@ export function ConversationFilters({
             disabled={!active}
             onClick={(event) => {
               event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
-              onChange(DEFAULT_FILTERS);
-              trigger.current?.focus({ preventScroll: true });
+              resetFilters(onChange, trigger);
             }}
           >
             Reset
@@ -91,7 +85,7 @@ export function ConversationFilters({
         <fieldset>
           <legend>Status</legend>
           <div>
-            {(["any", "open", "resolved"] as const).map((status) => (
+            {CONVERSATION_STATUSES.map((status) => (
               <label key={status}>
                 <input
                   type="radio"

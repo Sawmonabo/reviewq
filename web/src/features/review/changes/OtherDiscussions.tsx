@@ -1,14 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PatchDiscussion } from "../../../api/generated";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 import { ChangesThread } from "./ChangesThread";
 import { discussionPreview } from "./discussion-preview";
-import { drawerScroller } from "../../../lib/drawer-scroller";
+import { FILE_NAVIGATION, FILE_NAVIGATION_CHANGE, READING_DISCUSSIONS } from "./file-navigation";
+import { changesHeader, readingTop } from "./reading-top";
 
 type CompactNotes = "all" | ReadonlySet<string>;
 type ReadingAnchor = { viewport: Element; target: Element | Range; top: number };
-
-export const FILE_NAVIGATION = "data-file-navigation";
-export const FILE_NAVIGATION_CHANGE = "reviewq-file-navigation-change";
 
 const INPUT_SETTLE_MS = 120;
 const SCROLL_KEYS = new Set([
@@ -50,7 +49,7 @@ export function OtherDiscussions({ threads }: { readonly threads: readonly Patch
     function release() {
       if (!held) return;
       held = undefined;
-      viewport?.removeAttribute("data-reading-discussions");
+      viewport?.removeAttribute(READING_DISCUSSIONS);
       fileResize.disconnect();
     }
 
@@ -106,23 +105,17 @@ export function OtherDiscussions({ threads }: { readonly threads: readonly Patch
       if (!nearby && (selected || focused)) return;
       if (nearby && !held && !settle && stream) {
         const clip = viewport.getBoundingClientRect();
-        const header = viewport.querySelector(".changes-header")?.getBoundingClientRect();
-        const readingTop = Math.max(clip.top, header?.bottom ?? clip.top);
-        if (
-          selected ||
-          focused ||
-          !pageFocused ||
-          element.getBoundingClientRect().top <= readingTop
-        ) {
+        const top = readingTop(clip.top, changesHeader(element));
+        if (selected || focused || !pageFocused || element.getBoundingClientRect().top <= top) {
           const target =
             (selected ? selectionPoint(element, range) : undefined) ??
             (focused ? focus : undefined);
           held = target
-            ? visibleAnchor(viewport, target, readingTop, clip.bottom)
+            ? visibleAnchor(viewport, target, top, clip.bottom)
             : readingAnchor(element, viewport);
           if (held) {
             streamHeight = stream.getBoundingClientRect().height;
-            viewport.setAttribute("data-reading-discussions", "");
+            viewport.setAttribute(READING_DISCUSSIONS, "");
             fileResize.observe(stream);
           }
         }

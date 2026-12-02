@@ -1,6 +1,6 @@
-import type { PatchRow } from "./patch-rows";
-import { patchPaintRange } from "./patch/text";
-import type { PatchText } from "./patch/text";
+import type { PatchRow } from "./rows";
+import { patchPaintRange } from "./text";
+import type { PatchText } from "./text";
 
 const ROW_HEIGHT = 21;
 const SYNTAX =
@@ -53,7 +53,7 @@ export function decoratePatchRow(
   text: string,
 ): PatchDecoration {
   const element = document.createElement("span");
-  element.className = `patch-row patch-${row.kind}`;
+  element.className = row.kind === "context" ? "patch-row" : `patch-row patch-${row.kind}`;
   if (row.old !== undefined) element.dataset.old = String(row.old);
   if (row.new !== undefined) element.dataset.new = String(row.new);
   if (row.old !== undefined || row.new !== undefined) {

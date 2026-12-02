@@ -116,6 +116,10 @@
   flex: none;
   gap: 4px;
   margin-inline-start: auto;
+  white-space: nowrap;
+  color: light-dark(var(--muted), #afb9d7);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 .changes-current-name {
   font: 600 11px var(--mono);
@@ -123,12 +127,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.changes-picker-position {
-  white-space: nowrap;
-  color: light-dark(var(--muted), #afb9d7);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 .changes-file-nav .changes-file-step {
   border-left: 1px solid #35384b;
@@ -138,6 +136,7 @@
 }
 .changes-file-nav .changes-file-step[aria-disabled="true"] {
   color: #63677a;
+  background: transparent;
   cursor: default;
 }
 .changes-picker-dialog {
@@ -190,7 +189,6 @@
   line-height: 1;
 }
 .changes-picker-close:hover {
-  background: var(--hover);
   color: var(--text);
 }
 .changes-picker-search {
@@ -283,7 +281,6 @@
   background: transparent;
   color: var(--text);
 }
-.changes-picker-file:hover,
 .changes-picker-file:focus-visible {
   background: light-dark(var(--hover), #252837);
 }
@@ -331,6 +328,7 @@
 .changes-picker-file .minus {
   color: var(--rose);
 }
+/* The `data-kind` values are the labels of file-kind.ts. */
 .changes-picker-file .changes-picker-kind[data-kind="Added"] {
   color: var(--green);
 }
@@ -498,7 +496,6 @@
   color: var(--text);
   text-align: left;
 }
-.changes-code-choice:hover,
 .changes-code-choice:focus-visible {
   background: light-dark(var(--hover), #262a3a);
 }

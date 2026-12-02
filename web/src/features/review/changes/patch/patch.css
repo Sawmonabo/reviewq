@@ -220,7 +220,7 @@ pre.patch-source {
   font-family: Inter, system-ui, sans-serif;
   user-select: none;
 }
-.patch-thread-slot .patch-discussion {
+.patch-thread-slot .patch-discussion[data-presentation] {
   margin: 0;
   border-inline-start: 2px solid light-dark(var(--focus), #8277a5);
 }
