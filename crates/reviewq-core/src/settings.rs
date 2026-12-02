@@ -11,9 +11,10 @@ use crate::actor::Actor;
 use crate::events::{self, Snapshot, snapshot};
 use crate::providers::connections::SavedConnection;
 use crate::settings::connections::{
-    account, identity, kind, pinned, provider, save, stored_view, view,
+    account, draft, identity, kind, pinned, provider, save, stored_view, verify_connection, view,
 };
 use crate::settings::scope::Provider;
+use crate::settings::skills::verify_skills;
 use crate::settings::workspace::{
     ReducedWorkspace, WorkspaceScope, discovery_changed, local_reduction, replace, verify_workspace,
 };
@@ -21,9 +22,7 @@ use crate::{Core, Error, queue};
 
 pub use active::{ActiveSource, ConnectionLease, RuntimeSources};
 pub use checkout::read_checkout;
-pub use connections::{
-    ConnectionSummary, Connections, SavedConnections, TokenChange, draft, verify_connection,
-};
+pub use connections::{ConnectionSummary, Connections, SavedConnections, TokenChange};
 pub use skills::{NativeSkill, NativeSkills};
 
 mod active;
@@ -60,7 +59,7 @@ impl Settings<'_> {
     }
 
     /// The settings as they are, refused with `StaleRevision` once they moved past `expected`.
-    pub async fn revision_snapshot(
+    async fn revision_snapshot(
         &self,
         actor: Actor,
         expected: Revision,
@@ -138,7 +137,7 @@ impl Settings<'_> {
             verify_connection(sources, &saved.value, expected, jira_draft),
         )?;
         let verified = verify_workspace(sources, &gitlab, &jira, workspace).await?;
-        skills.verify(&verified).await?;
+        verify_skills(skills, &verified).await?;
         Ok(Saved(
             self.activate_connections(actor, expected, gitlab, jira, verified)
                 .await?,

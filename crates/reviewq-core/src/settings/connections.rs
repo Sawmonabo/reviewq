@@ -62,7 +62,7 @@ impl Settings<'_> {
     }
 
     /// The saved connections with their private tokens, for the connection use cases only.
-    pub async fn read_credentials(
+    pub(super) async fn read_credentials(
         &self,
         actor: Actor,
     ) -> Result<Snapshot<SavedConnections>, Error> {
@@ -128,7 +128,7 @@ pub(super) fn source_authority(
 
 /// Verifies a draft with its provider. While reviews are kept, the account must stay the one
 /// already saved.
-pub async fn verify_connection(
+pub(super) async fn verify_connection(
     sources: &RuntimeSources,
     saved: &SavedConnections,
     expected: Revision,
@@ -151,7 +151,7 @@ pub async fn verify_connection(
 }
 
 /// A drafted connection from the request, refused when it is not the one `provider` names.
-pub fn draft(
+pub(super) fn draft(
     provider_value: dto::Provider,
     input: dto::ConnectionDraft,
     token: dto::TokenInput,

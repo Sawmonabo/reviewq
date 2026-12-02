@@ -131,14 +131,14 @@ impl Settings<'_> {
 }
 
 /// A checkout path from the request: absolute, canonical, at most 4096 bytes and with no NUL.
-pub fn path(value: String) -> Result<AbsolutePath, Error> {
+pub(super) fn path(value: String) -> Result<AbsolutePath, Error> {
     if value.len() > 4096 || value.contains('\0') {
         return Err(Error::InvalidRequest);
     }
     AbsolutePath::from_canonical(value.into()).map_err(|_| Error::InvalidRequest)
 }
 
-pub fn skill(value: NativeSkill) -> Result<dto::Skill, Error> {
+pub(super) fn skill(value: NativeSkill) -> Result<dto::Skill, Error> {
     Ok(dto::Skill {
         name: value.name,
         path: path_text(&value.path)?,
@@ -629,7 +629,7 @@ fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, Error> {
     values.iter().map(number).collect()
 }
 
-fn path_text(value: &AbsolutePath) -> Result<String, Error> {
+pub(super) fn path_text(value: &AbsolutePath) -> Result<String, Error> {
     value
         .as_path()
         .to_str()
