@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviewq_core::Error;
 use reviewq_core::history::{NativeTask, TaskStatus};
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::providers::agents::identity::AgentBinding;
 use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
 
@@ -16,7 +17,7 @@ const MAX_FILE: u64 = 16 * 1024;
 const MAX_TASKS: usize = 100;
 
 pub(super) fn read(
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     source: &Source,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<NativeTask>>, Error> {

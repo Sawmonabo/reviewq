@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::HostPhase;
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::notifications::TrackedNative;
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
@@ -122,8 +123,8 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
             "run".parse().unwrap(),
             "session".parse().unwrap(),
         ),
-        NativeBinding::new(
-            NativeIdentity::new(
+        AgentBinding::new(
+            AgentIdentity::new(
                 HostProvider::Codex,
                 profile.clone(),
                 thread_id.parse().unwrap(),

@@ -5,7 +5,8 @@ use reviewq_core::history::search::HistorySearch;
 use reviewq_core::history::{
     HistorySession, NativeHistoryReader, NativePosition, ToolState, VisiblePartKind,
 };
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::search::Literal;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
@@ -50,8 +51,8 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
             "run".parse().unwrap(),
             "session".parse().unwrap(),
         ),
-        binding: NativeBinding::new(
-            NativeIdentity::new(
+        binding: AgentBinding::new(
+            AgentIdentity::new(
                 HostProvider::Codex,
                 profile_root.clone(),
                 "thread".parse().unwrap(),

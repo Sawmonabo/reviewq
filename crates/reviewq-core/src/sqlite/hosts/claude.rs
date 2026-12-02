@@ -14,10 +14,11 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{
     ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeStore, HostPhase,
 };
+use crate::providers::agents::identity::SessionTarget;
 use crate::rows::parse;
 use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::workspace::advance_queue;
@@ -240,7 +241,7 @@ impl ClaudeStore for Core {
         &self,
         lead: LeadTarget,
         offer: crate::hosts::ClaudeOffer,
-        anchor: crate::hosts::ClaudeAnchor,
+        anchor: crate::providers::agents::provider::TranscriptAnchor,
         checked_workflow: Option<crate::workflow::ReadyWorkflow>,
     ) -> BoxFuture<'_, Result<crate::hosts::DeliveryClaim, Error>> {
         Box::pin(async move {

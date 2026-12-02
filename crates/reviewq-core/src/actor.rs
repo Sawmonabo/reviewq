@@ -7,7 +7,7 @@ use reviewq_utils::hash::update_framed;
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::hosts::identity::NativeIdentity;
+use crate::providers::agents::identity::AgentIdentity;
 
 /// A principal established by an entry adapter.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,7 +28,7 @@ impl Actor {
         }
     }
 
-    pub fn agent_session(identity: NativeIdentity) -> Self {
+    pub fn agent_session(identity: AgentIdentity) -> Self {
         Self {
             scope: ActorScope::AgentSession(identity),
         }
@@ -76,5 +76,5 @@ pub enum ActorScope {
     /// reviews of every configured project, never a retained review of one that is not.
     Agent,
     /// One exact provider, profile and agent session proved by the host adapter.
-    AgentSession(NativeIdentity),
+    AgentSession(AgentIdentity),
 }

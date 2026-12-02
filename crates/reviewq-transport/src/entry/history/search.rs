@@ -525,7 +525,7 @@ async fn read_authorized(
     let from_rpc = rpc.is_some();
     if let Some(host) = entry.host.as_ref() {
         match host
-            .history_search(
+            .search(
                 target,
                 RpcSearchQuery {
                     literal,
@@ -672,7 +672,7 @@ async fn verify_hit(
                 generation: hit.generation.clone(),
                 tail: tail.clone(),
             };
-            if host.history_search_stamp(target.clone()).await? != expected {
+            if host.search_stamp(target.clone()).await? != expected {
                 return Err(Error::CursorExpired);
             }
             let reference = RpcContentRef {
@@ -682,9 +682,9 @@ async fn verify_hit(
                 turn: parse(turn)?,
                 hash: parse(hash)?,
             };
-            host.history_content(target.clone(), reference.clone(), hit.offset, 4)
+            host.content(target.clone(), reference.clone(), hit.offset, 4)
                 .await?;
-            if host.history_search_stamp(target).await? != expected {
+            if host.search_stamp(target).await? != expected {
                 return Err(Error::CursorExpired);
             }
             Ok((

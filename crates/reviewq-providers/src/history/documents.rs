@@ -10,7 +10,7 @@ use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_core::history::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, Window};
 use reviewq_core::history::search::SourceObservation;
-use reviewq_core::hosts::identity::SessionTarget;
+use reviewq_core::providers::agents::identity::SessionTarget;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait::{Place, Places, Turn};

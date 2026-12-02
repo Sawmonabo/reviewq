@@ -12,8 +12,10 @@ use super::{ClaudeContext, DeliveryClaim, HostActivity, ObservedInput};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::history::{FilePosition, HistorySession};
-use crate::hosts::identity::{LeadTarget, NativeBinding, SessionTarget};
+use crate::history::HistorySession;
+use crate::hosts::identity::LeadTarget;
+use crate::providers::agents::identity::{AgentBinding, SessionTarget};
+use crate::providers::agents::provider::TranscriptAnchor;
 use crate::workflow::ReadyWorkflow;
 
 mod process;
@@ -103,16 +105,10 @@ pub struct ClaudeOffer {
     pub generation: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClaudeAnchor {
-    pub source_generation: String,
-    pub file: FilePosition,
-}
-
 #[derive(Clone, Debug)]
 pub struct ClaudeSend {
     pub claim: DeliveryClaim,
-    pub anchor: Option<ClaudeAnchor>,
+    pub anchor: Option<TranscriptAnchor>,
     pub ready: Option<ReadyWorkflow>,
 }
 
@@ -160,7 +156,7 @@ pub struct ClaudeChild {
 pub struct ProvenClaudeChild {
     pub generation: String,
     pub sequence: u64,
-    pub binding: NativeBinding,
+    pub binding: AgentBinding,
     pub parent: Option<AgentSessionId>,
     pub source: AbsolutePath,
     pub activity: super::HostActivity,
@@ -220,7 +216,7 @@ pub trait ClaudeStore: Send + Sync {
         &self,
         lead: LeadTarget,
         offer: ClaudeOffer,
-        anchor: ClaudeAnchor,
+        anchor: TranscriptAnchor,
         checked_workflow: Option<ReadyWorkflow>,
     ) -> BoxFuture<'_, Result<DeliveryClaim, Error>>;
 
@@ -267,7 +263,7 @@ pub enum ClaudeDeliveryResult {
     Deferred,
     Dropped,
     Started {
-        anchor: ClaudeAnchor,
+        anchor: TranscriptAnchor,
         input: ObservedInput,
     },
     Uncertain,

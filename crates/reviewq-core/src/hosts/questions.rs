@@ -9,7 +9,7 @@ use super::MessageBody;
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::history::{HistorySession, HistoryStore, SourceAnchor};
-use crate::hosts::identity::NativeIdentity;
+use crate::providers::agents::identity::AgentIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Question {
@@ -294,7 +294,7 @@ impl QuestionAnswer {
         Ok(())
     }
 
-    pub fn identity(&self) -> &NativeIdentity {
+    pub fn identity(&self) -> &AgentIdentity {
         self.access.session.binding.identity()
     }
 
@@ -434,7 +434,7 @@ pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32]
 }
 
 pub trait QuestionsPort: Send + Sync {
-    fn supports_questions(&self, identity: &NativeIdentity) -> bool;
+    fn supports_questions(&self, identity: &AgentIdentity) -> bool;
 
     fn questions(
         &self,

@@ -275,7 +275,7 @@ async fn read(
                 .host
                 .as_ref()
                 .ok_or(Error::Unavailable)?
-                .history_document(selected.value.clone(), reference, query)
+                .document(selected.value.clone(), reference, query)
                 .await?
         }
     };

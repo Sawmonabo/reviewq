@@ -11,8 +11,8 @@ use reviewq_utils::fs::AbsolutePath;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::hosts::identity::{NativeBinding, SessionTarget};
 use crate::hosts::{ObservedAsyncQuestion, Question, QuestionForm};
+use crate::providers::agents::identity::{AgentBinding, SessionTarget};
 
 pub mod document;
 pub mod search;
@@ -20,7 +20,7 @@ pub mod search;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistorySession {
     pub target: SessionTarget,
-    pub binding: NativeBinding,
+    pub binding: AgentBinding,
     pub source: Option<AbsolutePath>,
     pub parent: Option<HistoryParent>,
 }

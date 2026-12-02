@@ -8,11 +8,13 @@ use std::sync::atomic::AtomicBool;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::history::HistorySession;
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
-    ClaudeAnchor, ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress,
-    ClaudeQuestionAnswers, HostProof, MessageBody, ProvenClaudeChild, QuestionStatus,
+    ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress, ClaudeQuestionAnswers,
+    HostProof, MessageBody, ProvenClaudeChild, QuestionStatus,
 };
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
@@ -119,8 +121,8 @@ impl ClaudeCompanion for Claude {
                 .unwrap_or_else(|_| child.cwd.as_path().to_path_buf());
             // The verified child record must still match this exact stored directory.
             let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Forbidden)?;
-            let binding = NativeBinding::new(
-                NativeIdentity::new(
+            let binding = AgentBinding::new(
+                AgentIdentity::new(
                     HostProvider::Claude,
                     root.binding.identity().profile().clone(),
                     child.id,
@@ -140,7 +142,7 @@ impl ClaudeCompanion for Claude {
         })
     }
 
-    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<ClaudeAnchor, Error>> {
+    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>> {
         self.read_native(session, |session, cancelled| {
             claude_anchor(&session, cancelled)
         })
@@ -149,7 +151,7 @@ impl ClaudeCompanion for Claude {
     fn confirm_prompt(
         &self,
         session: HistorySession,
-        anchor: ClaudeAnchor,
+        anchor: TranscriptAnchor,
         entry: InputId,
         text: MessageBody,
     ) -> BoxFuture<'_, Result<(), Error>> {
@@ -193,8 +195,8 @@ impl ClaudeCompanion for Claude {
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 let identity =
-                    NativeIdentity::new(HostProvider::Claude, context.profile, context.session_id);
-                let binding = NativeBinding::new(identity, context.cwd);
+                    AgentIdentity::new(HostProvider::Claude, context.profile, context.session_id);
+                let binding = AgentBinding::new(identity, context.cwd);
                 let source = claude_lead_source(&binding, context.transcript.as_ref(), &stopped)?
                     .ok_or(Error::NotFound)?;
                 Ok(HostProof {

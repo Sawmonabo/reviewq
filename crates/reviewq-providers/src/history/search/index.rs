@@ -12,8 +12,8 @@ use reviewq_core::history::search::index::{
     CandidateIndex, CandidateWriter, IndexProof, SearchIndex,
 };
 use reviewq_core::history::search::{HistorySearch, SourceObservation};
-use reviewq_core::hosts::identity::SessionTarget;
 use reviewq_core::markdown::displayed_markdown;
+use reviewq_core::providers::agents::identity::SessionTarget;
 use reviewq_core::search::FoldedText;
 use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};

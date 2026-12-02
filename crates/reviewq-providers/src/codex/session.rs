@@ -3,11 +3,13 @@ use std::path::PathBuf;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, NativeHistoryPage, NativePosition};
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::hosts::{
     DeliveryObservation, DispatchGuard, FollowupResume, HookApproval, HostActivity, HostPhase,
     HostProof, LiveHooks, MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
 };
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
@@ -53,6 +55,98 @@ pub(super) enum ThreadStatus {
     Active { active_flags: Vec<String> },
 }
 
+impl LiveTranscript for Codex {
+    fn page(
+        &self,
+        session: HistorySession,
+        position: NativePosition,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
+        Box::pin(self.read_history(session, position, limit))
+    }
+
+    fn content(
+        &self,
+        session: HistorySession,
+        reference: reviewq_core::history::RpcContentRef,
+        offset: u64,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeContent, Error>> {
+        Box::pin(self.read_item_content(session, reference, offset, limit))
+    }
+
+    fn document(
+        &self,
+        session: HistorySession,
+        reference: reviewq_core::history::RpcContentRef,
+        query: reviewq_core::history::document::Query,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::document::Window, Error>> {
+        Box::pin(self.read_item_document(session, reference, query))
+    }
+
+    fn stamp(
+        &self,
+        session: HistorySession,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
+        Box::pin(self.read_history_stamp(session, false))
+    }
+
+    fn search_stamp(
+        &self,
+        session: HistorySession,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
+        Box::pin(self.read_history_stamp(session, true))
+    }
+
+    fn search(
+        &self,
+        session: HistorySession,
+        query: reviewq_core::history::search::rpc::RpcSearchQuery,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::search::rpc::RpcSearchPage, Error>> {
+        Box::pin(self.search_rpc_history(session, query))
+    }
+
+    fn signals(
+        &self,
+        session: HistorySession,
+        file: Option<(AbsolutePath, reviewq_core::history::SourceAnchor)>,
+        generation: String,
+    ) -> BoxFuture<
+        '_,
+        Result<
+            Option<tokio::sync::broadcast::Receiver<reviewq_core::history::NativeLiveSignal>>,
+            Error,
+        >,
+    > {
+        Box::pin(self.open_history_signals(session, file, generation))
+    }
+
+    fn plan(
+        &self,
+        session: HistorySession,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativePlan, Error>> {
+        Box::pin(self.read_current_plan(session))
+    }
+
+    fn navigation(
+        &self,
+        session: HistorySession,
+        query: reviewq_core::history::NavigationQuery,
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeNavigation, Error>> {
+        Box::pin(self.read_prompt_navigation(session, query))
+    }
+
+    fn around(
+        &self,
+        session: HistorySession,
+        item: InputId,
+        anchor: Option<(NativePosition, String)>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
+        Box::pin(self.read_around_item(session, item, anchor, limit))
+    }
+}
+
 impl NativeHost for Codex {
     fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>> {
         Box::pin(async move {
@@ -63,96 +157,6 @@ impl NativeHost for Codex {
             }
             self.proof(thread, native_id).await
         })
-    }
-
-    fn history(
-        &self,
-        target: HistorySession,
-        position: NativePosition,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
-        Box::pin(self.read_history(target, position, limit))
-    }
-
-    fn history_content(
-        &self,
-        target: HistorySession,
-        reference: reviewq_core::history::RpcContentRef,
-        offset: u64,
-        limit: u32,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeContent, Error>> {
-        Box::pin(self.read_item_content(target, reference, offset, limit))
-    }
-
-    fn history_document(
-        &self,
-        target: HistorySession,
-        reference: reviewq_core::history::RpcContentRef,
-        query: reviewq_core::history::document::Query,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::document::Window, Error>> {
-        Box::pin(self.read_item_document(target, reference, query))
-    }
-
-    fn history_stamp(
-        &self,
-        target: HistorySession,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
-        Box::pin(self.read_history_stamp(target, false))
-    }
-
-    fn history_search_stamp(
-        &self,
-        target: HistorySession,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
-        Box::pin(self.read_history_stamp(target, true))
-    }
-
-    fn history_search(
-        &self,
-        target: HistorySession,
-        input: reviewq_core::history::search::rpc::RpcSearchQuery,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::search::rpc::RpcSearchPage, Error>> {
-        Box::pin(self.search_rpc_history(target, input))
-    }
-
-    fn history_signals(
-        &self,
-        target: HistorySession,
-        source: Option<(AbsolutePath, reviewq_core::history::SourceAnchor)>,
-        generation: String,
-    ) -> BoxFuture<
-        '_,
-        Result<
-            Option<tokio::sync::broadcast::Receiver<reviewq_core::history::NativeLiveSignal>>,
-            Error,
-        >,
-    > {
-        Box::pin(self.open_history_signals(target, source, generation))
-    }
-
-    fn history_plan(
-        &self,
-        target: HistorySession,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativePlan, Error>> {
-        Box::pin(self.read_current_plan(target))
-    }
-
-    fn history_navigation(
-        &self,
-        target: HistorySession,
-        query: reviewq_core::history::NavigationQuery,
-    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeNavigation, Error>> {
-        Box::pin(self.read_prompt_navigation(target, query))
-    }
-
-    fn history_around(
-        &self,
-        target: HistorySession,
-        id: InputId,
-        anchor: Option<(NativePosition, String)>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
-        Box::pin(self.read_around_item(target, id, anchor, limit))
     }
 
     fn interruptible_turn(
@@ -236,8 +240,8 @@ impl Codex {
             .await
             .unwrap_or(thread.cwd);
         let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Unavailable)?;
-        let binding = NativeBinding::new(
-            NativeIdentity::new(HostProvider::Codex, self.profile.clone(), native_id),
+        let binding = AgentBinding::new(
+            AgentIdentity::new(HostProvider::Codex, self.profile.clone(), native_id),
             cwd,
         );
         let source = match thread.path {

@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession, SourceAnchor};
 use reviewq_core::hosts::HostProof;
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 use rustix::fs::{self as secure, Mode, OFlags, ResolveFlags};
@@ -28,7 +29,7 @@ pub(super) struct Source {
 }
 
 pub(crate) async fn verified_codex_source(
-    binding: NativeBinding,
+    binding: AgentBinding,
     path: PathBuf,
     parent: Option<HistoryParent>,
 ) -> Result<Option<AbsolutePath>, Error> {
@@ -83,7 +84,7 @@ pub(super) fn locate(
 }
 
 pub(crate) fn verified_claude_source(
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     path: Option<&AbsolutePath>,
     cancelled: &AtomicBool,
 ) -> Result<Option<AbsolutePath>, Error> {
@@ -104,7 +105,7 @@ pub(crate) fn verified_claude_source(
 /// given and no file is found. A path kept unwritten proves nothing, and every read of the
 /// file proves its rows.
 pub(crate) fn claude_lead_source(
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     path: Option<&AbsolutePath>,
     cancelled: &AtomicBool,
 ) -> Result<Option<AbsolutePath>, Error> {
@@ -128,7 +129,7 @@ pub(crate) fn inspect_claude_lead(
     native: AgentSessionId,
     cancelled: &AtomicBool,
 ) -> Result<HostProof, Error> {
-    let identity = NativeIdentity::new(HostProvider::Claude, profile, native);
+    let identity = AgentIdentity::new(HostProvider::Claude, profile, native);
     let profile_root = identity.profile().as_path();
     let projects = profile_root.join("projects");
     let directory = match fs::symlink_metadata(&projects) {
@@ -183,7 +184,7 @@ pub(crate) fn inspect_claude_lead(
             if !cwd.is_dir() {
                 return Err(Error::NotFound);
             }
-            let binding = NativeBinding::new(
+            let binding = AgentBinding::new(
                 identity.clone(),
                 AbsolutePath::from_canonical(cwd).map_err(|_| Error::Forbidden)?,
             );
@@ -209,7 +210,7 @@ pub(crate) fn inspect_claude_lead(
 }
 
 fn discover(
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     child: Option<&HistoryParent>,
     cancelled: &AtomicBool,
 ) -> Result<Option<Source>, Error> {
@@ -281,7 +282,7 @@ fn visit(
 }
 
 pub(super) fn verify(
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     parent: Option<&HistoryParent>,
     candidate: &Path,
     cancelled: &AtomicBool,
@@ -305,7 +306,7 @@ enum Check {
 }
 
 fn check(
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     parent: Option<&HistoryParent>,
     candidate: &Path,
     cancelled: &AtomicBool,
@@ -446,7 +447,7 @@ fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, Error> {
 
 fn identity_matches(
     record: &identity::IdentityRecord,
-    binding: &NativeBinding,
+    binding: &AgentBinding,
     parent: Option<&HistoryParent>,
 ) -> bool {
     let identity = binding.identity();
@@ -489,7 +490,7 @@ fn claude_root(parent: &HistoryParent) -> &AgentSessionId {
 
 pub(crate) fn verified_claude_child(
     root: &HistorySession,
-    child: &NativeBinding,
+    child: &AgentBinding,
     cancelled: &AtomicBool,
 ) -> Result<AbsolutePath, Error> {
     let parent = root.binding.identity();

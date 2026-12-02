@@ -4,8 +4,9 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, VisibleKind};
+use reviewq_core::hosts::MessageBody;
 use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{ClaudeAnchor, MessageBody};
+use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_protocol::ids::InputId;
 
 use super::{file, locator, records};
@@ -16,7 +17,7 @@ const MAX_NATIVE_PROMPT_BYTES: usize = 48_000;
 pub(crate) fn claude_anchor(
     session: &HistorySession,
     cancelled: &AtomicBool,
-) -> Result<ClaudeAnchor, Error> {
+) -> Result<TranscriptAnchor, Error> {
     if session.parent.is_some() || session.binding.identity().provider() != HostProvider::Claude {
         return Err(Error::Forbidden);
     }
@@ -31,7 +32,7 @@ pub(crate) fn claude_anchor(
     if complete == 0 || complete != length {
         return Err(Error::Busy);
     }
-    Ok(ClaudeAnchor {
+    Ok(TranscriptAnchor {
         source_generation: file::generation(&source)?,
         file: file::file_position(&source.file, complete, complete)?,
     })
@@ -39,7 +40,7 @@ pub(crate) fn claude_anchor(
 
 pub(crate) fn claude_confirm_prompt(
     session: &HistorySession,
-    anchor: &ClaudeAnchor,
+    anchor: &TranscriptAnchor,
     entry: &InputId,
     text: &MessageBody,
     cancelled: &AtomicBool,

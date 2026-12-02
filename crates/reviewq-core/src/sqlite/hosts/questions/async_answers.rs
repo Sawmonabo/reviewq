@@ -9,11 +9,12 @@ use super::{check, offset, question_state};
 use crate::Error;
 use crate::actor::Actor;
 use crate::history::HistorySession;
-use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{
     AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
     QuestionKey, QuestionStatus, SubmitMessage,
 };
+use crate::providers::agents::identity::SessionTarget;
 use crate::rows::{parse, text};
 use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::delivery::{find_receipt, insert_intent};

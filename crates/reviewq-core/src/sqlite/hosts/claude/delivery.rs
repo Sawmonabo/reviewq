@@ -7,9 +7,10 @@ use crate::actor::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
-    ClaudeAnchor, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeOffer, ClaudeSend, DeliveryClaim,
+    ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeOffer, ClaudeSend, DeliveryClaim,
     DeliveryObservation, DeliveryWork, RecoverableDeliveryState,
 };
+use crate::providers::agents::provider::TranscriptAnchor;
 use crate::rows::parse;
 use crate::sqlite::hosts::{allow_target, delivery};
 use crate::workflow::ReadyWorkflow;
@@ -129,7 +130,7 @@ pub(super) fn read(
         .optional()?
         .ok_or(Error::Conflict)?;
     let anchor = match anchor {
-        (Some(source_generation), Some(offset), Some(witness)) => Some(ClaudeAnchor {
+        (Some(source_generation), Some(offset), Some(witness)) => Some(TranscriptAnchor {
             source_generation,
             file: FilePosition {
                 offset: offset.try_into().map_err(|_| Error::Internal)?,
@@ -153,7 +154,7 @@ pub(super) fn authorize(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     offer: ClaudeOffer,
-    anchor: ClaudeAnchor,
+    anchor: TranscriptAnchor,
     checked: Option<ReadyWorkflow>,
 ) -> Result<DeliveryClaim, Error> {
     let db = &**tx;

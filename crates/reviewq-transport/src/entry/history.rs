@@ -383,7 +383,7 @@ async fn around_page(
             .host
             .as_ref()
             .ok_or(Error::Unavailable)?
-            .history_around(
+            .around(
                 session,
                 id.clone(),
                 Some((position.clone(), generation.clone())),
@@ -413,7 +413,7 @@ async fn around_page(
         .host
         .as_ref()
         .ok_or(Error::Unavailable)?
-        .history_around(session, id.clone(), None, limit)
+        .around(session, id.clone(), None, limit)
         .await
 }
 
@@ -431,7 +431,7 @@ async fn native_page(
         return Ok(page);
     }
     let host = entry.host.as_ref().ok_or(Error::Unavailable)?;
-    host.history(session, position, limit).await
+    host.page(session, position, limit).await
 }
 
 enum Trim<'a> {

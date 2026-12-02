@@ -16,7 +16,7 @@ use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
-use crate::hosts::identity::NativeIdentity;
+use crate::providers::agents::identity::AgentIdentity;
 use crate::settings;
 use crate::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceContext, WorkspaceStore};
 
@@ -37,7 +37,7 @@ pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope,
     }
 }
 
-fn native_review(connection: &Connection, native: &NativeIdentity) -> Result<ReviewId, Error> {
+fn native_review(connection: &Connection, native: &AgentIdentity) -> Result<ReviewId, Error> {
     let review = connection
         .query_row(
             "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)

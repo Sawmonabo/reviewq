@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use reviewq_core::Error;
 use reviewq_core::history::search::SourceObservation;
-use reviewq_core::hosts::identity::SessionTarget;
+use reviewq_core::providers::agents::identity::SessionTarget;
 use reviewq_utils::fs::scratch_file_in;
 
 use super::{Body, NativeValue, RecordWindow, Source, file, project_body, stream_value};

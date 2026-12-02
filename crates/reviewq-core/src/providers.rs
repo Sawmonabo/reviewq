@@ -10,6 +10,7 @@ use crate::Error;
 use crate::error::{ProblemKind, ProviderProblem};
 use crate::providers::connections::VerifiedAccount;
 
+pub mod agents;
 pub mod connections;
 pub mod http;
 

@@ -180,7 +180,7 @@ async fn run(
                 match host
                     .as_ref()
                     .expect("matched host")
-                    .history_stamp(session.clone())
+                    .stamp(session.clone())
                     .await
                 {
                     Ok(stamp) => {
@@ -285,7 +285,7 @@ async fn run(
         {
             // Keep the host connection read-only. Starting or resuming a thread is an effect.
             live = host
-                .history_signals(session.clone(), selected_file, generation)
+                .signals(session.clone(), selected_file, generation)
                 .await
                 .ok()
                 .flatten();

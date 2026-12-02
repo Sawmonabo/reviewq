@@ -14,10 +14,11 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::hosts::identity::{LeadTarget, SessionTarget};
+use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
+use crate::providers::agents::identity::SessionTarget;
 use crate::receipts::record_receipt;
 use crate::rows::parse;
 use crate::sqlite::hosts::allow_target;

@@ -14,11 +14,12 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::history::HistorySession;
 use crate::hosts::NativeSessionMetadata;
-use crate::hosts::identity::{HostProvider, SessionTarget};
+use crate::hosts::identity::HostProvider;
 use crate::notifications::{
     NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence, Observation,
     TrackedNative,
 };
+use crate::providers::agents::identity::SessionTarget;
 use crate::rows::parse;
 use crate::sqlite::history::history_session;
 use crate::sqlite::workspace::advance_queue;

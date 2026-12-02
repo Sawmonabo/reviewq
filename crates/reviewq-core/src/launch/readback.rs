@@ -73,10 +73,9 @@ mod tests {
     use super::NeverStartedReads;
     use crate::Error;
     use crate::hosts::ObservedInput;
-    use crate::hosts::identity::{
-        HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
-    };
+    use crate::hosts::identity::{HostProvider, LeadTarget};
     use crate::launch::{LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult};
+    use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 
     /// A conversation that shows no turn, or, once `started`, the review's turn.
     struct Host {
@@ -133,8 +132,8 @@ mod tests {
                 "run".parse().unwrap(),
                 "session".parse().unwrap(),
             ),
-            NativeBinding::new(
-                NativeIdentity::new(
+            AgentBinding::new(
+                AgentIdentity::new(
                     HostProvider::Codex,
                     profile.clone(),
                     "thread".parse().unwrap(),

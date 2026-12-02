@@ -7,10 +7,11 @@ use axum::{Json, Router};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::history::HistorySession;
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::hosts::{
     ClaudeContext, ClaudeHeartbeat, ClaudeHost, ClaudeOffer, HostActivity, HostPhase,
 };
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
@@ -168,7 +169,7 @@ pub(in crate::entry) async fn require_companion(
 pub(in crate::entry) async fn require_companion_to_link(
     entry: &Entry,
     headers: &HeaderMap,
-    binding: &NativeBinding,
+    binding: &AgentBinding,
 ) -> Result<(), Error> {
     let identity = binding.identity();
     let session = identity
@@ -188,7 +189,7 @@ pub(in crate::entry) async fn require_companion_to_link(
 pub(super) async fn registered_lead(
     entry: &Entry,
     command: &ClaudeCommand,
-) -> Result<(LeadTarget, ClaudeContext, NativeBinding), Error> {
+) -> Result<(LeadTarget, ClaudeContext, AgentBinding), Error> {
     if command.protocol_version != 1 {
         return Err(Error::PreconditionFailed);
     }
@@ -196,8 +197,8 @@ pub(super) async fn registered_lead(
         return Err(Error::InvalidRequest);
     }
     let context = command.context()?;
-    let binding = NativeBinding::new(
-        NativeIdentity::new(
+    let binding = AgentBinding::new(
+        AgentIdentity::new(
             HostProvider::Claude,
             context.profile.clone(),
             context.session_id.clone(),

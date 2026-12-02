@@ -214,7 +214,7 @@ async fn native_navigation(
         .host
         .as_ref()
         .ok_or(Error::Unavailable)?
-        .history_navigation(source.clone(), query)
+        .navigation(source.clone(), query)
         .await
 }
 
@@ -507,7 +507,7 @@ pub(in crate::entry) async fn plan(
                 .host
                 .as_ref()
                 .ok_or(Error::Unavailable)?
-                .history_plan(source.value.clone())
+                .plan(source.value.clone())
                 .await?
         }
     };

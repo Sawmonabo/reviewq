@@ -6,8 +6,9 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession};
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
+use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
@@ -21,7 +22,7 @@ const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The original tool invocation's ordered address in the verified rollout.
 pub(crate) async fn codex_opening(
-    binding: NativeBinding,
+    binding: AgentBinding,
     path: PathBuf,
     call_id: String,
     position: Option<u64>,
@@ -51,7 +52,7 @@ pub(crate) async fn codex_question_opening(
 }
 
 async fn codex_call(
-    binding: NativeBinding,
+    binding: AgentBinding,
     parent: Option<HistoryParent>,
     path: PathBuf,
     call_id: String,

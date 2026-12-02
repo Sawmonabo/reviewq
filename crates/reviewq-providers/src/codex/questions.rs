@@ -53,7 +53,10 @@ struct NativeForm {
 }
 
 impl QuestionsPort for Codex {
-    fn supports_questions(&self, identity: &reviewq_core::hosts::identity::NativeIdentity) -> bool {
+    fn supports_questions(
+        &self,
+        identity: &reviewq_core::providers::agents::identity::AgentIdentity,
+    ) -> bool {
         identity.profile() == &self.profile && identity.provider() == HostProvider::Codex
     }
 

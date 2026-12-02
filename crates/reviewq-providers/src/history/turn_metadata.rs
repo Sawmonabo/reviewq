@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::providers::agents::identity::AgentBinding;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::reader::NameBudget;
@@ -16,7 +17,7 @@ use super::{Cancel, file, locator};
 const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) async fn codex_turn_settings(
-    binding: NativeBinding,
+    binding: AgentBinding,
     path: PathBuf,
     turn: String,
 ) -> Result<Option<(String, String)>, Error> {
@@ -34,7 +35,7 @@ pub(crate) async fn codex_turn_settings(
 }
 
 pub(crate) async fn codex_exact_turn_settings(
-    binding: NativeBinding,
+    binding: AgentBinding,
     path: PathBuf,
     turn: String,
 ) -> Result<Option<(String, String)>, Error> {
@@ -48,7 +49,7 @@ pub(crate) async fn codex_exact_turn_settings(
 }
 
 pub(crate) async fn codex_turn_started(
-    binding: NativeBinding,
+    binding: AgentBinding,
     path: PathBuf,
     turn: String,
     marker: String,
@@ -98,7 +99,7 @@ pub(super) fn turn_before(
 }
 
 async fn scan<T: Send + 'static>(
-    binding: NativeBinding,
+    binding: AgentBinding,
     path: PathBuf,
     mut select: impl FnMut(Metadata) -> Option<T> + Send + 'static,
 ) -> Result<Option<T>, Error> {

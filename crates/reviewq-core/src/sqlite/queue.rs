@@ -17,7 +17,8 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
-use crate::hosts::identity::{LeadTarget, NativeBinding, NativeIdentity, SessionTarget};
+use crate::hosts::identity::LeadTarget;
+use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::queue::{
     CompactTicket, MAX_QUEUE_PAGE, PageContext, QueueFilter, QueueItem, QueuePage, QueuePosition,
     QueueStore, ReviewAuthor, ReviewOverview, ReviewSignals, ReviewSource, RunDetail, RunPosition,
@@ -385,10 +386,10 @@ pub(crate) fn lead_for_run(
         return Ok(None);
     };
     let target = SessionTarget::new(parse(text(row, 0)?)?, run_id.clone(), parse(text(row, 1)?)?);
-    let identity = NativeIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
+    let identity = AgentIdentity::new(parsed(row, 2)?, path(row.get(3)?)?, parse(text(row, 4)?)?);
     Ok(Some(LeadTarget::new(
         target,
-        NativeBinding::new(identity, path(row.get(5)?)?),
+        AgentBinding::new(identity, path(row.get(5)?)?),
     )))
 }
 

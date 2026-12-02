@@ -12,7 +12,7 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
-use crate::hosts::identity::SessionTarget;
+use crate::providers::agents::identity::SessionTarget;
 use crate::queue::{
     ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, ReviewSource, SelectedLead,
 };

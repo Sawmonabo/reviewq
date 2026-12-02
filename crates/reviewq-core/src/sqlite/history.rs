@@ -12,7 +12,7 @@ use crate::events::snapshot;
 use crate::history::{
     HistoryParent, HistorySession, HistoryStore, PromptOverviewCheckpoint, SourceAnchor,
 };
-use crate::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
+use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::rows::{parse, parsed, path, text};
 use crate::sqlite::queue::identity_for_review;
 use crate::sqlite::workspace::{allow_review, scope};
@@ -119,7 +119,7 @@ pub(crate) fn history_session(
     let review = parse(text(row, 0)?)?;
     let source = identity_for_review(connection, &review)?;
     allow_review(connection, access, &review, &source)?;
-    let identity = NativeIdentity::new(parsed(row, 1)?, path(row.get(2)?)?, parse(text(row, 3)?)?);
+    let identity = AgentIdentity::new(parsed(row, 1)?, path(row.get(2)?)?, parse(text(row, 3)?)?);
     if matches!(actor.scope(), ActorScope::AgentSession(owner) if *owner != identity) {
         return Err(Error::NotFound);
     }
@@ -141,7 +141,7 @@ pub(crate) fn history_session(
     };
     Ok(HistorySession {
         target: SessionTarget::new(review, run, session),
-        binding: NativeBinding::new(identity, path(row.get(4)?)?),
+        binding: AgentBinding::new(identity, path(row.get(4)?)?),
         source: row.get::<_, Option<Vec<u8>>>(5)?.map(path).transpose()?,
         parent,
     })

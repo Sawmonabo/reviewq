@@ -4,11 +4,12 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::hosts::HostProof;
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
     NativeLauncher, NativeModelReader,
 };
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::settings::read_checkout;
 use tokio::io::AsyncReadExt;
 
@@ -174,8 +175,8 @@ impl ClaudeCli {
         };
         let native = native.parse().map_err(|_| Error::Conflict)?;
         validate_id(&native)?;
-        let identity = NativeIdentity::new(HostProvider::Claude, self.profile.clone(), native);
-        let binding = NativeBinding::new(identity, locator.checkout.clone());
+        let identity = AgentIdentity::new(HostProvider::Claude, self.profile.clone(), native);
+        let binding = AgentBinding::new(identity, locator.checkout.clone());
         let probe = binding.clone();
         let source = tokio::task::spawn_blocking(move || {
             verified_claude_source(&probe, None, &std::sync::atomic::AtomicBool::new(false))

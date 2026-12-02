@@ -13,12 +13,13 @@ pub(crate) use workflow::admit_workflow;
 pub(super) use workflow::authorize_followup_dispatch;
 
 use crate::Error;
-use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{
     DeliveryClaim, DeliveryOutcome, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryReport,
     DeliveryWork, MessageBody, MessagePurpose, ObservedInput, RecoverableDelivery,
     RecoverableDeliveryState, ReportQuote, ReportRef,
 };
+use crate::providers::agents::identity::SessionTarget;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::DeliveryFence;
 use reviewq_protocol::ids::{DeliveryId, TurnId};

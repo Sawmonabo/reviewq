@@ -13,7 +13,7 @@ use reviewq_core::history::search::{
     HistorySearch, MAX_SEARCH_HITS, SearchPage, SearchPoint, SourceObservation,
 };
 use reviewq_core::history::{FileContentRef, FilePosition, VisiblePartKind};
-use reviewq_core::hosts::identity::SessionTarget;
+use reviewq_core::providers::agents::identity::SessionTarget;
 use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 

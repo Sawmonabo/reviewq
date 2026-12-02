@@ -159,7 +159,7 @@ pub(in crate::entry) async fn read_content(
                 .host
                 .as_ref()
                 .ok_or(Error::Unavailable)?
-                .history_content(source.value.clone(), verified, offset, limit)
+                .content(source.value.clone(), verified, offset, limit)
                 .await
         }
     };

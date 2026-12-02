@@ -12,10 +12,11 @@ use crate::actor::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
-    ClaudeAnchor, ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeStore, ClaudeTurnResult,
+    ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeStore, ClaudeTurnResult,
     ClaudeWorkflowStore, HostActivity, HostPhase, LeadStore, MessageBody, MessagePurpose,
     SubmitMessage,
 };
+use crate::providers::agents::provider::TranscriptAnchor;
 use crate::sqlite::queue::lead_for_run;
 
 pub(super) async fn restarted_companion(store: &Core) {
@@ -74,7 +75,7 @@ pub(super) async fn restarted_companion(store: &Core) {
         high_water: 7,
         witness: [0; 32],
     };
-    let anchor = ClaudeAnchor {
+    let anchor = TranscriptAnchor {
         source_generation: "a".repeat(64),
         file,
     };

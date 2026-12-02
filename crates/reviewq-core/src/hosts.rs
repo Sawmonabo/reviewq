@@ -12,8 +12,11 @@ use reviewq_utils::fs::AbsolutePath;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::history::{HistorySession, NativeHistoryPage, NativePosition};
-use crate::hosts::identity::{HostProvider, LeadTarget, NativeBinding, SessionTarget};
+use crate::history::HistorySession;
+use crate::hosts::identity::{HostProvider, LeadTarget};
+use crate::providers::agents::identity::{AgentBinding, SessionTarget};
+use crate::providers::agents::provider::TranscriptAnchor;
+use crate::providers::agents::transcript::LiveTranscript;
 use crate::queue::{ReviewLookup, ReviewSource};
 use crate::sources::{ProjectHistoryStore, ReviewResolution, ReviewSourceReader, resolve_review};
 use crate::workspace::WorkspaceStore;
@@ -28,10 +31,10 @@ pub mod recovery;
 mod work;
 
 pub use claude::{
-    ClaudeAnchor, ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult,
-    ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeHost, ClaudeOffer, ClaudeQuestionAddress,
-    ClaudeQuestionAnswers, ClaudeSend, ClaudeStore, ClaudeTurnResult, ClaudeWorkflowContext,
-    ClaudeWorkflowStore, ProvenClaudeChild, claude_answer_digest,
+    ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeHeartbeat,
+    ClaudeHeartbeatResult, ClaudeHost, ClaudeOffer, ClaudeQuestionAddress, ClaudeQuestionAnswers,
+    ClaudeSend, ClaudeStore, ClaudeTurnResult, ClaudeWorkflowContext, ClaudeWorkflowStore,
+    ProvenClaudeChild, claude_answer_digest,
 };
 pub use messages::{
     MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageHistory, MessageHistoryStore,
@@ -56,7 +59,7 @@ pub const DELIVERY: Topic = Topic::new("hosts.delivery");
 /// Read-only provider proof of the exact native conversation and working directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostProof {
-    pub binding: NativeBinding,
+    pub binding: AgentBinding,
     pub source: Option<AbsolutePath>,
     pub activity: Option<HostActivity>,
     pub metadata: NativeSessionMetadata,
@@ -86,92 +89,8 @@ pub enum HostPhase {
     Failed,
 }
 
-pub trait NativeHost: QuestionsPort + Send + Sync {
+pub trait NativeHost: QuestionsPort + LiveTranscript + Send + Sync {
     fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>>;
-    fn history(
-        &self,
-        target: HistorySession,
-        position: NativePosition,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>>;
-    fn history_content(
-        &self,
-        _target: HistorySession,
-        _reference: crate::history::RpcContentRef,
-        _offset: u64,
-        _limit: u32,
-    ) -> BoxFuture<'_, Result<crate::history::NativeContent, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn history_document(
-        &self,
-        _target: HistorySession,
-        _reference: crate::history::RpcContentRef,
-        _query: crate::history::document::Query,
-    ) -> BoxFuture<'_, Result<crate::history::document::Window, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn history_stamp(
-        &self,
-        _target: HistorySession,
-    ) -> BoxFuture<'_, Result<crate::history::NativeRpcStamp, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn history_search_stamp(
-        &self,
-        target: HistorySession,
-    ) -> BoxFuture<'_, Result<crate::history::NativeRpcStamp, Error>> {
-        self.history_stamp(target)
-    }
-
-    fn history_search(
-        &self,
-        _target: HistorySession,
-        _input: crate::history::search::rpc::RpcSearchQuery,
-    ) -> BoxFuture<'_, Result<crate::history::search::rpc::RpcSearchPage, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn history_signals(
-        &self,
-        _target: HistorySession,
-        _file: Option<(AbsolutePath, crate::history::SourceAnchor)>,
-        _generation: String,
-    ) -> BoxFuture<
-        '_,
-        Result<Option<tokio::sync::broadcast::Receiver<crate::history::NativeLiveSignal>>, Error>,
-    > {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn history_plan(
-        &self,
-        _target: HistorySession,
-    ) -> BoxFuture<'_, Result<crate::history::NativePlan, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn history_navigation(
-        &self,
-        _target: HistorySession,
-        _query: crate::history::NavigationQuery,
-    ) -> BoxFuture<'_, Result<crate::history::NativeNavigation, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
-    fn history_around(
-        &self,
-        _target: HistorySession,
-        _id: InputId,
-        _anchor: Option<(NativePosition, String)>,
-        _limit: u16,
-    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
-    }
-
     fn interruptible_turn(
         &self,
         target: LeadTarget,
@@ -262,11 +181,11 @@ pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
         root: HistorySession,
         child: ClaudeChild,
     ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>>;
-    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<ClaudeAnchor, Error>>;
+    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<TranscriptAnchor, Error>>;
     fn confirm_prompt(
         &self,
         session: HistorySession,
-        anchor: ClaudeAnchor,
+        anchor: TranscriptAnchor,
         entry: InputId,
         text: MessageBody,
     ) -> BoxFuture<'_, Result<(), Error>>;
@@ -638,7 +557,7 @@ pub trait LeadStore: Send + Sync {
     /// Reads the existing lead by originated provider/profile/native ID and exact cwd.
     fn lookup_native_lead(
         &self,
-        binding: NativeBinding,
+        binding: AgentBinding,
     ) -> BoxFuture<'_, Result<Snapshot<Option<LeadTarget>>, Error>>;
 
     /// Atomically stores the intent, scoped retry receipt and invalidation.

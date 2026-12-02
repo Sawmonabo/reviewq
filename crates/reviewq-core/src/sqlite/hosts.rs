@@ -15,14 +15,13 @@ use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::hosts::identity::{
-    HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
-};
+use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{
     DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, HostActivity,
     HostPhase, LeadStore, MAX_RECOVERY_LIMIT, MessageReplay, RecoverableDelivery,
     RecoverableDeliveryState, RegisterLead, SubmitMessage,
 };
+use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::rows::parse;
 use crate::sqlite::queue::{identity_for_review, lead_for_run, save_review};
 use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope};
@@ -123,7 +122,7 @@ impl LeadStore for Core {
 
     fn lookup_native_lead(
         &self,
-        binding: NativeBinding,
+        binding: AgentBinding,
     ) -> BoxFuture<'_, Result<Snapshot<Option<LeadTarget>>, Error>> {
         Box::pin(async move {
             self.store()
@@ -256,8 +255,8 @@ pub(crate) fn register(
     if crate::settings::revision(tx)? != input.expected_settings {
         return Err(Error::StaleRevision);
     }
-    let identity = NativeIdentity::new(input.provider, input.profile, input.native_id);
-    let binding = NativeBinding::new(identity, input.cwd);
+    let identity = AgentIdentity::new(input.provider, input.profile, input.native_id);
+    let binding = AgentBinding::new(identity, input.cwd);
     match actor.scope() {
         ActorScope::LocalOperator => {}
         ActorScope::Agent => {
@@ -375,7 +374,7 @@ pub(crate) fn register(
     snapshot(tx, target)
 }
 
-fn native_lead(tx: &Connection, identity: &NativeIdentity) -> Result<Option<LeadTarget>, Error> {
+fn native_lead(tx: &Connection, identity: &AgentIdentity) -> Result<Option<LeadTarget>, Error> {
     let existing = tx.query_row(
         "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND profile=?2 AND native_id=?3",
         params![identity.provider().as_str(), bytes(identity.profile()), identity.native_id().as_str()],

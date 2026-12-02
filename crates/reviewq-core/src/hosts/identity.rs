@@ -2,7 +2,8 @@
 
 use reviewq_protocol::ids::{AgentSessionId, InvalidId, ReviewId, RunId, SessionKey};
 use reviewq_protocol::labelled;
-use reviewq_utils::fs::AbsolutePath;
+
+use crate::providers::agents::identity::{AgentBinding, SessionTarget};
 
 labelled!(
     /// The host that issues and owns a native session.
@@ -23,96 +24,15 @@ impl HostProvider {
     }
 }
 
-/// The stable provider/profile/native identity established by a host adapter.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct NativeIdentity {
-    provider: HostProvider,
-    profile: AbsolutePath,
-    native_id: AgentSessionId,
-}
-
-impl NativeIdentity {
-    pub fn new(provider: HostProvider, profile: AbsolutePath, native_id: AgentSessionId) -> Self {
-        Self {
-            provider,
-            profile,
-            native_id,
-        }
-    }
-
-    pub fn provider(&self) -> HostProvider {
-        self.provider
-    }
-
-    pub fn profile(&self) -> &AbsolutePath {
-        &self.profile
-    }
-
-    pub fn native_id(&self) -> &AgentSessionId {
-        &self.native_id
-    }
-}
-
-/// A native identity with its verified working directory.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct NativeBinding {
-    identity: NativeIdentity,
-    cwd: AbsolutePath,
-}
-
-impl NativeBinding {
-    pub fn new(identity: NativeIdentity, cwd: AbsolutePath) -> Self {
-        Self { identity, cwd }
-    }
-
-    pub fn identity(&self) -> &NativeIdentity {
-        &self.identity
-    }
-
-    pub fn cwd(&self) -> &AbsolutePath {
-        &self.cwd
-    }
-}
-
-/// Exact run/session address verified under the selected review.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct SessionTarget {
-    review_id: ReviewId,
-    run_id: RunId,
-    session_key: SessionKey,
-}
-
-impl SessionTarget {
-    pub fn new(review_id: ReviewId, run_id: RunId, session_key: SessionKey) -> Self {
-        Self {
-            review_id,
-            run_id,
-            session_key,
-        }
-    }
-
-    pub fn review_id(&self) -> &ReviewId {
-        &self.review_id
-    }
-
-    pub fn run_id(&self) -> &RunId {
-        &self.run_id
-    }
-
-    pub fn session_key(&self) -> &SessionKey {
-        &self.session_key
-    }
-}
-
 /// The immutable exact lead address and its verified provider binding.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct LeadTarget {
     target: SessionTarget,
-    binding: NativeBinding,
+    binding: AgentBinding,
 }
 
 impl LeadTarget {
-    pub fn new(target: SessionTarget, binding: NativeBinding) -> Self {
+    pub fn new(target: SessionTarget, binding: AgentBinding) -> Self {
         Self { target, binding }
     }
 
@@ -132,7 +52,7 @@ impl LeadTarget {
         self.target.session_key()
     }
 
-    pub fn binding(&self) -> &NativeBinding {
+    pub fn binding(&self) -> &AgentBinding {
         &self.binding
     }
 }

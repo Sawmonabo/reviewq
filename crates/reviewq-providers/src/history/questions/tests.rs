@@ -3,7 +3,7 @@ use std::io::Write;
 
 use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, NativeHistoryReader, VisiblePartKind};
-use reviewq_core::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
@@ -58,8 +58,8 @@ fn fixture(path: &std::path::Path, prose: &str) -> (HistorySession, String) {
                 "run".parse().unwrap(),
                 "session".parse().unwrap(),
             ),
-            binding: NativeBinding::new(
-                NativeIdentity::new(HostProvider::Codex, path.clone(), "thread".parse().unwrap()),
+            binding: AgentBinding::new(
+                AgentIdentity::new(HostProvider::Codex, path.clone(), "thread".parse().unwrap()),
                 path,
             ),
             source: Some(AbsolutePath::from_canonical(rollout).unwrap()),

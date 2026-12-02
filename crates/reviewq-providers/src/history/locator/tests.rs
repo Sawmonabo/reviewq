@@ -1,7 +1,8 @@
 use std::fs;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 
@@ -15,8 +16,8 @@ fn claude_lead_file_is_named_found_or_refused() {
     let root = profile.path().canonicalize().unwrap();
     let absolute = |path| AbsolutePath::from_canonical(path).unwrap();
     let id = "5f69903e-32ab-4713-81c1-8b67c73ed553";
-    let binding = NativeBinding::new(
-        NativeIdentity::new(
+    let binding = AgentBinding::new(
+        AgentIdentity::new(
             HostProvider::Claude,
             absolute(root.clone()),
             id.parse().unwrap(),

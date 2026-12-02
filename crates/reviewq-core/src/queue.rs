@@ -13,7 +13,8 @@ use crate::decisions::{Decision, Frontier};
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::HostPhase;
-use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
+use crate::hosts::identity::{HostProvider, LeadTarget};
+use crate::providers::agents::identity::SessionTarget;
 use crate::sources::{MergeRequestAddress, SourceSync};
 
 mod archive;

@@ -1,0 +1,9 @@
+//! The agent kind: what an agent declares, what core asks of it, and the registry that holds
+//! every built agent.
+
+pub mod capabilities;
+pub mod descriptor;
+pub mod identity;
+pub mod provider;
+pub mod registry;
+pub mod transcript;
