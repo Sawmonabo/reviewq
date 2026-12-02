@@ -6,11 +6,11 @@ import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import type { DraftStore } from "../../../lib/drafts";
-import { describeError } from "../../../lib/presentation";
 import { savedValue, saveValue } from "../../../lib/view-preferences";
 import { FollowupResults } from "./FollowupResults";
 import ReportDocument from "./ReportDocument";
 import { ReportHistory } from "./ReportHistory";
+import { useBusyAction } from "../useBusyAction";
 import { Icon } from "../../../components/Icon";
 import "./report.css";
 
@@ -54,8 +54,7 @@ export default function Findings({
       onLinkHandled();
     }
   }, [linkedCheck, bookmark, onLinkHandled]);
-  const [notice, setNotice] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const { busy, notice, setNotice, run: runAction } = useBusyAction();
 
   const historyTrigger = useRef<HTMLButtonElement>(null);
   const viewed = useRef(
@@ -152,31 +151,27 @@ export default function Findings({
     viewed.current.set(key, attempt);
     attempt.pending = true;
     attempt.automatic ||= automatic;
-    if (!automatic) {
-      setBusy(true);
-      setNotice(undefined);
-    }
-    try {
+    const mark = async () => {
       await markReportViewed(run.runId, {
         receiptId,
         submissionId: attempt.submissionId,
         ...(renderedBatchId ? { renderedBatchId } : {}),
       });
       attempt.done = true;
-      if (!automatic)
-        setNotice(
-          renderedBatchId
-            ? "Follow-up result marked viewed."
-            : "This findings version was marked viewed.",
-        );
-      return true;
-    } catch (error) {
-      if (!automatic) setNotice(describeError(error));
-      return false;
-    } finally {
-      attempt.pending = false;
-      if (!automatic) setBusy(false);
-    }
+    };
+    // The automatic mark runs quietly: it shows no busy state and no notice.
+    if (automatic) await mark().catch(() => undefined);
+    else
+      await runAction(mark, {
+        onDone: () =>
+          setNotice(
+            renderedBatchId
+              ? "Follow-up result marked viewed."
+              : "This findings version was marked viewed.",
+          ),
+      });
+    attempt.pending = false;
+    return attempt.done;
   }
 
   const historyAccess = (

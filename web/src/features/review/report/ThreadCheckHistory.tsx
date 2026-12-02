@@ -1,11 +1,12 @@
-import { useState } from "react";
 import type { ResultSummary, RunDetail } from "../../../api/generated";
 import { readFollowupResults } from "../../../api/review";
+import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";
 import { Pagination } from "../../../components/Pagination";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { formatTime } from "../../../lib/presentation";
+import { FINDINGS_UNCHANGED } from "./report-presentation";
 
 export function ThreadCheckHistory({
   run,
@@ -16,8 +17,7 @@ export function ThreadCheckHistory({
   readonly selectedBatch: string | undefined;
   readonly onChoose: (result: ResultSummary) => void;
 }) {
-  const [trail, setTrail] = useState<readonly string[]>([]);
-  const cursor = trail.at(-1);
+  const { trail, cursor, set } = useCursorTrail();
   const results = useResource(
     `followup-results:${run.reviewId}:${cursor ?? ""}`,
     (signal) => readFollowupResults(run.reviewId, cursor, signal),
@@ -42,7 +42,7 @@ export function ThreadCheckHistory({
             {result.runId !== run.runId && <small className="meta">Another run</small>}
             <span>
               {result.concernCount} {result.concernCount === 1 ? "concern" : "concerns"} checked ·{" "}
-              {result.kind === "unchanged" ? "Findings unchanged" : "Findings updated"}
+              {result.kind === "unchanged" ? FINDINGS_UNCHANGED : "Findings updated"}
             </span>
             {result.concernCount > 0 && (
               <small className="meta">
@@ -54,7 +54,7 @@ export function ThreadCheckHistory({
           </span>
         </button>
       ))}
-      <Pagination trail={trail} next={results.data?.nextCursor} onPage={setTrail} />
+      <Pagination trail={trail} next={results.data?.nextCursor} onPage={set} />
     </section>
   );
 }

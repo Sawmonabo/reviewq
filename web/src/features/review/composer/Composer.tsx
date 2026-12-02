@@ -1,31 +1,21 @@
 import { useId, useRef, useState, useSyncExternalStore } from "react";
-import { ApiResponseError } from "../../api/client";
-import type { DeliveryReceipt } from "../../api/generated";
-import { readReceipt, sendMessage } from "../../api/transcripts";
-import type { SessionAddress } from "../../api/transcripts";
-import { Icon } from "../../components/Icon";
-import { Notice } from "../../components/Notice";
-import { useDraft } from "../../hooks/useDraft";
-import { useResource } from "../../hooks/useResource";
-import { useWorkspaceRecovery } from "../../hooks/useWorkspaceRecovery";
-import { isWorkspaceConnectionFailure } from "../../hooks/useWorkspaceResource";
-import type { DraftStore } from "../../lib/drafts";
-import { describeError } from "../../lib/presentation";
-import { submits } from "../../lib/submit-key";
-import { deliveryLabels } from "./delivery-labels";
+import { ApiResponseError } from "../../../api/client";
+import type { DeliveryReceipt } from "../../../api/generated";
+import { readReceipt, sendMessage } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
+import { Icon } from "../../../components/Icon";
+import { Notice } from "../../../components/Notice";
+import { useResource } from "../../../hooks/useResource";
+import { useWorkspaceRecovery } from "../../../hooks/useWorkspaceRecovery";
+import { isWorkspaceConnectionFailure } from "../../../hooks/useWorkspaceResource";
+import type { DraftStore } from "../../../lib/drafts";
+import { describeError } from "../../../lib/presentation";
+import { submits } from "../../../lib/submit-key";
+import { deliveryLabels } from "../delivery-labels";
+import { useDraft } from "../useDraft";
+import { submissionAttempts } from "./submission";
+import type { SubmissionState } from "./submission";
 import "./composer.css";
-
-type Attempt = {
-  readonly submissionId: string;
-  readonly dispatch?: () => Promise<DeliveryReceipt>;
-  readonly accepted?: () => void;
-  readonly receipt?: DeliveryReceipt;
-  readonly error?: string;
-  readonly lookupInterrupted?: boolean;
-};
-const attempts = new WeakMap<DraftStore, SubmissionAttempts>();
-const MAX_MESSAGE = 12_000;
-const RECEIPT_TIMEOUT_MS = 10_000;
 
 type Props = {
   readonly store: DraftStore;
@@ -41,6 +31,11 @@ type Props = {
   readonly disabled?: boolean;
   readonly deliveryPending?: boolean | undefined;
 };
+type ComposerStatus = { readonly busy: boolean; readonly failure: string | undefined };
+
+const MAX_MESSAGE = 12_000;
+const RECEIPT_TIMEOUT_MS = 10_000;
+const READY: ComposerStatus = { busy: false, failure: undefined };
 
 export function Composer(props: Props) {
   return <MessageComposer key={props.draftKey} {...props} />;
@@ -62,22 +57,19 @@ function MessageComposer({
 }: Props) {
   const text = useDraft(store, draftKey);
   const input = useId();
-  const [managed] = useState(() => {
-    const existing = attempts.get(store);
-    if (existing) return existing;
-    const created = new SubmissionAttempts();
-    attempts.set(store, created);
-    return created;
-  });
-  const [busy, setBusy] = useState(false);
+  const [managed] = useState(() => submissionAttempts(store));
+  const [{ busy, failure }, setStatus] = useState(READY);
   const checking = useRef(false);
   const [rejectedEdit, setRejectedEdit] = useState(false);
   const [composition, setComposition] = useState<string>();
-  const [failure, setFailure] = useState<string>();
   const current = useSyncExternalStore(managed.subscribe, () => managed.get(draftKey));
-  const recoverable = current?.receipt?.state === "uncertain" || Boolean(current?.error);
+  const recoverable =
+    (current?.kind === "delivering" && current.receipt.state === "uncertain") ||
+    Boolean(current?.failure);
   const observing =
-    current && (current.receipt || current.error) ? current.submissionId : undefined;
+    current && (current.kind === "delivering" || current.failure)
+      ? current.submissionId
+      : undefined;
   useResource(
     JSON.stringify(["delivery-receipt", target.runId, target.sessionKey, observing]),
     async (signal) => {
@@ -107,37 +99,33 @@ function MessageComposer({
     const attempt = managed.get(draftKey);
     if (
       attempt?.submissionId !== receipt.submissionId ||
-      (attempt.receipt && attempt.receipt.updatedAt > receipt.updatedAt)
+      (attempt.kind === "delivering" && attempt.receipt.updatedAt > receipt.updatedAt)
     )
       return;
 
-    if (receipt.state === "rejected") setFailure("Delivery rejected.");
-    if (!attempt.receipt) {
+    if (receipt.state === "rejected") setStatus((status) => failed(status, "Delivery rejected."));
+    if (attempt.kind === "sending") {
       const accepted = receipt.state !== "rejected";
       store.finish(draftKey, accepted);
       if (accepted) attempt.accepted?.();
     }
-    if (receipt.state === "rejected" || receipt.state === "started")
-      managed.set(draftKey, undefined);
-    else if (attempt.receipt?.state !== receipt.state || attempt.error)
-      managed.set(draftKey, { submissionId: attempt.submissionId, receipt });
+    if (receipt.state === "rejected" || receipt.state === "started") managed.cleared(draftKey);
+    else managed.receiptRead(draftKey, attempt, receipt);
   }
 
-  function rememberError(attempt: Attempt, error: unknown, lookupError: unknown) {
+  function rememberError(attempt: SubmissionState, error: unknown, lookupError: unknown) {
     if (managed.get(draftKey) !== attempt) return;
-    managed.set(draftKey, {
-      ...attempt,
+    managed.failed(draftKey, attempt, {
       error: describeError(error),
       lookupInterrupted: receiptUnavailable(lookupError),
     });
   }
 
-  async function reconcile(attempt: Attempt, retry: boolean) {
+  async function reconcile(attempt: SubmissionState, retry: boolean) {
     if (busy || checking.current || managed.get(draftKey)?.submissionId !== attempt.submissionId)
       return;
     checking.current = true;
-    setFailure(undefined);
-    setBusy(true);
+    setStatus(started);
     try {
       const { data } = await readReceipt(
         target,
@@ -148,7 +136,7 @@ function MessageComposer({
     } catch (error) {
       if (
         retry &&
-        attempt.dispatch &&
+        attempt.kind === "sending" &&
         managed.get(draftKey) === attempt &&
         error instanceof ApiResponseError &&
         error.code === "not_found"
@@ -163,7 +151,7 @@ function MessageComposer({
       }
     } finally {
       checking.current = false;
-      setBusy(false);
+      setStatus(settled);
     }
   }
 
@@ -171,25 +159,25 @@ function MessageComposer({
     if (!available || managed.get(draftKey)) return;
     const captured = store.freeze(draftKey);
     if (!captured) return;
-    setFailure(undefined);
     const submissionId = crypto.randomUUID();
     const dispatch = () =>
       send?.(captured.text, submissionId) ??
       sendMessage(target, { text: captured.text, submissionId });
-    const attempt: Attempt = {
+    const attempt = {
+      kind: "sending",
       submissionId,
       dispatch,
       ...(onAccepted ? { accepted: onAccepted } : {}),
-    };
-    managed.set(draftKey, attempt);
-    setBusy(true);
+    } as const;
+    managed.sent(draftKey, attempt);
+    setStatus(started);
     try {
       finish(await dispatch());
     } catch (error) {
       if (error instanceof ApiResponseError && !error.retryable) {
-        managed.set(draftKey, undefined);
+        managed.cleared(draftKey);
         store.finish(draftKey, false);
-        setFailure(describeError(error));
+        setStatus((status) => failed(status, describeError(error)));
       } else {
         try {
           const { data } = await readReceipt(
@@ -203,24 +191,24 @@ function MessageComposer({
         }
       }
     } finally {
-      setBusy(false);
+      setStatus(settled);
     }
   }
 
   useWorkspaceRecovery(
-    current?.lookupInterrupted
+    current?.failure?.lookupInterrupted
       ? { kind: "receipt", label: "Delivery receipt", retry: () => void reconcile(current, false) }
       : undefined,
   );
   const sendLabel = "Send to review agent";
   const pendingLabel =
-    current && !current.receipt && !recoverable
+    current?.kind === "sending" && !recoverable
       ? "Sending…"
       : !recoverable && (current || deliveryPending)
         ? "Waiting for agent…"
         : undefined;
   function edit(value: string) {
-    setFailure(undefined);
+    setStatus(edited);
     const accepted = store.set(draftKey, draftLabel, value);
     setRejectedEdit(!accepted);
   }
@@ -237,17 +225,17 @@ function MessageComposer({
         {current && recoverable && (
           <div className="spread composer-status" role="status">
             <span>
-              {current.receipt?.state === "uncertain"
+              {current.kind === "delivering" && current.receipt.state === "uncertain"
                 ? deliveryLabels.uncertain
-                : current.receipt
+                : current.kind === "delivering"
                   ? "Could not check delivery"
                   : "Delivery unconfirmed"}
-              {current.error && ` · ${current.error}`}
+              {current.failure && ` · ${current.failure.error}`}
             </span>
             <button type="button" disabled={busy} onClick={() => void reconcile(current, false)}>
               Check delivery
             </button>
-            {!current.receipt && current.error && current.dispatch && !disabled && (
+            {current.kind === "sending" && current.failure && !disabled && (
               <button type="button" disabled={busy} onClick={() => void reconcile(current, true)}>
                 Retry same submission
               </button>
@@ -308,31 +296,25 @@ function MessageComposer({
   );
 }
 
-class SubmissionAttempts {
-  readonly #attempts = new Map<string, Attempt>();
-  readonly #listeners = new Set<() => void>();
-
-  get(key: string) {
-    return this.#attempts.get(key);
-  }
-
-  set(key: string, attempt: Attempt | undefined) {
-    if (attempt) this.#attempts.set(key, attempt);
-    else this.#attempts.delete(key);
-    for (const listener of this.#listeners) listener();
-  }
-
-  subscribe = (listener: () => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-    };
-  };
-}
-
 function receiptUnavailable(error: unknown) {
   return (
     isWorkspaceConnectionFailure(error) ||
     (error instanceof DOMException && error.name === "TimeoutError")
   );
+}
+
+function started(): ComposerStatus {
+  return { busy: true, failure: undefined };
+}
+
+function failed(status: ComposerStatus, failure: string): ComposerStatus {
+  return { ...status, failure };
+}
+
+function edited(status: ComposerStatus): ComposerStatus {
+  return status.failure === undefined ? status : { ...status, failure: undefined };
+}
+
+function settled(status: ComposerStatus): ComposerStatus {
+  return status.busy ? { ...status, busy: false } : status;
 }

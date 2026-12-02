@@ -1,14 +1,14 @@
-import { ApiResponseError } from "../../../api/client";
-import { transcriptDocument } from "../../../api/transcripts";
-import type { SessionAddress } from "../../../api/transcripts";
+import { ApiResponseError } from "../../../../api/client";
+import { transcriptDocument } from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
 import type {
   DocumentDisplay,
   TranscriptContent,
   TranscriptDocument,
-} from "../../../api/generated";
-import { parseMarkdown } from "../../../components/markdown/parse-markdown";
-import { tablePageTree } from "../../../components/markdown/table-page";
-import { parseSettledMarkdown } from "../../../components/markdown/settled";
+} from "../../../../api/generated";
+import { parseMarkdown } from "../../../../components/markdown/parse-markdown";
+import { tablePageTree } from "../../../../components/markdown/table-page";
+import { parseSettledMarkdown } from "../../../../components/markdown/settled";
 
 export function documentSource(data: TranscriptDocument) {
   if (data.result.state === "source") return data.result.markdown;

@@ -1,5 +1,5 @@
 import type { TranscriptItem, TranscriptPart, TranscriptToolState } from "../../../api/generated";
-import { historyKey } from "./history-window";
+import { historyKey } from "./timeline-window";
 
 type CallPart = Extract<TranscriptPart, { kind: "tool_call" }>;
 type ToolPart = Extract<TranscriptPart, { kind: "tool_call" | "tool_result" }>;

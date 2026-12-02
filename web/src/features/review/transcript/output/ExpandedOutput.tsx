@@ -1,18 +1,15 @@
 import { useRef, useState } from "react";
-import { transcriptContent } from "../../../api/transcripts";
-import type { SessionAddress } from "../../../api/transcripts";
-import type { TranscriptContent } from "../../../api/generated";
-import { Loading } from "../../../components/Loading";
-import { Notice } from "../../../components/Notice";
-import { useResource } from "../../../hooks/useResource";
-import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
-import type { FoundOutput } from "./find/destination";
-import { NativeDocument } from "./NativeDocument";
-
-type Position = { readonly offset: number; readonly cursor?: string };
-const start: Position = { offset: 0 };
-const encoder = new TextEncoder();
-const MAX_POSITIONS = 32;
+import { transcriptContent } from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
+import type { TranscriptContent } from "../../../../api/generated";
+import { Loading } from "../../../../components/Loading";
+import { Notice } from "../../../../components/Notice";
+import { useResource } from "../../../../hooks/useResource";
+import { MarkdownContent } from "../../../../components/markdown/MarkdownContent";
+import type { FoundOutput } from "../find/destination";
+import { DocumentOutput } from "./DocumentOutput";
+import { selectionIn } from "./selection";
+import { SelectionNotice } from "./SelectionNotice";
 
 type Props = {
   readonly target: SessionAddress;
@@ -23,13 +20,18 @@ type Props = {
   readonly found?: FoundOutput;
   readonly onReadRange?: ((element: HTMLElement) => boolean) | undefined;
 };
+type Position = { readonly offset: number; readonly cursor?: string };
+
+const start: Position = { offset: 0 };
+const encoder = new TextEncoder();
+const MAX_POSITIONS = 32;
 
 export function ExpandedOutput(props: Props) {
   const source = <SourceOutput {...props} />;
   if (!props.found?.document && (props.format !== "markdown" || props.found?.content))
     return source;
   return (
-    <NativeDocument
+    <DocumentOutput
       key={props.reference}
       target={props.target}
       generation={props.generation}
@@ -65,7 +67,7 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
         (await transcriptContent(target, entryId, generation, reference, position.cursor, signal));
       const bytes = encoder.encode(data.text).length;
       if (data.offset !== position.offset || bytes > 65_536 || (!bytes && data.nextCursor)) {
-        throw new Error("The requested native output range is unavailable.");
+        throw new Error("The requested output range is unavailable.");
       }
       return {
         data: outputRange(data),
@@ -77,14 +79,7 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
   const next = content?.nextCursor;
 
   function move(next: readonly Position[]) {
-    const selection = getSelection();
-    if (
-      output.current &&
-      selection &&
-      !selection.isCollapsed &&
-      selection.rangeCount &&
-      selection.getRangeAt(0).intersectsNode(output.current)
-    ) {
+    if (selectionIn(output.current)) {
       setBlocked(true);
       return;
     }
@@ -98,10 +93,10 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
       <div
         ref={output}
         tabIndex={-1}
-        aria-label="Native output"
+        aria-label="Output"
         data-find-body={prepared ? "" : undefined}
       >
-        {!content && range.pending && <Loading label="Reading native output…" />}
+        {!content && range.pending && <Loading label="Reading output…" />}
         {range.error && <Notice retry={range.retry}>{range.error}</Notice>}
         {content &&
           (format === "markdown" && content.complete ? (
@@ -111,7 +106,7 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
               <MarkdownContent source={content.text} display={content.display} />
             )
           ) : (
-            <pre className="tool-output-line" aria-label="Native output text">
+            <pre className="tool-output-line" aria-label="Output text">
               {content.text}
             </pre>
           ))}
@@ -141,20 +136,7 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
           )}
         </div>
       )}
-      {blocked && (
-        <Notice>
-          Clear the active text selection to change output ranges.{" "}
-          <button
-            type="button"
-            onClick={() => {
-              getSelection()?.removeAllRanges();
-              setBlocked(false);
-            }}
-          >
-            Clear selection
-          </button>
-        </Notice>
-      )}
+      {blocked && <SelectionNotice onClear={() => setBlocked(false)} />}
     </div>
   );
 }

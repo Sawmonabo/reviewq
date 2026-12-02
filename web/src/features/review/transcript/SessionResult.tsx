@@ -1,25 +1,10 @@
-import { transcriptResult } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
-import { useResource } from "../../../hooks/useResource";
-import { ExpandedOutput } from "./ExpandedOutput";
-
-export function useSessionResult(target: SessionAddress | undefined) {
-  return useResource(
-    target ? `result:${target.runId}:${target.sessionKey}` : "result:none",
-    (signal) =>
-      target ? transcriptResult(target, signal) : Promise.resolve({ data: null, cursor: "" }),
-    target
-      ? [
-          { kind: "history", id: target.sessionKey },
-          { kind: "session", id: target.sessionKey },
-        ]
-      : [],
-  );
-}
+import { ExpandedOutput } from "./output/ExpandedOutput";
+import type { useSessionResult } from "./useSessionResult";
 
 export default function SessionResult({
   target,
@@ -32,7 +17,7 @@ export default function SessionResult({
   if (resource.error && !value) return <Notice retry={resource.retry}>{resource.error}</Notice>;
   if (!value) return <Loading label="Loading result…" />;
   if (value.availability === "unavailable")
-    return <Notice retry={resource.retry}>The native result source is unavailable.</Notice>;
+    return <Notice retry={resource.retry}>The result source is unavailable.</Notice>;
 
   const entry = value.entry;
   const response = entry?.parts.find((part) => part.kind === "assistant_text");
@@ -42,9 +27,7 @@ export default function SessionResult({
   return (
     <section className="session-result stack" aria-label="Result">
       {resource.error && <Notice retry={resource.retry}>{resource.error}</Notice>}
-      {value.availability === "partial" && (
-        <Notice>Only part of this native session is available.</Notice>
-      )}
+      {value.availability === "partial" && <Notice>Only part of this session is available.</Notice>}
       {value.failure && (
         <Notice>
           <strong>{value.failure.followedByLeadReport ? "Failed earlier" : "Failed"}</strong>

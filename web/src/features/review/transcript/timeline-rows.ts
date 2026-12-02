@@ -1,6 +1,6 @@
 import { defaultRangeExtractor } from "@tanstack/react-virtual";
-import type { HostProviderDto, MessageHistoryItem, TranscriptItem } from "../../../api/generated";
-import { deliveryRowKey, type ReadingAnchor } from "./history-window";
+import type { MessageHistoryItem, TranscriptItem } from "../../../api/generated";
+import { deliveryRowKey, type ReadingAnchor } from "./timeline-window";
 import { activityRows } from "./tool-activity";
 import type { ReadPack, ToolCatalog, ToolRun } from "./tool-activity";
 
@@ -24,7 +24,7 @@ export function timelineRows(
   expandedReads: ReadonlySet<string>,
   expandedCalls: ReadonlySet<string>,
   messages: readonly MessageHistoryItem[],
-  provider: HostProviderDto,
+  receiptFirst: boolean,
   older: boolean,
   newer: boolean,
   streaming: boolean,
@@ -64,14 +64,14 @@ export function timelineRows(
     .filter(
       (item) =>
         !linked.has(item.messageId) &&
-        (provider !== "claude" || item.state === "uncertain" || item.state === "rejected") &&
+        (receiptFirst || item.state === "uncertain" || item.state === "rejected") &&
         (!older || (first && item.createdAt >= first)) &&
         (!newer || (last && item.createdAt <= last)),
     )
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   const rows: VisibleRow[] = [];
   let start = 0;
-  function addNative(end: number) {
+  function addItem(end: number) {
     if (end <= start) return;
     const span = start === 0 && end === entries.length ? entries : entries.slice(start, end);
     for (const row of activityRows(
@@ -96,15 +96,15 @@ export function timelineRows(
       if (time && time > delivery.createdAt) break;
       index++;
     }
-    addNative(index);
+    addItem(index);
     const key = deliveryRowKey(delivery.messageId);
     rows.push({ kind: "delivery", id: key, deliveryKey: key, delivery });
   }
-  addNative(entries.length);
+  addItem(entries.length);
   return rows;
 }
 
-// Prefix counts let the rail follow scrolling without rescanning native messages on each frame.
+// Prefix counts let the rail follow scrolling without rescanning transcript items on each frame.
 export function promptRanks(rows: readonly VisibleRow[]) {
   let count = 0;
   const offsets = new Map<string, number>();
@@ -126,7 +126,7 @@ export function readingIndex(
   if (saved.rowId) return entries.findIndex((row) => row.id === saved.rowId);
   const index = entries.findIndex((row) => (exact ? row.id : historyId(row)) === saved.id);
   if (index >= 0 || (exact && !saved.adjacent)) return index;
-  // A retained native entry can become part of a differently keyed collapsed group.
+  // A retained transcript item can become part of a differently keyed collapsed group.
   return entries.findIndex((row) => row.kind === "tool-run" && row.members.includes(saved.id));
 }
 

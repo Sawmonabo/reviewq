@@ -1,30 +1,16 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Element } from "hast";
 import type { ExtraProps } from "hast-util-to-jsx-runtime";
 import { Icon } from "../../../components/Icon";
-
-type ThreadFolds = {
-  // The report offset where this group's source text starts.
-  readonly start: number;
-  // The report offsets of the thread tables the reader opened.
-  readonly open: ReadonlySet<number>;
-  readonly toggle: (table: number) => void;
-};
-const ThreadFoldContext = createContext<ThreadFolds | undefined>(undefined);
-
-// Gives one group's table bodies the fold state. The value changes only with a fold or the
-// group, so the bodies draw again only then.
-export function ThreadFoldScope({
-  start,
-  open,
-  toggle,
-  children,
-}: ThreadFolds & { readonly children: ReactNode }) {
-  const value = useMemo(() => ({ start, open, toggle }), [start, open, toggle]);
-  return <ThreadFoldContext value={value}>{children}</ThreadFoldContext>;
-}
+import {
+  FOLD_CELL,
+  FOLD_CONTROL,
+  FOLD_OPEN,
+  FOLD_SETTLED,
+  ThreadFoldContext,
+} from "./thread-folds";
 
 // Draws a report table body. The previous-threads table folds its settled rows into a body
 // that opens from the control body before it.
@@ -37,18 +23,13 @@ export function ThreadTableBody({
   const name = node?.properties.className;
   const part = Array.isArray(name) ? name[0] : undefined;
   const offset = node?.position?.start.offset;
-  if (
-    !folds ||
-    !node ||
-    offset === undefined ||
-    (part !== "report-thread-control" && part !== "report-thread-settled")
-  )
+  if (!folds || !node || offset === undefined || (part !== FOLD_CONTROL && part !== FOLD_SETTLED))
     return <tbody {...props}>{children}</tbody>;
   const table = folds.start + offset;
   const open = folds.open.has(table);
   const id = `report-settled-${table}`;
   const toggle = () => folds.toggle(table);
-  return part === "report-thread-settled" ? (
+  return part === FOLD_SETTLED ? (
     <SettledRows id={id} open={open} onOpen={toggle}>
       {children}
     </SettledRows>
@@ -77,7 +58,7 @@ function SettledRows({
   const body = useRef<HTMLTableSectionElement>(null);
   const wasOpen = useRef(open);
   useLayoutEffect(() => {
-    for (const cell of body.current?.querySelectorAll(".report-thread-cell") ?? [])
+    for (const cell of body.current?.querySelectorAll(`.${FOLD_CELL}`) ?? [])
       if (open) cell.removeAttribute("hidden");
       else cell.setAttribute("hidden", "until-found");
   });
@@ -112,9 +93,9 @@ function SettledRows({
   return (
     <tbody
       ref={body}
-      className="report-thread-settled"
+      className={FOLD_SETTLED}
       id={id}
-      data-open={open || undefined}
+      {...{ [FOLD_OPEN]: open || undefined }}
       aria-hidden={!open || undefined}
     >
       {children}
@@ -134,7 +115,7 @@ function FoldControl({
   readonly onToggle: () => void;
 }) {
   return (
-    <tbody className="report-thread-control">
+    <tbody className={FOLD_CONTROL}>
       <tr>
         <td colSpan={Number(node.properties.dataReportColumns)}>
           <div className="report-thread-line">

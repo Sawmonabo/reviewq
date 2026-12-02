@@ -5,6 +5,7 @@ import { Header, ListBox, ListBoxItem, ListBoxSection } from "react-aria-compone
 import { Input, TextField } from "react-aria-components/TextField";
 import { Icon } from "../../../../components/Icon";
 import { Popover } from "../../../../components/Popover";
+import { REPORT_JUMP } from "../report-position";
 import type { ReaderDocument } from "../report-reader";
 import "./picker.css";
 
@@ -43,7 +44,7 @@ export function FindingPicker({
         className: "finding-picker-trigger",
         "aria-label": `Jump to one of ${label}`,
         "aria-busy": busy || undefined,
-        "data-report-jump": "",
+        [REPORT_JUMP]: "",
         "data-label": label,
         children: <Icon name="chevron" size={12} />,
       }}
@@ -105,7 +106,7 @@ function FindingList({
 
   // Busy while the whole report opens, so a held refresh lets it in with focus still in the list.
   return (
-    <div className="finding-picker-body" data-report-jump="" aria-busy={unread || undefined}>
+    <div className="finding-picker-body" {...{ [REPORT_JUMP]: "" }} aria-busy={unread || undefined}>
       <Autocomplete inputValue={query} onInputChange={setQuery}>
         <TextField className="finding-picker-filter" aria-label="Filter findings" autoFocus>
           <Input placeholder="Type an ID, a word or a file…" autoComplete="off" />

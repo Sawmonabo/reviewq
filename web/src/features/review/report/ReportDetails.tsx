@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useReducer, useState } from "react";
 import type { Descriptor, ReportSummary, RunDetail, SourceRange } from "../../../api/generated";
 import { reportContext, saveDisposition } from "../../../api/reports";
 import { Pagination } from "../../../components/Pagination";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
-import { useDraft } from "../../../hooks/useDraft";
+import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";
 import type { DraftStore } from "../../../lib/drafts";
 import { describeError, readable } from "../../../lib/presentation";
+import { useBusyAction } from "../useBusyAction";
+import { useDraft } from "../useDraft";
 
 type Collection = "findings" | "changes" | "sections";
 type Finding = Extract<Descriptor, { kind: "finding" }>;
@@ -18,6 +20,22 @@ type DispositionDraft = {
   readonly publication: "" | "authorized" | "published" | "withheld";
   readonly reason: string;
 };
+/** A finding card's disposition editor, and the revision its next save is checked against. */
+type DispositionEdit = {
+  readonly mode: "viewing" | "editing";
+  /** A save failed, so the card waits for the reader to take the refreshed revision. */
+  readonly stale: boolean;
+  readonly editedAt: string | undefined;
+};
+type DispositionMove =
+  | { readonly kind: "startEdit"; readonly version: string | undefined }
+  | { readonly kind: "cancelEdit" }
+  | { readonly kind: "markStale" }
+  | { readonly kind: "saved" }
+  | { readonly kind: "refreshRevision"; readonly version: string | undefined };
+
+const EMPTY_DRAFT: DispositionDraft = { blocking: "", publication: "", reason: "" };
+const VIEWING: DispositionEdit = { mode: "viewing", stale: false, editedAt: undefined };
 
 export function ReportDetails({
   run,
@@ -36,13 +54,13 @@ export function ReportDetails({
   readonly reviewTitle: string;
   readonly onSource: (source: SourceRange) => void;
 }) {
-  const [trail, setTrail] = useState<readonly string[]>([]);
+  const { trail, cursor, set } = useCursorTrail();
   const [edits, setEdits] = useState<Readonly<Record<string, { value: Saved; version: string }>>>(
     {},
   );
   const context = useResource(
-    `report-details:${run.runId}:${report.receiptId}:${collection}:${trail.at(-1) ?? ""}`,
-    (signal) => reportContext(run.runId, report.receiptId, collection, trail.at(-1), signal),
+    `report-details:${run.runId}:${report.receiptId}:${collection}:${cursor ?? ""}`,
+    (signal) => reportContext(run.runId, report.receiptId, collection, cursor, signal),
     [{ kind: "report", id: run.runId }],
   );
   const currentVersion = context.data?.userDispositionVersion;
@@ -115,7 +133,7 @@ export function ReportDetails({
           />
         );
       })}
-      <Pagination trail={trail} next={context.data?.nextCursor} onPage={setTrail} />
+      <Pagination trail={trail} next={context.data?.nextCursor} onPage={set} />
     </div>
   );
 }
@@ -145,11 +163,9 @@ function FindingCard({
   readonly onSave: (value: Saved, version: string) => void;
   readonly onRefresh: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const [stale, setStale] = useState(false);
-  const [editedAt, setEditedAt] = useState<string>();
+  const [{ mode, stale, editedAt }, move] = useReducer(dispositionEdit, VIEWING);
+  const editing = mode === "editing";
+  const { busy, notice, setNotice, run: runAction } = useBusyAction();
   const draftKey = JSON.stringify([
     "disposition",
     run.reviewId,
@@ -182,34 +198,36 @@ function FindingCard({
       return;
     const frozen = drafts.freeze(draftKey);
     if (!frozen) return;
-    setBusy(true);
-    setNotice(undefined);
     const captured = decode(frozen.text);
-    try {
-      const result = await saveDisposition(run.runId, {
-        receiptId: report.receiptId,
-        findingId: item.findingId,
-        expectedVersion: editedAt ?? version,
-        submissionId: crypto.randomUUID(),
-        disposition: {
-          reason: captured.reason.trim(),
-          blocking: captured.blocking ? captured.blocking === "blocking" : null,
-          publication: captured.publication || null,
+    await runAction(
+      () =>
+        saveDisposition(run.runId, {
+          receiptId: report.receiptId,
+          findingId: item.findingId,
+          expectedVersion: editedAt ?? version,
+          submissionId: crypto.randomUUID(),
+          disposition: {
+            reason: captured.reason.trim(),
+            blocking: captured.blocking ? captured.blocking === "blocking" : null,
+            publication: captured.publication || null,
+          },
+        }),
+      {
+        onDone: (result) => {
+          if (result.finding.kind === "disposition")
+            onSave(result.finding, result.userDispositionVersion);
+          drafts.finish(draftKey, true);
+          move({ kind: "saved" });
+          setNotice("Disposition saved.");
         },
-      });
-      if (result.finding.kind === "disposition")
-        onSave(result.finding, result.userDispositionVersion);
-      drafts.finish(draftKey, true);
-      setEditing(false);
-      setNotice("Disposition saved.");
-    } catch (error) {
-      drafts.finish(draftKey, false);
-      setNotice(describeError(error));
-      setStale(true);
-      onRefresh();
-    } finally {
-      setBusy(false);
-    }
+        onFailed: (error) => {
+          drafts.finish(draftKey, false);
+          move({ kind: "markStale" });
+          onRefresh();
+          return describeError(error);
+        },
+      },
+    );
   }
 
   return (
@@ -226,10 +244,7 @@ function FindingCard({
         {current && version && (
           <button
             type="button"
-            onClick={() => {
-              setEditing(!editing);
-              setEditedAt(version);
-            }}
+            onClick={() => move(editing ? { kind: "cancelEdit" } : { kind: "startEdit", version })}
           >
             Edit disposition
           </button>
@@ -321,13 +336,7 @@ function FindingCard({
             />
           </label>
           {stale && (
-            <button
-              type="button"
-              onClick={() => {
-                setEditedAt(version);
-                setStale(false);
-              }}
-            >
+            <button type="button" onClick={() => move({ kind: "refreshRevision", version })}>
               Use refreshed disposition revision
             </button>
           )}
@@ -341,7 +350,7 @@ function FindingCard({
             >
               Save disposition
             </button>
-            <button type="button" disabled={busy} onClick={() => setEditing(false)}>
+            <button type="button" disabled={busy} onClick={() => move({ kind: "cancelEdit" })}>
               Close editor
             </button>
           </div>
@@ -351,13 +360,46 @@ function FindingCard({
   );
 }
 
-function decode(value: string): DispositionDraft {
-  if (value) {
-    try {
-      return JSON.parse(value) as DispositionDraft;
-    } catch {
-      /* Either an empty draft or a current editor value. */
-    }
+/** The editor after `action`; each move is one of today's setter calls. */
+function dispositionEdit(edit: DispositionEdit, action: DispositionMove): DispositionEdit {
+  switch (action.kind) {
+    case "startEdit":
+      return { ...edit, mode: "editing", editedAt: action.version };
+    case "cancelEdit":
+    case "saved":
+      return { ...edit, mode: "viewing" };
+    case "markStale":
+      return { ...edit, stale: true };
+    case "refreshRevision":
+      return { ...edit, stale: false, editedAt: action.version };
   }
-  return { blocking: "", publication: "", reason: "" };
+}
+
+/** The stored draft, or the empty draft when the stored text is not one. */
+function decode(value: string): DispositionDraft {
+  if (!value) return EMPTY_DRAFT;
+  try {
+    const candidate: unknown = JSON.parse(value);
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      "blocking" in candidate &&
+      "publication" in candidate &&
+      "reason" in candidate &&
+      typeof candidate.blocking === "string" &&
+      typeof candidate.reason === "string" &&
+      (candidate.publication === "" ||
+        candidate.publication === "authorized" ||
+        candidate.publication === "published" ||
+        candidate.publication === "withheld")
+    )
+      return {
+        blocking: candidate.blocking,
+        publication: candidate.publication,
+        reason: candidate.reason,
+      };
+  } catch {
+    return EMPTY_DRAFT;
+  }
+  return EMPTY_DRAFT;
 }

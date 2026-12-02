@@ -1,6 +1,6 @@
 import { useId } from "react";
 import type { Enrollment } from "../../../api/generated";
-import { readable } from "../../../lib/presentation";
+import { readable, reasonLabel } from "../../../lib/presentation";
 
 export function ChangesMonitor({
   enrollment,
@@ -52,7 +52,9 @@ export function ChangesMonitor({
           {lead ?? monitor.runId ?? "Assigned lead unavailable"}
         </p>
         {approved && <p>You approved this MR.</p>}
-        {queued && <p>Update queued{queued.holdReason && ` · ${readable(queued.holdReason)}`}</p>}
+        {queued && (
+          <p>Update queued{queued.holdReason && ` · ${reasonLabel(queued.holdReason)}`}</p>
+        )}
         {canChange && (
           <div className="actions">
             <button type="button" onClick={onEdit} popoverTarget={id} popoverTargetAction="hide">

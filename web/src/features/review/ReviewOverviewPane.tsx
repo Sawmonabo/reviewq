@@ -5,8 +5,8 @@ import { Empty } from "../../components/Empty";
 import { Loading } from "../../components/Loading";
 import { readable } from "../../lib/presentation";
 import { InterruptSession } from "./InterruptSession";
-import { NativeReviewInput } from "./NativeReviewInput";
 import { ReportedPlan } from "./ReportedPlan";
+import { ReviewRequest } from "./ReviewRequest";
 
 const queueLabels: Readonly<Record<string, string>> = {
   needs_review: "Needs review",
@@ -36,6 +36,12 @@ export function ReviewOverviewPane({
   const launch = run?.launch;
   const evidence = run?.requestEvidence;
   const requestSettings = launch ?? evidence;
+  const skill =
+    launch?.invocation.kind === "skill"
+      ? launch.invocation.name
+      : launch
+        ? "Custom prompt"
+        : (evidence?.skillName ?? undefined);
   return (
     <div className="overview stack">
       {ticket}
@@ -107,22 +113,18 @@ export function ReviewOverviewPane({
                   <code>{run.leadCwd}</code>
                 </dd>
               </div>
-              <div>
-                <dt>Requested model</dt>
-                <dd>
-                  {requestSettings
-                    ? (requestSettings.requestedModel ?? "CLI default")
-                    : "Not recorded"}
-                </dd>
-              </div>
-              <div>
-                <dt>Requested effort</dt>
-                <dd>
-                  {requestSettings
-                    ? (requestSettings.requestedEffort ?? "CLI default")
-                    : "Not recorded"}
-                </dd>
-              </div>
+              {requestSettings && (
+                <div>
+                  <dt>Requested model</dt>
+                  <dd>{requestSettings.requestedModel ?? "CLI default"}</dd>
+                </div>
+              )}
+              {requestSettings && (
+                <div>
+                  <dt>Requested effort</dt>
+                  <dd>{requestSettings.requestedEffort ?? "CLI default"}</dd>
+                </div>
+              )}
               <div>
                 <dt>Reported model</dt>
                 <dd>{run.leadMetadata.model ?? launch?.observedModel ?? "Not reported yet"}</dd>
@@ -131,16 +133,12 @@ export function ReviewOverviewPane({
                 <dt>Reported effort</dt>
                 <dd>{run.leadMetadata.effort ?? launch?.observedEffort ?? "Not reported yet"}</dd>
               </div>
-              <div>
-                <dt>Skill requested</dt>
-                <dd>
-                  {launch?.invocation.kind === "skill"
-                    ? launch.invocation.name
-                    : launch
-                      ? "Custom prompt"
-                      : (evidence?.skillName ?? "Not recorded")}
-                </dd>
-              </div>
+              {skill !== undefined && (
+                <div>
+                  <dt>Skill requested</dt>
+                  <dd>{skill}</dd>
+                </div>
+              )}
               {launch && launch.sourceSha !== review.sourceSha && (
                 <div>
                   <dt>Starting revision</dt>
@@ -151,10 +149,10 @@ export function ReviewOverviewPane({
               )}
             </dl>
             {launch ? (
-              <ReviewRequest launch={launch} />
+              <LaunchRequest launch={launch} />
             ) : (
               evidence?.input && (
-                <NativeReviewInput
+                <ReviewRequest
                   target={{ runId: run.runId, sessionKey: run.leadSessionKey }}
                   input={evidence.input}
                 />
@@ -196,7 +194,7 @@ export function ReviewOverviewPane({
   );
 }
 
-function ReviewRequest({ launch }: { readonly launch: NonNullable<RunDetail["launch"]> }) {
+function LaunchRequest({ launch }: { readonly launch: NonNullable<RunDetail["launch"]> }) {
   const args = launch.invocation.kind === "skill";
   const request =
     launch.invocation.kind === "skill" ? launch.invocation.args : launch.invocation.prompt;

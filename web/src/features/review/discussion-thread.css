@@ -14,11 +14,6 @@
   min-width: 0;
   gap: 7px;
 }
-.discussion-subject {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .discussion-heading small {
   white-space: nowrap;
   color: var(--muted);

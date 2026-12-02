@@ -4,8 +4,10 @@ import { readFollowupBatchAssessments } from "../../../api/review";
 import { Pagination } from "../../../components/Pagination";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
+import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";
 import { readable } from "../../../lib/presentation";
+import { FINDINGS_UNCHANGED } from "./report-presentation";
 import { useVisibleContent } from "./useVisibleContent";
 
 type Props = {
@@ -71,17 +73,16 @@ function Assessments({
   readonly onAcknowledge: (automatic?: boolean) => Promise<void>;
   readonly onClose: () => void;
 }) {
-  const [trail, setTrail] = useState<readonly string[]>([]);
+  const { trail, cursor, set } = useCursorTrail();
   const [readPages, setReadPages] = useState<ReadonlyMap<string | undefined, boolean>>(
     () => new Map(),
   );
   const content = useRef<HTMLDivElement>(null);
   const assessments = useResource(
-    `assessments:${reviewId}:${batch.batchId}:${trail.at(-1) ?? ""}`,
-    (signal) => readFollowupBatchAssessments(reviewId, batch.batchId, trail.at(-1), signal),
+    `assessments:${reviewId}:${batch.batchId}:${cursor ?? ""}`,
+    (signal) => readFollowupBatchAssessments(reviewId, batch.batchId, cursor, signal),
   );
   const data = assessments.data;
-  const cursor = trail.at(-1);
   const exactAssessment = Boolean(
     data?.items.some(
       (item) => item.batchId === batch.batchId && item.receiptId === batch.receiptId,
@@ -118,15 +119,12 @@ function Assessments({
         void onAcknowledge(true);
     },
   );
-  function turnPage(next: readonly string[]) {
-    setTrail(next);
-  }
   return (
     <div className="surface-card stack" aria-label="Selected follow-up assessments">
       <div className="spread">
         <h3>
           {batch.kind === "unchanged"
-            ? "Discussion outcomes · Findings unchanged"
+            ? `Discussion outcomes · ${FINDINGS_UNCHANGED}`
             : "Discussion outcomes"}
         </h3>
         <button type="button" className="quiet-button" onClick={onClose}>
@@ -159,7 +157,7 @@ function Assessments({
           ))}
         </div>
       )}
-      <Pagination trail={trail} next={data?.nextCursor} onPage={turnPage} />
+      <Pagination trail={trail} next={data?.nextCursor} onPage={set} />
       {currentRun !== batch.runId && (
         <button type="button" onClick={() => onOpenRun(batch)}>
           Open the run for this result

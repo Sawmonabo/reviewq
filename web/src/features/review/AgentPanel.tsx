@@ -2,17 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { readRun } from "../../api/review";
 import type { RunDetail, RunStage, SessionSummary } from "../../api/generated";
+import { providerLabel } from "../../api/providers";
 import { messageHistory } from "../../api/transcripts";
 import { Icon } from "../../components/Icon";
 import { Notice } from "../../components/Notice";
+import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useResource } from "../../hooks/useResource";
 import type { DraftStore } from "../../lib/drafts";
-import { formatActivityTime, formatTime, readable } from "../../lib/presentation";
+import { formatActivityTime, formatTime, readable, reasonLabel } from "../../lib/presentation";
 import { sessionStatus } from "./session-status";
-import { deliveryLabels, pendingDelivery } from "./delivery-labels";
+import { deliveryLabels, pendingDelivery, purposeLabel } from "./delivery-labels";
 import { ReportedPlan } from "./ReportedPlan";
-import { ProviderMark } from "./transcript/ProviderMark";
-import { AgentInput } from "./transcript/questions/AgentInput";
+import { AgentMark } from "./transcript/AgentMark";
+import { AgentInput } from "./AgentInput";
 import { useQuestions } from "./transcript/questions/useQuestions";
 import { Transcript } from "./transcript/Transcript";
 import "./agent.css";
@@ -47,7 +49,7 @@ export default function AgentPanel({
   const lead = session.sessionKey === run.leadSessionKey;
   const questions = useQuestions(target, drafts, `Question · ${reviewTitle}`, onTerminal);
 
-  const [cursor, setCursor] = useState<string>();
+  const { cursor, forward, reset } = useCursorTrail();
   const deliveryKeys = [
     { kind: "session", id: session.sessionKey },
     { kind: "run", id: run.runId },
@@ -88,7 +90,7 @@ export default function AgentPanel({
         <div className="agent-meta">
           <div className="agent-model">
             <strong className="button-label">
-              <ProviderMark provider={session.provider} />
+              <AgentMark provider={session.provider} />
               {readable(session.provider)}
             </strong>
             <span aria-hidden="true">/</span>
@@ -120,7 +122,8 @@ export default function AgentPanel({
               <div className="stack" key={item.messageId}>
                 <div className="spread">
                   <span className="badge">
-                    {deliveryLabels[item.state]} · {readable(item.purpose)}
+                    {deliveryLabels[item.state]} ·{" "}
+                    {purposeLabel(item.purpose, providerLabel("codex"))}
                   </span>
                   <time className="meta" dateTime={item.updatedAt}>
                     {formatTime(item.updatedAt)}
@@ -132,13 +135,17 @@ export default function AgentPanel({
                     Report version · <code>{item.attachment.receiptId}</code>
                   </p>
                 )}
-                {item.outcomeDetail && <p className="meta">{item.outcomeDetail}</p>}
+                {item.outcomeDetail && <p className="meta">{reasonLabel(item.outcomeDetail)}</p>}
               </div>
             ))}
             <div className="actions">
-              {cursor && <button onClick={() => setCursor(undefined)}>Latest deliveries</button>}
+              {cursor && <button onClick={reset}>Latest deliveries</button>}
               {deliveryPage.data?.nextCursor && (
-                <button onClick={() => setCursor(deliveryPage.data?.nextCursor ?? undefined)}>
+                <button
+                  onClick={() => {
+                    if (deliveryPage.data?.nextCursor) forward(deliveryPage.data.nextCursor);
+                  }}
+                >
                   Older deliveries
                 </button>
               )}
@@ -196,9 +203,8 @@ function SessionPicker({
   readonly startedAt?: string;
   readonly onSession: Props["onSession"];
 }) {
-  const [trail, setTrail] = useState<readonly string[]>([]);
+  const { trail, cursor, forward, back } = useCursorTrail();
   const { open, control: menuRef, close, keydown, sync } = useSessionMenu();
-  const cursor = trail.at(-1);
   const page = useResource(
     `session-page:${run.runId}:${cursor ?? ""}`,
     async (signal) => {
@@ -213,11 +219,11 @@ function SessionPicker({
   const visible = cursor ? page.data : run.sessions;
   const agents = (visible?.items ?? []).filter((item) => item.sessionKey !== run.leadSessionKey);
   const isLead = selected.sessionKey === run.leadSessionKey;
-  const nativeStatus = run.leadMetadata.status;
+  const reportedStatus = run.leadMetadata.status;
   const leadStatus =
-    leadHasReport && ["idle", "stopped", "completed"].includes(nativeStatus ?? "")
+    leadHasReport && ["idle", "stopped", "completed"].includes(reportedStatus ?? "")
       ? "report_ready"
-      : (nativeStatus ?? (state === "working" ? "working" : "unknown"));
+      : (reportedStatus ?? (state === "working" ? "working" : "unknown"));
   const leadStarted = run.leadMetadata.startedAt ?? startedAt;
   const count =
     trail.length || visible?.nextCursor
@@ -297,7 +303,7 @@ function SessionPicker({
               {item.metadata.status && (
                 <small
                   className={`session-menu-status ${item.metadata.status}`}
-                  title="Last reported native status"
+                  title="Last reported status"
                 >
                   {sessionStatus(item.metadata.status)}
                 </small>
@@ -306,11 +312,7 @@ function SessionPicker({
             </button>
           ))}
           {trail.length > 0 && (
-            <button
-              type="button"
-              className="session-menu-option"
-              onClick={() => setTrail(trail.slice(0, -1))}
-            >
+            <button type="button" className="session-menu-option" onClick={back}>
               Previous agents
             </button>
           )}
@@ -319,7 +321,7 @@ function SessionPicker({
               type="button"
               className="session-menu-option"
               onClick={() => {
-                if (visible.nextCursor) setTrail([...trail, visible.nextCursor]);
+                if (visible.nextCursor) forward(visible.nextCursor);
               }}
             >
               More agents

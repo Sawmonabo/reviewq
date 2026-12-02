@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { DraftStore } from "../lib/drafts";
+import type { DraftStore } from "../../lib/drafts";
 
 export function useDraft(store: DraftStore, key: string) {
   return useSyncExternalStore(

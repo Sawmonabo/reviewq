@@ -1,16 +1,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  cancelRecovery,
-  changeFollowup,
-  followupEnrollment,
-  readOverview,
-  readRecovery,
-  saveDecision,
-  terminal,
-} from "../../api/review";
+import { followupEnrollment, readOverview, readRecovery } from "../../api/review";
 import type {
-  Disposition,
   MergeRequestRow,
   ResultSummary,
   ReviewOverview,
@@ -19,40 +10,32 @@ import type {
   Tab,
 } from "../../api/generated";
 import { ActionMenu } from "../../components/ActionMenu";
-import { FilterSelect } from "../../components/FilterSelect";
 import { DiagramCache, DiagramCacheContext } from "../../components/markdown/diagram-cache";
 import { Icon } from "../../components/Icon";
 import { PanelBoundary } from "../../components/PanelBoundary";
 import { Empty } from "../../components/Empty";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
+import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useResource } from "../../hooks/useResource";
 import { DRAWER_BODY } from "../../lib/drawer-scroller";
 import type { DraftStore } from "../../lib/drafts";
-import {
-  describeError,
-  formatActivityTime,
-  readable,
-  reviewReasonLabel,
-  safeUrl,
-} from "../../lib/presentation";
+import { formatActivityTime, readable, reasonLabel, safeUrl } from "../../lib/presentation";
 import AgentPanel from "./AgentPanel";
-import { sessionStatus } from "./session-status";
+import { captureAttention } from "./drawer/attention";
+import type { AttentionSnapshot } from "./drawer/attention";
+import { DrawerSummary } from "./drawer/DrawerSummary";
+import { RunPicker } from "./drawer/RunPicker";
+import { useReviewActions } from "./drawer/useReviewActions";
 import { ReviewOverviewPane } from "./ReviewOverviewPane";
 import { ReviewAttention } from "./ReviewAttention";
 import Changes from "./changes/Changes";
 import { ChangesMonitor } from "./changes/ChangesMonitor";
 import Findings from "./report/Findings";
-import SessionResult, { useSessionResult } from "./transcript/SessionResult";
+import SessionResult from "./transcript/SessionResult";
+import { useSessionResult } from "./transcript/useSessionResult";
 import { useDrawerScroll } from "./useDrawerScroll";
 import "./review.css";
-
-const tabs = [
-  ["overview", "Overview"],
-  ["agent", "Agent"],
-  ["findings", "Findings"],
-  ["changes", "Changes"],
-] as const;
 
 type Props = {
   readonly overview: ReviewOverview;
@@ -76,6 +59,13 @@ type Props = {
   readonly onLaunch: (mode: "prepare" | "register", targets: readonly MergeRequestRow[]) => void;
   readonly onMonitor: (targets: readonly MergeRequestRow[], pause: boolean) => void;
 };
+
+const tabs = [
+  ["overview", "Overview"],
+  ["agent", "Agent"],
+  ["findings", "Findings"],
+  ["changes", "Changes"],
+] as const;
 
 export default function ReviewDrawer({
   overview,
@@ -101,11 +91,8 @@ export default function ReviewDrawer({
 }: Props) {
   const { review } = overview;
   const [linkedCheck, setLinkedCheck] = useState<ResultSummary>();
-  const [runTrail, setRunTrail] = useState<readonly string[]>([]);
+  const runTrail = useCursorTrail();
   const [deliveryScope, setDeliveryScope] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const mutation = useRef(false);
-  const [outcome, setOutcome] = useState<{ key: string; message: string; terminal?: string }>();
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [acknowledgement, setAcknowledgement] = useState<AttentionSnapshot>();
   const child = session && session.sessionKey !== run?.leadSessionKey ? session : undefined;
@@ -131,8 +118,6 @@ export default function ReviewDrawer({
   const scope = [review.reviewId, run?.runId, session?.sessionKey].join("/");
   const diagrams = useMemo(() => new DiagramCache(scope), [scope]);
   useEffect(() => () => diagrams.clear(), [diagrams]);
-  const outcomeMessage = outcome?.key === scope ? outcome.message : undefined;
-  const command = outcome?.key === scope ? outcome.terminal : undefined;
   const recovery = useResource(
     `recovery:${scope}`,
     (signal) =>
@@ -152,15 +137,15 @@ export default function ReviewDrawer({
     [{ kind: "followup", id: review.reviewId }],
   );
   const otherRuns = useResource(
-    `review-runs:${review.reviewId}:${runTrail.at(-1) ?? ""}`,
+    `review-runs:${review.reviewId}:${runTrail.cursor ?? ""}`,
     async (signal) => {
-      const cursor = runTrail.at(-1);
+      const cursor = runTrail.cursor;
       if (!cursor) return { data: null, cursor: "" };
       const result = await readOverview(review.reviewId, signal, cursor);
       return { data: result.data.runs, cursor: result.cursor };
     },
   );
-  const runs = runTrail.length ? otherRuns.data : overview.runs;
+  const runs = runTrail.trail.length ? otherRuns.data : overview.runs;
   const monitor = follows.data?.monitor;
   const monitorEnabled = monitor?.state === "enabled";
   const recoveryActive = recovery.data && ["waiting", "queued"].includes(recovery.data.state);
@@ -190,167 +175,33 @@ export default function ReviewDrawer({
       : undefined;
   const { scroller: scrollerRef, content: setReadingContent } = useDrawerScroll(scrollKey);
 
-  async function commandFor(action: "open" | "copy") {
-    if (!selected || !run || !session || mutation.current) return;
-    mutation.current = true;
-    setBusy(true);
-    try {
-      const result = await terminal(run.runId, session.sessionKey, action === "open");
-      if (result.state === "command") {
-        let message = result.opened
-          ? "Opened native terminal."
-          : "Run this command in the terminal.";
-        if (action === "copy") {
-          try {
-            await navigator.clipboard.writeText(result.command);
-            message = "Terminal command copied.";
-          } catch {
-            message = "Copy failed. Copy the exact session command below.";
-          }
-        }
-        setOutcome({
-          key: scope,
-          message,
-          terminal: result.command,
-        });
-      } else {
-        setOutcome({
-          key: scope,
-          message: {
-            restore_checkout: "Restore the saved working directory to open this session.",
-            configure_provider: "Set up the native agent to open this session.",
-            foreground_claude: "Bring the existing Claude session to the foreground.",
-            inspect_parent: "Open the parent session to inspect this child.",
-          }[result.state],
-        });
-      }
-    } catch (error) {
-      setOutcome({ key: scope, message: describeError(error) });
-    } finally {
-      mutation.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function decide(disposition: Disposition) {
-    if (mutation.current || !canMutate) return;
-    if (disposition !== "needs_review" && snapshot) {
-      setAcknowledgement({ ...snapshot, disposition });
-      return;
-    }
-    mutation.current = true;
-    setBusy(true);
-    try {
-      const result = await saveDecision(review.reviewId, {
-        submissionId: crypto.randomUUID(),
-        expectedRevision: overview.decisionRevision,
-        expectedSettingsRevision: overview.settingsRevision,
-        sourceSha: review.sourceSha,
-        disposition,
-      });
-      setOutcome({
-        key: scope,
-        message:
-          result.disposition === "reviewed"
-            ? "Review marked complete."
-            : result.disposition === "waiting_author"
-              ? "Waiting on author."
-              : "Local review record cleared.",
-      });
-      onReload();
-    } catch (error) {
-      setOutcome({ key: scope, message: describeError(error) });
-    } finally {
-      mutation.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function confirmAttention() {
-    if (!acknowledgement || changedSinceCapture || mutation.current) return;
-    const { checkpointId, expectedRevision, expectedSettingsRevision, sourceSha, disposition } =
-      acknowledgement;
-    mutation.current = true;
-    setBusy(true);
-    try {
-      const basis = {
-        submissionId: crypto.randomUUID(),
-        checkpointId,
-        expectedRevision,
-        expectedSettingsRevision,
-        sourceSha,
-      };
-      await saveDecision(review.reviewId, disposition ? { ...basis, disposition } : basis);
-      setAcknowledgement(undefined);
-      setOutcome({
-        key: scope,
-        message:
-          disposition === "reviewed"
-            ? "Review marked complete."
-            : disposition === "waiting_author"
-              ? "Waiting on author."
-              : "Follow-up checkpoint saved.",
-      });
-      onReload();
-    } catch (error) {
-      setAcknowledgement(undefined);
-      setOutcome({ key: scope, message: describeError(error) });
-      onReload();
-    } finally {
-      mutation.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function stopRecovery() {
-    const episode = recovery.data;
-    if (!selected || !run || !session || !episode || mutation.current) return;
-    mutation.current = true;
-    setBusy(true);
-    try {
-      const result = await cancelRecovery(run.runId, session.sessionKey, {
-        episodeId: episode.episodeId,
-        expectedRevision: episode.revision,
-      });
-      setOutcome({ key: scope, message: `Recovery · ${readable(result.state)}` });
-      recovery.retry();
-    } catch (error) {
-      setOutcome({ key: scope, message: describeError(error) });
-    } finally {
-      mutation.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function checkMonitoredChanges() {
-    if (
-      mutation.current ||
-      !canMutate ||
-      monitor?.state !== "enabled" ||
-      review.personalApproval === true
-    )
-      return;
-    mutation.current = true;
-    setBusy(true);
-    try {
-      const result = await changeFollowup(review.reviewId, "review-now", {
-        expectedGeneration: monitor.generation,
-        submissionId: crypto.randomUUID(),
-      });
-      setOutcome({
-        key: scope,
-        message: result.batchId
-          ? "Selected updates queued for the review agent."
-          : `Auto-review · ${readable(result.state)}`,
-      });
-      follows.retry();
-    } catch (error) {
-      setOutcome({ key: scope, message: describeError(error) });
-    } finally {
-      mutation.current = false;
-      setBusy(false);
-    }
-  }
+  const {
+    busy,
+    outcome,
+    commandFor,
+    decide,
+    confirmAttention,
+    stopRecovery,
+    checkMonitoredChanges,
+  } = useReviewActions({
+    overview,
+    run,
+    session,
+    scope,
+    selected,
+    canMutate,
+    snapshot,
+    acknowledgement,
+    setAcknowledgement,
+    changedSinceCapture,
+    episode: recovery.data,
+    monitor,
+    onRecoveryChanged: recovery.retry,
+    onMonitorChanged: follows.retry,
+    onReload,
+  });
+  const outcomeMessage = outcome?.key === scope ? outcome.message : undefined;
+  const command = outcome?.key === scope ? outcome.terminal : undefined;
 
   function activate(next: Tab) {
     if (next !== "findings") setLinkedCheck(undefined);
@@ -516,10 +367,10 @@ export default function ReviewDrawer({
             earlierFailure={Boolean(childResult.data?.failure?.followedByLeadReport)}
           />
         </div>
-        {(Boolean(runs?.nextCursor) || runTrail.length > 0) && (
+        {(Boolean(runs?.nextCursor) || runTrail.trail.length > 0) && (
           <div className="actions run-pages">
-            {runTrail.length > 0 && (
-              <button type="button" onClick={() => setRunTrail(runTrail.slice(0, -1))}>
+            {runTrail.trail.length > 0 && (
+              <button type="button" onClick={runTrail.back}>
                 Previous runs
               </button>
             )}
@@ -527,7 +378,7 @@ export default function ReviewDrawer({
               <button
                 type="button"
                 onClick={() => {
-                  if (runs.nextCursor) setRunTrail([...runTrail, runs.nextCursor]);
+                  if (runs.nextCursor) runTrail.forward(runs.nextCursor);
                 }}
               >
                 More runs
@@ -579,35 +430,18 @@ export default function ReviewDrawer({
               </button>
             ))}
           </div>
-          {!child &&
-            ((runs?.items.length ?? 0) > 1 ||
-              (!selected && Boolean(runs?.items.length)) ||
-              runTrail.length > 0 ||
-              Boolean(runs?.nextCursor)) && (
-              <FilterSelect
-                label="Runs"
-                value={run?.runId ?? ""}
-                options={[
-                  ...(!run ? [{ value: "", label: "Choose run", disabled: true }] : []),
-                  ...(run && !runs?.items.some((item) => item.runId === run.runId)
-                    ? [{ value: run.runId, label: "Selected run" }]
-                    : []),
-                  ...(runs?.items ?? []).map((item) => ({
-                    value: item.runId,
-                    label: [
-                      item.provider === "claude" ? "Claude Code" : "Codex",
-                      item.startedAt ? formatActivityTime(item.startedAt) : item.runId,
-                    ]
-                      .filter(Boolean)
-                      .join(" · "),
-                  })),
-                ]}
-                onChange={(id) => {
-                  setLinkedCheck(undefined);
-                  onRun(id);
-                }}
-              />
-            )}
+          {!child && (
+            <RunPicker
+              runs={runs}
+              run={run}
+              selected={selected}
+              trailLength={runTrail.trail.length}
+              onChange={(id) => {
+                setLinkedCheck(undefined);
+                onRun(id);
+              }}
+            />
+          )}
         </div>
       </header>
       <div
@@ -637,7 +471,7 @@ export default function ReviewDrawer({
         {activeTab === "agent" && recoveryActive && recovery.data && (
           <Notice>
             Auto-resume {readable(recovery.data.state).toLowerCase()}
-            {recovery.data.reason && ` · ${readable(recovery.data.reason)}`}
+            {recovery.data.reason && ` · ${reasonLabel(recovery.data.reason)}`}
             {recovery.data.nextAttemptAt && (
               <>
                 <br />
@@ -781,110 +615,4 @@ export default function ReviewDrawer({
     </aside>
   );
   return <DiagramCacheContext value={diagrams}>{drawer}</DiagramCacheContext>;
-}
-
-function DrawerSummary({
-  review,
-  run,
-  session,
-  child,
-  earlierFailure,
-}: {
-  readonly review: MergeRequestRow;
-  readonly run: RunDetail | undefined;
-  readonly session: SessionSummary | undefined;
-  readonly child: boolean;
-  readonly earlierFailure: boolean;
-}) {
-  const reason =
-    !child &&
-    run &&
-    review.focusedRunId === run.runId &&
-    review.focusSessionKey === session?.sessionKey
-      ? review.reasonKind
-      : null;
-  const known: Readonly<Record<string, readonly [string, string]>> = {
-    agent_input: ["Awaiting input", "rose"],
-    permission_required: ["Agent needs input", "rose"],
-    report_ready: ["Response ready", "blue"],
-    report_failed: [reviewReasonLabel("report_failed"), "red"],
-    lead_working: ["Working", "green"],
-    session_working: ["Working", "green"],
-    waiting_author: ["Waiting on author", "amber"],
-    discussion_update: ["Follow-up ready", "blue"],
-    decision_required: ["Review ready", "blue"],
-  };
-  const native = session?.metadata;
-  const archived = reason === "closed_mr";
-  const state = archived
-    ? review.focusedReportReviewedSha
-      ? known.report_ready
-      : undefined
-    : reason
-      ? (known[reason] ?? [readable(reason), ""])
-      : undefined;
-  const nativeState = !state && native?.status;
-  if (child) {
-    return (
-      <div className="drawer-meta">
-        {(earlierFailure || nativeState) && (
-          <span className="drawer-state badge" title="Last reported native status">
-            {earlierFailure ? "Failed earlier" : sessionStatus(nativeState || "")}
-          </span>
-        )}
-        <span>Native subagent conversation and result</span>
-      </div>
-    );
-  }
-  return (
-    <div className="drawer-meta">
-      {state && <span className={`drawer-state badge ${state[1]}`}>{state[0]}</span>}
-      {nativeState && (
-        <span className="drawer-state badge" title="Last reported native status">
-          {sessionStatus(nativeState)}
-        </span>
-      )}
-      <span>
-        {[review.author?.label, review.projectPath.split("/").at(-1)].filter(Boolean).join(" · ")}
-      </span>
-      {review.personalApproval && <span className="drawer-fact approved">You approved</span>}
-      {review.ourComments > 0 && (
-        <span className="drawer-fact comments">Commented · {review.ourComments}</span>
-      )}
-      {review.unreadReplies > 0 && (
-        <span className="drawer-fact replies">
-          {review.unreadReplies === 1 ? "New reply" : "New replies"} · {review.unreadReplies}
-        </span>
-      )}
-    </div>
-  );
-}
-
-type AttentionSnapshot = {
-  readonly checkpointId: string;
-  readonly disposition?: "reviewed" | "waiting_author";
-  readonly expectedRevision: string;
-  readonly expectedSettingsRevision: string;
-  readonly sourceSha: string;
-  readonly attention: NonNullable<ReviewOverview["attention"]>;
-};
-
-function captureAttention(overview: ReviewOverview): AttentionSnapshot | undefined {
-  const { attention, checkpointId, decisionRevision, settingsRevision, review } = overview;
-  if (
-    !checkpointId ||
-    !attention ||
-    (!attention.source.length &&
-      !attention.sessions.length &&
-      !attention.reports.length &&
-      !attention.followups.length)
-  )
-    return;
-  return {
-    checkpointId,
-    expectedRevision: decisionRevision,
-    expectedSettingsRevision: settingsRevision,
-    sourceSha: review.sourceSha,
-    attention,
-  };
 }

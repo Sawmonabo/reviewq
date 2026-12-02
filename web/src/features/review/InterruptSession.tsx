@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import { interrupt, readInterruptTarget } from "../../api/review";
 import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
-import { describeError, readable } from "../../lib/presentation";
+import { readable } from "../../lib/presentation";
+import { useBusyAction } from "./useBusyAction";
 
 export function InterruptSession({
   runId,
@@ -24,8 +25,7 @@ export function InterruptSession({
     ],
   );
   const sending = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
+  const { busy, notice, setNotice, run } = useBusyAction();
   const [interrupted, setInterrupted] = useState<string>();
   const turn = current.error || current.data?.turnId === interrupted ? null : current.data?.turnId;
 
@@ -33,23 +33,18 @@ export function InterruptSession({
     if (
       !turn ||
       sending.current ||
-      !window.confirm(`Interrupt turn ${turn} in native session ${nativeId}?`)
+      !window.confirm(`Interrupt turn ${turn} in session ${nativeId}?`)
     )
       return;
     sending.current = true;
-    setBusy(true);
-    setNotice(undefined);
-    try {
-      const result = await interrupt(runId, sessionKey, { expectedTurnId: turn });
-      if (result.state === "interrupted") setInterrupted(turn);
-      setNotice(`Interrupt · ${readable(result.state)}`);
-    } catch (error) {
-      setNotice(describeError(error));
-    } finally {
-      sending.current = false;
-      setBusy(false);
-      current.retry();
-    }
+    await run(() => interrupt(runId, sessionKey, { expectedTurnId: turn }), {
+      onDone: (result) => {
+        if (result.state === "interrupted") setInterrupted(turn);
+        setNotice(`Interrupt · ${readable(result.state)}`);
+      },
+    });
+    sending.current = false;
+    current.retry();
   }
 
   return (

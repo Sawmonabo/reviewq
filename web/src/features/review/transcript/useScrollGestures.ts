@@ -1,9 +1,18 @@
 import { useRef } from "react";
-import type { TouchEvent, WheelEvent } from "react";
+import type { KeyboardEvent, RefObject, TouchEvent, WheelEvent } from "react";
 
 type Point = { readonly clientX: number; readonly clientY: number };
+/** The parts of the view's scroll record a key press changes. */
+type KeyScroll = {
+  anchor: { readonly adjacent?: unknown } | undefined;
+  scrollIntent: unknown;
+};
 
-export function useScrollGestures(gesture: (up: boolean, distance: number) => void) {
+export function useScrollGestures(
+  scrollRef: RefObject<KeyScroll>,
+  gesture: (up: boolean, distance?: number) => void,
+  latest: () => void,
+) {
   const touch = useRef<Point | undefined>(undefined);
 
   return {
@@ -31,6 +40,26 @@ export function useScrollGestures(gesture: (up: boolean, distance: number) => vo
       const vertical = current.clientY - previous.clientY;
       if (Math.abs(vertical) > Math.abs(current.clientX - previous.clientX))
         gesture(vertical > 0, Math.abs(vertical));
+    },
+    onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+      if (scrollRef.current.anchor?.adjacent) scrollRef.current.anchor = undefined;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest(".question-history")) return;
+      if (event.key === "End" && !event.shiftKey && event.target === event.currentTarget) {
+        event.preventDefault();
+        scrollRef.current.scrollIntent = undefined;
+        latest();
+        return;
+      }
+      if (event.shiftKey && event.key !== " ") return;
+      if (event.key === " " && event.target !== event.currentTarget) return;
+      if (
+        ["PageUp", "ArrowUp", "Home"].includes(event.key) ||
+        (event.key === " " && event.shiftKey)
+      )
+        gesture(true, event.key === "ArrowUp" ? 40 : undefined);
+      else if (["PageDown", "ArrowDown", "End", " "].includes(event.key))
+        gesture(false, event.key === "ArrowDown" ? 40 : undefined);
     },
   };
 }

@@ -1,10 +1,11 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { RefObject } from "react";
+import { DRAWER_BODY } from "../../lib/drawer-scroller";
 
 export function useReadingInset(anchor: RefObject<HTMLElement | null>, page: unknown) {
   const pending = useRef<{ scroll: HTMLElement; inset: number } | undefined>(undefined);
   const remember = useCallback((element: HTMLElement | null) => {
-    const scroll = element?.closest<HTMLElement>(".timeline-viewport, .drawer-body");
+    const scroll = element?.closest<HTMLElement>(`.timeline-viewport, .${DRAWER_BODY}`);
     if (element && scroll) {
       pending.current = {
         scroll,

@@ -1,3 +1,52 @@
+.drawer-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.drawer-header-row > div:first-child {
+  min-width: 0;
+}
+.drawer-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.drawer-tabs {
+  display: flex;
+  gap: 13px;
+  overflow-x: auto;
+}
+.drawer-tabs button {
+  height: 39px;
+  color: var(--muted);
+  border: 0;
+  padding: 5px 3px 3px;
+  border-radius: 0;
+  background: none;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+.drawer-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-color: var(--focus);
+  font-weight: 650;
+}
+.drawer-tabs button:focus-visible {
+  outline-offset: -3px;
+}
+.drawer-body.agent-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
 .drawer-surface {
   container: review-detail / inline-size;
 }

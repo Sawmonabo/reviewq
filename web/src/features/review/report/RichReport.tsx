@@ -5,7 +5,7 @@ import type { RootContent } from "hast";
 import type { ReportSummary } from "../../../api/generated";
 import { DiagramDisplayContext } from "../../../components/markdown/diagram-cache";
 import { MarkdownTree } from "../../../components/markdown/MarkdownTree";
-import { bookmarkAt, readBookmark, restoreBookmark } from "./report-position";
+import { REPORT_JUMP, bookmarkAt, readBookmark, restoreBookmark } from "./report-position";
 import { saveValue } from "../../../lib/view-preferences";
 import {
   parentElement,
@@ -17,7 +17,8 @@ import type { GroupPosition, PreparedGroup, ReportBlock } from "./report-present
 import { outcomeLabels } from "./report-structure";
 import { FindingPicker } from "./finding-picker/FindingPicker";
 import type { ReaderDocument } from "./report-reader";
-import { ThreadFoldScope, ThreadTableBody } from "./ThreadTableBody";
+import { ThreadFoldScope } from "./ThreadFoldScope";
+import { ThreadTableBody } from "./ThreadTableBody";
 import { useReportPreparation } from "./useReportPreparation";
 import { drawerScroller } from "../../../lib/drawer-scroller";
 
@@ -470,7 +471,7 @@ export function RichReport({
                 type="button"
                 className="quiet-button"
                 key={target}
-                data-report-jump=""
+                {...{ [REPORT_JUMP]: "" }}
                 onPointerMove={(event) => {
                   if (event.pointerType !== "touch" && (event.movementX || event.movementY))
                     hint(target, "hover", false);
@@ -509,7 +510,6 @@ export function RichReport({
           </DiagramDisplayContext>
         ) : (
           <div
-            className="report-preparing"
             aria-busy="true"
             style={{ minHeight: virtual.measurementsCache[index]?.size ?? 230 }}
           />
@@ -584,7 +584,6 @@ export function RichReport({
       {selection && (
         <div className="report-selection-action">
           <button
-            className="secondary"
             type="button"
             onPointerDown={(event) => event.preventDefault()}
             onClick={() =>

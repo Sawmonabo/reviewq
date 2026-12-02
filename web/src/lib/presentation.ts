@@ -37,6 +37,30 @@ const reviewReasons: Readonly<Record<string, string>> = {
   report_ready: "Agent report ready",
   decision_required: "Review decision needed",
 };
+/**
+ * Stored reason and delivery codes whose words `readable` would get wrong. The codes keep the
+ * bytes the service stores; only the words change.
+ */
+const reasons: Readonly<Record<string, string>> = {
+  awaiting_native_input: "Awaiting input",
+  native_turn_start_unproved: "Start not confirmed",
+  native_session_not_loaded: "Session not loaded",
+  native_input_required: "Input required",
+  followup_native_input_required: "Follow-up input required",
+  new_native_input: "New input",
+  native_work_active: "Work active",
+  publication_native_work_active: "Publication work active",
+  native_provider_unavailable: "Agent unavailable",
+  native_companion_unavailable: "Agent not connected",
+  native_idle_only_delivery_unavailable: "Idle-only delivery unavailable",
+  native_settings_unproved: "Settings not confirmed",
+  recovery_native_capacity_unproved: "Recovery capacity not confirmed",
+  recovery_native_turn_changed: "Recovery turn changed",
+  followup_source_unavailable: "Follow-up source unavailable",
+  followup_merge_request_unavailable: "Follow-up merge request unavailable",
+  followup_selected_discussion_unavailable: "Follow-up selected discussion unavailable",
+  followup_prompt_too_large: "Follow-up prompt too large",
+};
 
 export function formatTime(value: string | number): string {
   return format(dateFormat, value);
@@ -53,6 +77,11 @@ export function formatClockTime(value: string): string {
 export function readable(value: string): string {
   const words = value.replaceAll("_", " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** The words for a stored reason or delivery code. */
+export function reasonLabel(code: string): string {
+  return reasons[code] ?? readable(code);
 }
 
 export function reviewReasonLabel(reason: string): string {

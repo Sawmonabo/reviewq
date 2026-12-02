@@ -16,7 +16,9 @@ import { describeError } from "../../../../lib/presentation";
 import { questionDraftValues } from "../../../../lib/question-draft";
 import { questionDraftPrefix, questionKey } from "./question-key";
 import { QuestionOptions } from "./QuestionField";
-import { QuestionContent, QuestionPrompt, QuestionStatus } from "./QuestionPrompt";
+import { QuestionContent } from "./QuestionContent";
+import { QuestionPrompt } from "./QuestionPrompt";
+import { QuestionStatus } from "./QuestionStatus";
 import { canAnswer, needsResponse, questionResources } from "./useQuestions";
 import type { Questions } from "./useQuestions";
 

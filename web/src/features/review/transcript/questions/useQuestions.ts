@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { Form } from "../../../../api/generated";
+import type { Form, QuestionState } from "../../../../api/generated";
 import { answerQuestion, readQuestions } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { useResource } from "../../../../hooks/useResource";
@@ -7,18 +7,18 @@ import type { DraftStore } from "../../../../lib/drafts";
 import { describeError } from "../../../../lib/presentation";
 import { questionDraftKey, questionKey } from "./question-key";
 
+export type Questions = ReturnType<typeof useQuestions>;
 type Attempt = {
-  readonly status: Form["status"];
+  readonly status: QuestionState;
   readonly drafts: readonly string[];
   readonly error?: string;
 };
-type QuestionState = {
+type QuestionView = {
   readonly form: Form;
   readonly error: string | undefined;
 };
-const registries = new WeakMap<DraftStore, Map<string, Attempts>>();
 
-export type Questions = ReturnType<typeof useQuestions>;
+const registries = new WeakMap<DraftStore, Map<string, Attempts>>();
 
 export function useQuestions(
   target: SessionAddress,
@@ -35,7 +35,7 @@ export function useQuestions(
     questionResources(target),
   );
   const items = resource.data?.items;
-  function stateFor(form: Form, failed = false): QuestionState {
+  function stateFor(form: Form, failed = false): QuestionView {
     const attempt = snapshot.get(questionKey(form));
     const status =
       attempt &&
@@ -96,7 +96,7 @@ export function useQuestions(
         ),
       });
       if (result.mode !== current.mode || result.blocking !== current.blocking)
-        throw new Error("The native question changed.");
+        throw new Error("The question changed.");
       if (attempts.getSnapshot().get(key) !== started) return;
       if (result.status === "pending" || !needsResponse(result.status)) {
         finish(store, started, result.status === "answered" && !result.answeredElsewhere);
@@ -110,9 +110,7 @@ export function useQuestions(
         attempts.set(key, {
           ...started,
           status: "uncertain",
-          error: privateForm
-            ? "ReviewQ could not confirm the native answer."
-            : describeError(failure),
+          error: privateForm ? "ReviewQ could not confirm the answer." : describeError(failure),
         });
     } finally {
       resource.retry();
@@ -147,7 +145,7 @@ export function questionResources({ runId, sessionKey }: SessionAddress) {
   ] as const;
 }
 
-export function needsResponse(status: Form["status"]) {
+export function needsResponse(status: QuestionState) {
   return status === "pending" || status === "submitting" || status === "uncertain";
 }
 

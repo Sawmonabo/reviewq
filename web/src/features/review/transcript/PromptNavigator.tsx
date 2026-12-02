@@ -5,7 +5,7 @@ import type { SessionAddress } from "../../../api/transcripts";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
-import { HistoryTimestamp } from "./HistoryTimestamp";
+import { ItemTime } from "./ItemTime";
 import "./prompt-navigator.css";
 
 type PreviewPath = { readonly group: string; readonly pages?: readonly string[] };
@@ -14,18 +14,6 @@ const MAX_PREVIEW_ITEMS = 24;
 const MAX_CACHED_PREVIEWS = 2;
 const MARKER_HEIGHT = 12;
 const RAIL_INSETS = 28;
-
-function fitPromptGroups(groups: readonly PromptGroup[], capacity: number) {
-  if (groups.length <= capacity) return groups;
-  const fitted: PromptGroup[] = [];
-  for (let i = 0; i < capacity; i++) {
-    const first = groups[Math.floor((i * groups.length) / capacity)]!;
-    const last = groups[Math.floor(((i + 1) * groups.length) / capacity) - 1]!;
-    // The first group's signed cursor can page through the combined ordinal range.
-    fitted.push({ ...first, last: last.last });
-  }
-  return fitted;
-}
 
 export function PromptNavigator({
   target,
@@ -323,9 +311,7 @@ export function PromptNavigator({
                   <li key={item.entryId}>
                     <button type="button" onClick={() => jump(item)}>
                       <span>{item.text || "User message"}</span>
-                      {item.timestamp && (
-                        <HistoryTimestamp timestamp={item.timestamp} includeDate />
-                      )}
+                      {item.timestamp && <ItemTime timestamp={item.timestamp} includeDate />}
                     </button>
                   </li>
                 ))}
@@ -397,4 +383,16 @@ export function PromptNavigator({
         )}
     </div>
   );
+}
+
+function fitPromptGroups(groups: readonly PromptGroup[], capacity: number) {
+  if (groups.length <= capacity) return groups;
+  const fitted: PromptGroup[] = [];
+  for (let i = 0; i < capacity; i++) {
+    const first = groups[Math.floor((i * groups.length) / capacity)]!;
+    const last = groups[Math.floor(((i + 1) * groups.length) / capacity) - 1]!;
+    // The first group's signed cursor can page through the combined ordinal range.
+    fitted.push({ ...first, last: last.last });
+  }
+  return fitted;
 }

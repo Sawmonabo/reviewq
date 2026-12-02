@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef } from "react";
 import { observeSnapshot } from "../../../api/events";
 import type { TranscriptPage, TranscriptPageResponse } from "../../../api/generated";
 import { openTranscriptStream } from "../../../api/transcript-stream";
@@ -7,20 +7,17 @@ import { transcriptPage } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { isWorkspaceConnectionFailure } from "../../../hooks/useWorkspaceResource";
 import { describeError } from "../../../lib/presentation";
-import { deliveryRowKey, historyKey, PAGE_LIMIT, readBookmark } from "./history-window";
+import { INITIAL_LOAD_STATE, transcriptLoad } from "./load-state";
+import type { PagePlacement } from "./load-state";
+import { deliveryRowKey, historyKey, PAGE_LIMIT, readBookmark } from "./timeline-window";
 
 type ReadPosition = "older" | "newer" | "latest" | "around";
 type ReadMode = "manual" | "refresh" | "prefill";
 type Anchor = { readonly entryId: string; readonly locator?: string; readonly rowId?: string };
-type Provisional = {
-  readonly entryId: string;
-  readonly turnId: string;
-  readonly text: string;
-  readonly bytes: number;
-};
+
 const utf8 = new TextEncoder();
 
-export function useHistory(
+export function useTranscript(
   target: SessionAddress,
   bookmark: string,
   following: boolean,
@@ -30,14 +27,8 @@ export function useHistory(
   beforeUpdate: (position: ReadPosition, anchor: Anchor | undefined, extend: boolean) => void,
 ) {
   const { runId, sessionKey } = target;
-  const [pages, setPages] = useState<readonly TranscriptPage[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<{ message: string; connection: boolean }>();
-  const [online, setOnline] = useState(true);
-  const [availability, setAvailability] = useState<string>();
-  const [updated, setUpdated] = useState<number>();
-  const [waiting, setWaiting] = useState(false);
-  const [live, setLive] = useState<Provisional>();
+  const [state, dispatch] = useReducer(transcriptLoad, INITIAL_LOAD_STATE);
+  const { pages, loading, error, online, availability, updated, waiting, live } = state;
   const active = useRef<
     { controller: AbortController; position: ReadPosition; mode: ReadMode } | undefined
   >(undefined);
@@ -61,11 +52,9 @@ export function useHistory(
     if (up ? forward : request.position === "older") {
       request.controller.abort();
       active.current = undefined;
-      setLoading(false);
-      if (request.mode === "refresh") {
-        pending.current = true;
-        setWaiting(true);
-      }
+      const held = request.mode === "refresh";
+      if (held) pending.current = true;
+      dispatch({ type: "readCancelled", held });
     }
   }
 
@@ -77,13 +66,7 @@ export function useHistory(
     resetTo.current = undefined;
     currentView.current.beforeUpdate("around", wanted, false);
     observeSnapshot(response.cursor);
-    setAvailability(response.data.availability);
-    setUpdated(Date.now());
-    setLoading(false);
-    setWaiting(false);
-    setError(undefined);
-    setPages([response.data]);
-    setLive(undefined);
+    dispatch({ type: "pageOpened", page: response.data, updated: Date.now() });
     return true;
   }
 
@@ -129,7 +112,7 @@ export function useHistory(
         return false;
       if (position === "around") resetTo.current = wanted;
       pending.current = true;
-      setWaiting(true);
+      dispatch({ type: "newerHeld" });
       return true;
     }
     if (held(!adjacent)) return;
@@ -139,7 +122,7 @@ export function useHistory(
     const controller = new AbortController();
     active.current = { controller, position, mode };
     if (!adjacent || mode === "refresh") pending.current = false;
-    setLoading(true);
+    dispatch({ type: "readStarted" });
     try {
       const response = await transcriptPage(
         target,
@@ -159,7 +142,7 @@ export function useHistory(
         !isReadingLiveDiagram(live?.entryId)
       ) {
         pending.current = true;
-        setWaiting(true);
+        dispatch({ type: "newerHeld" });
         return;
       }
       if (mode === "prefill" && (replacing || currentView.current.pinned.size)) return;
@@ -179,42 +162,45 @@ export function useHistory(
         historyKey(previousHead) === historyKey(refreshedHead);
       currentView.current.beforeUpdate(position, wanted, !replacing || keepEarlier);
       observeSnapshot(eventCursor);
-      setAvailability(data.availability);
-      setUpdated(Date.now());
-      setError(undefined);
-      setWaiting(pending.current);
+      let placement: PagePlacement;
       if (replacing) {
         const focused = currentView.current.focusedDiagram;
         const preserveDiagram = background && isReadingLiveDiagram(focused);
-        setPages(keepEarlier ? [...pages.slice(0, -1), data] : [data]);
-        setLive((current) =>
-          preserveDiagram &&
-          current &&
-          current.entryId === focused &&
-          !data.reset &&
-          data.generation === generation &&
-          !data.items.some((item) => item.entryId === current.entryId)
-            ? current
-            : undefined,
-        );
+        placement = {
+          kind: "replace",
+          pages: keepEarlier ? [...pages.slice(0, -1), data] : [data],
+          keepLiveFor:
+            preserveDiagram && !data.reset && data.generation === generation ? focused : undefined,
+        };
       } else if (position === "older") {
-        setPages((items) => [data, ...items].slice(0, PAGE_LIMIT));
+        placement = { kind: "older" };
       } else {
-        setPages((items) => [...items, data].slice(-PAGE_LIMIT));
-        if (data.items.some((entry) => entry.entryId === live?.entryId)) setLive(undefined);
+        placement = {
+          kind: "newer",
+          dropLive: data.items.some((entry) => entry.entryId === live?.entryId),
+        };
       }
+      dispatch({
+        type: "pageRead",
+        page: data,
+        updated: Date.now(),
+        waiting: pending.current,
+        placement,
+      });
     } catch (failure) {
       if (!controller.signal.aborted && mode !== "prefill") {
-        setError({
-          message: describeError(failure),
-          connection: isWorkspaceConnectionFailure(failure),
+        dispatch({
+          type: "readFailed",
+          error: {
+            message: describeError(failure),
+            connection: isWorkspaceConnectionFailure(failure),
+          },
         });
       }
     } finally {
       if (active.current?.controller === controller) {
         active.current = undefined;
-        if (mode === "prefill" && pending.current) setWaiting(true);
-        setLoading(false);
+        dispatch({ type: "readEnded", held: mode === "prefill" && pending.current });
       }
     }
   }
@@ -234,31 +220,23 @@ export function useHistory(
     if (value.generation !== generation || value.block !== 0) return;
     if (!isReadingLiveDiagram(value.entryId) && (!following || pinned.size)) {
       pending.current = true;
-      setWaiting(true);
+      dispatch({ type: "newerHeld" });
       return;
     }
     const bytes = utf8.encode(value.text).length;
     if (bytes > 65_536 || value.offset + bytes > 65_536) return;
-    setLive((current) => {
-      if (!current || current.entryId !== value.entryId || current.turnId !== value.turnId) {
-        return value.offset === 0
-          ? { entryId: value.entryId, turnId: value.turnId, text: value.text, bytes }
-          : current;
-      }
-      return current.bytes === value.offset
-        ? { ...current, text: current.text + value.text, bytes: current.bytes + bytes }
-        : current;
-    });
+    dispatch({ type: "liveText", delta: value, bytes });
   });
 
   const notice = useEffectEvent((kind: string, value: Record<string, unknown>) => {
-    if (typeof value.availability === "string") setAvailability(value.availability);
+    if (typeof value.availability === "string")
+      dispatch({ type: "availabilityChanged", availability: value.availability });
     if (
       (resetWhileFocused.current || !isReadingLiveDiagram(live?.entryId)) &&
       (!following || pinned.size)
     ) {
       pending.current = true;
-      setWaiting(true);
+      dispatch({ type: "newerHeld" });
       return;
     }
     void load(last?.previousCursor && kind !== "reset" ? "newer" : "latest", undefined, "refresh");
@@ -283,8 +261,9 @@ export function useHistory(
       { runId, sessionKey },
       {
         start: () => initialize(),
-        availabilityChanged: (value) => setAvailability(value),
-        online: (value) => setOnline(value),
+        availabilityChanged: (value) =>
+          dispatch({ type: "availabilityChanged", availability: value }),
+        online: (value) => dispatch({ type: value ? "streamOpened" : "streamPaused" }),
         resumed: () => resumeAfterInterruption(),
         notice: (kind, value) => notice(kind, value),
         delta: (value) => delta(value),

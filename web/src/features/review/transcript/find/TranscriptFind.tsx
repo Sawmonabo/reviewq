@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useReducer, useRef } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../../../api/client";
 import type { TranscriptSearchHit, TranscriptSearchPage } from "../../../../api/generated";
@@ -6,6 +6,7 @@ import { transcriptSearch } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { Icon } from "../../../../components/Icon";
 import { describeError } from "../../../../lib/presentation";
+import { onReaderInput } from "../reader-input";
 import { clearOccurrence, holdOccurrence, prepareDestination } from "./destination";
 import type { PreparedDestination } from "./destination";
 import "./find.css";
@@ -21,6 +22,39 @@ type Props = {
 };
 type ResultPage = Omit<TranscriptSearchPage, "hits"> & {
   readonly hits: readonly TranscriptSearchHit[];
+};
+/** The Find panel: what is asked, the page of matches shown, and the chosen one. */
+type FindState = {
+  readonly open: boolean;
+  readonly query: string;
+  readonly page: ResultPage | undefined;
+  readonly active: TranscriptSearchHit | undefined;
+  readonly pending: boolean;
+  readonly partial: boolean;
+  readonly notice: string | undefined;
+  readonly reload: number;
+};
+type FindMove =
+  | { readonly type: "opened" }
+  | { readonly type: "closed" }
+  | { readonly type: "queryChanged"; readonly query: string }
+  | { readonly type: "pageRead"; readonly page: ResultPage }
+  | { readonly type: "pageStepped"; readonly page: ResultPage }
+  | { readonly type: "partialFound" }
+  | { readonly type: "hitChosen"; readonly hit: TranscriptSearchHit }
+  | { readonly type: "noticeChanged"; readonly notice: string | undefined }
+  | { readonly type: "readFailed"; readonly notice: string }
+  | { readonly type: "reloaded" };
+
+const CLOSED: FindState = {
+  open: false,
+  query: "",
+  page: undefined,
+  active: undefined,
+  pending: false,
+  partial: false,
+  notice: undefined,
+  reload: 0,
 };
 
 export function TranscriptFind({
@@ -40,14 +74,8 @@ export function TranscriptFind({
   const button = useRef<HTMLButtonElement>(null);
   const reads = useRef<AbortController | undefined>(undefined);
   const jumps = useRef<AbortController | undefined>(undefined);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [page, setPage] = useState<ResultPage>();
-  const [active, setActive] = useState<TranscriptSearchHit>();
-  const [pending, setPending] = useState(false);
-  const [partial, setPartial] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const [reload, setReload] = useState(0);
+  const [find, dispatch] = useReducer(findMove, CLOSED);
+  const { open, query, page, active, pending, partial, notice, reload } = find;
 
   function show(from: HTMLElement | null) {
     if (open) {
@@ -57,7 +85,7 @@ export function TranscriptFind({
     invoker.current = from;
     invokedByButton.current = from === button.current;
     onOpen();
-    setOpen(true);
+    dispatch({ type: "opened" });
   }
 
   function close() {
@@ -66,13 +94,7 @@ export function TranscriptFind({
     clearOccurrence();
     onRelease();
     onClose();
-    setOpen(false);
-    setQuery("");
-    setPage(undefined);
-    setActive(undefined);
-    setNotice(undefined);
-    setPending(false);
-    setPartial(false);
+    dispatch({ type: "closed" });
     requestAnimationFrame(() => {
       const target =
         invokedByButton.current && button.current
@@ -87,6 +109,8 @@ export function TranscriptFind({
   useEffect(() => {
     if (open) input.current?.focus({ preventScroll: true });
   }, [open]);
+
+  const showFrom = useEffectEvent(show);
 
   useEffect(() => {
     const host = viewport.current?.closest(".transcript-shell");
@@ -107,34 +131,19 @@ export function TranscriptFind({
         return;
       if (!root.current?.contains(from) && !viewport.current?.contains(from)) return;
       event.preventDefault();
-      if (open) input.current?.focus({ preventScroll: true });
-      else {
-        invoker.current = from;
-        invokedByButton.current = from === button.current;
-        onOpen();
-        setOpen(true);
-      }
+      showFrom(from);
     }
     host?.addEventListener("keydown", shortcut);
     return () => host?.removeEventListener("keydown", shortcut);
-  }, [open, viewport, onOpen]);
+  }, [viewport]);
 
   useEffect(() => {
     const view = viewport.current;
-    function interrupt() {
+    if (!view) return;
+    return onReaderInput(view, () => {
       jumps.current?.abort();
       onRelease();
-    }
-    view?.addEventListener("wheel", interrupt, { passive: true });
-    view?.addEventListener("touchstart", interrupt, { passive: true });
-    view?.addEventListener("pointerdown", interrupt, { passive: true });
-    view?.addEventListener("keydown", interrupt);
-    return () => {
-      view?.removeEventListener("wheel", interrupt);
-      view?.removeEventListener("touchstart", interrupt);
-      view?.removeEventListener("pointerdown", interrupt);
-      view?.removeEventListener("keydown", interrupt);
-    };
+    });
   }, [viewport, onRelease]);
 
   useEffect(() => {
@@ -145,14 +154,11 @@ export function TranscriptFind({
       void readMatches({ runId, sessionKey }, query, false, undefined, request.signal).then(
         (result) => {
           if (request.signal.aborted) return;
-          setPage(result);
-          if (result.availability === "partial") setPartial(true);
-          setPending(false);
+          dispatch({ type: "pageRead", page: result });
         },
         (failure: unknown) => {
           if (request.signal.aborted) return;
-          setNotice(describeError(failure));
-          setPending(false);
+          dispatch({ type: "readFailed", notice: describeError(failure) });
         },
       );
     }, 60);
@@ -176,22 +182,20 @@ export function TranscriptFind({
     jumps.current?.abort();
     clearOccurrence();
     onRelease();
-    setNotice(undefined);
-    setActive(undefined);
-    setPage(undefined);
-    setPending(Boolean(value));
-    setPartial(false);
-    setQuery(value);
+    dispatch({ type: "queryChanged", query: value });
   }
 
   async function choose(hit: TranscriptSearchHit, request: AbortController) {
     const destination = await prepareDestination(target, hit, request.signal);
     request.signal.throwIfAborted();
     if (!onChoose(destination)) {
-      setNotice("Clear the active selection before opening another occurrence.");
+      dispatch({
+        type: "noticeChanged",
+        notice: "Clear the active selection before opening another occurrence.",
+      });
       return;
     }
-    setActive(hit);
+    dispatch({ type: "hitChosen", hit });
     const view = viewport.current;
     if (view)
       holdOccurrence(
@@ -200,7 +204,8 @@ export function TranscriptFind({
         destination.output.destination,
         request.signal,
         onReveal,
-        () => setNotice("The occurrence could not be highlighted."),
+        () =>
+          dispatch({ type: "noticeChanged", notice: "The occurrence could not be highlighted." }),
       );
   }
 
@@ -208,11 +213,12 @@ export function TranscriptFind({
     jumps.current?.abort();
     const request = new AbortController();
     jumps.current = request;
-    setNotice(undefined);
+    dispatch({ type: "noticeChanged", notice: undefined });
     try {
       await choose(hit, request);
     } catch (failure) {
-      if (!request.signal.aborted) setNotice(describeError(failure));
+      if (!request.signal.aborted)
+        dispatch({ type: "noticeChanged", notice: describeError(failure) });
     }
   }
 
@@ -228,24 +234,28 @@ export function TranscriptFind({
     jumps.current?.abort();
     const request = new AbortController();
     jumps.current = request;
-    setNotice(undefined);
+    dispatch({ type: "noticeChanged", notice: undefined });
     try {
       const cursor = active ? (reverse ? active.beforeCursor : active.afterCursor) : undefined;
       let result = await readMatches(target, query, reverse, cursor, request.signal);
       request.signal.throwIfAborted();
-      if (result.availability === "partial") setPartial(true);
+      if (result.availability === "partial") dispatch({ type: "partialFound" });
       if (cursor && !result.hits.length && !result.nextCursor) {
         result = await readMatches(target, query, reverse, undefined, request.signal);
       }
       request.signal.throwIfAborted();
-      if (result.availability === "partial") setPartial(true);
+      if (result.availability === "partial") dispatch({ type: "partialFound" });
       if (result.hits.length) {
         const hit = result.hits[0];
-        setPage(reverse ? { ...result, hits: [...result.hits].reverse() } : result);
+        dispatch({
+          type: "pageStepped",
+          page: reverse ? { ...result, hits: [...result.hits].reverse() } : result,
+        });
         if (hit) await choose(hit, request);
       }
     } catch (failure) {
-      if (!request.signal.aborted) setNotice(describeError(failure));
+      if (!request.signal.aborted)
+        dispatch({ type: "noticeChanged", notice: describeError(failure) });
     }
   }
 
@@ -329,11 +339,7 @@ export function TranscriptFind({
                 <button
                   type="button"
                   className="quiet-button"
-                  onClick={() => {
-                    setNotice(undefined);
-                    setPending(true);
-                    setReload((value) => value + 1);
-                  }}
+                  onClick={() => dispatch({ type: "reloaded" })}
                 >
                   Retry Find
                 </button>
@@ -360,6 +366,53 @@ export function TranscriptFind({
       )}
     </div>
   );
+}
+
+function findMove(state: FindState, move: FindMove): FindState {
+  switch (move.type) {
+    case "opened":
+      return { ...state, open: true };
+    case "closed":
+      return {
+        ...state,
+        open: false,
+        query: "",
+        page: undefined,
+        active: undefined,
+        notice: undefined,
+        pending: false,
+        partial: false,
+      };
+    case "queryChanged":
+      return {
+        ...state,
+        notice: undefined,
+        active: undefined,
+        page: undefined,
+        pending: Boolean(move.query),
+        partial: false,
+        query: move.query,
+      };
+    case "pageRead":
+      return {
+        ...state,
+        page: move.page,
+        partial: state.partial || move.page.availability === "partial",
+        pending: false,
+      };
+    case "pageStepped":
+      return { ...state, page: move.page };
+    case "partialFound":
+      return { ...state, partial: true };
+    case "hitChosen":
+      return { ...state, active: move.hit };
+    case "noticeChanged":
+      return { ...state, notice: move.notice };
+    case "readFailed":
+      return { ...state, notice: move.notice, pending: false };
+    case "reloaded":
+      return { ...state, notice: undefined, pending: true, reload: state.reload + 1 };
+  }
 }
 
 async function readMatches(

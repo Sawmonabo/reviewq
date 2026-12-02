@@ -1,18 +1,40 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { reportTable } from "../../../api/reports";
-import type { ReportSummary } from "../../../api/generated";
+import type { Root } from "hast";
+import type {
+  ReportSummary,
+  ReportTableRange,
+  TablePage as TableRows,
+} from "../../../api/generated";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { MarkdownTree } from "../../../components/markdown/MarkdownTree";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
 import { tablePageTree } from "../../../components/markdown/table-page";
-import { useReadingInset } from "../../../hooks/useReadingInset";
+import { useReadingInset } from "../useReadingInset";
 import { useResource } from "../../../hooks/useResource";
 import { annotate, selectionSource } from "./report-presentation";
 import { finishReading } from "./report-position";
 import { reportMarkdown } from "./report-reader";
 import { useVisibleContent } from "./useVisibleContent";
+
+/** The page the table reader shows: still reading, nothing to show as a table, or a page. */
+type TablePage =
+  | { readonly kind: "reading" }
+  | { readonly kind: "no_table" }
+  | {
+      readonly kind: "shown";
+      readonly range: ReportTableRange;
+      readonly tableStart: number;
+      readonly tableEnd: number;
+      readonly table: TableRows | undefined;
+      readonly markdown: string;
+      readonly tree: Root;
+    };
+
+const READING: TablePage = { kind: "reading" };
+const NO_TABLE: TablePage = { kind: "no_table" };
 
 export function ReportTable({
   historyAccess,
@@ -41,37 +63,41 @@ export function ReportTable({
   const content = useRef<HTMLDivElement>(null);
   const result = useResource(
     `table:${runId}:${report.receiptId}:${report.sha256}:${offset}`,
-    async (signal) => {
+    async (signal): Promise<{ data: TablePage; cursor: string }> => {
       const { data, cursor } = await reportTable(runId, report, offset, signal);
       const { range, tableStart, tableEnd } = data;
-      if (!range || tableStart === null || tableEnd === null) return { data: null, cursor };
+      if (!range || tableStart === null || tableEnd === null) return { data: NO_TABLE, cursor };
       const table = range.content.kind === "table" ? range.content.page : undefined;
       const markdown =
         range.content.kind === "table" ? range.content.page.markdown : range.content.markdown;
       const native = table
         ? tablePageTree(table, base, reportMarkdown)
         : parseMarkdown(markdown, base, reportMarkdown);
-      if (!native) return { data: null, cursor };
+      if (!native) return { data: NO_TABLE, cursor };
       await finishReading(content.current, signal);
       signal.throwIfAborted();
       const tree = { ...native, children: annotate(native.children) };
-      return { data: { range, tableStart, tableEnd, table, markdown, tree }, cursor };
+      return {
+        data: { kind: "shown", range, tableStart, tableEnd, table, markdown, tree },
+        cursor,
+      };
     },
   );
-  const [shown, setShown] = useState(result.data);
+  const [shown, setShown] = useState(result.data ?? READING);
   const remember = useReadingInset(anchor, shown);
   useEffect(() => {
-    if (result.data === undefined) return;
+    const page = result.data;
+    if (page === undefined) return;
     const frame = requestAnimationFrame(() => {
       remember(anchor.current);
-      setShown(result.data);
+      setShown(page);
     });
     return () => cancelAnimationFrame(frame);
   }, [result.data, remember]);
-  useVisibleContent(content, shown ? report.receiptId : undefined, onRendered);
+  useVisibleContent(content, shown.kind === "shown" ? report.receiptId : undefined, onRendered);
 
-  if (shown === null || (!shown && result.error)) return fallback;
-  if (!shown)
+  if (shown.kind === "no_table" || (shown.kind === "reading" && result.error)) return fallback;
+  if (shown.kind === "reading")
     return (
       <>
         {historyAccess}

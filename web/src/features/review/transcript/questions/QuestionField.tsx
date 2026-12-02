@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import type { Choice, Question } from "../../../../api/generated";
 import { Notice } from "../../../../components/Notice";
 import { readQuestionDraft, writeQuestionDraft } from "../../../../lib/question-draft";
-import { useDraft } from "../../../../hooks/useDraft";
+import { useDraft } from "../../useDraft";
 import type { DraftStore } from "../../../../lib/drafts";
 
 export function QuestionField({

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type {
   ReportDelivery,
   ReportSummary,
@@ -9,8 +9,10 @@ import { reportHistory, reportView } from "../../../api/reports";
 import { Modal } from "../../../components/Modal";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
+import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";
 import { describeError, formatActivityTime, formatTime, readable } from "../../../lib/presentation";
+import { useBusyAction } from "../useBusyAction";
 import { ThreadCheckHistory } from "./ThreadCheckHistory";
 
 export function ReportHistory({
@@ -40,9 +42,12 @@ export function ReportHistory({
   readonly onCheck: (result: ResultSummary) => void;
   readonly onClose: () => void;
 }) {
-  const [cursor, setCursor] = useState<string>();
-  const [error, setError] = useState<string>();
-  const [locatingEvidence, setLocatingEvidence] = useState(false);
+  const { cursor, forward, reset } = useCursorTrail();
+  const {
+    busy: locatingEvidence,
+    notice: error,
+    run: runAction,
+  } = useBusyAction<string | undefined>();
   const evidenceRequest = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => evidenceRequest.current?.abort(), []);
   const versions = useResource(
@@ -59,19 +64,14 @@ export function ReportHistory({
     if (!report?.parentReceiptId || evidenceRequest.current) return;
     const controller = new AbortController();
     evidenceRequest.current = controller;
-    setLocatingEvidence(true);
-    setError(undefined);
-    try {
-      const earlier = await earlierEvidence(run.runId, report, controller.signal);
-      if (!controller.signal.aborted) onVersion(earlier, undefined, currentReceipt);
-    } catch (error) {
-      if (!controller.signal.aborted) setError(describeError(error));
-    } finally {
-      if (evidenceRequest.current === controller) {
-        evidenceRequest.current = undefined;
-        setLocatingEvidence(false);
-      }
-    }
+    await runAction(() => earlierEvidence(run.runId, report, controller.signal), {
+      onDone: (earlier) => {
+        if (!controller.signal.aborted) onVersion(earlier, undefined, currentReceipt);
+      },
+      onFailed: (error) => (controller.signal.aborted ? undefined : describeError(error)),
+      isCurrent: () => evidenceRequest.current === controller,
+    });
+    if (evidenceRequest.current === controller) evidenceRequest.current = undefined;
   }
 
   return (
@@ -139,14 +139,16 @@ export function ReportHistory({
           {(cursor || versions.data?.nextCursor) && (
             <div className="actions">
               {cursor && (
-                <button type="button" onClick={() => setCursor(undefined)}>
+                <button type="button" onClick={reset}>
                   Latest versions
                 </button>
               )}
               {versions.data?.nextCursor && (
                 <button
                   type="button"
-                  onClick={() => setCursor(versions.data?.nextCursor ?? undefined)}
+                  onClick={() => {
+                    if (versions.data?.nextCursor) forward(versions.data.nextCursor);
+                  }}
                 >
                   Older versions
                 </button>

@@ -615,6 +615,7 @@
   padding-bottom: 12px;
   border-bottom: 1px solid var(--finding-line);
 }
+/* `data-field` is a field label in lower case; "location" is `LOCATION` in report-presentation.ts. */
 .report-finding:has(.report-finding-field[data-field="location"]) .report-finding-header {
   margin-bottom: 12px;
   padding-bottom: 0;
@@ -652,7 +653,6 @@
 }
 .report-finding-fields,
 .report-finding-field > dd {
-  margin: 0;
   min-width: 0;
 }
 .report-finding-field {
@@ -675,6 +675,7 @@
   text-transform: uppercase;
   letter-spacing: 0.055em;
 }
+/* "proposed comment" is `PROPOSED_COMMENT` in report-presentation.ts, in lower case. */
 .report-finding-field[data-field="proposed comment"] > dd {
   padding: 13px 15px;
   border: 1px solid var(--finding-line);
@@ -719,7 +720,6 @@
 .finding-details {
   display: grid;
   gap: 8px;
-  margin: 0;
   color: var(--text);
 }
 .finding-details dt {
@@ -737,5 +737,32 @@
 @container review-detail (max-width: 465px) {
   .report-finding {
     padding: 16px;
+  }
+}
+
+/* The card a jump lands on holds focus and outlines briefly. After a keyboard pick it keeps the
+   focus ring; focus the browser does not count as keyboard focus draws no lasting outline. */
+.report-finding[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+.report-finding[data-arrival] {
+  animation: finding-arrival 1.3s ease-out;
+}
+@keyframes finding-arrival {
+  /* The ring is drawn inside, so a card landed at the panel's top edge shows all of it. */
+  0% {
+    box-shadow:
+      inset 0 0 0 2px var(--link),
+      0 0 0 6px color-mix(in srgb, var(--link) 22%, transparent);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 2px transparent,
+      0 0 0 6px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .report-finding[data-arrival] {
+    animation: none;
   }
 }

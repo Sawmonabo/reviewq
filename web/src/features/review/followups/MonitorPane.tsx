@@ -13,8 +13,9 @@ import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
-import { describeError, formatTime, readable } from "../../../lib/presentation";
+import { describeError, formatTime, readable, reasonLabel } from "../../../lib/presentation";
 import { DiscussionThread } from "../DiscussionThread";
+import { useBusyAction } from "../useBusyAction";
 
 type Target = {
   readonly reviewId: string;
@@ -43,7 +44,7 @@ export default function MonitorPane({
   readonly headerActions?: ReactNode;
 }) {
   const [commands, setCommands] = useState<Readonly<Record<string, Command>>>({});
-  const [busy, setBusy] = useState(false);
+  const { busy, run } = useBusyAction();
   const [results, setResults] = useState<Readonly<Record<string, string>>>({});
   const [confirm, setConfirm] = useState(false);
   const selected = targets.flatMap((target) => {
@@ -62,8 +63,7 @@ export default function MonitorPane({
 
   async function dispatch() {
     if (busy || !selected.length) return;
-    setBusy(true);
-    try {
+    await run(async () => {
       for (const command of selected) {
         const body = { submissionId: crypto.randomUUID(), expectedGeneration: command.generation };
         try {
@@ -84,9 +84,7 @@ export default function MonitorPane({
           setResults((previous) => ({ ...previous, [command.reviewId]: describeError(error) }));
         }
       }
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
@@ -174,8 +172,7 @@ function TargetMonitor({
   const [edited, setEdited] = useState<readonly string[]>();
   const [cursor, setCursor] = useState<string>();
   const [added, setAdded] = useState<readonly PatchDiscussion[]>([]);
-  const [moreBusy, setMoreBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const { busy: moreBusy, notice: error, run } = useBusyAction();
   const resource = useResource(
     `monitor-configuration:${target.reviewId}:${pause}`,
     async (signal) => {
@@ -217,7 +214,7 @@ function TargetMonitor({
     lead || monitor?.runId || (value?.runs.length === 1 ? value.runs[0]?.runId : undefined) || "";
   const available = new Map(
     [...(value?.discussions ?? []), ...added]
-      .filter((thread) => thread.notes.some((note) => note.ours && /^\d+$/.test(note.noteId)))
+      .filter((thread) => ourNoteIds(thread).length > 0)
       .map((thread) => [thread.discussionId, thread] as const),
   );
   const unloaded = [...saved.values()].filter(
@@ -240,9 +237,7 @@ function TargetMonitor({
         else if (thread) {
           threads.push({
             discussionId: id,
-            originalNoteIds: thread.notes
-              .filter((note) => note.ours && /^\d+$/.test(note.noteId))
-              .map((note) => note.noteId),
+            originalNoteIds: ourNoteIds(thread),
           });
         } else {
           onChoice(undefined);
@@ -268,22 +263,16 @@ function TargetMonitor({
 
   async function more() {
     if (!value || !next || moreBusy) return;
-    setMoreBusy(true);
-    setError(undefined);
-    try {
-      const page = await readPatchDiscussions(
-        target.reviewId,
-        value.revision,
-        AbortSignal.timeout(12_000),
-        next,
-      );
-      setAdded((existing) => [...existing, ...page.data.items].slice(0, 400));
-      setCursor(page.data.nextCursor ?? "");
-    } catch (error) {
-      setError(describeError(error));
-    } finally {
-      setMoreBusy(false);
-    }
+    await run(
+      () =>
+        readPatchDiscussions(target.reviewId, value.revision, AbortSignal.timeout(12_000), next),
+      {
+        onDone: (page) => {
+          setAdded((existing) => [...existing, ...page.data.items].slice(0, 400));
+          setCursor(page.data.nextCursor ?? "");
+        },
+      },
+    );
   }
 
   return (
@@ -300,7 +289,7 @@ function TargetMonitor({
       {monitor && (
         <p className="meta">
           Monitor {readable(monitor.state).toLowerCase()}
-          {monitor.reason && ` · ${readable(monitor.reason)}`}
+          {monitor.reason && ` · ${reasonLabel(monitor.reason)}`}
         </p>
       )}
       {unresolved && !pause && (
@@ -433,4 +422,11 @@ function savedSelections(records: readonly SelectedThread[]) {
     });
   }
   return selected;
+}
+
+/** The IDs of this reviewer's own notes in `thread` that the service can follow. */
+function ourNoteIds(thread: PatchDiscussion) {
+  return thread.notes
+    .filter((note) => note.ours && /^\d+$/.test(note.noteId))
+    .map((note) => note.noteId);
 }

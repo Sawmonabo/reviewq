@@ -1,36 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { QuoteRef, ReportSummary, RunDetail } from "../../../api/generated";
-import {
-  reportContext,
-  reportDownload,
-  reportFeedback,
-  resolveReportQuote,
-  reportView,
-  reportWindow,
-} from "../../../api/reports";
+import type { ReportSummary, RunDetail } from "../../../api/generated";
+import { reportDownload, reportFeedback, resolveReportQuote } from "../../../api/reports";
 import { ActionMenu } from "../../../components/ActionMenu";
 import { Icon } from "../../../components/Icon";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
-import { parseSettledMarkdown } from "../../../components/markdown/settled";
-import { useDraft } from "../../../hooks/useDraft";
+import { useDraft } from "../useDraft";
 import { useResource } from "../../../hooks/useResource";
 import type { DraftStore } from "../../../lib/drafts";
 import { formatTime, readable, safeUrl } from "../../../lib/presentation";
-import { Composer } from "../Composer";
+import { Composer } from "../composer/Composer";
 import { ReportDetails } from "./ReportDetails";
 import { ReportSource } from "./ReportSource";
 import { ReportTable } from "./ReportTable";
 import { RichReport } from "./RichReport";
 import { finishReading, readBookmark } from "./report-position";
-import { canWindowReport, wholeDocument, indexedDocument, reportMarkdown } from "./report-reader";
-import type { AcceptedFindingChange } from "./report-structure";
+import { loadReport } from "./load-report";
+import { readQuote } from "./quote-draft";
+import type { Quote } from "./quote-draft";
 import { useVisibleContent } from "./useVisibleContent";
 import { drawerScroller } from "../../../lib/drawer-scroller";
 
-type Quote = { readonly text: string; readonly reference: QuoteRef | null };
 type Props = {
   readonly historyAccess: ReactNode;
   readonly run: RunDetail;
@@ -109,7 +101,10 @@ export default function ReportDocument({
       );
       // The immutable receipt can refresh its accepted outcomes or formatting.
       // A selection made while that response was in flight still belongs to the live DOM.
-      await finishReading(reader.current?.querySelector(".report-blocks") ?? null, signal);
+      await finishReading(
+        reader.current?.querySelector<HTMLElement>(".report-blocks") ?? null,
+        signal,
+      );
       signal.throwIfAborted();
       return result;
     },
@@ -230,7 +225,7 @@ export default function ReportDocument({
   );
   return (
     <>
-      <div className="report-reader" ref={reader}>
+      <div ref={reader}>
         {!sourceMode && (body.pending || !displayed?.reader) && historyAccess}
         {notice && <Notice>{notice}</Notice>}
         {!sourceMode && displayed?.outcomeError && (
@@ -427,166 +422,9 @@ export default function ReportDocument({
   );
 }
 
-async function loadReport(
-  runId: string,
-  report: ReportSummary,
-  base: string | undefined,
-  position: ReturnType<typeof readBookmark>,
-  full: boolean,
-  signal: AbortSignal,
-) {
-  const eligible = !full && canWindowReport(report);
-  const [outcomes, entry] = await Promise.all([
-    report.changeCount
-      ? acceptedChanges(runId, report, signal)
-          .then((changes) => ({ changes, error: false }))
-          .catch(() => {
-            signal.throwIfAborted();
-            return { changes: undefined, error: true };
-          })
-      : Promise.resolve({ changes: undefined, error: false }),
-    eligible
-      ? reportWindow(runId, report, signal, {
-          layout: true,
-          ...(position?.byte !== undefined && { byteOffset: position.byte }),
-        })
-          .then((result) => ({ window: result.data.result, cursor: result.cursor }))
-          .catch(() => {
-            signal.throwIfAborted();
-            return undefined;
-          })
-      : reportView(runId, signal, report.receiptId, "markdown").then((result) => ({
-          body: result.data,
-          cursor: result.cursor,
-        })),
-  ]);
-  signal.throwIfAborted();
-  if (entry && "window" in entry && entry.window.state === "ready" && entry.window.layout) {
-    let indexed;
-    try {
-      indexed = indexedDocument(
-        runId,
-        report,
-        entry.window,
-        outcomes.changes,
-        base,
-        position?.offset,
-      );
-    } catch {
-      signal.throwIfAborted();
-    }
-    if (indexed) {
-      return {
-        cursor: entry.cursor,
-        data: {
-          reader: indexed,
-          formattingFailure: false,
-          outcomeError: outcomes.error,
-        },
-      };
-    }
-  }
-  const response =
-    entry && "body" in entry
-      ? { cursor: entry.cursor, data: entry.body }
-      : await reportView(runId, signal, report.receiptId, "markdown");
-  signal.throwIfAborted();
-  const markdown =
-    response.data.report?.sha256 === report.sha256 ? response.data.markdown : undefined;
-  let tree;
-  try {
-    if (typeof markdown === "string")
-      tree = parseSettledMarkdown(
-        markdown,
-        [{ markdown, table: response.data.display?.table }],
-        base,
-        reportMarkdown,
-      );
-  } catch {
-    tree = undefined;
-  }
-  return {
-    cursor: response.cursor,
-    data: {
-      reader:
-        tree && typeof markdown === "string"
-          ? wholeDocument(markdown, tree, outcomes.changes, response.data.display)
-          : undefined,
-      formattingFailure: typeof markdown === "string" && !tree,
-      outcomeError: outcomes.error,
-    },
-  };
-}
-
 function scrollWithinDrawer(element: HTMLElement) {
   const scroller = drawerScroller(element);
   if (scroller)
     scroller.scrollTop +=
       element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-}
-
-function readQuote(value: string): Quote | undefined {
-  if (!value) return;
-  try {
-    const candidate: unknown = JSON.parse(value);
-    if (
-      !candidate ||
-      typeof candidate !== "object" ||
-      !("text" in candidate) ||
-      !("reference" in candidate) ||
-      typeof candidate.text !== "string"
-    )
-      return;
-    const reference = candidate.reference;
-    if (reference === null) return { text: candidate.text, reference };
-    if (
-      reference &&
-      typeof reference === "object" &&
-      "offset" in reference &&
-      typeof reference.offset === "number" &&
-      Number.isSafeInteger(reference.offset) &&
-      reference.offset >= 0 &&
-      "length" in reference &&
-      reference.length === [...candidate.text].length &&
-      "unit" in reference &&
-      reference.unit === "unicode_codepoints"
-    ) {
-      return {
-        text: candidate.text,
-        reference: { offset: reference.offset, length: reference.length, unit: reference.unit },
-      };
-    }
-  } catch {
-    // A discarded or malformed memory-only draft has no valid quote.
-  }
-}
-
-// Reads every outcome recorded on the report. The count must match the report's own count.
-async function acceptedChanges(runId: string, report: ReportSummary, signal: AbortSignal) {
-  const changes = new Map<string, AcceptedFindingChange>();
-  let next: string | undefined;
-  do {
-    // The server halves a page until it fits the 64 KiB read; this only sets the usual size.
-    const result = await reportContext(runId, report.receiptId, "changes", next, signal, 20);
-    if (
-      result.data.baseReport?.receiptId !== report.receiptId ||
-      result.data.baseReport.sha256 !== report.sha256
-    )
-      throw new Error("The report changed while its outcomes were loading.");
-    for (const item of result.data.items) {
-      if (item.kind !== "change" || changes.has(item.findingId))
-        throw new Error("The report's outcomes repeat a finding or include another kind of item.");
-      changes.set(item.findingId, item);
-    }
-    const continuation = result.data.nextCursor;
-    if (
-      continuation &&
-      (!result.data.items.length || continuation === next || changes.size >= report.changeCount)
-    )
-      throw new Error("The report's outcomes ran past their recorded count or stopped advancing.");
-    next = continuation ?? undefined;
-  } while (next);
-  if (changes.size !== report.changeCount)
-    throw new Error("The report has fewer outcomes than it records.");
-  return changes;
 }

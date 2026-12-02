@@ -1,7 +1,7 @@
 import type { HostProviderDto } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
 
-export function ProviderMark({ provider }: { readonly provider: HostProviderDto }) {
+export function AgentMark({ provider }: { readonly provider: HostProviderDto }) {
   if (provider === "codex") return <Icon name="terminal" size={14} />;
   return (
     <svg

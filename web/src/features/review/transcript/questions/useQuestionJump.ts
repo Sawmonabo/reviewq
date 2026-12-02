@@ -4,10 +4,9 @@ import type { Form, TranscriptPageResponse } from "../../../../api/generated";
 import { transcriptPage } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { describeError } from "../../../../lib/presentation";
-import { historyKey } from "../history-window";
+import { onReaderInput } from "../reader-input";
+import { historyKey } from "../timeline-window";
 import { questionKey } from "./question-key";
-
-const ORIGINAL_UNAVAILABLE = "The original question is unavailable in the conversation.";
 
 export type QuestionDestination = {
   readonly page: TranscriptPageResponse;
@@ -15,6 +14,8 @@ export type QuestionDestination = {
   readonly locator: string;
   readonly rowId: string;
 };
+
+const ORIGINAL_UNAVAILABLE = "The original question is unavailable in the conversation.";
 
 export function useQuestionJump(
   target: SessionAddress,
@@ -64,14 +65,13 @@ export function useQuestionJump(
     );
     observer.current = watch;
     for (const element of known.keys()) watch.observe(element);
-    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"];
-    for (const input of inputs) host.addEventListener(input, cancel, { passive: true });
+    const stopReading = onReaderInput(host, cancel);
     window.addEventListener("pagehide", cancel);
     return () => {
       watch.disconnect();
       observer.current = null;
       cancel();
-      for (const input of inputs) host.removeEventListener(input, cancel);
+      stopReading();
       window.removeEventListener("pagehide", cancel);
     };
   }, [cancel, viewport]);

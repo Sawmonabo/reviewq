@@ -4,36 +4,36 @@ import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated";
 import { initials } from "../../lib/initials";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
+import { NOTE_KIND_LABELS, RESOLUTION_LABELS, openByDefault } from "./note-kinds";
 import "./discussion-thread.css";
+
+/** A thread on its own, or a thread drawn in the Changes tab, which alone passes the rest. */
+type Props =
+  | { readonly thread: PatchDiscussion; readonly presentation?: undefined }
+  | {
+      readonly thread: PatchDiscussion;
+      readonly presentation: "changes";
+      readonly outside?: boolean;
+      readonly expanded?: boolean | undefined;
+      readonly onExpanded?: (open: boolean) => void;
+      readonly previewNote?: ((note: PatchDiscussionNote) => string | undefined) | undefined;
+      readonly onJump?: (() => void) | undefined;
+      readonly selectedNote?: string | undefined;
+      readonly draft?: boolean | undefined;
+    };
 
 const CONFIGURED_REVIEWER = "Configured reviewer";
 
-export function DiscussionThread({
-  thread,
-  outside = false,
-  expanded,
-  onExpanded,
-  previewNote,
-  presentation,
-  onJump,
-  selectedNote,
-  draft = false,
-}: {
-  readonly thread: PatchDiscussion;
-  readonly outside?: boolean;
-  readonly expanded?: boolean | undefined;
-  readonly onExpanded?: (open: boolean) => void;
-  readonly previewNote?: ((note: PatchDiscussionNote) => string | undefined) | undefined;
-  readonly presentation?: "changes";
-  readonly onJump?: (() => void) | undefined;
-  readonly selectedNote?: string | undefined;
-  readonly draft?: boolean | undefined;
-}) {
-  const [localOpen, setLocalOpen] = useState(() => thread.resolution !== "resolved");
-  const open = expanded ?? localOpen;
+export function DiscussionThread(props: Props) {
+  const { thread, presentation } = props;
+  const inChanges = props.presentation === "changes" ? props : undefined;
+  const outside = inChanges?.outside ?? false;
+  const onJump = inChanges?.onJump;
+  const [localOpen, setLocalOpen] = useState(() => openByDefault(thread));
+  const open = inChanges?.expanded ?? localOpen;
   const first = thread.notes[0];
   const source = safeUrl(thread.webUrl);
-  const changes = presentation === "changes";
+  const changes = Boolean(inChanges);
   const anchor = thread.anchor;
   const endpoint = changes ? (anchor?.range?.end ?? anchor) : anchor;
   const line = endpoint?.newLine ?? endpoint?.oldLine;
@@ -41,11 +41,7 @@ export function DiscussionThread({
   const path = lineSide === "old" ? anchor?.oldPath : anchor?.newPath;
   const head = anchor?.headSha;
   if (!first) return null;
-  const status = draft
-    ? "GitLab draft"
-    : { open: "Open", resolved: "Resolved", comment: "Comment", unknown: "Discussion" }[
-        thread.resolution
-      ];
+  const status = inChanges?.draft ? NOTE_KIND_LABELS.draft : RESOLUTION_LABELS[thread.resolution];
   const subject =
     first.body
       .replace(/<!--[\s\S]*?-->|<[^>]+>/g, "")
@@ -63,7 +59,7 @@ export function DiscussionThread({
       open={open}
       onToggle={(event) => {
         const next = event.currentTarget.open;
-        if (onExpanded) onExpanded(next);
+        if (inChanges?.onExpanded) inChanges.onExpanded(next);
         else setLocalOpen(next);
       }}
     >
@@ -71,18 +67,12 @@ export function DiscussionThread({
         <span className="discussion-heading">
           <span
             className={changes ? "discussion-status" : "row-tag"}
-            data-review-kind={
-              thread.resolution === "open"
-                ? "thread_reply"
-                : thread.resolution === "resolved"
-                  ? "reviewed"
-                  : undefined
-            }
+            data-review-kind={threadTagKind(thread)}
           >
             {status}
           </span>
-          <strong className="discussion-subject">{subject}</strong>
-          {(changes || !open) && thread.outdated && <small>Earlier revision</small>}
+          <strong className="discussion-subject truncate">{subject}</strong>
+          {(changes || !open) && thread.outdated && <small>{NOTE_KIND_LABELS.outdated}</small>}
           {!open && !thread.outdated && outside && <small>Outside the displayed diff</small>}
           {thread.notes.length > 1 && <small>{thread.notes.length} comments</small>}
         </span>
@@ -114,13 +104,7 @@ export function DiscussionThread({
                 </>
               ) : (
                 <>
-                  <strong>
-                    {thread.outdated
-                      ? "Earlier revision"
-                      : outside
-                        ? "Outside the displayed diff"
-                        : "Code discussion"}
-                  </strong>
+                  <strong>{thread.outdated ? NOTE_KIND_LABELS.outdated : "Code discussion"}</strong>
                   {path && (
                     <code>
                       {path}
@@ -135,24 +119,8 @@ export function DiscussionThread({
             </div>
           )}
           {thread.notes.map((note) => {
-            const selected = note.noteId === selectedNote;
-            const preview = selected ? undefined : previewNote?.(note);
-            if (preview !== undefined && !changes)
-              return (
-                <article
-                  className="prose"
-                  data-discussion-source={note.noteId}
-                  key={note.noteId}
-                  style={{ whiteSpace: "pre-wrap" }}
-                >
-                  <div className="meta">
-                    {note.author}
-                    {note.ours && ` · ${CONFIGURED_REVIEWER}`}
-                    {note.createdAt && ` · ${formatActivityTime(note.createdAt)}`}
-                  </div>
-                  {preview}
-                </article>
-              );
+            const selected = note.noteId === inChanges?.selectedNote;
+            const preview = selected ? undefined : inChanges?.previewNote?.(note);
             const href = safeUrl(note.webUrl);
             const stamp = note.createdAt ? (
               <time dateTime={note.createdAt}>{formatActivityTime(note.createdAt)}</time>
@@ -175,9 +143,7 @@ export function DiscussionThread({
                       : initials(note.author, "first-two-units")}
                   </span>
                   <strong title={note.author}>{note.author}</strong>
-                  {note.ours && (
-                    <span className="discussion-note-reviewer meta">{CONFIGURED_REVIEWER}</span>
-                  )}
+                  {note.ours && <span className="meta">{CONFIGURED_REVIEWER}</span>}
                   {href ? (
                     <a
                       className={changes && !note.createdAt ? "discussion-note-link" : "meta"}
@@ -209,4 +175,13 @@ export function DiscussionThread({
       )}
     </details>
   );
+}
+
+/** The queue tag kind a thread's status pill borrows its colour from. */
+function threadTagKind(thread: PatchDiscussion) {
+  return thread.resolution === "open"
+    ? "thread_reply"
+    : thread.resolution === "resolved"
+      ? "reviewed"
+      : undefined;
 }

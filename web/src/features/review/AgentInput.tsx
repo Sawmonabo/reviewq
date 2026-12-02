@@ -1,9 +1,9 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { ComponentProps } from "react";
-import { Composer } from "../../Composer";
-import { questionKey } from "./question-key";
-import { QuestionPrompt } from "./QuestionPrompt";
-import type { Questions } from "./useQuestions";
+import { Composer } from "./composer/Composer";
+import { questionKey } from "./transcript/questions/question-key";
+import { QuestionPrompt } from "./transcript/questions/QuestionPrompt";
+import type { Questions } from "./transcript/questions/useQuestions";
 
 export function AgentInput({
   composer,

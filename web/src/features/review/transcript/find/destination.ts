@@ -24,11 +24,8 @@ import {
   revealAcross,
   revealDetails,
 } from "../../../../components/markdown/reading-range";
-import { completeDocument, documentSource, documentTree } from "../document";
-import { historyKey } from "../history-window";
-
-const changed = "This occurrence is no longer available in the conversation.";
-const highlightName = "reviewq-transcript-match";
+import { completeDocument, documentSource, documentTree } from "../output/document";
+import { historyKey } from "../timeline-window";
 
 export type FindDocument = {
   readonly window: TranscriptDocument;
@@ -50,6 +47,9 @@ export type PreparedDestination = {
   readonly output: FoundOutput;
   readonly extra?: { readonly items: readonly TranscriptPart[]; readonly next: string | null };
 };
+
+const changed = "This occurrence is no longer available in the conversation.";
+const highlightName = "reviewq-transcript-match";
 
 export async function prepareDestination(
   target: SessionAddress,
@@ -134,7 +134,7 @@ export async function prepareDestination(
     extra = { items: result.parts, next: result.nextCursor };
   }
   signal.throwIfAborted();
-  // The read can race an in-place replacement even when native history keeps the same generation.
+  // The read can race an in-place replacement even when the agent's transcript keeps its generation.
   await transcriptSearchDestination(target, hit.hit, signal);
   return {
     page,
@@ -142,40 +142,6 @@ export async function prepareDestination(
     output,
     ...(extra ? { extra } : {}),
   };
-}
-
-function revealOccurrence(
-  view: HTMLElement,
-  rowId: string,
-  match: TranscriptSearchDestination,
-  inset?: number,
-) {
-  const row = view.querySelector(`[data-entry="${CSS.escape(rowId)}"]`);
-  const body = row?.querySelector<HTMLElement>("[data-find-body]");
-  const scope = match.document?.mode === "table_body" ? body?.querySelector("tbody") : body;
-  const range = scope && domRange(scope, match);
-  if (!body || !range) return;
-  revealDetails(range.startContainer, body);
-  revealDetails(range.endContainer, body);
-  if (!revealAcross(range, body)) return;
-  const rect = range.getBoundingClientRect();
-  if (!rect.height) return;
-  const bounds = view.getBoundingClientRect();
-  if (inset !== undefined || rect.top < bounds.top + 32 || rect.bottom > bounds.bottom - 12) {
-    const movement = rect.top - bounds.top - (inset ?? bounds.height * 0.32);
-    if (Math.abs(movement) > 1) view.scrollTop += movement;
-  }
-  const visible = range.getBoundingClientRect();
-  if (
-    visible.top < bounds.top - 1 ||
-    visible.top >= bounds.bottom ||
-    (visible.height <= bounds.height && visible.bottom > bounds.bottom + 1)
-  )
-    return;
-  if (typeof CSS.highlights !== "undefined" && typeof Highlight !== "undefined") {
-    CSS.highlights.set(highlightName, new Highlight(range));
-  }
-  return visible.top - bounds.top;
 }
 
 export function holdOccurrence(
@@ -233,4 +199,38 @@ export function holdOccurrence(
 
 export function clearOccurrence() {
   CSS.highlights?.delete(highlightName);
+}
+
+function revealOccurrence(
+  view: HTMLElement,
+  rowId: string,
+  match: TranscriptSearchDestination,
+  inset?: number,
+) {
+  const row = view.querySelector(`[data-row="${CSS.escape(rowId)}"]`);
+  const body = row?.querySelector<HTMLElement>("[data-find-body]");
+  const scope = match.document?.mode === "table_body" ? body?.querySelector("tbody") : body;
+  const range = scope && domRange(scope, match);
+  if (!body || !range) return;
+  revealDetails(range.startContainer, body);
+  revealDetails(range.endContainer, body);
+  if (!revealAcross(range, body)) return;
+  const rect = range.getBoundingClientRect();
+  if (!rect.height) return;
+  const bounds = view.getBoundingClientRect();
+  if (inset !== undefined || rect.top < bounds.top + 32 || rect.bottom > bounds.bottom - 12) {
+    const movement = rect.top - bounds.top - (inset ?? bounds.height * 0.32);
+    if (Math.abs(movement) > 1) view.scrollTop += movement;
+  }
+  const visible = range.getBoundingClientRect();
+  if (
+    visible.top < bounds.top - 1 ||
+    visible.top >= bounds.bottom ||
+    (visible.height <= bounds.height && visible.bottom > bounds.bottom + 1)
+  )
+    return;
+  if (typeof CSS.highlights !== "undefined" && typeof Highlight !== "undefined") {
+    CSS.highlights.set(highlightName, new Highlight(range));
+  }
+  return visible.top - bounds.top;
 }

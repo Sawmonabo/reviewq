@@ -11,7 +11,7 @@ const exactTime = new Intl.DateTimeFormat(undefined, {
   timeZoneName: "short",
 });
 
-export function HistoryTimestamp({
+export function ItemTime({
   timestamp,
   delivery = false,
   includeDate = false,

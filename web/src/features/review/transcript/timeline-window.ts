@@ -119,28 +119,28 @@ export function visibleAnchor(host: HTMLDivElement | null): ReadingAnchor | unde
   if (!host) return;
   const frame = host.getBoundingClientRect();
   const active = document.activeElement?.closest<HTMLElement>("[data-tool-call]");
-  const focused = active?.closest<HTMLElement>("[data-native-entry]");
-  if (focused && host.contains(focused) && focused.dataset.nativeEntry) {
+  const focused = active?.closest<HTMLElement>("[data-transcript-item]");
+  if (focused && host.contains(focused) && focused.dataset.transcriptItem) {
     const bounds = focused.getBoundingClientRect();
     if (bounds.bottom > frame.top && bounds.top < frame.bottom)
       return {
-        id: focused.dataset.nativeEntry,
+        id: focused.dataset.transcriptItem,
         ...(focused.dataset.questionRow ? { rowId: focused.dataset.questionRow } : {}),
         offset: bounds.top - frame.top,
         toolEntry: true,
         ...(active?.dataset.toolCall ? { callId: active.dataset.toolCall } : {}),
       };
   }
-  for (const node of host.querySelectorAll<HTMLElement>("[data-native-entry]")) {
+  for (const node of host.querySelectorAll<HTMLElement>("[data-transcript-item]")) {
     const item = node.getBoundingClientRect();
-    if (item.bottom > frame.top && item.top < frame.bottom && node.dataset.nativeEntry) {
+    if (item.bottom > frame.top && item.top < frame.bottom && node.dataset.transcriptItem) {
       const tool = node.querySelector<HTMLElement>("details[open] > [data-tool-call]");
       return {
-        id: node.dataset.nativeEntry,
+        id: node.dataset.transcriptItem,
         ...(node.dataset.questionRow ? { rowId: node.dataset.questionRow } : {}),
         offset: item.top - frame.top,
         toolEntry:
-          node.classList.contains("tool-entry") && node.dataset.entry === node.dataset.nativeEntry,
+          node.classList.contains("tool-entry") && node.dataset.row === node.dataset.transcriptItem,
         ...(tool?.dataset.toolCall ? { callId: tool.dataset.toolCall } : {}),
       };
     }

@@ -11,36 +11,36 @@ type Status = {
   readonly availability: string | undefined;
 };
 
-export function HistoryStatus({
-  history,
+export function TranscriptStatus({
+  status,
   onRetry,
   onReconnect,
 }: {
-  readonly history: Status;
+  readonly status: Status;
   readonly onRetry: () => void;
   readonly onReconnect: () => void;
 }) {
   const outage = useContext(WorkspaceRecoveryContext)?.outage;
-  const showError = history.error && (!outage || !history.connectionError);
+  const showError = status.error && (!outage || !status.connectionError);
   return (
     <>
       {showError && (
         <Notice retry={onRetry}>
-          {history.error}
-          {history.updated && <> · Last confirmed {formatTime(history.updated)}</>}
+          {status.error}
+          {status.updated && <> · Last confirmed {formatTime(status.updated)}</>}
         </Notice>
       )}
-      {!history.online && !outage && !showError && (
+      {!status.online && !outage && !showError && (
         <Notice retry={onReconnect}>
           Conversation updates paused
-          {history.updated ? " · Last confirmed " + formatTime(history.updated) : ""}.
+          {status.updated ? " · Last confirmed " + formatTime(status.updated) : ""}.
         </Notice>
       )}
-      {history.availability && history.availability !== "available" && (
+      {status.availability && status.availability !== "available" && (
         <Notice>
-          {history.availability === "partial"
+          {status.availability === "partial"
             ? "Only part of this conversation is available."
-            : "Native history · " + readable(history.availability)}
+            : "History · " + readable(status.availability)}
         </Notice>
       )}
     </>

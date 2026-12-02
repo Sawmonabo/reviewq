@@ -1,17 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { Form, Question } from "../../../../api/generated";
+import type { Form } from "../../../../api/generated";
 import { Notice } from "../../../../components/Notice";
 import { submits } from "../../../../lib/submit-key";
-import {
-  clearSecrets,
-  QuestionField,
-  QuestionOptions,
-  QuestionWording,
-  secretAnswer,
-  SecretQuestionField,
-} from "./QuestionField";
+import { clearSecrets, QuestionField, secretAnswer, SecretQuestionField } from "./QuestionField";
 import { questionDraftValues } from "../../../../lib/question-draft";
+import { QuestionContent } from "./QuestionContent";
 import { questionDraftKey } from "./question-key";
+import { QuestionStatus } from "./QuestionStatus";
 import { canAnswer } from "./useQuestions";
 import type { Questions } from "./useQuestions";
 
@@ -156,47 +151,5 @@ export function QuestionPrompt({
         </div>
       </div>
     </form>
-  );
-}
-
-export function QuestionContent({
-  items,
-  showChoices = true,
-}: {
-  readonly items: readonly Question[];
-  readonly showChoices?: boolean;
-}) {
-  return items.map((question) => (
-    <div className="question-wording" key={question.id}>
-      <p>
-        <QuestionWording question={question} />
-      </p>
-      {showChoices && <QuestionOptions options={question.options} />}
-    </div>
-  ));
-}
-
-export function QuestionStatus({
-  form,
-  questions,
-}: {
-  readonly form: Form;
-  readonly questions: Questions;
-}) {
-  if (form.status === "submitting") return <small role="status">Sending answer…</small>;
-  return (
-    <>
-      {form.status === "uncertain" && (
-        <>
-          <small role="status">Answer delivery unconfirmed</small>
-          <button type="button" className="quiet-button" onClick={questions.refresh}>
-            Check request
-          </button>
-        </>
-      )}
-      <button type="button" className="quiet-button" onClick={questions.onTerminal}>
-        Open in terminal
-      </button>
-    </>
   );
 }

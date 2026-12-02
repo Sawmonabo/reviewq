@@ -70,7 +70,7 @@ export function ReviewAttention({
         )}
         {attention.sessions.length > 0 && (
           <section>
-            <h3>Native session updates</h3>
+            <h3>Session updates</h3>
             <ul>
               {attention.sessions.map((item) => (
                 <li key={JSON.stringify([item.runId, item.sessionKey, item.eventId])}>

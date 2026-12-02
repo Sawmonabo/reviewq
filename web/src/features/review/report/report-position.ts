@@ -1,4 +1,5 @@
 import { savedValue } from "../../../lib/view-preferences";
+import { selectionIn } from "../transcript/output/selection";
 import type { ReaderDocument } from "./report-reader";
 
 type Bookmark = {
@@ -9,6 +10,9 @@ type Bookmark = {
   // The report offsets of the thread tables the reader opened.
   readonly folds?: readonly number[];
 };
+
+/** Marks a control that jumps within the report; reading waits on it only while it is idle. */
+export const REPORT_JUMP = "data-report-jump";
 export function restoreBookmark(
   host: HTMLElement,
   scroll: HTMLElement,
@@ -73,19 +77,14 @@ export function restoreBookmark(
 
 // Waits while the reader holds a selection or keyboard focus in `element`, except focus in a
 // busy jump control, such as the findings list while the whole report opens for it.
-export function finishReading(element: Element | null, signal: AbortSignal) {
+export function finishReading(element: HTMLElement | null, signal: AbortSignal) {
   if (!element) return;
   const host = element;
   function held() {
-    const selection = getSelection();
     return (
       (host.contains(document.activeElement) &&
-        !document.activeElement?.closest('[data-report-jump][aria-busy="true"]')) ||
-      Boolean(
-        selection?.rangeCount &&
-        !selection.isCollapsed &&
-        selection.getRangeAt(0).intersectsNode(host),
-      )
+        !document.activeElement?.closest(`[${REPORT_JUMP}][aria-busy="true"]`)) ||
+      selectionIn(host)
     );
   }
   if (!held()) return;

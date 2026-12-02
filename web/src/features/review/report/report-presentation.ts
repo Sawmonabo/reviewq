@@ -2,6 +2,7 @@ import type { DrawingHint } from "../../../api/generated";
 import type { Element, Root, RootContent } from "hast";
 import { breakLongNames, reportStructure, reportText as text } from "./report-structure";
 import type { AcceptedFindingChange } from "./report-structure";
+import { FOLD_CONTROL, FOLD_OPEN, FOLD_SETTLED } from "./thread-folds";
 
 type Field = { readonly label: string; readonly nodes: readonly RootContent[] };
 type AuthoredFinding = FindingSummary & {
@@ -25,6 +26,11 @@ export type ReportBlock = GroupPosition & {
   readonly finding?: AuthoredFinding;
 };
 
+/** What a follow-up check says when it changed no finding. */
+export const FINDINGS_UNCHANGED = "Findings unchanged";
+// The composed field labels a card's first location and its comment are read from.
+const LOCATION = "Location";
+const PROPOSED_COMMENT = "Proposed comment";
 // The composed card: `### F-01 · {title}`, then `**P1 · {category} · Blocking**`.
 const findingHeading = /^(F-\d{2,}) · /;
 const cardLine = /^(P[0-3]) · ([^·\n]+) · (Blocking|Nonblocking)$/;
@@ -34,13 +40,17 @@ const cardLine = /^(P[0-3]) · ([^·\n]+) · (Blocking|Nonblocking)$/;
 // its first line. A label out of this order, such as one quoted inside a card's details, stays
 // part of the field before it.
 const fieldOrder = new Map([
-  ["Location", 0],
+  [LOCATION, 0],
   ["Issue", 1],
   ["Why it matters", 2],
   ["Confirmed", 3],
   ["Evidence", 3],
 ]);
-const proposedComment = { label: "Proposed comment", order: 4, lead: /^Proposed comment — .+:$/ };
+const proposedComment = {
+  label: PROPOSED_COMMENT,
+  order: 4,
+  lead: new RegExp(`^${PROPOSED_COMMENT} — .+:$`),
+};
 
 export type GroupPosition = {
   readonly offset: number;
@@ -163,15 +173,14 @@ function followsSourceRows(range: Range) {
   ];
   return tables.every((table) => {
     if (
-      !table.querySelector(":scope > .report-thread-control") ||
+      !table.querySelector(`:scope > .${FOLD_CONTROL}`) ||
       (!table.contains(range.startContainer) && !table.contains(range.endContainer))
     )
       return true;
     const rows = [...table.querySelectorAll<HTMLElement>(":scope > tbody > tr[data-report-row]")];
     const covered = rows
       .filter(
-        (row) =>
-          range.intersectsNode(row) && !row.closest(".report-thread-settled:not([data-open])"),
+        (row) => range.intersectsNode(row) && !row.closest(`.${FOLD_SETTLED}:not([${FOLD_OPEN}])`),
       )
       .map((row) => Number(row.dataset.reportRow))
       .sort((a, b) => a - b);
@@ -309,7 +318,7 @@ function authoredFinding(
     }
   }
 
-  const location = firstLocation(fields.find((field) => field.label === "Location")?.nodes);
+  const location = firstLocation(fields.find((field) => field.label === LOCATION)?.nodes);
   return {
     id,
     title: name.slice(match[0].length).trim(),

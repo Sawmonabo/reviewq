@@ -1,7 +1,14 @@
 import type { Element, ElementContent, RootContent, Text } from "hast";
 import type { Descriptor, FindingConclusion, Verdict } from "../../../api/generated";
+import { FOLD_CELL, FOLD_CONTROL, FOLD_SETTLED } from "./thread-folds";
+import type { ThreadFoldPart } from "./thread-folds";
 
 export type AcceptedFindingChange = Extract<Descriptor, { kind: "change" }>;
+/** The tone of one count on the counts line; `report.css` selects each. */
+type CountTone = "p0" | "p1" | "p2" | "p3" | "blocking" | "nonblocking";
+/** The tone of a previous thread's status cell; `report.css` selects the first two. */
+type ThreadTone = "confirmed" | "attention" | "neutral";
+
 export const outcomeLabels: Readonly<Record<FindingConclusion, string>> = {
   fixed: "Fixed",
   clarified_withdrawn: "Clarified and withdrawn",
@@ -23,10 +30,13 @@ const countToken = /(?:P[0-3]|Blocking|Nonblocking): (\d+)/g;
 // The four cover lines of a composed version, which the formatted view leaves out.
 const coverLabels = new Set(["Scope:", "Reviewed source:", "Reviewed target:", "Checked at:"]);
 // A thread outcome that needs nothing more from the reader. A resolved discussion is confirmed
-// in tone too, but GitLab resolution alone does not settle a thread.
+// in tone too, but resolution on the Git hosting service alone does not settle a thread.
 const settledLabels = "fixed(?: in code)?|clarified(?: and withdrawn)?|withdrawn|superseded";
 const settledLabel = new RegExp(`^(?:${settledLabels})$`, "i");
 const confirmedLabel = new RegExp(`^(?:${settledLabels}|resolved(?: in GitLab)?)$`, "i");
+// The most columns a table keeps CSS-sized widths for, paired with the previous-threads column
+// widths in report.css; change both together.
+const FOLD_COLUMNS = 3;
 
 export function reportStructure(
   nodes: readonly RootContent[],
@@ -163,12 +173,13 @@ function authoredCounts(node: Element, source: string) {
   return { ...styled(node, "report-counts"), children };
 }
 
-function countTone(label: string) {
+function countTone(label: string): CountTone {
   return label.startsWith("Nonblocking")
     ? "nonblocking"
     : label.startsWith("Blocking")
       ? "blocking"
-      : label.slice(0, 2).toLowerCase();
+      : // The counts line admits only P0 to P3 besides these two.
+        (label.slice(0, 2).toLowerCase() as CountTone);
 }
 
 function reportTable(node: Element, previousThreads: boolean): Element {
@@ -211,12 +222,11 @@ function reportTable(node: Element, previousThreads: boolean): Element {
         : body,
     ),
   };
-  // GitLab resolution alone is not an outcome, so the fold reads every other status column.
+  // A Git hosting status column is not an outcome column, so the fold reads every other one.
   const outcomes = statusColumns.filter((index) => headings?.[index] !== "gitlab");
-  // Hidden rows add no width, so only CSS-sized columns (up to three) stay put when rows open.
-  // Paired with the previous-threads column widths in report.css; change both together.
+  // Hidden rows add no width, so only CSS-sized columns stay put when rows open.
   const columns = headings?.length ?? 0;
-  return outcomes.length && columns <= 3
+  return outcomes.length && columns <= FOLD_COLUMNS
     ? foldSettled(styledTable, outcomes, columns)
     : styledTable;
 }
@@ -241,7 +251,7 @@ function foldSettled(table: Element, outcomes: number[], columns: number): Eleme
   const settled = numbered.filter((row) => isSettled(row, outcomes));
   if (!settled.length) return table;
   const position = table.position;
-  const part = (name: string, children: ElementContent[], properties = {}): Element => ({
+  const part = (name: ThreadFoldPart, children: ElementContent[], properties = {}): Element => ({
     type: "element",
     tagName: "tbody",
     properties: { className: [name], ...properties },
@@ -253,7 +263,7 @@ function foldSettled(table: Element, outcomes: number[], columns: number): Eleme
     ...row,
     children: row.children.map((cell) =>
       cell.type === "element" && cell.tagName === "td"
-        ? { ...cell, children: [element("div", "report-thread-cell", cell.children)] }
+        ? { ...cell, children: [element("div", FOLD_CELL, cell.children)] }
         : cell,
     ),
   }));
@@ -262,11 +272,11 @@ function foldSettled(table: Element, outcomes: number[], columns: number): Eleme
     children: [
       ...table.children.slice(0, index),
       ...(kept.length ? [{ ...body, children: kept }] : []),
-      part("report-thread-control", [], {
+      part(FOLD_CONTROL, [], {
         dataReportSettled: settled.length,
         dataReportColumns: columns,
       }),
-      part("report-thread-settled", folded),
+      part(FOLD_SETTLED, folded),
       ...table.children.slice(index + 1),
     ],
   };
@@ -316,7 +326,7 @@ function fitsPanel(table: Element) {
       part.children.every(
         (row) =>
           row.type !== "element" ||
-          row.children.filter((cell) => cell.type === "element").length <= 3,
+          row.children.filter((cell) => cell.type === "element").length <= FOLD_COLUMNS,
       ),
   );
 }
@@ -379,7 +389,7 @@ function styleStatuses(cells: ElementContent[], columns: number[]) {
     const index = column++;
     const label = reportText(cell).trim();
     if (!columns.includes(index)) return cell;
-    const tone = confirmedLabel.test(label)
+    const tone: ThreadTone = confirmedLabel.test(label)
       ? "confirmed"
       : /^(?:still present|open|unresolved|partly addressed|unverified)$/i.test(label)
         ? "attention"

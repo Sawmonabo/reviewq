@@ -9,17 +9,12 @@ import {
   useRef,
   useState,
 } from "react";
-import type { HostProviderDto, MessageHistoryItem, TranscriptPart } from "../../../api/generated";
-import { transcriptParts } from "../../../api/transcripts";
+import type { HostProviderDto, MessageHistoryItem } from "../../../api/generated";
 import type { SessionAddress } from "../../../api/transcripts";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
-import { describeError, readable } from "../../../lib/presentation";
-import { EntryBody } from "./EntryBody";
-import { HistorySelection, useHistorySelection } from "./HistorySelection";
-import { HistoryEntryHeading, messageAuthor } from "./HistoryEntryHeading";
-import { HistoryStatus } from "./HistoryStatus";
+import { readable } from "../../../lib/presentation";
 import { TranscriptFind } from "./find/TranscriptFind";
 import type { FoundOutput, PreparedDestination } from "./find/destination";
 import {
@@ -31,11 +26,13 @@ import {
   visibleAnchor,
   type ReadingAnchor,
   type TimelineBookmark,
-} from "./history-window";
+} from "./timeline-window";
 import { PromptNavigator } from "./PromptNavigator";
+import { SelectionControls } from "./SelectionControls";
+import { TimelineRow } from "./TimelineRow";
 import { TranscriptJumpControls } from "./TranscriptJumpControls";
-import { FileReadPack, ToolRunHeader } from "./ToolActivity";
-import { openKey, toolCatalog, toolOnly } from "./tool-activity";
+import { TranscriptStatus } from "./TranscriptStatus";
+import { openKey, toolCatalog } from "./tool-activity";
 import type { ReadTarget, ToolRun } from "./tool-activity";
 import {
   historyId,
@@ -48,28 +45,16 @@ import {
   toggleKey,
   type VisibleRow,
 } from "./timeline-rows";
-import { useHistory } from "./useHistory";
+import { useExtraParts } from "./useExtraParts";
 import { useInlineProse } from "./useInlineProse";
 import { useScrollGestures } from "./useScrollGestures";
+import { SCROLL_IDLE_MS, useScrollIdle } from "./useScrollIdle";
 import { useTimelineList } from "./useTimelineList";
+import { useTranscript } from "./useTranscript";
+import { useTranscriptSelection } from "./useTranscriptSelection";
 import { useQuestionJump } from "./questions/useQuestionJump";
 import type { Questions } from "./questions/useQuestions";
 
-type Position = ReadingAnchor & {
-  readonly reopenPages?: number;
-  readonly jump?: boolean;
-  readonly adjacent?: "read" | "adjusting";
-};
-const SCROLL_IDLE_MS = 160;
-const MAX_REOPEN_PAGES = 4;
-type ExtraParts = {
-  readonly rowId: string;
-  readonly generation: string;
-  readonly pages: number;
-  readonly items: readonly TranscriptPart[];
-  readonly next: string | null;
-};
-type OutputSelection = { readonly rowId: string; readonly reference: string };
 type Props = {
   readonly target: SessionAddress;
   readonly provider: HostProviderDto;
@@ -78,9 +63,28 @@ type Props = {
   readonly working: boolean;
   readonly questions: Questions;
 };
+type Position = ReadingAnchor & {
+  readonly reopenPages?: number;
+  readonly jump?: boolean;
+  readonly adjacent?: "read" | "adjusting";
+};
+/**
+ * Where the reader is held across timers and frames. Each field is written and then compared
+ * with the live value after a timer or a frame, so it lives in one ref, not in state.
+ */
+type TranscriptScroll = {
+  anchor: Position | undefined;
+  scrollIntent: "head" | "tail" | "scrollbar" | undefined;
+  requestedLatest: boolean;
+  activeLatest: boolean;
+};
+type OutputSelection = { readonly rowId: string; readonly reference: string };
+
+const MAX_REOPEN_PAGES = 4;
 
 export function Transcript({ target, provider, child, messages, working, questions }: Props) {
   const providerName = readable(provider);
+  const receiptFirst = provider === "codex";
   const bookmark = `history.${target.runId}.${target.sessionKey}`;
   const [saved] = useState(() => readBookmark(bookmark));
   const [following, setFollowing] = useState(saved?.following ?? true);
@@ -88,7 +92,7 @@ export function Transcript({ target, provider, child, messages, working, questio
   const viewport = useRef<HTMLDivElement>(null);
   const questionJump = useQuestionJump(target, viewport, questions.nonblocking);
   const { pinned, selectedText, focusedDiagram, isDiagramVisible, clear } =
-    useHistorySelection(viewport);
+    useTranscriptSelection(viewport);
   const [groupKeys, setGroupKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [actionNotice, setActionNotice] = useState<string>();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
@@ -114,31 +118,30 @@ export function Transcript({ target, provider, child, messages, working, questio
   }>();
   const [findAnchorEntry, setFindAnchorEntry] = useState<string>();
   const releaseFindAnchor = useCallback(() => setFindAnchorEntry(undefined), []);
-  const [extraParts, setExtraParts] = useState<ExtraParts>();
-  const partsRequest = useRef<AbortController | undefined>(undefined);
-  const anchor = useRef<Position | undefined>(
-    saved && !saved.following
-      ? {
-          id: saved.entryId,
-          ...(saved.rowId ? { rowId: saved.rowId } : {}),
-          offset: saved.offset,
-          toolEntry: saved.toolEntry ?? true,
-          reopenPages: 0,
-        }
-      : undefined,
-  );
-  const scrollIntent = useRef<"head" | "tail" | "scrollbar" | undefined>(undefined);
+  const scroll = useRef<TranscriptScroll>({
+    anchor:
+      saved && !saved.following
+        ? {
+            id: saved.entryId,
+            ...(saved.rowId ? { rowId: saved.rowId } : {}),
+            offset: saved.offset,
+            toolEntry: saved.toolEntry ?? true,
+            reopenPages: 0,
+          }
+        : undefined,
+    scrollIntent: undefined,
+    requestedLatest: false,
+    activeLatest: false,
+  });
   const scrollbarTop = useRef<number | undefined>(undefined);
   const pageLead = useRef(160);
-  const scrollGestures = useScrollGestures(gesture);
+  const scrollGestures = useScrollGestures(scroll, gesture, latest);
   const readingPosition = useRef<TimelineBookmark | undefined>(undefined);
   const written = useRef(saved);
-  const requestedLatest = useRef(false);
-  const activeLatest = useRef(false);
   const toolFocus = useRef<ReadTarget | undefined>(undefined);
   const renderedRows = useRef<readonly VisibleRow[]>([]);
 
-  const history = useHistory(
+  const transcript = useTranscript(
     target,
     bookmark,
     following,
@@ -146,7 +149,7 @@ export function Transcript({ target, provider, child, messages, working, questio
     focusedDiagram,
     isDiagramVisible,
     (position, wanted, extend) => {
-      // Keep mounted group controls across a prepend or append that extends their native span.
+      // Keep mounted group controls across a prepend or append that extends their item span.
       setGroupKeys(
         new Set(
           extend
@@ -157,8 +160,8 @@ export function Transcript({ target, provider, child, messages, working, questio
         ),
       );
       if (position === "around" && wanted) {
-        if (wanted.locator || anchor.current?.id !== wanted.entryId)
-          anchor.current = {
+        if (wanted.locator || scroll.current.anchor?.id !== wanted.entryId)
+          scroll.current.anchor = {
             id: wanted.entryId,
             ...(wanted.rowId ? { rowId: wanted.rowId } : {}),
             offset: wanted.locator ? 24 : 0,
@@ -167,31 +170,39 @@ export function Transcript({ target, provider, child, messages, working, questio
           };
       } else if (focusedDiagram && (position === "latest" || position === "newer")) {
         const host = viewport.current;
-        const row = host?.querySelector(`[data-native-entry="${CSS.escape(focusedDiagram)}"]`);
+        const row = host?.querySelector(`[data-transcript-item="${CSS.escape(focusedDiagram)}"]`);
         if (host && row)
-          anchor.current = {
+          scroll.current.anchor = {
             id: focusedDiagram,
             offset: row.getBoundingClientRect().top - host.getBoundingClientRect().top,
             toolEntry: true,
             adjacent: "read",
           };
-      } else if (position !== "latest" && !following && anchor.current?.reopenPages === undefined) {
+      } else if (
+        position !== "latest" &&
+        !following &&
+        scroll.current.anchor?.reopenPages === undefined
+      ) {
         const reading = visibleAnchor(viewport.current);
-        anchor.current = reading && (extend ? { ...reading, adjacent: "read" } : reading);
+        scroll.current.anchor = reading && (extend ? { ...reading, adjacent: "read" } : reading);
       }
     },
   );
-  const historyEntries = useMemo(() => entriesIn(history.pages), [history.pages]);
-  const showWorking = working && Boolean(history.generation) && !history.newer;
+  const {
+    extraParts,
+    moreParts,
+    open: openExtraParts,
+  } = useExtraParts(target, transcript.generation, pinned, setActionNotice);
+  const historyEntries = useMemo(() => entriesIn(transcript.pages), [transcript.pages]);
+  const showWorking = working && Boolean(transcript.generation) && !transcript.newer;
   const knownTools = useMemo(() => toolCatalog(historyEntries), [historyEntries]);
-  useEffect(() => () => partsRequest.current?.abort(), [history.generation]);
   const canonical = useMemo(
     () => new Set(historyEntries.map((item) => item.entryId)),
     [historyEntries],
   );
-  const streamed = useDeferredValue(history.live);
+  const streamed = useDeferredValue(transcript.live);
   const inProgress =
-    streamed && streamed.entryId === history.live?.entryId && !canonical.has(streamed.entryId)
+    streamed && streamed.entryId === transcript.live?.entryId && !canonical.has(streamed.entryId)
       ? streamed
       : undefined;
   const entries: VisibleRow[] = useMemo(() => {
@@ -201,14 +212,14 @@ export function Transcript({ target, provider, child, messages, working, questio
       expandedRuns,
       expandedReads,
       expanded,
-      history.generation ? messages : [],
-      provider,
-      history.older,
-      history.newer,
+      transcript.generation ? messages : [],
+      receiptFirst,
+      transcript.older,
+      transcript.newer,
       Boolean(inProgress),
       groupKeys,
     );
-    if (!history.newer && inProgress)
+    if (!transcript.newer && inProgress)
       rows.push({ kind: "live", id: inProgress.entryId, provisional: inProgress });
     return rows;
   }, [
@@ -216,14 +227,14 @@ export function Transcript({ target, provider, child, messages, working, questio
     expandedReads,
     expandedRuns,
     groupKeys,
-    history.generation,
-    history.newer,
-    history.older,
+    transcript.generation,
+    transcript.newer,
+    transcript.older,
     historyEntries,
     inProgress,
     knownTools,
     messages,
-    provider,
+    receiptFirst,
   ]);
   useLayoutEffect(() => {
     renderedRows.current = entries;
@@ -231,27 +242,32 @@ export function Transcript({ target, provider, child, messages, working, questio
 
   const rangeExtractor = useCallback(
     (range: Parameters<typeof defaultRangeExtractor>[0]) =>
-      transcriptRangeIndexes(range, entries, pinned, anchor.current, findAnchorEntry),
+      transcriptRangeIndexes(range, entries, pinned, scroll.current.anchor, findAnchorEntry),
     [entries, pinned, findAnchorEntry],
   );
 
-  const alignEnd = !child && !history.newer && (entries.length > 0 || showWorking);
+  const alignEnd = !child && !transcript.newer && (entries.length > 0 || showWorking);
   const fillCursor =
-    alignEnd && following && !pinned.size && !history.loading && !history.waiting && !history.error
-      ? (history.pages[0]?.nextCursor ?? undefined)
+    alignEnd &&
+    following &&
+    !pinned.size &&
+    !transcript.loading &&
+    !transcript.waiting &&
+    !transcript.error
+      ? (transcript.pages[0]?.nextCursor ?? undefined)
       : undefined;
   const { list, windowHeight, contentHeight } = useTimelineList({
     viewport,
     entries,
     rangeExtractor,
     anchorToStart: Boolean(focusedDiagram || (output && readingOutput === output.reference)),
-    older: history.older,
-    newer: history.newer,
-    readingBelowPreview: (row) => !following && !anchor.current && !isPinnedRow(row, pinned),
+    older: transcript.older,
+    newer: transcript.newer,
+    readingBelowPreview: (row) => !following && !scroll.current.anchor && !isPinnedRow(row, pinned),
     fillCursor,
     onFill: () => {
-      if (anchor.current || scrollIntent.current) return false;
-      void history.load("older", undefined, "prefill");
+      if (scroll.current.anchor || scroll.current.scrollIntent) return false;
+      void transcript.load("older", undefined, "prefill");
       return true;
     },
   });
@@ -271,7 +287,7 @@ export function Transcript({ target, provider, child, messages, working, questio
     : [];
   const prose = useInlineProse(
     target,
-    history.generation,
+    transcript.generation,
     following ? nearby.reverse() : nearby,
     selectedText || (pinned.size > 0 && !focusedDiagram),
     output?.reference,
@@ -281,25 +297,23 @@ export function Transcript({ target, provider, child, messages, working, questio
     if (
       position.reopenPages === undefined ||
       position.reopenPages >= MAX_REOPEN_PAGES ||
-      history.loading ||
-      !history[direction]
+      transcript.loading ||
+      !transcript[direction]
     )
       return;
-    anchor.current = { ...position, reopenPages: position.reopenPages + 1 };
-    void history.load(direction);
+    scroll.current.anchor = { ...position, reopenPages: position.reopenPages + 1 };
+    void transcript.load(direction);
   });
 
   useLayoutEffect(() => {
     if (!entries.length) return;
-    if (
-      requestedLatest.current ||
-      (following && !anchor.current && !selectedText && !focusedDiagram)
-    ) {
+    const state = scroll.current;
+    if (state.requestedLatest || (following && !state.anchor && !selectedText && !focusedDiagram)) {
       list.scrollToEnd();
-      requestedLatest.current = false;
-      anchor.current = undefined;
-    } else if (anchor.current) {
-      const saved = anchor.current;
+      state.requestedLatest = false;
+      state.anchor = undefined;
+    } else if (state.anchor) {
+      const saved = state.anchor;
       const focus = toolFocus.current?.entryId === saved.id ? toolFocus.current : undefined;
       const exactEntry = Boolean(saved.rowId || focus || saved.toolEntry);
       const index = readingIndex(entries, saved, exactEntry);
@@ -309,34 +323,34 @@ export function Transcript({ target, provider, child, messages, working, questio
         // A page can remove the head button or insert children between a group header
         // and a focused tool. Correct only the inset the keyed virtualizer didn't preserve.
         const row =
-          targetRow && container?.querySelector(`[data-entry="${CSS.escape(targetRow.id)}"]`);
+          targetRow && container?.querySelector(`[data-row="${CSS.escape(targetRow.id)}"]`);
         if (!container || !row) {
-          anchor.current = undefined;
+          state.anchor = undefined;
           return;
         }
         const delta =
           row.getBoundingClientRect().top - container.getBoundingClientRect().top - saved.offset;
         if (Math.abs(delta) > 1) {
-          anchor.current = { ...saved, adjacent: "adjusting" };
+          state.anchor = { ...saved, adjacent: "adjusting" };
           list.scrollToOffset(container.scrollTop + delta);
         } else if (saved.adjacent === "read") {
-          anchor.current = undefined;
+          state.anchor = undefined;
           return;
         }
         // Inserted rows can settle at different heights after their first measurement.
         // Only this displaced reading position stays active until layout settles or new input.
-        const held = anchor.current;
+        const held = state.anchor;
         const settled = window.setTimeout(() => {
-          if (anchor.current === held) anchor.current = undefined;
+          if (state.anchor === held) state.anchor = undefined;
         }, SCROLL_IDLE_MS);
         return () => window.clearTimeout(settled);
       }
       if (!targetRow) return;
       const targetId = exactEntry ? targetRow.id : historyId(targetRow);
-      const selector = `[${exactEntry ? "data-entry" : "data-native-entry"}="${CSS.escape(targetId)}"]`;
+      const selector = `[${exactEntry ? "data-row" : "data-transcript-item"}="${CSS.escape(targetId)}"]`;
       if (!container?.querySelector(selector)) list.scrollToIndex(index, { align: "start" });
       const frame = requestAnimationFrame(() => {
-        if (!container?.isConnected || anchor.current !== saved) return;
+        if (!container?.isConnected || state.anchor !== saved) return;
         const row = container.querySelector<HTMLElement>(selector);
         if (!row) return;
         list.cancelScroll();
@@ -353,7 +367,7 @@ export function Transcript({ target, provider, child, messages, working, questio
           extendReopen(saved, wanted < 0 ? "older" : "newer");
           return;
         }
-        if (!saved.jump) anchor.current = undefined;
+        if (!saved.jump) state.anchor = undefined;
         if (focus && toolFocus.current === focus) {
           const tool = [...(row?.querySelectorAll<HTMLElement>("[data-tool-call]") ?? [])].find(
             (item) => item.dataset.toolCall === focus.callId,
@@ -376,70 +390,30 @@ export function Transcript({ target, provider, child, messages, working, questio
     windowHeight,
   ]);
 
-  const savePosition = useEffectEvent((host: HTMLDivElement | null) => {
-    if (anchor.current?.reopenPages !== undefined && !anchor.current.jump) return;
-    const current = historyBookmark(host, history.generation, following);
+  function savePosition(host: HTMLDivElement | null) {
+    if (scroll.current.anchor?.reopenPages !== undefined && !scroll.current.anchor.jump) return;
+    const current = historyBookmark(host, transcript.generation, following);
     const previous = readingPosition.current;
     const position =
-      current ?? (previous?.generation === history.generation ? previous : undefined);
+      current ?? (previous?.generation === transcript.generation ? previous : undefined);
     if (position && !sameBookmark(position, written.current)) {
       rememberBookmark(bookmark, position);
       written.current = position;
     }
-  });
-
-  useLayoutEffect(() => {
-    const host = viewport.current;
-    let timer: number | undefined;
-    function flush() {
-      window.clearTimeout(timer);
-      timer = undefined;
-      scrollIntent.current = undefined;
-      savePosition(host);
-    }
-    function settle() {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(flush, SCROLL_IDLE_MS);
-    }
-    const showThumb = () => host?.classList.add("is-scrolling");
-    const hideThumb = () => {
-      host?.classList.remove("is-scrolling");
-      settle();
-    };
-    host?.addEventListener("scroll", showThumb, { passive: true });
-    host?.addEventListener("scrollend", hideThumb);
-    host?.addEventListener("wheel", settle, { passive: true });
-    host?.addEventListener("touchmove", settle, { passive: true });
-    window.addEventListener("pagehide", flush);
-    return () => {
-      flush();
-      host?.removeEventListener("scroll", showThumb);
-      host?.removeEventListener("scrollend", hideThumb);
-      host?.removeEventListener("wheel", settle);
-      host?.removeEventListener("touchmove", settle);
-      window.removeEventListener("pagehide", flush);
-    };
-  }, [bookmark]);
-
-  function leaveReopen() {
-    if (
-      anchor.current?.jump ||
-      anchor.current?.reopenPages !== undefined ||
-      anchor.current?.adjacent
-    )
-      anchor.current = undefined;
   }
+
+  useScrollIdle(viewport, bookmark, scroll, savePosition);
 
   function approachEdge(host: HTMLDivElement, direction: "head" | "tail") {
     const lead = pinned.size ? 160 : pageLead.current;
-    if (direction === "head" && history.older && host.scrollTop < lead) {
-      void history.load("older");
+    if (direction === "head" && transcript.older && host.scrollTop < lead) {
+      void transcript.load("older");
     } else if (
       direction === "tail" &&
-      history.newer &&
+      transcript.newer &&
       host.scrollHeight - host.clientHeight - host.scrollTop < lead
     ) {
-      void history.load("newer");
+      void transcript.load("newer");
     }
   }
 
@@ -447,45 +421,45 @@ export function Transcript({ target, provider, child, messages, working, questio
     const host = viewport.current;
     if (!host) return;
     const nearEnd = host.scrollHeight - host.clientHeight - host.scrollTop < 42;
-    let intent = scrollIntent.current;
+    let intent = scroll.current.scrollIntent;
     if (intent === "scrollbar") {
       const previous = scrollbarTop.current;
       scrollbarTop.current = host.scrollTop;
       if (previous === undefined || previous === host.scrollTop) return;
       const up = host.scrollTop < previous;
       intent = up ? "head" : "tail";
-      history.cancelOpposite(up);
+      transcript.cancelOpposite(up);
       if (up) interruptLatest();
     }
     let nextFollowing = following;
     if (intent) {
-      nextFollowing = intent !== "head" && nearEnd && !history.newer;
+      nextFollowing = intent !== "head" && nearEnd && !transcript.newer;
       approachEdge(host, intent);
       setFollowing(nextFollowing);
     }
-    const position = historyBookmark(host, history.generation, nextFollowing);
+    const position = historyBookmark(host, transcript.generation, nextFollowing);
     if (position) readingPosition.current = position;
   }
 
   function interruptLatest() {
-    activeLatest.current = false;
-    if (!following && !requestedLatest.current) return;
-    requestedLatest.current = false;
+    scroll.current.activeLatest = false;
+    if (!following && !scroll.current.requestedLatest) return;
+    scroll.current.requestedLatest = false;
     list.cancelScroll();
     setFollowing(false);
   }
 
   function gesture(up: boolean, distance?: number) {
     const host = viewport.current;
-    if (!host || (up && host.scrollTop <= 0 && !history.older)) return;
+    if (!host || (up && host.scrollTop <= 0 && !transcript.older)) return;
     followBeforeFind.current = undefined;
-    leaveReopen();
-    scrollIntent.current = up ? "head" : "tail";
+    leaveReopen(scroll.current);
+    scroll.current.scrollIntent = up ? "head" : "tail";
     pageLead.current = Math.max(
       160,
       Math.min(host.clientHeight * 3, (distance ?? host.clientHeight) * 3),
     );
-    history.cancelOpposite(up);
+    transcript.cancelOpposite(up);
     if (up) interruptLatest();
     approachEdge(host, up ? "head" : "tail");
   }
@@ -494,64 +468,29 @@ export function Transcript({ target, provider, child, messages, working, questio
     questionJump.cancel();
     setReadingOutput(undefined);
     followBeforeFind.current = undefined;
-    leaveReopen();
+    leaveReopen(scroll.current);
     clear();
     setFollowing(true);
-    requestedLatest.current = true;
-    activeLatest.current = true;
+    scroll.current.requestedLatest = true;
+    scroll.current.activeLatest = true;
     if (!selectedText && !pinned.size) {
-      activeLatest.current = false;
-      void history.load("latest");
+      scroll.current.activeLatest = false;
+      void transcript.load("latest");
     }
   }
 
   useEffect(() => {
-    if (activeLatest.current && !pinned.size && !history.loading) {
-      activeLatest.current = false;
-      void history.load("latest");
+    if (scroll.current.activeLatest && !pinned.size && !transcript.loading) {
+      scroll.current.activeLatest = false;
+      void transcript.load("latest");
     }
-  }, [pinned, history]);
-
-  async function moreParts(entryId: string, rowId: string, cursor: string) {
-    const generation = history.generation;
-    if (!generation || partsRequest.current) return;
-    if (extraParts && extraParts.rowId !== rowId && pinned.has(extraParts.rowId)) {
-      setActionNotice("Clear the active selection before opening another long entry.");
-      return;
-    }
-    const prior =
-      extraParts?.generation === generation && extraParts.rowId === rowId ? extraParts : undefined;
-    if (prior && prior.pages >= 4) {
-      setActionNotice(
-        "This entry has more parts than fit in one window. Use its complete output or open the session in the terminal.",
-      );
-      return;
-    }
-    const controller = new AbortController();
-    partsRequest.current = controller;
-    setActionNotice(undefined);
-    try {
-      const result = await transcriptParts(target, entryId, cursor, controller.signal);
-      if (!controller.signal.aborted)
-        setExtraParts({
-          rowId,
-          generation,
-          pages: (prior?.pages ?? 0) + 1,
-          items: [...(prior?.items ?? []), ...result.parts],
-          next: result.nextCursor,
-        });
-    } catch (error) {
-      if (!controller.signal.aborted) setActionNotice(describeError(error));
-    } finally {
-      if (partsRequest.current === controller) partsRequest.current = undefined;
-    }
-  }
+  }, [pinned, transcript]);
 
   function expandRun(run: ToolRun) {
     const host = viewport.current;
-    const header = host?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(run.id)}"]`);
+    const header = host?.querySelector<HTMLElement>(`[data-row="${CSS.escape(run.id)}"]`);
     if (host && header)
-      anchor.current = {
+      scroll.current.anchor = {
         id: run.id,
         toolEntry: true,
         offset: header.getBoundingClientRect().top - host.getBoundingClientRect().top,
@@ -566,8 +505,8 @@ export function Transcript({ target, provider, child, messages, working, questio
 
   function inspectRead(at: ReadTarget) {
     const host = viewport.current;
-    const active = document.activeElement?.closest<HTMLElement>("[data-native-entry]");
-    anchor.current = {
+    const active = document.activeElement?.closest<HTMLElement>("[data-transcript-item]");
+    scroll.current.anchor = {
       id: at.entryId,
       toolEntry: true,
       offset:
@@ -580,20 +519,20 @@ export function Transcript({ target, provider, child, messages, working, questio
 
   function holdOutputRange(element: HTMLElement) {
     const host = viewport.current;
-    const row = element.closest<HTMLElement>("[data-entry]");
-    const id = row?.dataset.entry;
+    const row = element.closest<HTMLElement>("[data-row]");
+    const id = row?.dataset.row;
     const reference = output?.rowId === id ? output?.reference : undefined;
     if (!host || !row || !id || !reference || !host.contains(row)) return false;
-    if (readingOutput === reference && !following && !requestedLatest.current) return false;
+    if (readingOutput === reference && !following && !scroll.current.requestedLatest) return false;
     setReadingOutput(reference);
-    anchor.current = {
-      id: row.dataset.nativeEntry ?? id,
+    scroll.current.anchor = {
+      id: row.dataset.transcriptItem ?? id,
       ...(row.dataset.questionRow ? { rowId: row.dataset.questionRow } : {}),
       toolEntry: true,
       offset: row.getBoundingClientRect().top - host.getBoundingClientRect().top,
     };
-    scrollIntent.current = undefined;
-    requestedLatest.current = false;
+    scroll.current.scrollIntent = undefined;
+    scroll.current.requestedLatest = false;
     list.cancelScroll();
     setFollowing(false);
     return true;
@@ -601,14 +540,16 @@ export function Transcript({ target, provider, child, messages, working, questio
 
   function openFound({ page, rowId, output: found, extra }: PreparedDestination) {
     const { entryId, generation, locator, contentRef, toolCallId } = found.destination;
-    if (!history.openPrepared(page, { entryId, locator, ...(rowId !== entryId ? { rowId } : {}) }))
+    if (
+      !transcript.openPrepared(page, { entryId, locator, ...(rowId !== entryId ? { rowId } : {}) })
+    )
       return false;
     followBeforeFind.current = undefined;
     setFollowing(false);
     setFoundOutput({ rowId, value: found });
     setFindAnchorEntry(rowId);
     setOutput({ rowId, reference: contentRef });
-    if (extra) setExtraParts({ rowId, generation, pages: 1, ...extra });
+    if (extra) openExtraParts({ rowId, generation, ...extra });
     if (toolCallId) {
       setExpanded((known) => toggleKey(known, openKey(entryId, toolCallId), true));
       setExpandedReads((known) => toggleKey(known, entryId, true));
@@ -618,7 +559,7 @@ export function Transcript({ target, provider, child, messages, working, questio
   }
 
   return (
-    <section className="transcript-shell" aria-label="Native conversation">
+    <section className="transcript-shell" aria-label="Conversation">
       <TranscriptFind
         target={target}
         viewport={viewport}
@@ -626,26 +567,26 @@ export function Transcript({ target, provider, child, messages, working, questio
           questionJump.cancel();
           followBeforeFind.current = following;
           const reading = visibleAnchor(viewport.current);
-          anchor.current = reading && { ...reading, jump: true };
+          scroll.current.anchor = reading && { ...reading, jump: true };
           list.cancelScroll();
-          requestedLatest.current = false;
+          scroll.current.requestedLatest = false;
           setFollowing(false);
         }}
         onClose={() => {
-          leaveReopen();
+          leaveReopen(scroll.current);
           if (followBeforeFind.current) setFollowing(true);
           followBeforeFind.current = undefined;
         }}
         onChoose={openFound}
-        onReveal={leaveReopen}
+        onReveal={() => leaveReopen(scroll.current)}
         onRelease={releaseFindAnchor}
       />
-      {selectedText && <HistorySelection onClear={clear} onError={setActionNotice} />}
+      {selectedText && <SelectionControls onClear={clear} onError={setActionNotice} />}
       {actionNotice && <Notice>{actionNotice}</Notice>}
-      <HistoryStatus
-        history={history}
-        onRetry={() => void history.load("latest")}
-        onReconnect={history.reconnect}
+      <TranscriptStatus
+        status={transcript}
+        onRetry={() => void transcript.load("latest")}
+        onReconnect={transcript.reconnect}
       />
       <div
         className="timeline-viewport"
@@ -657,53 +598,33 @@ export function Transcript({ target, provider, child, messages, working, questio
         onScroll={recordScroll}
         {...scrollGestures}
         onPointerDown={(event) => {
-          if (anchor.current?.adjacent) anchor.current = undefined;
+          if (scroll.current.anchor?.adjacent) scroll.current.anchor = undefined;
           const box = event.currentTarget.getBoundingClientRect();
           if (event.target === event.currentTarget && box.right - event.clientX < 17) {
             followBeforeFind.current = undefined;
-            leaveReopen();
+            leaveReopen(scroll.current);
             pageLead.current = event.currentTarget.clientHeight;
             scrollbarTop.current = event.currentTarget.scrollTop;
-            scrollIntent.current = "scrollbar";
+            scroll.current.scrollIntent = "scrollbar";
           }
-        }}
-        onKeyDown={(event) => {
-          if (anchor.current?.adjacent) anchor.current = undefined;
-          if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-          if (event.target instanceof Element && event.target.closest(".question-history")) return;
-          if (event.key === "End" && !event.shiftKey && event.target === event.currentTarget) {
-            event.preventDefault();
-            scrollIntent.current = undefined;
-            latest();
-            return;
-          }
-          if (event.shiftKey && event.key !== " ") return;
-          if (event.key === " " && event.target !== event.currentTarget) return;
-          if (
-            ["PageUp", "ArrowUp", "Home"].includes(event.key) ||
-            (event.key === " " && event.shiftKey)
-          )
-            gesture(true, event.key === "ArrowUp" ? 40 : undefined);
-          else if (["PageDown", "ArrowDown", "End", " "].includes(event.key))
-            gesture(false, event.key === "ArrowDown" ? 40 : undefined);
         }}
       >
         {!entries.length &&
-          (history.loading ? (
-            <Loading label="Reading native conversation…" />
+          (transcript.loading ? (
+            <Loading label="Reading conversation…" />
           ) : (
-            !history.error && <Empty title="No native messages are available" />
+            !transcript.error && <Empty title="No messages are available" />
           ))}
         {entries.length > 0 && (
           <div className="timeline-spacer" style={{ height: contentHeight }}>
-            {history.older && (
+            {transcript.older && (
               <button
                 className="timeline-boundary older"
                 type="button"
-                disabled={history.loading}
+                disabled={transcript.loading}
                 onClick={() => {
                   setFollowing(false);
-                  void history.load("older");
+                  void transcript.load("older");
                 }}
               >
                 Show earlier entries
@@ -712,97 +633,56 @@ export function Transcript({ target, provider, child, messages, working, questio
             {virtualRows.map((item) => {
               const row = entries[item.index];
               if (!row) return null;
-              if (row.kind === "tool-run" || row.kind === "read-pack") {
-                return (
-                  <article
-                    ref={list.measureElement}
-                    data-index={item.index}
-                    data-entry={row.id}
-                    data-native-entry={row.anchorId}
-                    data-tool-member={row.kind === "read-pack" ? "" : undefined}
-                    key={row.id}
-                    className="timeline-entry tool-entry"
-                    style={{ transform: `translateY(${item.start}px)` }}
-                  >
-                    {row.kind === "tool-run" ? (
-                      <ToolRunHeader run={row} onToggle={() => expandRun(row)} />
-                    ) : (
-                      <FileReadPack pack={row} onInspect={inspectRead} />
-                    )}
-                  </article>
-                );
-              }
-              const justTools = row.entry && toolOnly(row.entry);
-              const previous = entries[item.index - 1];
-              const followsTool =
-                previous &&
-                ("anchorId" in previous || (previous.entry && toolOnly(previous.entry)));
-              const author = messageAuthor(row, child);
-              const native = historyId(row);
+              const extra =
+                extraParts &&
+                extraParts.generation === transcript.generation &&
+                extraParts.rowId === row.id
+                  ? extraParts
+                  : undefined;
               const found =
                 foundOutput?.rowId === row.id &&
-                foundOutput.value.destination.generation === history.generation
+                foundOutput.value.destination.generation === transcript.generation
                   ? foundOutput.value
                   : undefined;
               return (
-                <article
-                  ref={list.measureElement}
-                  data-index={item.index}
-                  data-entry={row.id}
-                  data-native-entry={row.kind === "delivery" ? undefined : native}
-                  data-delivery-row={row.deliveryKey}
-                  data-question-row={row.id !== native ? row.id : undefined}
-                  data-live-entry={row.kind === "live" ? "" : undefined}
-                  data-tool-member={row.grouped ? "" : undefined}
-                  data-after-tools={followsTool && !justTools ? "" : undefined}
-                  key={item.key}
-                  className={`timeline-entry ${justTools ? "tool-entry" : author ? "user-entry" : "agent-entry"}`}
-                  style={{ transform: `translateY(${item.start}px)` }}
-                >
-                  {!justTools && (
-                    <HistoryEntryHeading row={row} author={author} provider={provider} />
-                  )}
-                  <div className="message-body stack">
-                    {history.generation && (
-                      <EntryBody
-                        key={history.generation}
-                        target={target}
-                        generation={history.generation}
-                        entry={row.entry}
-                        delivery={row.delivery}
-                        preferReceipt={provider === "codex"}
-                        provisional={row.provisional}
-                        knownTools={knownTools}
-                        expanded={expanded}
-                        prose={prose}
-                        questions={questions}
-                        observeQuestion={questionJump.observe}
-                        toggle={(key, open) => setExpanded((known) => toggleKey(known, key, open))}
-                        reference={output?.rowId === row.id ? output.reference : undefined}
-                        {...(extraParts?.generation === history.generation &&
-                        extraParts.rowId === row.id
-                          ? { extra: extraParts }
-                          : {})}
-                        onMoreParts={(cursor) => void moreParts(native, row.id, cursor)}
-                        onReadRange={holdOutputRange}
-                        {...(found ? { found } : {})}
-                        onReference={(reference) => {
-                          setFoundOutput(undefined);
-                          setReadingOutput(undefined);
-                          setOutput(reference ? { rowId: row.id, reference } : undefined);
-                        }}
-                      />
-                    )}
-                  </div>
-                </article>
+                <TimelineRow
+                  key={row.kind === "tool-run" || row.kind === "read-pack" ? row.id : item.key}
+                  item={item}
+                  row={row}
+                  previous={entries[item.index - 1]}
+                  measure={list.measureElement}
+                  child={child}
+                  provider={provider}
+                  generation={transcript.generation}
+                  target={target}
+                  preferReceipt={receiptFirst}
+                  knownTools={knownTools}
+                  expanded={expanded}
+                  prose={prose}
+                  questions={questions}
+                  observeQuestion={questionJump.observe}
+                  toggle={(key, open) => setExpanded((known) => toggleKey(known, key, open))}
+                  reference={output?.rowId === row.id ? output.reference : undefined}
+                  {...(extra ? { extra } : {})}
+                  onMoreParts={(itemId, rowId, cursor) => void moreParts(itemId, rowId, cursor)}
+                  onReadRange={holdOutputRange}
+                  {...(found ? { found } : {})}
+                  onReference={(rowId, reference) => {
+                    setFoundOutput(undefined);
+                    setReadingOutput(undefined);
+                    setOutput(reference ? { rowId, reference } : undefined);
+                  }}
+                  onExpandRun={expandRun}
+                  onInspect={inspectRead}
+                />
               );
             })}
-            {history.newer && (
+            {transcript.newer && (
               <button
                 className="timeline-boundary newer"
                 type="button"
-                disabled={history.loading}
-                onClick={() => void history.load("newer")}
+                disabled={transcript.loading}
+                onClick={() => void transcript.load("newer")}
               >
                 Show newer entries
               </button>
@@ -820,24 +700,24 @@ export function Transcript({ target, provider, child, messages, working, questio
           </p>
         )}
       </div>
-      {history.generation && (
+      {transcript.generation && (
         <PromptNavigator
-          key={history.generation}
+          key={transcript.generation}
           target={target}
-          generation={history.generation}
+          generation={transcript.generation}
           following={following}
           rank={prompts.ranks[list.getVirtualItemForOffset(windowTop)?.index ?? 0] ?? 0}
           promptOffsets={prompts.offsets}
           windowCount={prompts.count}
-          hasOlder={history.older}
-          hasNewer={history.newer}
+          hasOlder={transcript.older}
+          hasNewer={transcript.newer}
           onReturnFocus={() => viewport.current?.focus({ preventScroll: true })}
           onJump={(id, locator) => {
             questionJump.cancel();
             followBeforeFind.current = undefined;
-            leaveReopen();
+            leaveReopen(scroll.current);
             setFollowing(false);
-            void history.load("around", { entryId: id, locator });
+            void transcript.load("around", { entryId: id, locator });
           }}
         />
       )}
@@ -845,23 +725,29 @@ export function Transcript({ target, provider, child, messages, working, questio
         jump={questionJump}
         questions={questions}
         latestLabel={
-          history.waiting ? "New messages available" : !following ? "Jump to latest" : undefined
+          transcript.waiting ? "New messages available" : !following ? "Jump to latest" : undefined
         }
         onLatest={latest}
         onChoose={({ page, ...wanted }) => {
-          if (!history.openPrepared(page, wanted)) return false;
+          if (!transcript.openPrepared(page, wanted)) return false;
           followBeforeFind.current = undefined;
-          requestedLatest.current = false;
+          scroll.current.requestedLatest = false;
           setFollowing(false);
           return true;
         }}
         onReveal={() => {
-          leaveReopen();
+          leaveReopen(scroll.current);
           list.cancelScroll();
-          scrollIntent.current = undefined;
+          scroll.current.scrollIntent = undefined;
         }}
         onError={setActionNotice}
       />
     </section>
   );
+}
+
+/** The reader moved: a jump, a reopened page or an adjacent correction no longer holds. */
+function leaveReopen(scroll: TranscriptScroll) {
+  if (scroll.anchor?.jump || scroll.anchor?.reopenPages !== undefined || scroll.anchor?.adjacent)
+    scroll.anchor = undefined;
 }

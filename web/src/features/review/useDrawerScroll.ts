@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { savedValue, saveValue } from "../../lib/view-preferences";
+import { READING_KEYS } from "./reading-keys";
 
 export function useDrawerScroll(key: string | undefined) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -30,8 +31,7 @@ export function useDrawerScroll(key: string | undefined) {
       if (host && !pending) offset = host.scrollTop;
     }
     function keyboard(event: KeyboardEvent) {
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
-        cancelRestore();
+      if (READING_KEYS.has(event.key)) cancelRestore();
     }
     function save() {
       saveValue(storageKey, offset);

@@ -1,17 +1,19 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { Root } from "hast";
-import { canonicalTranscriptMarkdown, transcriptDocument } from "../../../api/transcripts";
-import type { SessionAddress } from "../../../api/transcripts";
-import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
-import { parseMarkdown } from "../../../components/markdown/parse-markdown";
-import { Loading } from "../../../components/Loading";
-import { Notice } from "../../../components/Notice";
-import { useReadingInset } from "../../../hooks/useReadingInset";
-import { useResource } from "../../../hooks/useResource";
-import type { FindDocument } from "./find/destination";
+import { canonicalTranscriptMarkdown, transcriptDocument } from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
+import { MarkdownContent } from "../../../../components/markdown/MarkdownContent";
+import { parseMarkdown } from "../../../../components/markdown/parse-markdown";
+import { Loading } from "../../../../components/Loading";
+import { Notice } from "../../../../components/Notice";
+import { useReadingInset } from "../../useReadingInset";
+import { useResource } from "../../../../hooks/useResource";
+import type { FindDocument } from "../find/destination";
 import { documentDisplay, documentSource, documentTree, unavailableWindow } from "./document";
+import { selectionIn } from "./selection";
+import { SelectionNotice } from "./SelectionNotice";
 
-export function NativeDocument({
+export function DocumentOutput({
   target,
   entryId,
   generation,
@@ -227,12 +229,12 @@ export function NativeDocument({
       <div
         ref={output}
         tabIndex={-1}
-        aria-label="Native output"
+        aria-label="Output"
         data-find-body={
           prepared && !showSource && data?.byteStart === prepared.window.byteStart ? "" : undefined
         }
       >
-        {!shown && range.pending && <Loading label="Reading native output…" />}
+        {!shown && range.pending && <Loading label="Reading output…" />}
         {range.error && <Notice retry={range.retry}>{range.error}</Notice>}
         {shown?.formatUnavailable && (
           <Notice retry={range.retry}>Formatted output is unavailable.</Notice>
@@ -247,26 +249,13 @@ export function NativeDocument({
             data.byteEnd === data.byteLength ? (
             <MarkdownContent source={shown.source} formattingLimit />
           ) : (
-            <pre className="tool-output-line" aria-label="Native output text">
+            <pre className="tool-output-line" aria-label="Output text">
               {shown.source}
             </pre>
           ))}
       </div>
       {!shown?.table && navigation}
-      {blocked && (
-        <Notice>
-          Clear the active text selection to change output ranges.{" "}
-          <button
-            type="button"
-            onClick={() => {
-              getSelection()?.removeAllRanges();
-              setBlocked(false);
-            }}
-          >
-            Clear selection
-          </button>
-        </Notice>
-      )}
+      {blocked && <SelectionNotice onClear={() => setBlocked(false)} />}
     </div>
   );
 }
@@ -296,15 +285,4 @@ function readWindow(
         ? { first: result.page.firstRow, count: result.page.rowCount, total: result.page.totalRows }
         : undefined,
   };
-}
-
-function selectionIn(output: HTMLElement | null) {
-  const selected = getSelection();
-  return Boolean(
-    output &&
-    selected &&
-    !selected.isCollapsed &&
-    selected.rangeCount &&
-    selected.getRangeAt(0).intersectsNode(output),
-  );
 }

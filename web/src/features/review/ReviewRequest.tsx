@@ -7,7 +7,7 @@ import { useResource } from "../../hooks/useResource";
 
 type Input = NonNullable<NonNullable<RunDetail["requestEvidence"]>["input"]>;
 
-export function NativeReviewInput({
+export function ReviewRequest({
   target,
   input,
 }: {

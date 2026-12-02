@@ -1,5 +1,5 @@
 import type { TranscriptToolState } from "../../../api/generated";
-import { HistoryTimestamp } from "./HistoryTimestamp";
+import { ItemTime } from "./ItemTime";
 import { toolKind } from "./tool-activity";
 import type {
   ReadPack,
@@ -124,7 +124,7 @@ export function ToolHeading({
       <span className="tool-heading-meta">
         {state === "failed" && <span className="tool-failed">Failed</span>}
         {state === "running" && <span className="tool-running">Running</span>}
-        {timestamp && <HistoryTimestamp timestamp={timestamp} />}
+        {timestamp && <ItemTime timestamp={timestamp} />}
       </span>
     </span>
   );

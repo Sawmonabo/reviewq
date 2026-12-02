@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { describeError } from "../../../lib/presentation";
 
-export function useHistorySelection(viewport: RefObject<HTMLDivElement | null>) {
+export function useTranscriptSelection(viewport: RefObject<HTMLDivElement | null>) {
   const [pinned, setPinned] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedText, setSelectedText] = useState(false);
   const [diagramFocus, setDiagramFocus] = useState<string>();
@@ -25,26 +24,26 @@ export function useHistorySelection(viewport: RefObject<HTMLDivElement | null>) 
         hasText = range.intersectsNode(host);
         if (hasText)
           for (const node of host.querySelectorAll<HTMLElement>(
-            "[data-native-entry], [data-delivery-row]",
+            "[data-transcript-item], [data-delivery-row]",
           )) {
             const id =
-              node.dataset.deliveryRow ?? node.dataset.questionRow ?? node.dataset.nativeEntry;
+              node.dataset.deliveryRow ?? node.dataset.questionRow ?? node.dataset.transcriptItem;
             if (id && range.intersectsNode(node)) ids.add(id);
           }
       }
       const active = document.activeElement;
-      const focused = active?.closest<HTMLElement>("[data-native-entry], [data-delivery-row]");
+      const focused = active?.closest<HTMLElement>("[data-transcript-item], [data-delivery-row]");
       const id =
         focused && host.contains(focused)
           ? (focused.dataset.deliveryRow ??
             focused.dataset.questionRow ??
-            focused.dataset.nativeEntry)
+            focused.dataset.transcriptItem)
           : undefined;
       if (id) ids.add(id);
       const previous = selectionState.current;
       const diagram =
         id &&
-        (previous.diagram === id || focused?.hasAttribute("data-live-entry")) &&
+        (previous.diagram === id || focused?.hasAttribute("data-live-item")) &&
         active?.closest(".mermaid-figure")
           ? id
           : undefined;
@@ -85,7 +84,7 @@ export function useHistorySelection(viewport: RefObject<HTMLDivElement | null>) 
       !host ||
       !figure ||
       !host.contains(figure) ||
-      figure.closest<HTMLElement>("[data-native-entry]")?.dataset.nativeEntry !== entryId
+      figure.closest<HTMLElement>("[data-transcript-item]")?.dataset.transcriptItem !== entryId
     )
       return false;
     const bounds = figure.getBoundingClientRect();
@@ -94,32 +93,4 @@ export function useHistorySelection(viewport: RefObject<HTMLDivElement | null>) 
   }
 
   return { pinned, selectedText, focusedDiagram, isDiagramVisible, clear };
-}
-
-export function HistorySelection({
-  onClear,
-  onError,
-}: {
-  readonly onClear: () => void;
-  readonly onError: (message: string) => void;
-}) {
-  return (
-    <div className="timeline-controls">
-      <button
-        type="button"
-        onClick={() => {
-          const value = getSelection()?.toString();
-          if (value)
-            void navigator.clipboard
-              .writeText(value)
-              .catch((failure: unknown) => onError(describeError(failure)));
-        }}
-      >
-        Copy selection
-      </button>
-      <button type="button" onClick={onClear}>
-        Clear selection
-      </button>
-    </div>
-  );
 }

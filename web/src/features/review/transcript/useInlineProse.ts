@@ -4,17 +4,7 @@ import type { DocumentDisplay, TranscriptItem, TranscriptPart } from "../../../a
 import { transcriptContent } from "../../../api/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
-import { completeDocument, documentTree } from "./document";
-
-const MAX_INLINE_BYTES = 64 * 1024;
-const MAX_NEARBY_REFERENCES = 6;
-const MAX_REQUESTS = 2;
-const MAX_CACHED_REFERENCES = 16;
-const PREPARE_MIN_BYTES = 8 * 1024;
-const PREPARE_IDLE_MS = 20;
-const PREPARE_TIMEOUT_MS = 300;
-const empty: ReadonlyMap<string, InlineProse | null> = new Map();
-const encoder = new TextEncoder();
+import { completeDocument, documentTree } from "./output/document";
 
 export type InlineProse = { readonly display?: DocumentDisplay | null | undefined } & (
   | { readonly kind: "source" | "formatting-limit"; readonly text: string }
@@ -27,16 +17,20 @@ type Cache = {
   readonly entries: ReadonlyMap<string, InlineProse | null>;
 };
 
-function proseBytes(entry: TranscriptItem, part: TranscriptPart) {
-  return "textBytes" in part && typeof part.textBytes === "number"
-    ? part.textBytes
-    : (entry.textBytes ?? 0);
-}
+const MAX_INLINE_BYTES = 64 * 1024;
+const MAX_NEARBY_REFERENCES = 6;
+const MAX_REQUESTS = 2;
+const MAX_CACHED_REFERENCES = 16;
+const PREPARE_MIN_BYTES = 8 * 1024;
+const PREPARE_IDLE_MS = 20;
+const PREPARE_TIMEOUT_MS = 300;
+const empty: ReadonlyMap<string, InlineProse | null> = new Map();
+const encoder = new TextEncoder();
 
 export function inlineProseReference(entry: TranscriptItem, part: TranscriptPart) {
   const bytes = proseBytes(entry, part);
   if (
-    (part.kind !== "assistant_text" && part.kind !== "user_prompt" && part.kind !== "assignment") ||
+    (part.kind !== "assistant_text" && part.kind !== "user_prompt") ||
     !bytes ||
     bytes > MAX_INLINE_BYTES
   )
@@ -241,6 +235,12 @@ export function useInlineProse(
   }, [cache, generation, runId, scope, sessionKey, wanted]);
 
   return shown.scope === scope ? shown.entries : empty;
+}
+
+function proseBytes(entry: TranscriptItem, part: TranscriptPart) {
+  return "textBytes" in part && typeof part.textBytes === "number"
+    ? part.textBytes
+    : (entry.textBytes ?? 0);
 }
 
 function cancelRequests(requests: Map<string, AbortController>) {
