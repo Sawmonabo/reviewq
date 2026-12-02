@@ -1,15 +1,16 @@
+//! A merge request's changed paths, read a hundred at a time from GitLab's GraphQL API.
+
 use reviewq_core::Error;
-use reviewq_core::changes::{PatchFile, PatchPath, PatchPathCursor, PatchPathPage};
+use reviewq_core::changes::{PatchPath, PatchPathCursor, PatchPathPage};
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::json;
 
-use super::{
-    DiffRefs, GitLab, MAX_PATCH_FILES, file_lookup_key, first_ordinal, git_sha, revision_from_refs,
-    safe_path, wire,
-};
+use super::changes::{MAX_PATCH_FILES, file_lookup_key, revision_from_refs};
+use super::client::GitLab;
+use super::diffs::{DiffRefs, git_sha, safe_path};
 
 const PATHS_PER_PAGE: u32 = 100;
 const MAX_PATH_PAGE_BYTES: usize = 1024 * 1024;
@@ -82,49 +83,6 @@ struct PageInfo {
 }
 
 impl GitLab {
-    pub(super) async fn find_diff_file(
-        &self,
-        source: &MrIdentity,
-        guessed_page: u32,
-        limit: u16,
-        hint: &str,
-        page_files: &[PatchFile],
-    ) -> Result<(u32, String), Error> {
-        let (_, digest) = hint.split_once('-').ok_or(Error::InvalidRequest)?;
-        if let Some(file) = page_files
-            .iter()
-            .find(|file| matches_digest(&file.id, digest))
-        {
-            return Ok((guessed_page, file.id.clone()));
-        }
-
-        // A catalog hint may nominate the wrong REST ordinal. Search ten paths at
-        // a time even when the selection asks for only one result.
-        let search_limit = 10;
-        let mut page = 1;
-        while first_ordinal(page, search_limit).is_ok() {
-            if limit == search_limit && page == guessed_page {
-                page += 1;
-                continue;
-            }
-            let first = first_ordinal(page, search_limit)?;
-            let (body, next) = self.receive_diff_page(source, page, search_limit).await?;
-            let digest = digest.to_owned();
-            let found = body
-                .decode(move |body| wire::find_file(body, first, search_limit, &digest))
-                .await?;
-            if let Some(id) = found {
-                let ordinal = super::ordinal(&id).ok_or(Error::Unavailable)?;
-                return Ok((1 + (ordinal - 1) / u32::from(limit), id));
-            }
-            let Some(next) = next else {
-                break;
-            };
-            page = next;
-        }
-        Err(Error::NotFound)
-    }
-
     pub(super) async fn path_page(
         &self,
         source: MrIdentity,
@@ -169,8 +127,8 @@ impl GitLab {
             return Err(Error::NotFound);
         }
         let head = git_sha(mr.diff_head_sha.as_deref().ok_or(Error::Unavailable)?)?;
-        let refs = mr.diff_refs.ok_or(Error::Unavailable)?;
-        let revision = revision_from_refs(&source, refs, head, Some(&revision))?;
+        let refs = mr.diff_refs.ok_or(Error::Unavailable)?.parsed(head)?;
+        let revision = revision_from_refs(&source, &refs, Some(&revision))?;
         let paths = mr.paths.ok_or(Error::Unavailable)?;
         if paths.nodes.len() > PATHS_PER_PAGE as usize {
             return Err(Error::Unavailable);
@@ -223,8 +181,4 @@ impl GitLab {
 
 fn valid_provider_cursor(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && value.bytes().all(|byte| byte.is_ascii_graphic())
-}
-
-pub(super) fn matches_digest(id: &str, digest: &str) -> bool {
-    id.split_once('-').is_some_and(|(_, value)| value == digest)
 }

@@ -1,3 +1,6 @@
+//! Finding one merge request: by its web address, by `group/project!iid`, or as the
+//! authenticated account sees its head.
+
 use std::borrow::Cow;
 
 use percent_encoding::percent_decode_str;
@@ -9,9 +12,11 @@ use reviewq_core::providers::git_hosting::provider::{
 use reviewq_core::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::{GitLab, METADATA_LIMIT, MergeRequest, Project, merge_request_state};
+use super::client::{GitLab, METADATA_LIMIT, Project};
+use super::merge_requests::{MergeRequest, merge_request_state};
 
 /// As many candidate tickets as tracking one merge request checks. Each is one read at Jira
 /// in turn, and a title that names more is a release list, not the merge request's own work.
@@ -21,6 +26,40 @@ enum Target<'a> {
     Web(Url),
     Project { path: &'a str, iid: MergeRequestIid },
     Ticket(String),
+}
+
+impl<'a> Target<'a> {
+    fn parse(target: &'a str) -> Result<Self, Error> {
+        if let Ok(url) = Url::parse(target) {
+            if !url.username().is_empty()
+                || url.password().is_some()
+                || !matches!(url.scheme(), "http" | "https")
+            {
+                return Err(Error::InvalidRequest);
+            }
+            return Ok(Self::Web(url));
+        }
+        if let Some((project, iid)) = target.rsplit_once('!') {
+            if !valid_path(project) {
+                return Err(Error::InvalidRequest);
+            }
+            return Ok(Self::Project {
+                path: project,
+                iid: iid.parse().map_err(|_| Error::InvalidRequest)?,
+            });
+        }
+        let (prefix, number) = target.split_once('-').ok_or(Error::InvalidRequest)?;
+        if prefix.is_empty()
+            || prefix.len() > 40
+            || number.is_empty()
+            || number.len() > 19
+            || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || !number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(Self::Ticket(target.to_ascii_uppercase()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -43,11 +82,9 @@ impl GitLab {
         if self.account.is_some_and(|expected| expected != actor) {
             return Err(Error::Conflict);
         }
-        let payload = self
-            .merge_request_payload(&identity.project_id().to_string(), identity.iid())
+        let row: MergeRequestHead = self
+            .merge_request_json(&identity.project_id().to_string(), identity.iid())
             .await?;
-        let row: MergeRequestHead =
-            serde_json::from_slice(&payload).map_err(|_| Error::Unavailable)?;
         if row.project_id != identity.project_id().get() || row.iid != identity.iid().get() {
             return Err(Error::Conflict);
         }
@@ -78,7 +115,7 @@ impl GitLab {
             .collect();
         let (id, row) = self.direct_row(projects, &path, iid).await?;
         let candidate_tickets =
-            super::tickets::candidate_keys(&row.title, &row.source_branch, TRACKED_KEYS)?;
+            self.candidate_keys(&row.title, &row.source_branch, TRACKED_KEYS)?;
         Ok(UnverifiedTrack {
             review: self.review(id, &path, row)?,
             candidate_tickets,
@@ -94,7 +131,7 @@ impl GitLab {
             Target::Ticket(key) => {
                 // Only a key Jira could issue: the stored history keeps no other, so a key
                 // such as `ABC-0123` would be looked for among open merge requests alone.
-                if !crate::jira::valid_issue_key(&key) {
+                if !(self.is_key)(&key) {
                     return Err(Error::InvalidRequest);
                 }
                 let key = key.parse().map_err(|_| Error::InvalidRequest)?;
@@ -190,26 +227,20 @@ impl GitLab {
         project: &str,
         iid: MergeRequestIid,
     ) -> Result<MergeRequest, Error> {
-        let bytes = self.merge_request_payload(project, iid).await?;
-        let row: MergeRequest = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let row: MergeRequest = self.merge_request_json(project, iid).await?;
         if row.iid != iid.get() {
             return Err(Error::Conflict);
         }
         Ok(row)
     }
 
-    async fn merge_request_payload(
+    async fn merge_request_json<T: DeserializeOwned>(
         &self,
         project: &str,
         iid: MergeRequestIid,
-    ) -> Result<Vec<u8>, Error> {
-        let mut url = self.url("api/v4/projects/")?;
-        url.path_segments_mut()
-            .map_err(|_| Error::Internal)?
-            .pop_if_empty()
-            .push(project)
-            .extend(["merge_requests", &iid.to_string()]);
-        self.get(url, METADATA_LIMIT).await.map(|(_, bytes)| bytes)
+    ) -> Result<T, Error> {
+        self.get_json(self.mr_url(project, iid, &[])?, METADATA_LIMIT)
+            .await
     }
 
     fn web_address<'a>(&self, url: &'a Url) -> Result<(Cow<'a, str>, MergeRequestIid), Error> {
@@ -235,40 +266,6 @@ pub(super) fn project_path(row: &MergeRequest) -> Result<String, Error> {
     match Target::parse(full) {
         Ok(Target::Project { path, iid }) if iid.get() == row.iid => Ok(path.to_owned()),
         _ => Err(Error::Unavailable),
-    }
-}
-
-impl<'a> Target<'a> {
-    fn parse(target: &'a str) -> Result<Self, Error> {
-        if let Ok(url) = Url::parse(target) {
-            if !url.username().is_empty()
-                || url.password().is_some()
-                || !matches!(url.scheme(), "http" | "https")
-            {
-                return Err(Error::InvalidRequest);
-            }
-            return Ok(Self::Web(url));
-        }
-        if let Some((project, iid)) = target.rsplit_once('!') {
-            if !valid_path(project) {
-                return Err(Error::InvalidRequest);
-            }
-            return Ok(Self::Project {
-                path: project,
-                iid: iid.parse().map_err(|_| Error::InvalidRequest)?,
-            });
-        }
-        let (prefix, number) = target.split_once('-').ok_or(Error::InvalidRequest)?;
-        if prefix.is_empty()
-            || prefix.len() > 40
-            || number.is_empty()
-            || number.len() > 19
-            || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            || !number.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return Err(Error::InvalidRequest);
-        }
-        Ok(Self::Ticket(target.to_ascii_uppercase()))
     }
 }
 

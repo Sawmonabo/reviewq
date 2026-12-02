@@ -1,0 +1,215 @@
+//! One open GitLab connection: its origin, token, lease and account, and the reads every part of
+//! the GitLab folder shares.
+
+use std::sync::Arc;
+
+use reviewq_core::Error;
+use reviewq_core::access::GITLAB;
+use reviewq_core::changes::discussions::observations::DiscussionCache;
+use reviewq_core::providers::connections::Identity;
+use reviewq_core::providers::git_hosting::GitHostingOrigin;
+use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
+use reviewq_core::providers::git_hosting::services::GitHostingServices;
+use reviewq_core::providers::http::{HeaderMap, HeaderName, HeaderValue, HttpClient, Request};
+use reviewq_core::providers::{origin, safe_label};
+use reviewq_core::settings::SourceLease;
+use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_utils::text::bounded_line;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use url::Url;
+
+use super::changes::Leases;
+
+pub(super) const METADATA_LIMIT: usize = 1024 * 1024;
+/// The longest project path ReviewQ keeps.
+const MAX_PROJECT_PATH_BYTES: usize = 512;
+
+/// A GitLab client pinned to one configured, verified transport origin.
+#[derive(Clone)]
+pub(super) struct GitLab {
+    pub(super) origin: Url,
+    pub(super) identity: GitHostingOrigin,
+    pub(super) http: Arc<HttpClient>,
+    headers: HeaderMap,
+    pub(super) patches: Leases,
+    pub(super) discussions: Arc<DiscussionCache>,
+    pub(super) lease: Option<SourceLease>,
+    pub(super) account: Option<u64>,
+    /// The registered issue tracker's key check.
+    pub(super) is_key: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+impl GitLab {
+    /// Opens a connection to the saved `origin` with `token`, under the rule the origin was
+    /// saved with.
+    pub(super) fn open(
+        origin_text: &str,
+        token: &str,
+        services: &GitHostingServices,
+    ) -> Result<Self, Error> {
+        let origin = origin(origin_text, services.validation)?;
+        let identity = GitHostingOrigin::from_canonical(&origin.origin().ascii_serialization())
+            .map_err(|_| Error::InvalidRequest)?;
+        let mut value = HeaderValue::from_str(token).map_err(|_| Error::InvalidRequest)?;
+        value.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(HeaderName::from_static("private-token"), value);
+        Ok(Self {
+            origin,
+            identity,
+            http: services.http.clone(),
+            headers,
+            patches: Leases::new(services.scratch_dir.clone()),
+            discussions: Arc::default(),
+            lease: None,
+            account: None,
+            is_key: services.is_key.clone(),
+        })
+    }
+
+    pub(super) fn configured_project(&self, project_id: ProjectId) -> ConfiguredProject {
+        ConfiguredProject {
+            origin: self.identity.clone(),
+            project_id,
+        }
+    }
+
+    pub(super) async fn project(&self, project_id: ProjectId) -> Result<Project, Error> {
+        let url = self.url(&format!("api/v4/projects/{project_id}"))?;
+        let project = self.project_metadata(url).await?;
+        if project.id != project_id.get() {
+            return Err(Error::Conflict);
+        }
+        Ok(project)
+    }
+
+    pub(super) async fn project_metadata(&self, url: Url) -> Result<Project, Error> {
+        let project: Project = self.get_json(url, METADATA_LIMIT).await?;
+        if !bounded_line(&project.path_with_namespace, MAX_PROJECT_PATH_BYTES) {
+            return Err(Error::Unavailable);
+        }
+        Ok(project)
+    }
+
+    /// The account the token belongs to, with its username as the label.
+    pub(super) async fn current_user(&self) -> Result<Identity, Error> {
+        let user = self.user(METADATA_LIMIT).await?;
+        if !valid_id(user.id) {
+            return Err(Error::Unavailable);
+        }
+        let label = safe_label(user.username.as_deref().ok_or(Error::Unavailable)?, 512)?;
+        Ok(Identity {
+            id: user.id.to_string(),
+            label,
+        })
+    }
+
+    /// The user the token belongs to, read up to `limit` bytes.
+    pub(super) async fn user(&self, limit: usize) -> Result<User, Error> {
+        self.get_json(self.url("api/v4/user")?, limit).await
+    }
+
+    pub(super) fn url(&self, path: &str) -> Result<Url, Error> {
+        self.origin.join(path).map_err(|_| Error::Internal)
+    }
+
+    /// `api/v4/projects/{project}/merge_requests/{iid}`, then each of `leaf`, where `project` is
+    /// the project's ID or full path. Each part is one path segment.
+    pub(super) fn mr_url(
+        &self,
+        project: &str,
+        iid: MergeRequestIid,
+        leaf: &[&str],
+    ) -> Result<Url, Error> {
+        let mut url = self.url("api/v4/projects/")?;
+        url.path_segments_mut()
+            .map_err(|_| Error::Internal)?
+            .pop_if_empty()
+            .push(project)
+            .extend(["merge_requests", &iid.to_string()])
+            .extend(leaf);
+        Ok(url)
+    }
+
+    pub(super) async fn get(&self, url: Url, max: usize) -> Result<(HeaderMap, Vec<u8>), Error> {
+        if url.origin() != self.origin.origin() {
+            return Err(Error::Forbidden);
+        }
+        self.http.bounded(self.request(url), max).await
+    }
+
+    /// `get`, with the body read as JSON; `Unavailable` when it is not `T`.
+    pub(super) async fn get_json<T: DeserializeOwned>(
+        &self,
+        url: Url,
+        max: usize,
+    ) -> Result<T, Error> {
+        let (_, body) = self.get(url, max).await?;
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+    }
+
+    /// A GET of `url` with the token and the settings lease. GitLab's answers carry the retry
+    /// and rate-limit headers the shared client reads.
+    /// [GitLab](https://docs.gitlab.com/administration/settings/user_and_ip_rate_limits/)
+    pub(super) fn request(&self, url: Url) -> Request<'_> {
+        Request {
+            texts: &GITLAB,
+            url,
+            headers: self.headers.clone(),
+            lease: self.lease.as_ref(),
+            gateway: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Project {
+    pub(super) id: u64,
+    pub(super) path_with_namespace: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Author {
+    pub(super) id: u64,
+    pub(super) username: String,
+}
+
+/// A GitLab user as its user, approval and reviewer replies send one. A reader that needs
+/// `username` or `name` answers `Unavailable` without it.
+#[derive(Deserialize)]
+pub(super) struct User {
+    pub(super) id: u64,
+    pub(super) username: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) public_email: Option<String>,
+}
+
+/// The page after `page` from GitLab's `x-next-page` header, or `None` on the last page.
+pub(super) fn next_page(headers: &HeaderMap, page: u32) -> Result<Option<u32>, Error> {
+    let Some(value) = headers.get("x-next-page").filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let next: u32 = value
+        .to_str()
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .ok_or(Error::Unavailable)?;
+    if page.checked_add(1) != Some(next) {
+        return Err(Error::Unavailable);
+    }
+    Ok(Some(next))
+}
+
+/// Whether GitLab's numeric ID is one ReviewQ keeps: 1 to `i64::MAX`.
+pub(super) fn valid_id(id: u64) -> bool {
+    (1..=i64::MAX as u64).contains(&id)
+}
+
+/// The text GitLab's IDs are written in: the decimal of a number ReviewQ keeps.
+pub(super) fn canonical_number(text: &str) -> Option<String> {
+    text.parse::<u64>()
+        .ok()
+        .filter(|number| valid_id(*number))
+        .map(|number| number.to_string())
+}

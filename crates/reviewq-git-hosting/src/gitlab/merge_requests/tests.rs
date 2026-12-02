@@ -1,12 +1,13 @@
 use std::sync::{Arc, Mutex};
 
+use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::git_hosting::update_seek::UpdateSeek;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_protocol::ids::provider::ProjectId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::GitLab;
+use super::super::client::GitLab;
 
 /// GitLab answers each request with the next of `answers`, a status line and headers; it
 /// keeps the request lines it was sent.
@@ -69,14 +70,14 @@ async fn a_page_past_the_body_limit_is_read_in_smaller_pages() {
     answers.extend((0..6).map(|read| page(read * 19, 20, true)));
     answers.push(page(6 * 19, 1, false));
     let (origin, requests) = serve(answers).await;
-    let profile = tempfile::tempdir().unwrap();
-    let gitlab = GitLab::new(
-        &origin,
-        None,
-        profile.path().to_owned(),
-        Arc::new(HttpClient::new().unwrap()),
-    )
-    .unwrap();
+    let scratch_dir = tempfile::tempdir().unwrap();
+    let services = GitHostingServices {
+        http: Arc::new(HttpClient::new().unwrap()),
+        scratch_dir: scratch_dir.path().to_owned(),
+        validation: true,
+        is_key: Arc::new(|_| false),
+    };
+    let gitlab = GitLab::open(&origin, "test-token", &services).unwrap();
     let project = ProjectId::try_from(7_u64).unwrap();
     let mut seek = UpdateSeek::new(None);
     let mut first = None;

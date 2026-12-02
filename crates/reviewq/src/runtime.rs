@@ -14,17 +14,18 @@ use reviewq_core::hosts::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, reco
 use reviewq_core::launch::{LaunchStore, NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::notifications::DesktopStore;
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
-use reviewq_core::providers::git_hosting::provider::GitHostingConnection;
+use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
+use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::reports::DrawingRenderer;
 use reviewq_core::settings::{NativeSkills, RuntimeSources};
 use reviewq_core::sources::SourceRefreshStore;
-use reviewq_core::workspace::{WorkspaceConfig, WorkspaceStore};
 use reviewq_core::{Core, Options};
+use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
-    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, Terminal,
-    TerminalProvider, Workflows,
+    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, SourceAccounts, Terminal,
+    TerminalProvider, Workflows, valid_issue_key,
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
@@ -148,56 +149,24 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         },
     )?;
     let network = Arc::new(HttpClient::new()?);
+    let git_hosting = GitHostingRegistry::new(
+        GIT_HOSTING_PROVIDERS,
+        &GitHostingServices {
+            http: network.clone(),
+            scratch_dir: profile.clone(),
+            validation: options.validation,
+            is_key: Arc::new(valid_issue_key),
+        },
+    )?;
     let settings_sources = Arc::new(SourceAccounts::new(
         network.clone(),
-        profile.clone(),
         options.validation,
+        git_hosting,
     ));
-    let source = match options.gitlab.as_ref() {
-        Some(origin) => {
-            let url = reqwest::Url::parse(origin)?;
-            if !url
-                .host_str()
-                .and_then(|host| {
-                    host.trim_matches(['[', ']'])
-                        .parse::<std::net::IpAddr>()
-                        .ok()
-                })
-                .is_some_and(|ip| ip.is_loopback())
-            {
-                return Err("validation sources must be loopback".into());
-            }
-            Some(GitLab::new(origin, None, profile.clone(), network.clone())?)
-        }
-        None => None,
-    };
-    if let Some(source) = source.as_ref() {
-        let actor = Actor::local_operator();
-        let current = store.workspace_context(actor.clone()).await?.value;
-        let mut projects = options
-            .projects
-            .iter()
-            .map(|id| source.configured_project(*id))
-            .collect::<Vec<_>>();
-        projects.sort_by_key(|project| project.project_id);
-        projects.dedup();
-        if current.projects != projects {
-            store
-                .replace_workspace(actor, current.revision, WorkspaceConfig { projects })
-                .await?;
-        }
-    }
-    let validation_source = source.map(|source| {
-        let gitlab = Arc::new(source);
-        GitHostingConnection {
-            reviews: gitlab.clone(),
-            changes: gitlab,
-        }
-    });
     let source = Arc::new(RuntimeSources::new(
         Core::clone(&store),
         settings_sources.clone(),
-        validation_source,
+        None,
     ));
     let codex_executable = options.codex_bin.or_else(|| {
         default_executable(

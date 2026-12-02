@@ -22,7 +22,7 @@ mod archive;
 mod issues;
 mod tickets;
 pub(crate) use issues::valid_project;
-pub(crate) use tickets::valid_issue_key;
+pub use tickets::valid_issue_key;
 
 const METADATA_LIMIT: usize = 1024 * 1024;
 const PAGE_LIMIT: usize = 100;

@@ -1,15 +1,13 @@
 use std::collections::HashSet;
 
 use reviewq_core::Error;
-use reviewq_core::providers::connections::{Connection, SavedConnection};
+use reviewq_core::providers::connections::SavedConnection;
 use reviewq_core::providers::issue_trackers::provider::BoardScope;
-use reviewq_core::settings::read_checkout;
 use reviewq_core::settings::workspace::{
-    CheckoutBinding, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
-    WorkspaceDraft, WorkspaceScope,
+    MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryDraft, WorkspaceDraft,
+    WorkspaceScope,
 };
 use reviewq_protocol::api::settings::BoardType;
-use reviewq_protocol::ids::provider::ProjectId;
 
 use super::SourceAccounts;
 use crate::jira::{Jira, valid_estimate_field, valid_project};
@@ -25,7 +23,7 @@ impl SourceAccounts {
             boards,
             repositories,
             additional_reviewers,
-        } = draft;
+        } = &draft;
         if repositories.len() > MAX_CONFIGURED_REPOSITORIES
             || boards.len() > MAX_CONFIGURED_BOARDS
             || additional_reviewers.len() > 256
@@ -41,7 +39,7 @@ impl SourceAccounts {
             .iter()
             .map(|repo| repo.project)
             .collect::<HashSet<_>>();
-        for board in &boards {
+        for board in boards {
             if !valid_id(board.board_id)
                 || board.scope_id.is_empty()
                 || board.scope_id.len() > 512
@@ -66,36 +64,20 @@ impl SourceAccounts {
                 return Err(Error::InvalidRequest);
             }
         }
-        let Connection::GitLab { origin } = &gitlab.account.connection else {
-            return Err(Error::InvalidRequest);
-        };
-        let gitlab = self.gitlab(
-            origin,
-            gitlab.token.as_ref().ok_or(Error::PreconditionFailed)?,
-        )?;
+        let verified = self
+            .gitlab()?
+            .verify_projects(gitlab, &draft, &skill_rule)
+            .await?;
+        let WorkspaceDraft {
+            boards,
+            additional_reviewers,
+            ..
+        } = draft;
         let mut scope = WorkspaceScope {
             additional_reviewers,
+            repositories: verified.repositories,
             ..WorkspaceScope::default()
         };
-        for repo in repositories {
-            let path = gitlab.verify_project(repo.project).await?;
-            let checkout = match repo.checkout {
-                Some(path) => Some(checked_checkout(&gitlab, repo.project, &path).await?),
-                None if repo.default_skills.codex.is_none()
-                    && repo.default_skills.claude.is_none() =>
-                {
-                    None
-                }
-                None => return Err(Error::InvalidRequest),
-            };
-            scope.repositories.push(RepositoryBinding {
-                project: repo.project,
-                path,
-                checkout,
-                board_selection: repo.board_selection,
-                default_skills: repo.default_skills,
-            });
-        }
         if boards.is_empty() {
             return Ok(scope);
         }
@@ -156,16 +138,12 @@ impl SourceAccounts {
     }
 }
 
-pub(super) async fn checked_checkout(
-    source: &crate::GitLab,
-    project: ProjectId,
-    path: &reviewq_utils::fs::AbsolutePath,
-) -> Result<CheckoutBinding, Error> {
-    let (checked, remote) = read_checkout(path).await?;
-    source
-        .verify_checkout_remote(source.configured_project(project), remote)
-        .await?;
-    Ok(checked)
+/// A repository without a checkout has no default skill: a skill runs in the checkout.
+fn skill_rule(repo: &RepositoryDraft) -> Result<(), Error> {
+    if repo.default_skills.codex.is_some() || repo.default_skills.claude.is_some() {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
 }
 
 fn valid_id(id: u64) -> bool {

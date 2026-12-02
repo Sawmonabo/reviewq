@@ -1,16 +1,20 @@
+//! GitLab's projects: checking one, and the project catalog the settings page searches.
+
 use std::borrow::Cow;
 use std::collections::HashSet;
 
 use percent_encoding::percent_decode_str;
 use reviewq_core::Error;
 use reviewq_core::providers::connections::{
-    CatalogItem, CatalogKind, CatalogPage, CatalogQuery, Identity, ProjectView,
+    CatalogItem, CatalogKind, CatalogPage, CatalogQuery, ProjectView,
 };
+use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::provider::ProjectId;
-use serde::Deserialize;
 use url::Url;
 
-use super::{GitLab, METADATA_LIMIT, Project, next_page};
+use super::client::{GitLab, METADATA_LIMIT, Project, next_page};
+use super::lookup::valid_path;
+use super::remote::{SSH_SCHEME, SSH_USER};
 
 enum ProjectLookup<'a> {
     Id(Option<ProjectId>),
@@ -20,30 +24,12 @@ enum ProjectLookup<'a> {
     },
 }
 
-#[derive(Deserialize)]
-struct User {
-    id: u64,
-    username: String,
-}
-
 impl GitLab {
-    pub(crate) async fn verify_project(&self, id: ProjectId) -> Result<String, Error> {
+    pub(super) async fn verify_project(&self, id: ProjectId) -> Result<String, Error> {
         Ok(self.project(id).await?.path_with_namespace)
     }
-    pub(crate) async fn current_user(&self) -> Result<Identity, Error> {
-        let (_, body) = self.get(self.url("api/v4/user")?, METADATA_LIMIT).await?;
-        let user: User = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
-        if !(1..=i64::MAX as u64).contains(&user.id) {
-            return Err(Error::Unavailable);
-        }
-        let label = reviewq_core::providers::safe_label(&user.username, 512)?;
-        Ok(Identity {
-            id: user.id.to_string(),
-            label,
-        })
-    }
 
-    pub(crate) async fn project_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
+    pub(super) async fn project_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         let CatalogKind::Projects(view) = query.kind else {
             return Err(Error::InvalidRequest);
         };
@@ -137,7 +123,7 @@ impl GitLab {
         }
         if text.contains("://") {
             let url = Url::parse(text).map_err(|_| Error::InvalidRequest)?;
-            if url.scheme() == "ssh" {
+            if url.scheme() == SSH_SCHEME {
                 let path = self
                     .ssh_project_path(&url)
                     .map_err(|_| Error::InvalidRequest)?;
@@ -156,7 +142,10 @@ impl GitLab {
             }
             return clone_lookup(path).map(Some);
         }
-        if text.starts_with("git@") {
+        if text
+            .strip_prefix(SSH_USER)
+            .is_some_and(|address| address.starts_with('@'))
+        {
             let path = self
                 .scp_project_path(text)
                 .map_err(|_| Error::InvalidRequest)?;
@@ -263,7 +252,7 @@ fn numeric_lookup(value: &str) -> Option<ProjectLookup<'static>> {
 }
 
 fn catalog_project_path(path: &str) -> bool {
-    super::lookup::valid_path(path)
+    valid_path(path)
         && path.split('/').all(|segment| segment != "-")
         && path
             .bytes()
@@ -280,7 +269,7 @@ fn apply_view(url: &mut Url, view: ProjectView) {
 }
 
 fn project_item(id: ProjectId, path: String) -> Result<CatalogItem, Error> {
-    let path = reviewq_core::providers::safe_label(&path, 512)?;
+    let path = safe_label(&path, 512)?;
     Ok(CatalogItem {
         id: id.to_string(),
         label: path.clone(),

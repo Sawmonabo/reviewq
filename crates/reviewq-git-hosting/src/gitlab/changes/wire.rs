@@ -5,23 +5,24 @@ use std::sync::Arc;
 use reviewq_core::Error;
 use reviewq_core::changes::{PatchFile, PatchMetrics, PatchRead};
 use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::diffs::DiffFileFacts;
 use reviewq_core::providers::http::ResponseReader;
 use reviewq_protocol::api::changes::PatchAvailability;
 use sha2::{Digest, Sha256};
-use struson::reader::{JsonReader, JsonStreamReader};
 
-use super::lease::{Body, MEMORY_LIMIT, ScratchFile, ScratchKey, Storage};
-use super::paths::matches_digest;
-use super::source::{IndexBuilder, SourceIndex};
-use super::{file_lookup_key, hex, safe_path};
-
-mod search;
-mod stats;
-mod window;
+use super::super::diffs::{self, invalid};
 pub(super) use search::find_matches;
 use stats::DiffStats;
 pub(super) use stats::{HUNK_HEADER_PREFIX, hunk_ranges};
 use window::Capture;
+
+use super::lease::{Body, MEMORY_LIMIT, ScratchFile, ScratchKey, Storage};
+use super::source::{IndexBuilder, SourceIndex};
+use super::{file_lookup_key, hex};
+
+mod search;
+mod stats;
+mod window;
 
 const SMALL_PATCH_BYTES: usize = 32 * 1024;
 const SMALL_PATCHES_PER_PAGE_BYTES: usize = 128 * 1024;
@@ -48,199 +49,10 @@ pub(super) enum BodyPolicy {
     ReadAhead,
 }
 
-#[derive(Default)]
-struct Diff {
-    old_path: Option<String>,
-    new_path: Option<String>,
-    renamed: Option<bool>,
-    created: Option<bool>,
-    deleted: Option<bool>,
-    collapsed: bool,
-    too_large: bool,
-    binary: bool,
-}
-
 pub(super) struct DiffPage {
     pub files: Vec<PatchFile>,
     pub selected: Option<(PatchFile, Body)>,
     pub small: Vec<(usize, Arc<Body>)>,
-}
-
-pub(super) fn decode(
-    wire: ResponseReader,
-    profile: &Path,
-    first: u32,
-    limit: u16,
-    selection: &Selection,
-) -> Result<DiffPage, Error> {
-    let mut reader = JsonStreamReader::new(wire);
-    reader.begin_array().map_err(invalid)?;
-    let preferred = selection.preferred.as_deref();
-    let preferred_index = preferred.and_then(super::ordinal);
-    let mut files = Vec::new();
-    let mut selected = None;
-    let mut small = Vec::new();
-    let mut remaining = SMALL_PATCHES_PER_PAGE_BYTES;
-    while reader.has_next().map_err(invalid)? {
-        if files.len() >= usize::from(limit) {
-            return Err(Error::Unavailable);
-        }
-        let index = first + files.len() as u32;
-        let primary = preferred_index.map_or(selection.default && selected.is_none(), |value| {
-            value == index
-        });
-        let retain = if primary {
-            Retain::Selected(selection, index)
-        } else {
-            Retain::Small(remaining.min(SMALL_PATCH_BYTES))
-        };
-        let (file, _, body) =
-            read_item(&mut reader, index, |string| body(string, profile, &retain))?;
-        if let Some(body) = body.filter(|_| file.availability == PatchAvailability::Complete) {
-            if primary && preferred.is_none_or(|required| required == file.id) {
-                selected = Some((file.clone(), body));
-            } else if !primary
-                && let Some(bytes) = body.memory()
-                && bytes.capacity() <= remaining
-            {
-                remaining -= bytes.capacity();
-                small.push((files.len(), Arc::new(body)));
-            }
-        }
-        files.push(file);
-    }
-    reader.end_array().map_err(invalid)?;
-    reader.consume_trailing_whitespace().map_err(invalid)?;
-    Ok(DiffPage {
-        files,
-        selected,
-        small,
-    })
-}
-
-pub(super) fn find_file(
-    wire: ResponseReader,
-    first: u32,
-    limit: u16,
-    digest: &str,
-) -> Result<Option<String>, Error> {
-    let mut reader = JsonStreamReader::new(wire);
-    reader.begin_array().map_err(invalid)?;
-    let mut ordinal = first;
-    let mut found = None;
-    while reader.has_next().map_err(invalid)? {
-        if ordinal - first >= u32::from(limit) {
-            return Err(Error::Unavailable);
-        }
-        let mut old = None;
-        let mut new = None;
-        reader.begin_object().map_err(invalid)?;
-        while reader.has_next().map_err(invalid)? {
-            match reader.next_name().map_err(invalid)? {
-                "old_path" if old.is_none() => old = Some(path(&mut reader)?),
-                "new_path" if new.is_none() => new = Some(path(&mut reader)?),
-                "old_path" | "new_path" => return Err(Error::Unavailable),
-                _ => reader.skip_value().map_err(invalid)?,
-            }
-        }
-        reader.end_object().map_err(invalid)?;
-        let id = file_lookup_key(
-            ordinal,
-            &old.ok_or(Error::Unavailable)?,
-            &new.ok_or(Error::Unavailable)?,
-        );
-        if matches_digest(&id, digest) {
-            if found.is_some() {
-                return Err(Error::Unavailable);
-            }
-            found = Some(id);
-        }
-        ordinal += 1;
-    }
-    reader.end_array().map_err(invalid)?;
-    reader.consume_trailing_whitespace().map_err(invalid)?;
-    Ok(found)
-}
-
-fn read_item<T>(
-    reader: &mut JsonStreamReader<ResponseReader>,
-    ordinal: u32,
-    scan: impl FnOnce(&mut dyn Read) -> Result<(PatchMetrics, T, PatchAvailability), Error>,
-) -> Result<(PatchFile, PatchMetrics, T), Error> {
-    let mut info = Diff::default();
-    let mut payload = None;
-    let mut scan = Some(scan);
-    reader.begin_object().map_err(invalid)?;
-    while reader.has_next().map_err(invalid)? {
-        match reader.next_name().map_err(invalid)? {
-            "old_path" if info.old_path.is_none() => info.old_path = Some(path(reader)?),
-            "new_path" if info.new_path.is_none() => info.new_path = Some(path(reader)?),
-            "renamed_file" if info.renamed.is_none() => {
-                info.renamed = Some(reader.next_bool().map_err(invalid)?)
-            }
-            "new_file" if info.created.is_none() => {
-                info.created = Some(reader.next_bool().map_err(invalid)?)
-            }
-            "deleted_file" if info.deleted.is_none() => {
-                info.deleted = Some(reader.next_bool().map_err(invalid)?)
-            }
-            "collapsed" => info.collapsed = reader.next_bool().map_err(invalid)?,
-            "too_large" => info.too_large = reader.next_bool().map_err(invalid)?,
-            "binary" => info.binary = reader.next_bool().map_err(invalid)?,
-            "diff" if payload.is_none() => {
-                let mut string = reader.next_string_reader().map_err(invalid)?;
-                payload = Some(scan.take().ok_or(Error::Unavailable)?(&mut string)?);
-            }
-            "old_path" | "new_path" | "renamed_file" | "new_file" | "deleted_file" | "diff" => {
-                return Err(Error::Unavailable);
-            }
-            _ => reader.skip_value().map_err(invalid)?,
-        }
-    }
-    reader.end_object().map_err(invalid)?;
-    let old_path = info.old_path.ok_or(Error::Unavailable)?;
-    let new_path = info.new_path.ok_or(Error::Unavailable)?;
-    let (metrics, data, coverage) = payload.ok_or(Error::Unavailable)?;
-    let availability = if info.binary || coverage == PatchAvailability::Binary {
-        PatchAvailability::Binary
-    } else if info.too_large {
-        PatchAvailability::ProviderLimited
-    } else if info.collapsed {
-        PatchAvailability::Incomplete
-    } else {
-        coverage
-    };
-    let complete = availability == PatchAvailability::Complete;
-    Ok((
-        PatchFile {
-            id: file_lookup_key(ordinal, &old_path, &new_path),
-            old_path,
-            new_path,
-            renamed: info.renamed.ok_or(Error::Unavailable)?,
-            created: info.created.ok_or(Error::Unavailable)?,
-            deleted: info.deleted.ok_or(Error::Unavailable)?,
-            availability,
-            metrics: complete.then(|| metrics.clone()),
-            preview: None,
-        },
-        metrics,
-        data,
-    ))
-}
-
-fn path(reader: &mut JsonStreamReader<ResponseReader>) -> Result<String, Error> {
-    let mut raw = Vec::new();
-    reader
-        .next_string_reader()
-        .map_err(invalid)?
-        .take(4097)
-        .read_to_end(&mut raw)
-        .map_err(invalid)?;
-    let text = String::from_utf8(raw).map_err(invalid)?;
-    if !safe_path(&text) {
-        return Err(Error::Unavailable);
-    }
-    Ok(text)
 }
 
 struct BodyScan {
@@ -322,6 +134,118 @@ impl BodyScan {
             self.source_index.map(IndexBuilder::finish),
             coverage,
         )
+    }
+}
+
+pub(super) fn decode(
+    wire: ResponseReader,
+    profile: &Path,
+    first: u32,
+    limit: u16,
+    selection: &Selection,
+) -> Result<DiffPage, Error> {
+    let mut reader = diffs::reader(wire);
+    let preferred = selection.preferred.as_deref();
+    let preferred_index = preferred.and_then(super::ordinal);
+    let mut files = Vec::new();
+    let mut selected = None;
+    let mut small = Vec::new();
+    let mut remaining = SMALL_PATCHES_PER_PAGE_BYTES;
+    while files.len() < usize::from(limit) {
+        let index = first + files.len() as u32;
+        let primary = preferred_index.map_or(selection.default && selected.is_none(), |value| {
+            value == index
+        });
+        let retain = if primary {
+            Retain::Selected(selection, index)
+        } else {
+            Retain::Small(remaining.min(SMALL_PATCH_BYTES))
+        };
+        let mut scanned = None;
+        let Some(facts) = reader.next_file(&mut |string| {
+            scanned = Some(body(string, profile, &retain)?);
+            Ok(())
+        })?
+        else {
+            break;
+        };
+        let (metrics, body, coverage) = scanned.ok_or(Error::Unavailable)?;
+        let file = patch_file(index, facts, &metrics, coverage);
+        if let Some(body) = body.filter(|_| file.availability == PatchAvailability::Complete) {
+            if primary && preferred.is_none_or(|required| required == file.id) {
+                selected = Some((file.clone(), body));
+            } else if !primary
+                && let Some(bytes) = body.memory()
+                && bytes.capacity() <= remaining
+            {
+                remaining -= bytes.capacity();
+                small.push((files.len(), Arc::new(body)));
+            }
+        }
+        files.push(file);
+    }
+    // A file past `limit` is left unread, so the page does not close.
+    reader.finish()?;
+    Ok(DiffPage {
+        files,
+        selected,
+        small,
+    })
+}
+
+pub(super) fn find_file(
+    wire: ResponseReader,
+    first: u32,
+    limit: u16,
+    digest: &str,
+) -> Result<Option<String>, Error> {
+    let mut reader = diffs::reader(wire);
+    let mut ordinal = first;
+    let mut found = None;
+    while ordinal - first < u32::from(limit) {
+        let Some((old, new)) = reader.next_paths()? else {
+            break;
+        };
+        let id = file_lookup_key(ordinal, &old, &new);
+        if matches_digest(&id, digest) {
+            if found.is_some() {
+                return Err(Error::Unavailable);
+            }
+            found = Some(id);
+        }
+        ordinal += 1;
+    }
+    reader.finish()?;
+    Ok(found)
+}
+
+pub(super) fn matches_digest(id: &str, digest: &str) -> bool {
+    id.split_once('-').is_some_and(|(_, value)| value == digest)
+}
+
+/// The file the reader read at `ordinal`, with what its patch text showed. GitLab's word that
+/// the patch is binary, too large or collapsed stands; otherwise the text decides.
+fn patch_file(
+    ordinal: u32,
+    facts: DiffFileFacts,
+    metrics: &PatchMetrics,
+    coverage: PatchAvailability,
+) -> PatchFile {
+    let availability = match facts.reported {
+        Some(PatchAvailability::Binary) => PatchAvailability::Binary,
+        _ if coverage == PatchAvailability::Binary => PatchAvailability::Binary,
+        reported => reported.unwrap_or(coverage),
+    };
+    PatchFile {
+        id: file_lookup_key(ordinal, &facts.old_path, &facts.new_path),
+        old_path: facts.old_path,
+        new_path: facts.new_path,
+        renamed: facts.renamed,
+        created: facts.created,
+        deleted: facts.deleted,
+        availability,
+        metrics: (availability == PatchAvailability::Complete).then(|| metrics.clone()),
+        preview: None,
     }
 }
 
@@ -438,13 +362,19 @@ fn binary_prefix(prefix: &[u8]) -> bool {
     prefix.starts_with(b"Binary files ") || prefix.starts_with(b"GIT binary patch")
 }
 
-fn invalid<T>(_: T) -> Error {
-    Error::Unavailable
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{BodyScan, PatchAvailability};
+    use std::io::Cursor;
+
+    use reviewq_core::Error;
+    use reviewq_core::changes::PatchRead;
+    use reviewq_core::providers::git_hosting::{GitHostingOrigin, MrIdentity};
+    use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+
+    use super::{BodyPolicy, BodyScan, PatchAvailability, Selection, decode, find_file};
+
+    const TEXT: &str = r#"{"old_path":"a.rs","new_path":"b.rs","renamed_file":true,"new_file":false,"deleted_file":false,"diff":"@@ -1 +1 @@\n-old\n+new\n"}"#;
+    const IMAGE: &str = r#"{"new_path":"c.png","old_path":"c.png","binary":true,"renamed_file":false,"new_file":true,"deleted_file":false,"diff":""}"#;
 
     #[test]
     fn counts_hunk_lines_across_chunks_and_withholds_partial_counts() {
@@ -464,5 +394,62 @@ mod tests {
         let (metrics, _, coverage) = partial.finish(b"");
         assert_eq!(coverage, PatchAvailability::Incomplete);
         assert!(metrics.line_changes.is_none());
+    }
+
+    /// GitLab's diff page read one file at a time: a full page, one file too many, a file
+    /// without its `diff` or with it twice, an empty page, and a lookup by path digest.
+    #[test]
+    fn reads_a_page_of_file_diffs_and_refuses_a_malformed_one() {
+        let scratch = tempfile::tempdir().unwrap();
+        let selection = Selection {
+            source: MrIdentity::new(
+                GitHostingOrigin::from_canonical("https://git.example.com").unwrap(),
+                ProjectId::try_from(7_u64).unwrap(),
+                MergeRequestIid::try_from(3_u64).unwrap(),
+            ),
+            revision: "r".into(),
+            preferred: None,
+            default: false,
+            read: PatchRead::Range(None),
+            policy: BodyPolicy::Lease,
+        };
+        let page = |items: &[&str]| Box::new(Cursor::new(format!("[{}]", items.join(",")))) as _;
+        let read = |items: &[&str]| decode(page(items), scratch.path(), 4, 2, &selection);
+
+        let full = read(&[TEXT, IMAGE]).unwrap();
+        let [text, image] = full.files.as_slice() else {
+            panic!("two files");
+        };
+        assert_eq!(
+            (text.old_path.as_str(), text.new_path.as_str()),
+            ("a.rs", "b.rs")
+        );
+        assert!(text.renamed && !text.created && !text.deleted);
+        assert_eq!(text.availability, PatchAvailability::Complete);
+        assert_eq!(text.metrics.as_ref().unwrap().line_count, 3);
+        assert!(text.id.starts_with("4-"));
+        assert!(image.created && image.id.starts_with("5-"));
+        assert_eq!(image.availability, PatchAvailability::Binary);
+        let [(0, body)] = full.small.as_slice() else {
+            panic!("the text file's body alone");
+        };
+        assert_eq!(body.memory().unwrap(), b"@@ -1 +1 @@\n-old\n+new\n");
+
+        let without_diff = TEXT.replace(r#","diff":"@@ -1 +1 @@\n-old\n+new\n""#, "");
+        let twice = TEXT.replace(r#""diff":"#, r#""diff":"","diff":"#);
+        for malformed in [&[TEXT, IMAGE, TEXT][..], &[&without_diff], &[&twice]] {
+            assert!(matches!(read(malformed), Err(Error::Unavailable)));
+        }
+        assert!(read(&[]).unwrap().files.is_empty());
+
+        let digest = image.id.split_once('-').unwrap().1;
+        assert_eq!(
+            find_file(page(&[TEXT, IMAGE]), 4, 2, digest).unwrap(),
+            Some(image.id.clone())
+        );
+        assert!(matches!(
+            find_file(page(&[TEXT, IMAGE, TEXT]), 4, 2, digest),
+            Err(Error::Unavailable)
+        ));
     }
 }

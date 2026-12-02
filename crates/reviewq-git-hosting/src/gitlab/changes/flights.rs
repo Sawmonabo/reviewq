@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use reviewq_core::Error;
 use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::diffs::DiffPageResponse;
 use reviewq_core::providers::http::{Response, ResponseReader};
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -88,14 +89,14 @@ impl GitLab {
                 let source = source.clone();
                 tokio::spawn(async move {
                     flight
-                        .run(async { provider.receive_diff_page(&source, page, limit).await })
+                        .run(async { provider.open_diff_page(&source, page, limit).await })
                         .await;
                 });
             }
             return joined.listener.decode(decode).await;
         }
         // A late subscriber outside the replay prefix makes a fresh bounded read.
-        let (response, next) = self.receive_diff_page(source, page, limit).await?;
+        let DiffPageResponse { response, next } = self.open_diff_page(source, page, limit).await?;
         Ok((response.decode(decode).await, next))
     }
 }
@@ -165,15 +166,12 @@ impl Flight {
         }))
     }
 
-    async fn run(
-        self: Arc<Self>,
-        open: impl Future<Output = Result<(Response, Option<u32>), Error>>,
-    ) {
+    async fn run(self: Arc<Self>, open: impl Future<Output = Result<DiffPageResponse, Error>>) {
         let end = tokio::select! {
             biased;
             _ = self.idle.notified() => Err(Error::Unavailable),
             end = async {
-                let (response, next) = open.await?;
+                let DiffPageResponse { response, next } = open.await?;
                 Ok((self.pump(response).await, next))
             } => end,
         };

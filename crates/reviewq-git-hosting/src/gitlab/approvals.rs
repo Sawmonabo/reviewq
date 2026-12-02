@@ -1,3 +1,5 @@
+//! A merge request's approvals and approval rules, read around its head.
+
 use std::collections::BTreeSet;
 
 use reviewq_core::Error;
@@ -9,17 +11,12 @@ use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::GitSha;
 use serde::Deserialize;
 
-use super::GitLab;
+use super::client::{GitLab, User, valid_id};
 
 const MAX_APPROVAL_BYTES: usize = 512 * 1024;
 const MAX_ITEMS: usize = 1_000;
-
-#[derive(Deserialize)]
-struct User {
-    id: u64,
-    username: Option<String>,
-    name: Option<String>,
-}
+/// The most of the user reply read to learn who the token belongs to.
+const ACTOR_BYTES: usize = 32 * 1024;
 
 #[derive(Deserialize)]
 struct ApprovalState {
@@ -109,10 +106,8 @@ impl GitLab {
         self.observe_authenticated_actor().await
     }
 
-    pub(in crate::gitlab) async fn observe_authenticated_actor(&self) -> Result<u64, Error> {
-        let (_, body) = self.get(self.url("api/v4/user")?, 32 * 1024).await?;
-        let user: User = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
-        checked_id(user.id)
+    pub(super) async fn observe_authenticated_actor(&self) -> Result<u64, Error> {
+        checked_id(self.user(ACTOR_BYTES).await?.id)
     }
 
     pub(super) async fn read_approval_facts(
@@ -207,11 +202,7 @@ impl GitLab {
         source: &MrIdentity,
         leaf: &str,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let url = self.url(&format!(
-            "api/v4/projects/{}/merge_requests/{}/{leaf}",
-            source.project_id(),
-            source.iid()
-        ))?;
+        let url = self.mr_url(&source.project_id().to_string(), source.iid(), &[leaf])?;
         tolerate_unavailable(
             self.get(url, MAX_APPROVAL_BYTES)
                 .await
@@ -240,8 +231,5 @@ fn tolerate_unavailable<T>(result: Result<T, Error>) -> Result<Option<T>, Error>
 }
 
 fn checked_id(id: u64) -> Result<u64, Error> {
-    (1..=i64::MAX as u64)
-        .contains(&id)
-        .then_some(id)
-        .ok_or(Error::Unavailable)
+    valid_id(id).then_some(id).ok_or(Error::Unavailable)
 }

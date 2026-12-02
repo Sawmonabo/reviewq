@@ -1,12 +1,19 @@
+//! Whether a checkout's Git remote points at a GitLab project.
+
 use percent_encoding::percent_decode_str;
 use reviewq_core::Error;
 use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
 use url::Url;
 
-use super::GitLab;
+use super::client::GitLab;
+
+/// The scheme of a remote written as an SSH URL.
+pub(super) const SSH_SCHEME: &str = "ssh";
+/// The user GitLab's SSH remotes log in as, as in `git@host:group/project.git`.
+pub(super) const SSH_USER: &str = "git";
 
 impl GitLab {
-    pub(crate) async fn verify_checkout_remote(
+    pub(super) async fn verify_checkout_remote(
         &self,
         project: ConfiguredProject,
         remote: String,
@@ -29,7 +36,7 @@ impl GitLab {
                 }
                 url.path().to_owned()
             }
-            Ok(url) if url.scheme() == "ssh" => {
+            Ok(url) if url.scheme() == SSH_SCHEME => {
                 if url.port().is_some_and(|port| port != 22) {
                     return Err(Error::NotFound);
                 }
@@ -50,12 +57,12 @@ impl GitLab {
     }
 
     pub(super) fn ssh_project_path<'a>(&self, url: &'a Url) -> Result<&'a str, Error> {
-        if url.scheme() != "ssh"
+        if url.scheme() != SSH_SCHEME
             || !url
                 .host_str()
                 .zip(self.origin.host_str())
                 .is_some_and(|(host, origin)| host.eq_ignore_ascii_case(origin))
-            || url.username() != "git"
+            || url.username() != SSH_USER
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
@@ -68,7 +75,8 @@ impl GitLab {
     pub(super) fn scp_project_path<'a>(&self, remote: &'a str) -> Result<&'a str, Error> {
         let origin = self.origin.host_str().ok_or(Error::Internal)?;
         let (host, path) = remote
-            .strip_prefix("git@")
+            .strip_prefix(SSH_USER)
+            .and_then(|address| address.strip_prefix('@'))
             .and_then(|address| address.split_at_checked(origin.len()))
             .ok_or(Error::NotFound)?;
         if !host.eq_ignore_ascii_case(origin) {

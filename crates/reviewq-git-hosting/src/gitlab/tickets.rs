@@ -1,3 +1,6 @@
+//! Which merge requests name a ticket: the open lists, the project history pages, and the
+//! candidates a lookup checks again.
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use aho_corasick::AhoCorasick;
@@ -14,8 +17,9 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use super::lookup::key_boundaries;
-use super::{GitLab, merge_request_state};
+use super::client::GitLab;
+use super::lookup::{key_boundaries, project_path};
+use super::merge_requests::merge_request_state;
 
 const PAGE_LIMIT: u32 = 2_000;
 
@@ -27,68 +31,72 @@ const CANDIDATE_READS: usize = 4;
 /// still bounds what one odd merge request costs to store.
 const MAX_MERGE_REQUEST_KEYS: usize = 320;
 
-/// The tickets the title or source branch names, in key order. A merge request naming more
-/// than `limit` keeps the first ones found, title first, so odd data never stops a caller.
-pub(super) fn candidate_keys(
-    title: &str,
-    branch: &str,
-    limit: usize,
-) -> Result<Vec<TicketKey>, Error> {
-    let mut keys = BTreeSet::new();
-    for key in [title, branch].into_iter().flat_map(named_keys) {
-        if keys.len() == limit {
-            break;
-        }
-        keys.insert(key);
-    }
-    keys.into_iter()
-        .map(|key| key.parse().map_err(|_| Error::InvalidRequest))
-        .collect()
-}
-
-/// Whether the title or source branch names `key` on its own, as [`candidate_keys`] reads
-/// them. It has no limit on how many tickets a merge request names, as it looks for one.
-fn names_key(title: &str, branch: &str, key: &TicketKey) -> bool {
-    [title, branch]
-        .into_iter()
-        .flat_map(named_keys)
-        .any(|named| named == key.as_str())
-}
-
-/// Each ticket key `field` names, uppercased: digits after a dash, and before it a run of
-/// letters, digits and underscores that starts the key at its beginning or after any of its
-/// underscores, so `fix_ABC-12` names `ABC-12`. Only the last 100 bytes of the run can start
-/// a key, as no Jira project key is longer, and a longer run still names its key.
-fn named_keys(field: &str) -> impl Iterator<Item = String> + '_ {
-    let bytes = field.as_bytes();
-    field.match_indices('-').flat_map(move |(dash, _)| {
-        let end = dash
-            + 1
-            + bytes[dash + 1..]
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-        let run = bytes[..dash]
-            .iter()
-            .rev()
-            .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
-            .take(100)
-            .count();
-        let prefix = dash - run;
-        let digits = end > dash + 1;
-        std::iter::once(prefix)
-            .chain(
-                field[prefix..dash]
-                    .match_indices('_')
-                    .map(move |(i, _)| prefix + i + 1),
-            )
-            .filter(move |&start| digits && start < dash && key_boundaries(field, start, end))
-            .map(move |start| field[start..end].to_ascii_uppercase())
-            .filter(|key| crate::jira::valid_issue_key(key))
-    })
-}
-
 impl GitLab {
+    /// The tickets the title or source branch names, in key order. A merge request naming more
+    /// than `limit` keeps the first ones found, title first, so odd data never stops a caller.
+    pub(super) fn candidate_keys(
+        &self,
+        title: &str,
+        branch: &str,
+        limit: usize,
+    ) -> Result<Vec<TicketKey>, Error> {
+        let mut keys = BTreeSet::new();
+        for key in [title, branch]
+            .into_iter()
+            .flat_map(|field| self.named_keys(field))
+        {
+            if keys.len() == limit {
+                break;
+            }
+            keys.insert(key);
+        }
+        keys.into_iter()
+            .map(|key| key.parse().map_err(|_| Error::InvalidRequest))
+            .collect()
+    }
+
+    /// Whether the title or source branch names `key` on its own, as [`Self::candidate_keys`] reads
+    /// them. It has no limit on how many tickets a merge request names, as it looks for one.
+    fn names_key(&self, title: &str, branch: &str, key: &TicketKey) -> bool {
+        [title, branch]
+            .into_iter()
+            .flat_map(|field| self.named_keys(field))
+            .any(|named| named == key.as_str())
+    }
+
+    /// Each ticket key `field` names, uppercased: digits after a dash, and before it a run of
+    /// letters, digits and underscores that starts the key at its beginning or after any of its
+    /// underscores, so `fix_ABC-12` names `ABC-12`. Only the last 100 bytes of the run can start
+    /// a key, as no Jira project key is longer, and a longer run still names its key.
+    fn named_keys<'a>(&'a self, field: &'a str) -> impl Iterator<Item = String> + 'a {
+        let bytes = field.as_bytes();
+        field.match_indices('-').flat_map(move |(dash, _)| {
+            let end = dash
+                + 1
+                + bytes[dash + 1..]
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_digit())
+                    .count();
+            let run = bytes[..dash]
+                .iter()
+                .rev()
+                .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+                .take(100)
+                .count();
+            let prefix = dash - run;
+            let digits = end > dash + 1;
+            std::iter::once(prefix)
+                .chain(
+                    field[prefix..dash]
+                        .match_indices('_')
+                        .map(move |(i, _)| prefix + i + 1),
+                )
+                .filter(move |&start| digits && start < dash && key_boundaries(field, start, end))
+                .map(move |start| field[start..end].to_ascii_uppercase())
+                .filter(move |key| (self.is_key)(key))
+        })
+    }
+
     pub(super) async fn match_open_reviews(
         &self,
         project: ConfiguredProject,
@@ -209,7 +217,11 @@ impl GitLab {
                     closed: merge_request_state(&row.state)? != MergeRequestState::Open,
                     updated_at_ms: row.updated_at_ms()?,
                     // An open one's keys too, so a lookup sees one its open pass missed.
-                    keys: candidate_keys(&row.title, &row.source_branch, MAX_MERGE_REQUEST_KEYS)?,
+                    keys: self.candidate_keys(
+                        &row.title,
+                        &row.source_branch,
+                        MAX_MERGE_REQUEST_KEYS,
+                    )?,
                     title: row.title,
                     branch: row.source_branch,
                 })
@@ -251,14 +263,14 @@ impl GitLab {
             let exact: Vec<_> = candidate
                 .keys
                 .into_iter()
-                .filter(|key| names_key(&row.title, &row.source_branch, key))
+                .filter(|key| self.names_key(&row.title, &row.source_branch, key))
                 .collect();
             if exact.is_empty() {
                 continue;
             }
             // The merge request names its project's current path, so confirming candidates
             // needs no read of the project, which the open pass before it has just made.
-            let path = super::lookup::project_path(&row)?;
+            let path = project_path(&row)?;
             verified.push(MatchedReview {
                 review: self.review(id, &path, row)?,
                 keys: exact,

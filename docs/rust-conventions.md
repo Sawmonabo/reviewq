@@ -15,7 +15,8 @@ Matching names makes it easy to find a package's source from a command like `car
 | `reviewq-protocol` | Versioned requests, projections, errors and serialized discriminants. | A history page exposes bounded entries and a continuation. |
 | `reviewq-core` | Shared use cases, transaction requirements, the small traits each operation consumes, and the SQL that serves them. | Send to a confirmed lead using an immutable submission identity. |
 | `reviewq-store` | SQLite connection ownership, schema steps, the change journal and atomic commits. | Commit the submission and its dispatch intent together. |
-| `reviewq-providers` | Native host, GitLab and Jira adapters, upstream DTOs, reads and effects. | Verify the target session and observe native delivery. |
+| `reviewq-git-hosting` | Git hosting providers: GitLab's reads, its upstream DTOs and its diff reader. | Read one page of a merge request's file diffs as a stream. |
+| `reviewq-providers` | Native host and Jira adapters, upstream DTOs, reads and effects. | Verify the target session and observe native delivery. |
 | `reviewq-transport` | HTTP, event and MCP endpoints, authentication, input limits and mapping between protocol and app types. | Browser and MCP invoke the same send use case. |
 | `reviewq` | CLI, composition, installation and process lifetime. | Construct adapters and pass them into app services at startup. |
 

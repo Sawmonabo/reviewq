@@ -1,3 +1,6 @@
+//! The diff engine the changes routes read through today: GitLab's file pages, patches, source
+//! windows, search and discussion pages, each kept in its own lease and observation.
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -9,39 +12,28 @@ use reviewq_core::changes::{
     PatchSearchPage, PatchSearchRequest, PatchSourcePage, PatchSourceRequest, SourcePage,
 };
 use reviewq_core::providers::git_hosting::MrIdentity;
+use reviewq_core::providers::git_hosting::diffs::{DiffPageResponse, DiffRefs};
 use reviewq_core::providers::git_hosting::discussions::{
     ApprovalView, DiscussionDrafts, DiscussionTarget, NoteAddress,
 };
-use reviewq_core::providers::http::Response;
 use reviewq_protocol::ids::GitSha;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{GitLab, next_page};
+pub(super) use lease::Leases;
+use lease::{INLINE_LIMIT, IndexKey, IndexedPage, Key};
 
-mod approvals;
+use super::client::GitLab;
+
 mod content;
 mod discussions;
 mod flights;
 mod lease;
-mod paths;
 mod search;
 mod selection;
 mod source;
 mod wire;
 
-pub(super) use lease::Leases;
-use lease::{INLINE_LIMIT, IndexKey, IndexedPage, Key};
-
-const MAX_PATCH_FILES: u32 = 10_000;
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct DiffRefs {
-    base_sha: String,
-    start_sha: String,
-    head_sha: String,
-}
+pub(super) const MAX_PATCH_FILES: u32 = 10_000;
 
 impl ChangeSource for GitLab {
     fn revision(&self, source: MrIdentity) -> BoxFuture<'_, Result<PatchRevision, Error>> {
@@ -262,43 +254,11 @@ impl GitLab {
         source: &MrIdentity,
         expected: Option<&str>,
     ) -> Result<(PatchRevision, Option<u32>), Error> {
-        if source.origin() != &self.identity {
-            return Err(Error::NotFound);
-        }
-        let row = self
-            .merge_request(source.project_id(), source.iid())
-            .await?;
-        let source_head = row.head_sha()?;
-        let refs = row.diff_refs.ok_or(Error::Unavailable)?;
-        let count = row.changes_count.and_then(|value| {
-            if let Some(raw) = value.as_str() {
-                let count: u32 = raw.strip_suffix('+').unwrap_or(raw).parse().ok()?;
-                Some(count.saturating_add(u32::from(raw.ends_with('+'))))
-            } else {
-                value.as_u64()?.try_into().ok()
-            }
-        });
+        let revision = self.diff_revision(source).await?;
         Ok((
-            revision_from_refs(source, refs, source_head, expected)?,
-            count,
+            revision_from_refs(source, &revision.refs, expected)?,
+            revision.changes_count,
         ))
-    }
-
-    async fn read_diff_rows<T: DeserializeOwned>(
-        &self,
-        source: &MrIdentity,
-        leaf: &str,
-        page: u32,
-        limit: u16,
-        byte_limit: usize,
-    ) -> Result<(Vec<T>, Option<u32>), Error> {
-        let url = self.page_url(source, leaf, page, limit)?;
-        let (headers, bytes) = self.get(url, byte_limit).await?;
-        let rows: Vec<T> = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if rows.len() > usize::from(limit) {
-            return Err(Error::Unavailable);
-        }
-        Ok((rows, next_page(&headers, page)?))
     }
 
     async fn scan_diffs(
@@ -324,41 +284,54 @@ impl GitLab {
         Ok((scanned, next))
     }
 
-    async fn receive_diff_page(
+    async fn find_diff_file(
         &self,
         source: &MrIdentity,
-        page: u32,
+        guessed_page: u32,
         limit: u16,
-    ) -> Result<(Response, Option<u32>), Error> {
-        let url = self.page_url(source, "diffs", page, limit)?;
-        let response = self.http.get(self.request(url)).await?;
-        let next = next_page(response.headers(), page)?;
-        Ok((response, next))
-    }
-
-    fn page_url(
-        &self,
-        source: &MrIdentity,
-        leaf: &str,
-        page: u32,
-        limit: u16,
-    ) -> Result<url::Url, Error> {
-        let mut url = self.url(&format!(
-            "api/v4/projects/{}/merge_requests/{}/{leaf}",
-            source.project_id(),
-            source.iid()
-        ))?;
-        url.query_pairs_mut()
-            .append_pair("page", &page.to_string())
-            .append_pair("per_page", &limit.to_string());
-        if leaf == "diffs" {
-            url.query_pairs_mut().append_pair("unidiff", "true");
+        hint: &str,
+        page_files: &[PatchFile],
+    ) -> Result<(u32, String), Error> {
+        let (_, digest) = hint.split_once('-').ok_or(Error::InvalidRequest)?;
+        if let Some(file) = page_files
+            .iter()
+            .find(|file| wire::matches_digest(&file.id, digest))
+        {
+            return Ok((guessed_page, file.id.clone()));
         }
-        Ok(url)
+
+        // A catalog hint may nominate the wrong REST ordinal. Search ten paths at
+        // a time even when the selection asks for only one result.
+        let search_limit = 10;
+        let mut page = 1;
+        while first_ordinal(page, search_limit).is_ok() {
+            if limit == search_limit && page == guessed_page {
+                page += 1;
+                continue;
+            }
+            let first = first_ordinal(page, search_limit)?;
+            let DiffPageResponse {
+                response: body,
+                next,
+            } = self.open_diff_page(source, page, search_limit).await?;
+            let digest = digest.to_owned();
+            let found = body
+                .decode(move |body| wire::find_file(body, first, search_limit, &digest))
+                .await?;
+            if let Some(id) = found {
+                let ordinal = ordinal(&id).ok_or(Error::Unavailable)?;
+                return Ok((1 + (ordinal - 1) / u32::from(limit), id));
+            }
+            let Some(next) = next else {
+                break;
+            };
+            page = next;
+        }
+        Err(Error::NotFound)
     }
 }
 
-fn first_ordinal(page: u32, limit: u16) -> Result<u32, Error> {
+pub(super) fn first_ordinal(page: u32, limit: u16) -> Result<u32, Error> {
     page.checked_sub(1)
         .and_then(|page| page.checked_mul(u32::from(limit)))
         .and_then(|offset| offset.checked_add(1))
@@ -366,34 +339,32 @@ fn first_ordinal(page: u32, limit: u16) -> Result<u32, Error> {
         .ok_or(Error::PayloadTooLarge)
 }
 
-fn revision_from_refs(
+/// The revision `refs` name, checked against the merge request's own head and, when given,
+/// the revision the reader expects.
+pub(super) fn revision_from_refs(
     source: &MrIdentity,
-    refs: DiffRefs,
-    source_head: GitSha,
+    refs: &DiffRefs,
     expected: Option<&str>,
 ) -> Result<PatchRevision, Error> {
-    let base = git_sha(&refs.base_sha)?;
-    let start = git_sha(&refs.start_sha)?;
-    let head = git_sha(&refs.head_sha)?;
-    if head != source_head {
+    if refs.head != refs.source_head {
         return Err(Error::Unavailable);
     }
     let id = fingerprint(&[
         source.origin().as_str(),
         &source.project_id().to_string(),
         &source.iid().to_string(),
-        base.as_str(),
-        start.as_str(),
-        head.as_str(),
+        refs.base.as_str(),
+        refs.start.as_str(),
+        refs.head.as_str(),
     ]);
     if expected.is_some_and(|value| value != id) {
         return Err(Error::StaleRevision);
     }
     Ok(PatchRevision {
         id,
-        base,
-        start,
-        head,
+        base: refs.base.clone(),
+        start: refs.start.clone(),
+        head: refs.head.clone(),
     })
 }
 
@@ -407,16 +378,8 @@ fn ordinal(file: &str) -> Option<u32> {
     (canonical && (1..=MAX_PATCH_FILES).contains(&index)).then_some(index)
 }
 
-fn file_lookup_key(ordinal: u32, old_path: &str, new_path: &str) -> String {
+pub(super) fn file_lookup_key(ordinal: u32, old_path: &str, new_path: &str) -> String {
     format!("{ordinal}-{}", fingerprint(&[old_path, new_path]))
-}
-
-fn safe_path(path: &str) -> bool {
-    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
-}
-
-fn git_sha(raw: &str) -> Result<GitSha, Error> {
-    raw.parse().map_err(|_| Error::Unavailable)
 }
 
 fn fingerprint(values: &[&str]) -> String {

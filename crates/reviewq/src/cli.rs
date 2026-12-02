@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
 use crate::{install, native_client, runtime, service, start_door};
@@ -123,10 +122,6 @@ pub(crate) struct Serve {
     pub(crate) web: Option<PathBuf>,
     #[arg(long)]
     pub(crate) port: Option<u16>,
-    #[arg(long, requires = "validation")]
-    pub(crate) gitlab: Option<String>,
-    #[arg(long = "project", requires = "gitlab")]
-    pub(crate) projects: Vec<ProjectId>,
     /// Path to the configured Codex executable.
     #[arg(long, value_name = "FILE", requires = "codex_home")]
     pub(crate) codex_bin: Option<PathBuf>,

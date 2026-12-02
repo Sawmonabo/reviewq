@@ -283,7 +283,9 @@ impl Jira {
     }
 }
 
-pub(crate) fn valid_issue_key(key: &str) -> bool {
+/// Whether `key` is a ticket key Jira could issue: a project key, a dash, and a number with no
+/// leading zero.
+pub fn valid_issue_key(key: &str) -> bool {
     let Some((prefix, number)) = key.rsplit_once('-') else {
         return false;
     };

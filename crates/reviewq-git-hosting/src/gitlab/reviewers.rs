@@ -6,23 +6,14 @@ use reviewq_core::providers::connections::{
     CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer,
 };
 use reviewq_core::providers::safe_label;
-use serde::Deserialize;
 
-use super::{GitLab, METADATA_LIMIT, next_page};
+use super::client::{GitLab, METADATA_LIMIT, User, next_page, valid_id};
 
 const PAGE_SIZE: usize = 20;
 const MAX_PAGES: u32 = 100;
 
-#[derive(Deserialize)]
-struct User {
-    id: u64,
-    username: String,
-    name: String,
-    public_email: Option<String>,
-}
-
 impl GitLab {
-    pub(crate) async fn reviewer_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
+    pub(super) async fn reviewer_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         if !query.states.is_empty() || query.offset >= MAX_PAGES {
             return Err(Error::InvalidRequest);
         }
@@ -87,6 +78,9 @@ impl GitLab {
             .append_pair("per_page", &PAGE_SIZE.to_string());
         let (headers, body) = self.get(url, METADATA_LIMIT).await?;
         let people: Vec<User> = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
+        if !people.iter().all(named) {
+            return Err(Error::Unavailable);
+        }
         if people.len() > PAGE_SIZE {
             return Err(Error::PayloadTooLarge);
         }
@@ -111,11 +105,13 @@ impl GitLab {
             people
                 .into_iter()
                 .filter(|user| {
-                    handle
-                        .as_ref()
-                        .is_none_or(|handle| user.username.to_lowercase().contains(handle))
+                    handle.as_ref().is_none_or(|handle| {
+                        user.username
+                            .as_deref()
+                            .is_some_and(|name| name.to_lowercase().contains(handle))
+                    })
                 })
-                .map(User::into_item)
+                .map(reviewer_item)
                 .collect::<Result<Vec<_>, _>>()?
         };
         Ok(CatalogPage { items, next })
@@ -125,47 +121,48 @@ impl GitLab {
         if !valid_id(id) {
             return Err(Error::Unavailable);
         }
-        let (_, body) = match self
-            .get(self.url(&format!("api/v4/users/{id}"))?, METADATA_LIMIT)
+        let person: User = match self
+            .get_json(self.url(&format!("api/v4/users/{id}"))?, METADATA_LIMIT)
             .await
         {
-            Ok(response) => response,
+            Ok(person) => person,
             Err(Error::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let person: User = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
+        if !named(&person) {
+            return Err(Error::Unavailable);
+        }
         if person.id != id {
             return Err(Error::Conflict);
         }
-        person.into_item().map(Some)
+        reviewer_item(person).map(Some)
     }
 }
 
-impl User {
-    fn into_item(self) -> Result<CatalogItem, Error> {
-        if !valid_id(self.id) {
-            return Err(Error::Unavailable);
-        }
-        Ok(CatalogItem {
-            id: self.id.to_string(),
-            label: safe_label(&self.name, 512)?,
-            path: None,
-            board_id: None,
-            state: None,
-            board_type: None,
-            status_ids: Vec::new(),
-            estimate_field: None,
-            reviewer: Some(CatalogReviewer {
-                username: safe_label(&self.username, 256)?,
-                public_email: self
-                    .public_email
-                    .and_then(|email| safe_label(&email, 320).ok()),
-            }),
-            outside_view: None,
-        })
-    }
+/// Whether GitLab sent the person's username and name, which a reviewer is shown with.
+fn named(user: &User) -> bool {
+    user.username.is_some() && user.name.is_some()
 }
 
-fn valid_id(id: u64) -> bool {
-    (1..=i64::MAX as u64).contains(&id)
+fn reviewer_item(user: User) -> Result<CatalogItem, Error> {
+    if !valid_id(user.id) {
+        return Err(Error::Unavailable);
+    }
+    Ok(CatalogItem {
+        id: user.id.to_string(),
+        label: safe_label(user.name.as_deref().ok_or(Error::Unavailable)?, 512)?,
+        path: None,
+        board_id: None,
+        state: None,
+        board_type: None,
+        status_ids: Vec::new(),
+        estimate_field: None,
+        reviewer: Some(CatalogReviewer {
+            username: safe_label(user.username.as_deref().ok_or(Error::Unavailable)?, 256)?,
+            public_email: user
+                .public_email
+                .and_then(|email| safe_label(&email, 320).ok()),
+        }),
+        outside_view: None,
+    })
 }

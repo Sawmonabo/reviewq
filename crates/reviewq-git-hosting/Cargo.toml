@@ -1,0 +1,30 @@
+[package]
+name = "reviewq-git-hosting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aho-corasick = "1.1.5"
+futures-util = { version = "0.3.32", default-features = false, features = ["std"] }
+httpdate = "1.0.3"
+jiff = { version = "1.0.1", default-features = false, features = ["std"] }
+percent-encoding = "2.3"
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf-literal", "perf-dfa", "unicode-case"] }
+reviewq-core.workspace = true
+reviewq-protocol = { path = "../reviewq-protocol" }
+reviewq-utils.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+struson = "=0.8.0"
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
+url = "2.5"
+
+[dev-dependencies]
+tempfile = "3.27"
+tokio = { version = "1.54.1", features = ["io-util", "net"] }
+
+[lints]
+workspace = true

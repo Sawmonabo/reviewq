@@ -7,12 +7,13 @@ use reviewq_core::changes::{
 use reviewq_core::providers::git_hosting::MrIdentity;
 use reviewq_protocol::api::changes::PatchAvailability;
 
+use rows::Matches;
+pub(super) use rows::Rows;
+
 use super::lease::Key;
 use super::{GitLab, MAX_PATCH_FILES, first_ordinal, ordinal, wire};
 
 mod rows;
-use rows::Matches;
-pub(super) use rows::Rows;
 
 const FILES_PER_PAGE: u16 = 10;
 const MAX_MATCHES: usize = 24;

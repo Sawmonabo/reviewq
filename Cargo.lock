@@ -1952,6 +1952,7 @@ dependencies = [
  "reqwest",
  "reviewq-agents",
  "reviewq-core",
+ "reviewq-git-hosting",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-providers",
@@ -2011,6 +2012,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "reviewq-git-hosting"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "futures-util",
+ "httpdate",
+ "jiff",
+ "percent-encoding",
+ "regex",
+ "reviewq-core",
+ "reviewq-protocol",
+ "reviewq-utils",
+ "serde",
+ "serde_json",
+ "sha2",
+ "struson",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "reviewq-platform"
 version = "0.1.0"
 dependencies = [
@@ -2040,14 +2063,10 @@ dependencies = [
 name = "reviewq-providers"
 version = "0.1.0"
 dependencies = [
- "aho-corasick",
  "base64 0.22.1",
  "futures-util",
- "httpdate",
  "jiff",
  "notify",
- "percent-encoding",
- "regex",
  "reqwest",
  "reviewq-core",
  "reviewq-platform",

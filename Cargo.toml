@@ -5,6 +5,7 @@ members = [
     "crates/reviewq-protocol",
     "crates/reviewq-core",
     "crates/reviewq-agents",
+    "crates/reviewq-git-hosting",
     "crates/reviewq-store",
     "crates/reviewq-providers",
     "crates/reviewq-transport",
@@ -21,6 +22,7 @@ publish = false
 [workspace.dependencies]
 reviewq-agents = { path = "crates/reviewq-agents" }
 reviewq-core = { path = "crates/reviewq-core" }
+reviewq-git-hosting = { path = "crates/reviewq-git-hosting" }
 reviewq-platform = { path = "crates/reviewq-platform" }
 reviewq-store = { path = "crates/reviewq-store" }
 reviewq-utils = { path = "crates/reviewq-utils" }
