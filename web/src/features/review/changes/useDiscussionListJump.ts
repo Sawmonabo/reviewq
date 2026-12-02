@@ -2,6 +2,7 @@ import { useLayoutEffect } from "react";
 import type { RefObject } from "react";
 import type { DiscussionDestination } from "../../../api/generated";
 import { highlightNote, noteMatch } from "./note-highlight";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 export type DiscussionReadingPosition = {
   readonly thread: string;
@@ -13,7 +14,7 @@ export type DiscussionReadingPosition = {
 export function discussionReadingPosition(
   root: HTMLElement | null,
 ): DiscussionReadingPosition | undefined {
-  const viewport = root?.closest<HTMLElement>(".drawer-body");
+  const viewport = drawerScroller(root);
   if (!root || !viewport) return;
   const top = readingTop(viewport);
   const bottom = viewport.getBoundingClientRect().bottom;
@@ -41,7 +42,7 @@ export function restoreDiscussionReading(
   root: HTMLElement | null,
   position: DiscussionReadingPosition,
 ) {
-  const viewport = root?.closest<HTMLElement>(".drawer-body");
+  const viewport = drawerScroller(root);
   if (!root || !viewport) return;
   const thread = root.querySelector<HTMLElement>(
     `[data-discussion-id="${CSS.escape(position.thread)}"]`,
@@ -66,7 +67,7 @@ export function useDiscussionListJump(
 ) {
   useLayoutEffect(() => {
     const root = list.current;
-    const viewport = root?.closest<HTMLElement>(".drawer-body");
+    const viewport = drawerScroller(root);
     if (!note || !root || !viewport) return;
     let frame = 0;
     let landed = false;

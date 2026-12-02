@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Form } from "../../../../api/generated";
-import { answerQuestion, readQuestions } from "../../../../api/history";
-import type { SessionAddress } from "../../../../api/history";
+import { answerQuestion, readQuestions } from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
 import { useResource } from "../../../../hooks/useResource";
 import type { DraftStore } from "../../../../lib/drafts";
 import { describeError } from "../../../../lib/presentation";

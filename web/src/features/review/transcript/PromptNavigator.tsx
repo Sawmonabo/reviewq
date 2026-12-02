@@ -1,8 +1,9 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { PromptGroup, PromptPreview, TranscriptNavigation } from "../../../api/generated";
-import { historyPrompts } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
-import { Loading, Notice } from "../../../components/PanelState";
+import { transcriptPrompts } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { HistoryTimestamp } from "./HistoryTimestamp";
 import "./prompt-navigator.css";
@@ -85,7 +86,11 @@ export function PromptNavigator({
     async (signal) => {
       if (!visible) return { data: null, cursor: "" };
       // The default overview uses the service's verified sparse index at every rail size.
-      const result = await historyPrompts(target, overviewCursor ? { overviewCursor } : {}, signal);
+      const result = await transcriptPrompts(
+        target,
+        overviewCursor ? { overviewCursor } : {},
+        signal,
+      );
       if (result.data.generation !== generation) throw new Error("Message positions changed.");
       return result;
     },
@@ -125,7 +130,7 @@ export function PromptNavigator({
     if (!previewKey || !previewCursor) return { data: null, cursor: "" };
     const cached = previewCache.current.get(previewKey);
     if (cached) return { data: cached, cursor: "" };
-    const result = await historyPrompts(target, { cursor: previewCursor, limit }, signal);
+    const result = await transcriptPrompts(target, { cursor: previewCursor, limit }, signal);
     signal.throwIfAborted();
     if (
       result.data.generation !== generation ||

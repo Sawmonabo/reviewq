@@ -11,7 +11,9 @@ import {
 } from "../../../api/reports";
 import { ActionMenu } from "../../../components/ActionMenu";
 import { Icon } from "../../../components/Icon";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { parseSettledMarkdown } from "../../../components/markdown/settled";
 import { useDraft } from "../../../hooks/useDraft";
 import { useResource } from "../../../hooks/useResource";
@@ -26,6 +28,7 @@ import { finishReading, readBookmark } from "./report-position";
 import { canWindowReport, wholeDocument, indexedDocument, reportMarkdown } from "./report-reader";
 import type { AcceptedFindingChange } from "./report-structure";
 import { useVisibleContent } from "./useVisibleContent";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Quote = { readonly text: string; readonly reference: QuoteRef | null };
 type Props = {
@@ -516,7 +519,7 @@ async function loadReport(
 }
 
 function scrollWithinDrawer(element: HTMLElement) {
-  const scroller = element.closest<HTMLElement>(".drawer-body");
+  const scroller = drawerScroller(element);
   if (scroller)
     scroller.scrollTop +=
       element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;

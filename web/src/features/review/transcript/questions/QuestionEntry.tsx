@@ -8,9 +8,9 @@ import {
 } from "react";
 import { ApiResponseError } from "../../../../api/client";
 import type { Form, Question } from "../../../../api/generated";
-import { readQuestion } from "../../../../api/history";
-import type { QuestionAddress } from "../../../../api/history";
-import { Notice } from "../../../../components/PanelState";
+import { readQuestion } from "../../../../api/transcripts";
+import type { QuestionAddress } from "../../../../api/transcripts";
+import { Notice } from "../../../../components/Notice";
 import { useResource } from "../../../../hooks/useResource";
 import { describeError } from "../../../../lib/presentation";
 import { questionDraftValues } from "../../../../lib/question-draft";

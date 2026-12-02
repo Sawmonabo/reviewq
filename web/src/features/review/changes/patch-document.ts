@@ -11,6 +11,7 @@ import { indexAtByte, patchRows, utf8Length } from "./patch-rows";
 import type { PatchRow } from "./patch-rows";
 import { patchTextOffset, setPatchTextRange, splitPatchText } from "./patch/text";
 import type { PatchText } from "./patch/text";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 const ROWS_PER_BLOCK = 96;
 const EXTRA_HUNK_BLOCKS = 32;
@@ -97,7 +98,7 @@ export function mountPatchDocument(
   const oldLines = new Map<number, number>();
   const newLines = new Map<number, number>();
   const anchors = new Map<number, HTMLElement>();
-  const scroller = host.closest<HTMLElement>(".drawer-body");
+  const scroller = drawerScroller(host);
   const controls = host.closest(".changes")?.querySelector(".changes-header");
   const root = document.createDocumentFragment();
   const watched = new Set<Segment>();

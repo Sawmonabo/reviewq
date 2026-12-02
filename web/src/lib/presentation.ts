@@ -1,36 +1,15 @@
+/** What a failed request says when it carries no message of its own. */
+export const UNAVAILABLE_TEXT = "ReviewQ could not complete the request.";
+
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-export function formatTime(value: string | number): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Unknown time" : dateFormat.format(date);
-}
-
 const activityTimeFormat = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
 });
-
-export function formatActivityTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Unknown time" : activityTimeFormat.format(date);
-}
-
 const clockTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-export function formatClockTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Unknown time" : clockTimeFormat.format(date);
-}
-
-export function readable(value: string): string {
-  const words = value.replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 const reviewReasons: Readonly<Record<string, string>> = {
-  needs_input: "Awaiting input",
   waiting_author: "Waiting on author",
   reviewed: "✓ Reviewed",
   followup: "Needs re-review",
@@ -59,6 +38,23 @@ const reviewReasons: Readonly<Record<string, string>> = {
   decision_required: "Review decision needed",
 };
 
+export function formatTime(value: string | number): string {
+  return format(dateFormat, value);
+}
+
+export function formatActivityTime(value: string): string {
+  return format(activityTimeFormat, value);
+}
+
+export function formatClockTime(value: string): string {
+  return format(clockTimeFormat, value);
+}
+
+export function readable(value: string): string {
+  const words = value.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export function reviewReasonLabel(reason: string): string {
   return reviewReasons[reason] ?? readable(reason);
 }
@@ -73,6 +69,11 @@ export function safeUrl(value: string | null | undefined, base?: string): string
   }
 }
 
-export function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : "ReviewQ could not complete the request.";
+export function describeError(error: unknown, fallback = UNAVAILABLE_TEXT): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function format(formatter: Intl.DateTimeFormat, value: string | number): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Unknown time" : formatter.format(date);
 }

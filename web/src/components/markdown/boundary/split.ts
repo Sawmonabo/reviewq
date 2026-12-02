@@ -1,4 +1,4 @@
-import { BoundaryDetector } from "./BoundaryDetector";
+import { BoundaryDetector } from "./boundary-detector";
 import { createInitialContext } from "./detector";
 
 /** Suggest the source offset after the last potentially stable line. */

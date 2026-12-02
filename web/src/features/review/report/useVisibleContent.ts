@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent } from "react";
 import type { RefObject } from "react";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 export function useVisibleContent(
   ref: RefObject<HTMLElement | null>,
@@ -31,7 +32,7 @@ export function useVisibleContent(
         }
         report();
       },
-      { root: node.closest(".drawer-body") },
+      { root: drawerScroller(node) },
     );
     function synchronize() {
       for (const child of observed)

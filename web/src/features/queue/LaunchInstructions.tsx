@@ -1,6 +1,6 @@
 import type { Catalog } from "../../api/generated";
 import type { KeyboardEvent } from "react";
-import { Empty } from "../../components/PanelState";
+import { Empty } from "../../components/Empty";
 import type { launchSkills } from "./launch-skills";
 import type { LaunchTarget } from "./types";
 import type { useLaunchForm } from "./useLaunchForm";

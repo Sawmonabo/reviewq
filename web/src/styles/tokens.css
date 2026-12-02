@@ -41,8 +41,6 @@
   --inbox-pressed-text: #dce4f9;
   --inbox-pressed-bg: #1b1b24;
   --inbox-pressed-line: #363645;
-  --inbox-unread-text: #d2c39d;
-  --inbox-unread-bg: #272419;
   --inbox-selected-line: #9aaad0;
   --inbox-selected-bg: #17171e;
   --inbox-preview: #a4a7b8;
@@ -164,8 +162,6 @@
   --inbox-pressed-text: var(--link);
   --inbox-pressed-bg: var(--row-selected);
   --inbox-pressed-line: var(--control-hover-line);
-  --inbox-unread-text: var(--amber);
-  --inbox-unread-bg: var(--amber-bg);
   --inbox-selected-line: var(--row-focus);
   --inbox-selected-bg: var(--row-checked);
   --inbox-preview: var(--muted);

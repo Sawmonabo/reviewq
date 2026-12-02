@@ -1,6 +1,6 @@
 import { Component } from "react";
 import type { ReactNode } from "react";
-import { Notice } from "./PanelState";
+import { Notice } from "./Notice";
 
 export class PanelBoundary extends Component<
   { readonly children: ReactNode; readonly leading?: ReactNode },

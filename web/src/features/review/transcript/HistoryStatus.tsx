@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { Notice } from "../../../components/PanelState";
+import { Notice } from "../../../components/Notice";
 import { WorkspaceRecoveryContext } from "../../../hooks/useWorkspaceRecovery";
 import { formatTime, readable } from "../../../lib/presentation";
 

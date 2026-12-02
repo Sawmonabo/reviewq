@@ -10,9 +10,11 @@ import {
   useState,
 } from "react";
 import type { HostProviderDto, MessageHistoryItem, TranscriptPart } from "../../../api/generated";
-import { historyParts } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { transcriptParts } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { describeError, readable } from "../../../lib/presentation";
 import { EntryBody } from "./EntryBody";
 import { HistorySelection, useHistorySelection } from "./HistorySelection";
@@ -529,7 +531,7 @@ export function Transcript({ target, provider, child, messages, working, questio
     partsRequest.current = controller;
     setActionNotice(undefined);
     try {
-      const result = await historyParts(target, entryId, cursor, controller.signal);
+      const result = await transcriptParts(target, entryId, cursor, controller.signal);
       if (!controller.signal.aborted)
         setExtraParts({
           rowId,

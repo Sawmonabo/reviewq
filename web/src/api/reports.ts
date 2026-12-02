@@ -1,3 +1,4 @@
+import { byteLength } from "./bounded-bytes";
 import { queryString, read, write } from "./client";
 import { drawingFontHeaders } from "./drawing-font";
 import { validateTablePage } from "./table-page";
@@ -18,8 +19,11 @@ import type {
   ReportViewedResponse,
   ReportWindowResponse,
 } from "./generated";
-import { verifyReceipt } from "./history";
-import type { SessionAddress } from "./history";
+import { verifyReceipt } from "./transcripts";
+import type { SessionAddress } from "./transcripts";
+
+/** How many characters of the report source one section read asks for. */
+export const REPORT_SOURCE_STEP = 12_000;
 
 export async function reportView(
   runId: string,
@@ -101,7 +105,7 @@ export async function reportTable(
       validateTablePage(range.content.page, bytes);
     } else if (
       bytes > 65_536 ||
-      new TextEncoder().encode(range.content.markdown).length !== bytes ||
+      byteLength(range.content.markdown) !== bytes ||
       (range.byteStart !== tableEnd && range.byteEnd !== tableStart)
     ) {
       throw new Error("The Markdown range does not match the report.");
@@ -164,7 +168,7 @@ export async function reportSection(
   hash: string,
   offset: number,
   signal: AbortSignal,
-  characters = 12_000,
+  characters = REPORT_SOURCE_STEP,
 ) {
   const result = await read<ReportSectionResponse>(
     `${path(runId)}/section${queryString({ receiptId, offset, characters })}`,

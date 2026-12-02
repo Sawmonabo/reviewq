@@ -154,10 +154,6 @@ pre.patch-source {
   pointer-events: none;
   user-select: none;
 }
-.patch-row:focus {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
 .patch-row[data-old]::before,
 .patch-row:is([data-old], [data-new])::after {
   position: absolute;

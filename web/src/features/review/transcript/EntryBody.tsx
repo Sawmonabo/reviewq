@@ -5,7 +5,7 @@ import type {
   TranscriptItem,
   TranscriptPart,
 } from "../../../api/generated";
-import type { SessionAddress } from "../../../api/history";
+import type { SessionAddress } from "../../../api/transcripts";
 import { ExpandedOutput } from "./ExpandedOutput";
 import { ToolHeading } from "./ToolActivity";
 import { groupParts, openKey } from "./tool-activity";

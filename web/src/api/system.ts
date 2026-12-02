@@ -1,11 +1,10 @@
-import { read, request, write } from "./client";
+import { ApiTransportError, read, request, write } from "./client";
 import type {
   LoginStartRequest,
   LoginStartResponse,
   SystemFactsResponse,
   UninstallRequest,
 } from "./generated";
-import { ApiTransportError } from "./transport-error";
 
 export function readSystem(signal: AbortSignal) {
   return read<SystemFactsResponse>("/system", signal);

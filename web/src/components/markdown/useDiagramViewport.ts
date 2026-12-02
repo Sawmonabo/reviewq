@@ -5,7 +5,7 @@ type Size = { readonly width: number; readonly height: number };
 type Point = { readonly clientX: number; readonly clientY: number };
 
 const BUTTON_ZOOM = 1.25;
-const MAX_ZOOM = 3;
+export const MAX_ZOOM = 3;
 const OVERLAY_SCROLLBAR_PIXELS = 12;
 // d3-zoom's wheel scale: one 100-pixel notch zooms by 2 ** 0.2, about 15%.
 const WHEEL_ZOOM = [0.002, 0.05, 1] as const;

@@ -4,7 +4,7 @@ import type { AnimationEvent, ReactNode } from "react";
 import type { RootContent } from "hast";
 import type { ReportSummary } from "../../../api/generated";
 import { DiagramDisplayContext } from "../../../components/markdown/diagram-cache";
-import { MarkdownTree } from "../../../components/markdown/MarkdownContent";
+import { MarkdownTree } from "../../../components/markdown/MarkdownTree";
 import { bookmarkAt, readBookmark, restoreBookmark } from "./report-position";
 import { saveValue } from "../../../lib/view-preferences";
 import {
@@ -19,6 +19,7 @@ import { FindingPicker } from "./finding-picker/FindingPicker";
 import type { ReaderDocument } from "./report-reader";
 import { ThreadFoldScope, ThreadTableBody } from "./ThreadTableBody";
 import { useReportPreparation } from "./useReportPreparation";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Quote = { readonly text: string; readonly offset: number };
 type Selection = {
@@ -112,7 +113,7 @@ export function RichReport({
       : -1;
   const setRoot = useCallback((node: HTMLDivElement | null) => {
     setHost(node);
-    setScroll(node?.closest<HTMLElement>(".drawer-body") ?? null);
+    setScroll(drawerScroller(node));
   }, []);
   const range = useCallback(
     (value: Parameters<typeof defaultRangeExtractor>[0]) => {

@@ -1,4 +1,4 @@
-import { decodeUtf8, readBoundedBytes } from "./bounded-bytes";
+import { byteLength, decodeUtf8, readBoundedBytes, sha256Hex } from "./bounded-bytes";
 import { ApiResponseError, queryString, read, request } from "./client";
 import type {
   ApprovalViewResponse,
@@ -22,8 +22,7 @@ export const PATH_MATCHES_PER_PAGE = 60;
 const MAX_RICH_BYTES = 2 * 1024 * 1024;
 const PATH_CACHE_BYTES = 768 * 1024;
 const RANGE_NOT_SATISFIABLE = 416;
-export type PatchIndex = PatchFileIndex;
-type PatchIndexResult = { readonly cursor: string; readonly data: PatchIndex };
+type PatchIndexResult = { readonly cursor: string; readonly data: PatchFileIndex };
 type FileIndexPosition = { readonly revision: string } & (
   | { readonly cursor: string; readonly previewEdge?: "start" | "end" }
   | { readonly path: PatchPath }
@@ -106,7 +105,7 @@ export async function readPatchFiles(
       (selected
         ? bytes > 128 * 1024 || admitted > 0
         : !edge || bytes > 32 * 1024 || bytes > bytesAvailable || admitted >= 3) ||
-      new TextEncoder().encode(preview).length !== bytes
+      byteLength(preview) !== bytes
     )
       throw new Error("The selected patch preview exceeded its bounds.");
     admitted++;
@@ -332,13 +331,13 @@ export type PatchRange = { readonly etag?: string } & (
 );
 
 export class PatchRangeUnavailable extends Error {
-  constructor(
-    readonly reportedLength: number | undefined,
-    cause?: ApiResponseError,
-  ) {
+  readonly reportedLength: number | undefined;
+
+  constructor(reportedLength: number | undefined, cause?: ApiResponseError) {
     super(cause?.message ?? "The requested byte range is outside the available patch.", {
       cause,
     });
+    this.reportedLength = reportedLength;
   }
 }
 
@@ -402,7 +401,6 @@ function sourceWindowMatches(data: PatchSourcePage, target: PatchSourceTarget): 
           ? target.byte === data.totalBytes
           : "last" in target && data.totalBytes === 0)
     );
-  const bytes = new TextEncoder();
   let previous: typeof first | undefined;
   for (const row of data.rows) {
     if (
@@ -414,7 +412,7 @@ function sourceWindowMatches(data: PatchSourcePage, target: PatchSourceTarget): 
       (row.hunk !== null && row.hunk > row.rowStart) ||
       row.oldLine === 0 ||
       row.newLine === 0 ||
-      bytes.encode(row.text).byteLength !== row.sourceEnd - row.sourceStart ||
+      byteLength(row.text) !== row.sourceEnd - row.sourceStart ||
       (previous !== undefined &&
         (row.row !== previous.row + 1 ||
           row.rowStart !== previous.sourceEnd ||
@@ -459,11 +457,8 @@ export async function readPatch(
   const preview = selectedPreview?.file === file ? selectedPreview.text : edgePreviews.get(file);
   if (preview !== undefined && !window && file.patchETag && file.byteLength !== null) {
     const bytes = new TextEncoder().encode(preview);
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hex = await sha256Hex(bytes);
     signal.throwIfAborted();
-    const hex = Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
     if (file.patchETag !== `"${hex}"`) throw new Error("The patch preview digest changed.");
     enforcePatchRows(bytes);
     if (selectedPreview?.file === file) selectedPreview = undefined;

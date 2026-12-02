@@ -1,6 +1,6 @@
 import type { ReviewOverview } from "../../api/generated";
 import { Modal } from "../../components/Modal";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { formatTime, readable } from "../../lib/presentation";
 
 type Attention = NonNullable<ReviewOverview["attention"]>;

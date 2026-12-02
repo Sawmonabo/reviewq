@@ -1,9 +1,8 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ApiResponseError } from "../../api/client";
+import { ApiResponseError, ApiTransportError } from "../../api/client";
 import { watchResources } from "../../api/events";
 import type { TicketDetail } from "../../api/generated";
-import { readTicket, readTicketComments } from "../../api/tickets";
-import { ApiTransportError } from "../../api/transport-error";
+import { readTicket, readTicketComments, ticketChanged } from "../../api/tickets";
 import type { TicketCommentOrder } from "../../api/tickets";
 import { useWorkspaceRecovery } from "../../hooks/useWorkspaceRecovery";
 import { describeError } from "../../lib/presentation";
@@ -32,8 +31,7 @@ export function useTicket(ticketKey: string) {
   const readPage = useEffectEvent(async ({ order, trail, scope }: Request, signal: AbortSignal) => {
     if (!scope) return readTicket(ticketKey, order, signal);
     const detail = result?.ticket;
-    if (detail?.commentScope !== scope)
-      throw new ApiResponseError("conflict", "The returned ticket changed.", false);
+    if (detail?.commentScope !== scope) throw ticketChanged();
     const { data, cursor } = await readTicketComments(
       ticketKey,
       order,

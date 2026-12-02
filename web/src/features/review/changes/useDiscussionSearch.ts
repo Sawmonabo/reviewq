@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import { readDiscussionSearch } from "../../../api/discussion-search";
 import { observeSnapshot } from "../../../api/events";
 import type { DiscussionSearch } from "../../../api/generated";
+import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { describeError } from "../../../lib/presentation";
 
-type Trail = { readonly scope: string; readonly cursors: readonly string[] };
 type Result = { readonly key: string; readonly data?: DiscussionSearch; readonly error?: string };
 
 export function useDiscussionSearch(
@@ -14,11 +14,9 @@ export function useDiscussionSearch(
   generation: number,
 ) {
   const scope = JSON.stringify([reviewId, revision, query, generation]);
-  const [position, setPosition] = useState<Trail>();
+  const { trail, cursor, forward, back, reset } = useCursorTrail(scope, 32);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Result>();
-  const trail = position?.scope === scope ? position.cursors : [];
-  const cursor = trail.at(-1);
   const key = JSON.stringify([scope, cursor, retry]);
   if (result && result.key !== key) setResult(undefined);
 
@@ -57,14 +55,13 @@ export function useDiscussionSearch(
     error: current?.error,
     pending: Boolean(query && !current),
     retry: () => {
-      setPosition(undefined);
+      reset();
       setRetry((value) => value + 1);
     },
     hasPrevious: trail.length > 0,
-    previous: () => setPosition({ scope, cursors: trail.slice(0, -1) }),
+    previous: back,
     more: () => {
-      if (current?.data?.nextCursor)
-        setPosition({ scope, cursors: [...trail.slice(-31), current.data.nextCursor] });
+      if (current?.data?.nextCursor) forward(current.data.nextCursor);
     },
   };
 }

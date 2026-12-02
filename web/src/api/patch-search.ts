@@ -1,3 +1,4 @@
+import { byteLength } from "./bounded-bytes";
 import type { PatchSearchResponse } from "./generated";
 import { queryString, read } from "./client";
 
@@ -19,7 +20,6 @@ export async function readPatchSearch(
   );
   const { data } = response;
   const literal = new RegExp("^" + query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "iu");
-  const encoder = new TextEncoder();
   if (
     data.reviewId !== reviewId ||
     data.revision !== revision ||
@@ -31,7 +31,7 @@ export async function readPatchSearch(
       return (
         match.line < 1 ||
         match.hunk >= match.sourceStart ||
-        match.sourceEnd - match.sourceStart !== encoder.encode(matched).length ||
+        match.sourceEnd - match.sourceStart !== byteLength(matched) ||
         match.highlightEnd > match.snippet.length ||
         match.highlightEnd <= match.highlightStart ||
         !literal.test(matched)

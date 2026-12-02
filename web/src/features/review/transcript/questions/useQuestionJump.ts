@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { Form, TranscriptPageResponse } from "../../../../api/generated";
-import { historyPage } from "../../../../api/history";
-import type { SessionAddress } from "../../../../api/history";
+import { transcriptPage } from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
 import { describeError } from "../../../../lib/presentation";
 import { historyKey } from "../history-window";
 import { questionKey } from "./question-key";
@@ -101,7 +101,7 @@ export function useQuestionJump(
     setJumping(true);
     onError(undefined);
     try {
-      const page = await historyPage(target, { aroundId: form.itemId, locator }, signal);
+      const page = await transcriptPage(target, { aroundId: form.itemId, locator }, signal);
       signal.throwIfAborted();
       if (!stillPending()) return;
       const opening = page.data.items.find((entry) => matches(entry, form));

@@ -1,14 +1,19 @@
 import { useEffect, useLayoutEffect, useState } from "react";
-import { savedValue } from "../lib/view-preferences";
 
-export type Appearance = {
-  readonly palette: "blue" | "violet";
-  readonly mode: "system" | "light" | "dark";
-  readonly spacing: "regular" | "compact";
-};
-
+export const palettes = ["blue", "violet"] as const;
+export const modes = ["system", "light", "dark"] as const;
+export const spacings = ["regular", "compact"] as const;
 const STORAGE_KEY = "reviewq.v1.appearance";
 const COLOR_QUERY = "(prefers-color-scheme: dark)";
+
+export type Appearance = {
+  readonly palette: (typeof palettes)[number];
+  readonly mode: (typeof modes)[number];
+  readonly spacing: (typeof spacings)[number];
+};
+
+// The appearance before any is saved.
+const DEFAULT_APPEARANCE: Appearance = { palette: "blue", mode: "dark", spacing: "regular" };
 
 export function useAppearance() {
   const [appearance, setAppearance] = useState(readAppearance);
@@ -49,25 +54,19 @@ export function useAppearance() {
 }
 
 function readAppearance(): Appearance {
-  const legacy: Appearance = {
-    palette: "blue",
-    mode: savedValue("theme") === "light" ? "light" : "dark",
-    spacing: savedValue("compact") === true ? "compact" : "regular",
-  };
-
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
-    if (!saved || typeof saved !== "object") return legacy;
+    if (!saved || typeof saved !== "object") return DEFAULT_APPEARANCE;
     return {
-      palette: "palette" in saved && saved.palette === "violet" ? "violet" : "blue",
-      mode:
-        "mode" in saved &&
-        (saved.mode === "system" || saved.mode === "light" || saved.mode === "dark")
-          ? saved.mode
-          : legacy.mode,
-      spacing: "spacing" in saved && saved.spacing === "compact" ? "compact" : "regular",
+      palette: choice(palettes, "palette" in saved && saved.palette, DEFAULT_APPEARANCE.palette),
+      mode: choice(modes, "mode" in saved && saved.mode, DEFAULT_APPEARANCE.mode),
+      spacing: choice(spacings, "spacing" in saved && saved.spacing, DEFAULT_APPEARANCE.spacing),
     };
   } catch {
-    return legacy;
+    return DEFAULT_APPEARANCE;
   }
+}
+
+function choice<T extends string>(values: readonly T[], value: unknown, fallback: T): T {
+  return values.find((item) => item === value) ?? fallback;
 }

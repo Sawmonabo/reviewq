@@ -1,21 +1,24 @@
 import { createContext } from "react";
 import type { DrawingHint } from "../../api/generated";
 
-const MAX_DRAWINGS = 4;
-const MAX_BYTES = 192 * 1024;
-
 type Artwork = {
   readonly svg: string;
   readonly id: string;
   readonly reusable?: string | undefined;
 };
 
+const MAX_DRAWINGS = 4;
+const MAX_BYTES = 192 * 1024;
+
 export class DiagramCache {
   private readonly ready = new Map<string, string>();
   private readonly pending = new Map<string, Promise<Artwork>>();
   private lifetime = new AbortController();
+  readonly scope: string;
 
-  constructor(readonly scope: string) {}
+  constructor(scope: string) {
+    this.scope = scope;
+  }
 
   async acquire(
     key: string,

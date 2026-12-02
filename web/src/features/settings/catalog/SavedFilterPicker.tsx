@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import type { CatalogItem } from "../../../api/generated";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import type { CatalogConnection } from "../scope-draft";
 import { useCatalogLookup } from "./useCatalogLookup";
 

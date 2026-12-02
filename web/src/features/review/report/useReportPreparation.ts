@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { finishReading } from "./report-position";
 import type { ReaderDocument } from "./report-reader";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 export function useReportPreparation(
   reader: ReaderDocument,
@@ -21,7 +22,7 @@ export function useReportPreparation(
       selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : undefined;
     // Keep the actual reading surface until an explicitly requested destination
     // commits. The cache exempts only sources it has already prepared.
-    const frame = holdViewport ? host.closest(".drawer-body")?.getBoundingClientRect() : undefined;
+    const frame = holdViewport ? drawerScroller(host)?.getBoundingClientRect() : undefined;
     return [...host.querySelectorAll<HTMLElement>("[data-report-block]")]
       .filter((row) => {
         if (row.contains(document.activeElement) || range?.intersectsNode(row)) return true;

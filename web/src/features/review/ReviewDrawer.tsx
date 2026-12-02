@@ -1,6 +1,14 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { readOverview } from "../../api/client";
+import {
+  cancelRecovery,
+  changeFollowup,
+  followupEnrollment,
+  readOverview,
+  readRecovery,
+  saveDecision,
+  terminal,
+} from "../../api/review";
 import type {
   Disposition,
   MergeRequestRow,
@@ -10,21 +18,16 @@ import type {
   SessionSummary,
   Tab,
 } from "../../api/generated";
-import {
-  cancelRecovery,
-  changeFollowup,
-  followupEnrollment,
-  readRecovery,
-  saveDecision,
-  terminal,
-} from "../../api/review";
 import { ActionMenu } from "../../components/ActionMenu";
 import { FilterSelect } from "../../components/FilterSelect";
 import { DiagramCache, DiagramCacheContext } from "../../components/markdown/diagram-cache";
 import { Icon } from "../../components/Icon";
 import { PanelBoundary } from "../../components/PanelBoundary";
-import { Empty, Loading, Notice } from "../../components/PanelState";
+import { Empty } from "../../components/Empty";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
+import { DRAWER_BODY } from "../../lib/drawer-scroller";
 import type { DraftStore } from "../../lib/drafts";
 import {
   describeError,
@@ -617,7 +620,7 @@ export default function ReviewDrawer({
         ref={scrollerRef}
         role="tabpanel"
         aria-labelledby={`review-tab-${activeTab}`}
-        className={activeTab === "agent" ? "drawer-body agent-body" : "drawer-body"}
+        className={activeTab === "agent" ? `${DRAWER_BODY} agent-body` : DRAWER_BODY}
       >
         {outcomeMessage && <Notice>{outcomeMessage}</Notice>}
         {command && (

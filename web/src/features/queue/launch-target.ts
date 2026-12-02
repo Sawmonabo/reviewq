@@ -1,4 +1,4 @@
-import { readOverview } from "../../api/client";
+import { readOverview } from "../../api/review";
 import type { LaunchTarget } from "./types";
 
 /** The launch target of the review `reviewId` as it is now, as the launch form opens it. */

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "../components/Icon";
-import { Loading } from "../components/PanelState";
+import { Loading } from "../components/Loading";
 
 export function DetailHeader({
   ticket,

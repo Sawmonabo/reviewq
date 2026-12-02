@@ -1,86 +1,8 @@
 import { decodeUtf8, readBoundedBytes } from "./bounded-bytes";
-import type {
-  Failure,
-  ReviewOverviewResponse,
-  ReviewSelectionResponse,
-  RunDetail,
-  RunDetailResponse,
-  SessionSummary,
-} from "./generated";
-import { ApiTransportError } from "./transport-error";
+import { UNAVAILABLE_TEXT } from "../lib/presentation";
+import type { Failure } from "./generated";
 
 let browserProof: Promise<string> | undefined;
-
-export async function readOverview(
-  reviewId: string,
-  signal: AbortSignal,
-  cursor?: string,
-): Promise<ReviewOverviewResponse> {
-  const result = await read<ReviewOverviewResponse>(
-    `/reviews/${encodeURIComponent(reviewId)}${queryString({ cursor })}`,
-    signal,
-  );
-  if (result.data.review.reviewId !== reviewId) throw new Error("The selected review changed.");
-  return result;
-}
-
-export async function resolveReview(
-  reviewId: string,
-  runId: string | undefined,
-  signal: AbortSignal,
-): Promise<ReviewSelectionResponse> {
-  const query = new URLSearchParams({ reviewId });
-  if (runId !== undefined) query.set("runId", runId);
-  const result = await read<ReviewSelectionResponse>(`/reviews/resolve?${query}`, signal);
-  if (result.data.reviewId !== reviewId || (runId !== undefined && result.data.runId !== runId)) {
-    throw new Error("The selected review or run is unavailable.");
-  }
-  return result;
-}
-
-export async function readRun(
-  reviewId: string,
-  runId: string,
-  signal: AbortSignal,
-  cursor?: string,
-): Promise<RunDetailResponse> {
-  const result = await read<RunDetailResponse>(
-    `/runs/${encodeURIComponent(runId)}${queryString({ cursor })}`,
-    signal,
-  );
-  // The app reads the session list outside every error boundary, so its shape is checked here.
-  if (
-    result.data.reviewId !== reviewId ||
-    result.data.runId !== runId ||
-    !Array.isArray((result.data.sessions as Partial<RunDetail["sessions"]> | undefined)?.items)
-  ) {
-    throw new Error("The selected run is unavailable.");
-  }
-  return result;
-}
-
-export async function findRunSession(
-  run: RunDetail,
-  sessionKey: string,
-  signal: AbortSignal,
-): Promise<SessionSummary | null> {
-  let page = run.sessions;
-  const cursors = new Set<string>();
-  for (;;) {
-    signal.throwIfAborted();
-    const found = page.items.find((session) => session.sessionKey === sessionKey);
-    if (found) return found;
-    const cursor = page.nextCursor;
-    if (!cursor) return null;
-    if (cursors.has(cursor)) throw new Error("ReviewQ repeated a session page.");
-    cursors.add(cursor);
-    const result = await readRun(run.reviewId, run.runId, signal, cursor);
-    if (result.data.leadSessionKey !== run.leadSessionKey) {
-      throw new Error("The selected lead changed while opening this session.");
-    }
-    page = result.data.sessions;
-  }
-}
 
 export async function read<T>(
   path: string,
@@ -218,7 +140,7 @@ async function apiError(response: Response): Promise<Error> {
   if (body) return new ApiResponseError(body.error.code, body.error.message, body.error.retryable);
   if (response.status >= 500)
     return new ApiTransportError("ReviewQ is unavailable.", response.status);
-  return new Error("ReviewQ could not complete the request.");
+  return new Error(UNAVAILABLE_TEXT);
 }
 
 /** A ReviewQ error body: a `cursor` key, of any value, and the error's code, message and retry flag. */
@@ -233,11 +155,21 @@ function failure(payload: unknown): Failure | undefined {
 }
 
 export class ApiResponseError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly retryable: boolean,
-  ) {
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(code: string, message: string, retryable: boolean) {
     super(message);
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+export class ApiTransportError extends Error {
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
   }
 }

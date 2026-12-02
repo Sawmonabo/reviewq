@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
-import { readOverview } from "../../api/client";
+import { readOverview } from "../../api/review";
 import type {
   HostProviderDto,
   Preview,
@@ -13,7 +13,8 @@ import type {
 import { prepareRun, registerRun, runCatalog } from "../../api/launch";
 import { readQueue, trackReview } from "../../api/workspace";
 import { Modal } from "../../components/Modal";
-import { Loading, Notice } from "../../components/PanelState";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import { describeError, readable } from "../../lib/presentation";
 import { submits } from "../../lib/submit-key";

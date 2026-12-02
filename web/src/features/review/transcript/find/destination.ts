@@ -8,18 +8,18 @@ import type {
   TranscriptSearchHit,
 } from "../../../../api/generated";
 import {
-  canonicalHistoryMarkdown,
-  historyContent,
-  historyDocument,
-  historyPage,
-  historyParts,
-  historySearchDestination,
-} from "../../../../api/history";
-import type { SessionAddress } from "../../../../api/history";
+  canonicalTranscriptMarkdown,
+  transcriptContent,
+  transcriptDocument,
+  transcriptPage,
+  transcriptParts,
+  transcriptSearchDestination,
+} from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
 import { parseMarkdown } from "../../../../components/markdown/parse-markdown";
 import {
   markdownText,
-  nativeRange,
+  domRange,
   positions,
   revealAcross,
   revealDetails,
@@ -56,7 +56,7 @@ export async function prepareDestination(
   hit: TranscriptSearchHit,
   signal: AbortSignal,
 ): Promise<PreparedDestination> {
-  const destination = await historySearchDestination(target, hit.hit, signal);
+  const destination = await transcriptSearchDestination(target, hit.hit, signal);
   if (destination.entryId !== hit.entryId || destination.matched !== hit.matched)
     throw new Error(changed);
   const { entryId, generation, locator, contentRef, contentCursor, nativeIndex, partsCursor } =
@@ -64,7 +64,7 @@ export async function prepareDestination(
   async function readBody(): Promise<FoundOutput> {
     if (destination.document) {
       const { byteStart, sha256, mode } = destination.document;
-      const { data: window } = await historyDocument(
+      const { data: window } = await transcriptDocument(
         target,
         entryId,
         generation,
@@ -78,7 +78,7 @@ export async function prepareDestination(
       let tree;
       if (whole) {
         if (window.result.state !== "source" || !window.result.canonical) throw new Error(changed);
-        tree = parseMarkdown(await canonicalHistoryMarkdown(target, contentRef, window, signal));
+        tree = parseMarkdown(await canonicalTranscriptMarkdown(target, contentRef, window, signal));
       } else if (mode !== "source") {
         tree = documentTree(window, source);
       }
@@ -95,7 +95,7 @@ export async function prepareDestination(
     const prepared = settled === "paged" ? undefined : settled;
     const content =
       prepared?.content ??
-      (await historyContent(
+      (await transcriptContent(
         target,
         entryId,
         generation,
@@ -114,13 +114,13 @@ export async function prepareDestination(
     return { destination, content, ...(tree ? { tree } : {}) };
   }
   const [expectedPage, output] = await Promise.all([
-    historyPage(target, { aroundId: entryId, locator }, signal),
+    transcriptPage(target, { aroundId: entryId, locator }, signal),
     readBody(),
   ]);
   const occurrences = expectedPage.data.items.filter((row) => row.entryId === entryId);
   const page =
     occurrences.length > 1
-      ? await historyPage(target, { aroundId: entryId, locator, limit: 1 }, signal)
+      ? await transcriptPage(target, { aroundId: entryId, locator, limit: 1 }, signal)
       : expectedPage;
   const matching = page.data.items.filter((row) => row.entryId === entryId);
   const entry = matching[0];
@@ -129,13 +129,13 @@ export async function prepareDestination(
   let extra;
   if (nativeIndex !== null && !entry.parts.some((part) => part.nativeIndex === nativeIndex)) {
     if (!partsCursor) throw new Error(changed);
-    const result = await historyParts(target, entryId, partsCursor, signal);
+    const result = await transcriptParts(target, entryId, partsCursor, signal);
     if (!result.parts.some((part) => part.nativeIndex === nativeIndex)) throw new Error(changed);
     extra = { items: result.parts, next: result.nextCursor };
   }
   signal.throwIfAborted();
   // The read can race an in-place replacement even when native history keeps the same generation.
-  await historySearchDestination(target, hit.hit, signal);
+  await transcriptSearchDestination(target, hit.hit, signal);
   return {
     page,
     rowId: historyKey(entry),
@@ -153,7 +153,7 @@ function revealOccurrence(
   const row = view.querySelector(`[data-entry="${CSS.escape(rowId)}"]`);
   const body = row?.querySelector<HTMLElement>("[data-find-body]");
   const scope = match.document?.mode === "table_body" ? body?.querySelector("tbody") : body;
-  const range = scope && nativeRange(scope, match);
+  const range = scope && domRange(scope, match);
   if (!body || !range) return;
   revealDetails(range.startContainer, body);
   revealDetails(range.endContainer, body);

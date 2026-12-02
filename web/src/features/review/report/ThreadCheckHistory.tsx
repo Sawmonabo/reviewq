@@ -3,7 +3,8 @@ import type { ResultSummary, RunDetail } from "../../../api/generated";
 import { readFollowupResults } from "../../../api/review";
 import { useResource } from "../../../hooks/useResource";
 import { Pagination } from "../../../components/Pagination";
-import { Loading, Notice } from "../../../components/PanelState";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { formatTime } from "../../../lib/presentation";
 
 export function ThreadCheckHistory({

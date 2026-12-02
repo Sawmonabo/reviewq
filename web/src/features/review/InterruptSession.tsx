@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { interrupt, readInterruptTarget } from "../../api/review";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import { describeError, readable } from "../../lib/presentation";
 

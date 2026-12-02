@@ -1,4 +1,4 @@
-import type { QuestionAddress, SessionAddress } from "../../../../api/history";
+import type { QuestionAddress, SessionAddress } from "../../../../api/transcripts";
 
 type DraftAddress = Omit<QuestionAddress, "turnId"> & { readonly turnId: string | null };
 

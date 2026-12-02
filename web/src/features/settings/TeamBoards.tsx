@@ -7,7 +7,8 @@ import type {
 } from "../../api/generated";
 import { browseCatalog } from "../../api/settings";
 import { Icon } from "../../components/Icon";
-import { Loading, Notice } from "../../components/PanelState";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import { describeError, readable } from "../../lib/presentation";
 import { CatalogDialog } from "./catalog/CatalogDialog";

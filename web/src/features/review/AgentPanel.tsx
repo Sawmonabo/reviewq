@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { readRun } from "../../api/client";
+import { readRun } from "../../api/review";
 import type { RunDetail, RunStage, SessionSummary } from "../../api/generated";
-import { messageHistory } from "../../api/history";
+import { messageHistory } from "../../api/transcripts";
 import { Icon } from "../../components/Icon";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import type { DraftStore } from "../../lib/drafts";
 import { formatActivityTime, formatTime, readable } from "../../lib/presentation";

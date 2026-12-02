@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { lostReply, stillAnswers, uninstallReviewQ } from "../../../api/system";
 import { Modal } from "../../../components/Modal";
-import { Notice } from "../../../components/PanelState";
+import { Notice } from "../../../components/Notice";
 import { Wordmark } from "../../../components/Wordmark";
 import { describeError } from "../../../lib/presentation";
 import { DraftsLine } from "./DraftsLine";

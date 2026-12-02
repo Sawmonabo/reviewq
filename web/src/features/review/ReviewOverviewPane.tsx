@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { MergeRequestRow, ReviewOverview, RunDetail } from "../../api/generated";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
-import { Empty, Loading } from "../../components/PanelState";
+import { Empty } from "../../components/Empty";
+import { Loading } from "../../components/Loading";
 import { readable } from "../../lib/presentation";
 import { InterruptSession } from "./InterruptSession";
 import { NativeReviewInput } from "./NativeReviewInput";

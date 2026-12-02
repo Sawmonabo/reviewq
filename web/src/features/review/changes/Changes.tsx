@@ -17,8 +17,9 @@ import type {
   PatchDiscussions,
 } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
-import { PageNavigation } from "../../../components/Pagination";
-import { Loading, Notice } from "../../../components/PanelState";
+import { PageNavigation } from "../../../components/PageNavigation";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { Approvals } from "./Approvals";
 import { ConversationFilters, DEFAULT_FILTERS } from "./ConversationFilters";
@@ -38,6 +39,7 @@ import {
 import type { DiscussionReadingPosition } from "./useDiscussionListJump";
 import "./changes.css";
 import "./navigation.css";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Tab = "files" | "general" | "all";
 const DISCUSSIONS_PER_PAGE = 30;
@@ -160,7 +162,7 @@ export default function Changes({
         threadCursor ? { anchor: position?.thread } : undefined,
       );
       signal.throwIfAborted();
-      const viewport = list.current?.closest<HTMLElement>(".drawer-body");
+      const viewport = drawerScroller(list.current);
       if (viewport && position && Math.abs(viewport.scrollTop - position.top) < 1)
         reading.current = { page: current.data, position };
       return current;

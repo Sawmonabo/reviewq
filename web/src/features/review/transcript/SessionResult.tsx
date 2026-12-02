@@ -1,6 +1,8 @@
-import { historyResult } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { transcriptResult } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
 import { useResource } from "../../../hooks/useResource";
 import { ExpandedOutput } from "./ExpandedOutput";
@@ -9,7 +11,7 @@ export function useSessionResult(target: SessionAddress | undefined) {
   return useResource(
     target ? `result:${target.runId}:${target.sessionKey}` : "result:none",
     (signal) =>
-      target ? historyResult(target, signal) : Promise.resolve({ data: null, cursor: "" }),
+      target ? transcriptResult(target, signal) : Promise.resolve({ data: null, cursor: "" }),
     target
       ? [
           { kind: "history", id: target.sessionKey },

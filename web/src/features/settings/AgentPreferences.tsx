@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Loading, Notice } from "../../components/PanelState";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import type { useAgentPreferences } from "./useAgentPreferences";
 
 export function AgentPreferences({

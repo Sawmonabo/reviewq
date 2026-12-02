@@ -2,8 +2,10 @@ import { useId, useRef, useState } from "react";
 import { readApprovals } from "../../../api/changes";
 import type { ApprovalView } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
-import { Loading, Notice } from "../../../components/PanelState";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
+import { initials } from "../../../lib/initials";
 import { formatActivityTime, safeUrl } from "../../../lib/presentation";
 
 export function Approvals({
@@ -209,12 +211,7 @@ function ApprovalDetail({
             const content = (
               <>
                 <span className="approval-avatar" aria-hidden="true">
-                  {label
-                    .split(/\s+/)
-                    .slice(0, 2)
-                    .map((part) => part.charAt(0))
-                    .join("")
-                    .toUpperCase()}
+                  {initials(label, "first-two-words")}
                 </span>
                 {name}
                 {!stale && <Icon name="check" size={12} />}

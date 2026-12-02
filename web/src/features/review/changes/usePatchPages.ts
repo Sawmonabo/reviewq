@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { locatePatchPath, PATCH_FILES_PER_PAGE, readPatchFiles } from "../../../api/changes";
-import type { PatchIndex } from "../../../api/changes";
+import type { PatchFileIndex, PatchPath } from "../../../api/generated";
 import { observeSnapshot } from "../../../api/events";
-import type { PatchPath } from "../../../api/generated";
 
 const RETAINED_PAGES = 5;
 
@@ -14,7 +13,7 @@ type Lookup =
 
 export function usePatchPages(
   reviewId: string,
-  initial: PatchIndex,
+  initial: PatchFileIndex,
   pinned: readonly number[],
   visible: { readonly current: readonly number[] },
 ) {
@@ -138,11 +137,11 @@ export function usePatchPages(
   };
 }
 
-function pageBoundary(index: PatchIndex) {
+function pageBoundary(index: PatchFileIndex) {
   return { pageNumber: index.pageNumber, length: index.items.length, nextCursor: index.nextCursor };
 }
 
-function pageCursors(index: PatchIndex) {
+function pageCursors(index: PatchFileIndex) {
   const cursors = new Map<number, string>();
   if (index.previousCursor) cursors.set(index.pageNumber - 1, index.previousCursor);
   if (index.nextCursor) cursors.set(index.pageNumber + 1, index.nextCursor);

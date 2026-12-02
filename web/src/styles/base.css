@@ -148,13 +148,11 @@ hr {
 .skip-link:focus {
   top: 10px;
 }
-.muted,
 .meta {
   color: var(--muted);
 }
 .meta,
-.badge,
-.minor {
+.badge {
   font-size: 12px;
 }
 .truncate {
@@ -162,8 +160,7 @@ hr {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.actions,
-.inline-fields {
+.actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -421,4 +418,14 @@ fieldset {
 legend {
   padding-inline: 4px;
   color: var(--muted);
+}
+.quiet-button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--link);
+}
+/* The inset focus ring. */
+.patch-row:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }

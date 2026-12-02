@@ -76,7 +76,7 @@ export function positions(text: string, match: ReaderOccurrence) {
   return [index, index + matched.length] as const;
 }
 
-export function nativeRange(body: HTMLElement, match: ReaderOccurrence) {
+export function domRange(body: HTMLElement, match: ReaderOccurrence) {
   const text = pieces<Node>(body, (node) => {
     if (node instanceof Text) return { text: node.data, node };
     if (

@@ -8,14 +8,12 @@ export function FilterSelect({
   value,
   options,
   onChange,
-  disabled = false,
 }: {
   readonly label: string;
   readonly accessibleLabel?: string;
   readonly value: string;
   readonly options: readonly Option[];
   readonly onChange: (value: string) => void;
-  readonly disabled?: boolean;
 }) {
   const shown = (options.find((option) => option.value === value) ?? options[0])?.label;
   return (
@@ -28,7 +26,6 @@ export function FilterSelect({
       <select
         aria-label={accessibleLabel}
         value={value}
-        disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.value)}
       >
         {options.map((option) => (

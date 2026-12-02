@@ -1,10 +1,11 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { Root } from "hast";
-import { canonicalHistoryMarkdown, historyDocument } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
+import { canonicalTranscriptMarkdown, transcriptDocument } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
 import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
-import { Loading, Notice } from "../../../components/PanelState";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useReadingInset } from "../../../hooks/useReadingInset";
 import { useResource } from "../../../hooks/useResource";
 import type { FindDocument } from "./find/destination";
@@ -46,7 +47,7 @@ export function NativeDocument({
         if (prepared && position.byteOffset === prepared.window.byteStart) {
           return { data: foundWindow(prepared), cursor: "" };
         }
-        const { data, cursor } = await historyDocument(
+        const { data, cursor } = await transcriptDocument(
           target,
           entryId,
           generation,
@@ -63,7 +64,7 @@ export function NativeDocument({
         if (data.result.state === "source" && data.result.canonical && data.nextByte !== null) {
           if (composed.current?.sha256 !== data.sha256) {
             try {
-              const complete = await canonicalHistoryMarkdown(
+              const complete = await canonicalTranscriptMarkdown(
                 target,
                 reference,
                 data,

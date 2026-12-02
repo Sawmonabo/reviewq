@@ -1,10 +1,10 @@
 import type { Element, ElementContent, Root, RootContent } from "hast";
 import type { PreparedTable, TableInline } from "../../api/generated";
-import { safeUrl } from "../../lib/presentation";
 import { NEWLINE, shiftNodes } from "./live/positions";
 import {
   MAX_MARKDOWN_NODES,
   admitMarkdown,
+  externalLink,
   parseMarkdown,
   prepareMarkdown,
 } from "./parse-markdown";
@@ -50,7 +50,7 @@ export function parseSettledMarkdown(
   }
 
   for (const piece of pieces) {
-    const table = piece.table && nativeTable(piece.markdown, piece.table, base);
+    const table = piece.table && tableFromPacket(piece.markdown, piece.table, base);
     const next = at + piece.markdown.length;
     const nextLine = line + newlineCount(piece.markdown);
     if (table && piece.table) {
@@ -68,7 +68,7 @@ export function parseSettledMarkdown(
   return { type: "root", children };
 }
 
-function nativeTable(source: string, packet: PreparedTable, base?: string) {
+function tableFromPacket(source: string, packet: PreparedTable, base?: string) {
   if (
     packet.encodedBytes > 96 * 1024 ||
     packet.nodes > 8_000 ||
@@ -173,8 +173,10 @@ function openInline(
     case "link": {
       const title = token.title ? { title: token.title } : {};
       if (token.href.startsWith("#")) return element("a", [], { href: token.href, ...title });
-      const href = safeUrl(token.href, base);
-      return href && element("a", [], { href, ...title, target: "_blank", rel: ["noreferrer"] });
+      const link = externalLink(token.href, base);
+      return (
+        link && element("a", [], { href: link.href, ...title, target: link.target, rel: link.rel })
+      );
     }
   }
 }

@@ -7,7 +7,8 @@ import type {
 } from "../../../api/generated";
 import { reportHistory, reportView } from "../../../api/reports";
 import { Modal } from "../../../components/Modal";
-import { Loading, Notice } from "../../../components/PanelState";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { describeError, formatActivityTime, formatTime, readable } from "../../../lib/presentation";
 import { ThreadCheckHistory } from "./ThreadCheckHistory";

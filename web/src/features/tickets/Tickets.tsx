@@ -1,7 +1,8 @@
 import { memo, useMemo, useState } from "react";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import type { TicketComment } from "../../api/generated";
-import { Loading, Notice } from "../../components/PanelState";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 import { useTicket } from "./useTicket";

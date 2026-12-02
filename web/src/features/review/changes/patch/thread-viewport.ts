@@ -1,3 +1,5 @@
+import { drawerScroller } from "../../../../lib/drawer-scroller";
+
 type Update = (visible: boolean) => void;
 
 export function createThreadViewport() {
@@ -28,7 +30,7 @@ export function createThreadViewport() {
 
   return function observe(slot: HTMLElement, update: Update) {
     if (!observer) {
-      const root = slot.closest(".drawer-body");
+      const root = drawerScroller(slot);
       observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {

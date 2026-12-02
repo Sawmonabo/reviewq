@@ -1,6 +1,6 @@
 import { ApiResponseError } from "../../../api/client";
-import { historyDocument } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
+import { transcriptDocument } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
 import type {
   DocumentDisplay,
   TranscriptContent,
@@ -49,7 +49,7 @@ export async function completeDocument(
   { readonly content: TranscriptContent; readonly window: TranscriptDocument } | "paged" | undefined
 > {
   try {
-    const { data } = await historyDocument(
+    const { data } = await transcriptDocument(
       target,
       entryId,
       generation,

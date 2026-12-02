@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { historyContent } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
+import { transcriptContent } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
 import type { TranscriptContent } from "../../../api/generated";
-import { Loading, Notice } from "../../../components/PanelState";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { MarkdownContent } from "../../../components/markdown/MarkdownContent";
 import type { FoundOutput } from "./find/destination";
@@ -61,7 +62,7 @@ function SourceOutput({ target, entryId, generation, reference, format, found }:
     async (signal) => {
       const data =
         prepared?.content ??
-        (await historyContent(target, entryId, generation, reference, position.cursor, signal));
+        (await transcriptContent(target, entryId, generation, reference, position.cursor, signal));
       const bytes = encoder.encode(data.text).length;
       if (data.offset !== position.offset || bytes > 65_536 || (!bytes && data.nextCursor)) {
         throw new Error("The requested native output range is unavailable.");

@@ -1,8 +1,10 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { observeSnapshot, watchResources } from "../../../api/events";
+import { observeSnapshot } from "../../../api/events";
 import type { TranscriptPage, TranscriptPageResponse } from "../../../api/generated";
-import { historyPage, nativeHistoryUrl } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
+import { openTranscriptStream } from "../../../api/transcript-stream";
+import type { TranscriptDelta } from "../../../api/transcript-stream";
+import { transcriptPage } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
 import { isWorkspaceConnectionFailure } from "../../../hooks/useWorkspaceResource";
 import { describeError } from "../../../lib/presentation";
 import { deliveryRowKey, historyKey, PAGE_LIMIT, readBookmark } from "./history-window";
@@ -10,17 +12,6 @@ import { deliveryRowKey, historyKey, PAGE_LIMIT, readBookmark } from "./history-
 type ReadPosition = "older" | "newer" | "latest" | "around";
 type ReadMode = "manual" | "refresh" | "prefill";
 type Anchor = { readonly entryId: string; readonly locator?: string; readonly rowId?: string };
-type Delta = {
-  readonly runId: string;
-  readonly sessionKey: string;
-  readonly generation: string;
-  readonly turnId: string;
-  readonly entryId: string;
-  readonly block: number;
-  readonly offset: number;
-  readonly text: string;
-  readonly provisional: boolean;
-};
 type Provisional = {
   readonly entryId: string;
   readonly turnId: string;
@@ -150,7 +141,7 @@ export function useHistory(
     if (!adjacent || mode === "refresh") pending.current = false;
     setLoading(true);
     try {
-      const response = await historyPage(
+      const response = await transcriptPage(
         target,
         cursor
           ? { cursor }
@@ -239,28 +230,28 @@ export function useHistory(
     else void load("latest");
   });
 
-  const notice = useEffectEvent((kind: string, value: Record<string, unknown>) => {
-    if (kind === "delta") {
-      if (!isDelta(value) || value.generation !== generation || value.block !== 0) return;
-      if (!isReadingLiveDiagram(value.entryId) && (!following || pinned.size)) {
-        pending.current = true;
-        setWaiting(true);
-        return;
-      }
-      const bytes = utf8.encode(value.text).length;
-      if (bytes > 65_536 || value.offset + bytes > 65_536) return;
-      setLive((current) => {
-        if (!current || current.entryId !== value.entryId || current.turnId !== value.turnId) {
-          return value.offset === 0
-            ? { entryId: value.entryId, turnId: value.turnId, text: value.text, bytes }
-            : current;
-        }
-        return current.bytes === value.offset
-          ? { ...current, text: current.text + value.text, bytes: current.bytes + bytes }
-          : current;
-      });
+  const delta = useEffectEvent((value: TranscriptDelta) => {
+    if (value.generation !== generation || value.block !== 0) return;
+    if (!isReadingLiveDiagram(value.entryId) && (!following || pinned.size)) {
+      pending.current = true;
+      setWaiting(true);
       return;
     }
+    const bytes = utf8.encode(value.text).length;
+    if (bytes > 65_536 || value.offset + bytes > 65_536) return;
+    setLive((current) => {
+      if (!current || current.entryId !== value.entryId || current.turnId !== value.turnId) {
+        return value.offset === 0
+          ? { entryId: value.entryId, turnId: value.turnId, text: value.text, bytes }
+          : current;
+      }
+      return current.bytes === value.offset
+        ? { ...current, text: current.text + value.text, bytes: current.bytes + bytes }
+        : current;
+    });
+  });
+
+  const notice = useEffectEvent((kind: string, value: Record<string, unknown>) => {
     if (typeof value.availability === "string") setAvailability(value.availability);
     if (
       (resetWhileFocused.current || !isReadingLiveDiagram(live?.entryId)) &&
@@ -288,91 +279,24 @@ export function useHistory(
   });
 
   useEffect(() => {
-    // Establish the stream baseline before taking the first page, so its initial
-    // availability notice and the first read observe the same starting point.
-    let initialized = false;
-    function firstPage() {
-      if (initialized) return;
-      initialized = true;
-      window.clearTimeout(firstRead);
-      initialize();
-    }
-    const firstRead = window.setTimeout(firstPage, 50);
-    let stream: EventSource | undefined;
-    let pauseTimer: number | undefined;
-    let interrupted = false;
-    function clearPause() {
-      if (pauseTimer !== undefined) window.clearTimeout(pauseTimer);
-      pauseTimer = undefined;
-    }
-    function close() {
-      stream?.close();
-      stream = undefined;
-      clearPause();
-    }
-    function open() {
-      if (document.hidden) {
-        close();
-        return;
-      }
-      if (stream && stream.readyState !== EventSource.CLOSED) return;
-      close();
-      const next = new EventSource(nativeHistoryUrl({ runId, sessionKey }));
-      stream = next;
-      next.onopen = () => {
-        if (stream !== next) return;
-        clearPause();
-        setOnline(true);
-        if (interrupted && initialized) resumeAfterInterruption();
-        interrupted = false;
-      };
-      next.onerror = () => {
-        if (stream !== next) return;
-        interrupted = true;
-        if (pauseTimer === undefined) {
-          pauseTimer = window.setTimeout(() => {
-            if (stream === next) setOnline(false);
-          }, 2600);
-        }
-      };
-      for (const kind of ["changed", "reset", "availability", "delta"]) {
-        next.addEventListener(kind, (event: MessageEvent<string>) => {
-          if (stream !== next) return;
-          const value = parseEvent(event.data);
-          if (value?.runId !== runId || value.sessionKey !== sessionKey) return;
-          if (!initialized && kind !== "delta") {
-            if (typeof value.availability === "string") setAvailability(value.availability);
-            firstPage();
-          } else {
-            notice(kind, value);
-          }
-        });
-      }
-    }
-    reopen.current = () => {
-      close();
-      open();
-    };
-    open();
-    const subscription = watchResources([{ kind: "history", id: sessionKey }], (reason) => {
-      if (reason === "visible" || reason === "reset") open();
-    });
-    document.addEventListener("visibilitychange", open);
-    window.addEventListener("online", open);
-    window.addEventListener("pagehide", close);
-    window.addEventListener("pageshow", open);
+    const stream = openTranscriptStream(
+      { runId, sessionKey },
+      {
+        start: () => initialize(),
+        availabilityChanged: (value) => setAvailability(value),
+        online: (value) => setOnline(value),
+        resumed: () => resumeAfterInterruption(),
+        notice: (kind, value) => notice(kind, value),
+        delta: (value) => delta(value),
+      },
+    );
+    reopen.current = stream.reopen;
     return () => {
-      window.clearTimeout(firstRead);
       const controller = active.current?.controller;
       active.current = undefined;
       controller?.abort();
-      close();
+      stream.close();
       reopen.current = undefined;
-      subscription.close();
-      document.removeEventListener("visibilitychange", open);
-      window.removeEventListener("online", open);
-      window.removeEventListener("pagehide", close);
-      window.removeEventListener("pageshow", open);
     };
   }, [runId, sessionKey, bookmark]);
 
@@ -400,30 +324,4 @@ export function useHistory(
     load,
     openPrepared,
   };
-}
-
-function isDelta(value: Record<string, unknown>): value is Record<string, unknown> & Delta {
-  return (
-    typeof value.generation === "string" &&
-    typeof value.turnId === "string" &&
-    typeof value.entryId === "string" &&
-    typeof value.block === "number" &&
-    typeof value.offset === "number" &&
-    Number.isSafeInteger(value.offset) &&
-    value.offset >= 0 &&
-    typeof value.text === "string" &&
-    value.provisional === true
-  );
-}
-
-function parseEvent(source: string): Record<string, unknown> | undefined {
-  if (source.length > 150_000) return;
-  try {
-    const value: unknown = JSON.parse(source);
-    return typeof value === "object" && value !== null
-      ? (value as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }

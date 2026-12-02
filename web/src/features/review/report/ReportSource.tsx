@@ -1,12 +1,11 @@
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ReportSummary } from "../../../api/generated";
-import { reportSection } from "../../../api/reports";
-import { Loading, Notice } from "../../../components/PanelState";
+import { REPORT_SOURCE_STEP, reportSection } from "../../../api/reports";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { useVisibleContent } from "./useVisibleContent";
-
-const STEP = 12_000;
 
 export function ReportSource({
   historyAccess,
@@ -92,7 +91,7 @@ export function ReportSource({
         <button
           type="button"
           disabled={offset === 0}
-          onClick={() => move(Math.max(0, offset - STEP))}
+          onClick={() => move(Math.max(0, offset - REPORT_SOURCE_STEP))}
         >
           Previous
         </button>
@@ -107,8 +106,8 @@ export function ReportSource({
         </button>
         <button
           type="button"
-          disabled={offset >= report.totalCodePoints - STEP}
-          onClick={() => move(Math.max(0, report.totalCodePoints - STEP))}
+          disabled={offset >= report.totalCodePoints - REPORT_SOURCE_STEP}
+          onClick={() => move(Math.max(0, report.totalCodePoints - REPORT_SOURCE_STEP))}
         >
           End
         </button>

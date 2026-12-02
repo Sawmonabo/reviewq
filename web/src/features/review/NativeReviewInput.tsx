@@ -1,8 +1,8 @@
 import type { RunDetail } from "../../api/generated";
-import { historyContent, historyPage } from "../../api/history";
-import type { SessionAddress } from "../../api/history";
+import { transcriptContent, transcriptPage } from "../../api/transcripts";
+import type { SessionAddress } from "../../api/transcripts";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 
 type Input = NonNullable<NonNullable<RunDetail["requestEvidence"]>["input"]>;
@@ -29,7 +29,11 @@ export function NativeReviewInput({
 }
 
 async function readInput(target: SessionAddress, input: Input, signal: AbortSignal) {
-  const { data, cursor } = await historyPage(target, { aroundId: input.entryId, limit: 1 }, signal);
+  const { data, cursor } = await transcriptPage(
+    target,
+    { aroundId: input.entryId, limit: 1 },
+    signal,
+  );
   const entry = data.items.find(
     (item) => item.entryId === input.entryId && item.turnId === input.turnId,
   );
@@ -54,7 +58,7 @@ async function readInput(target: SessionAddress, input: Input, signal: AbortSign
       throw new Error("The original review request is incomplete.");
     return { data: text, cursor };
   }
-  const content = await historyContent(
+  const content = await transcriptContent(
     target,
     entry.entryId,
     data.generation,

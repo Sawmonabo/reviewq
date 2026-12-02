@@ -1,6 +1,9 @@
 import type { Element } from "hast";
 import type Mermaid from "mermaid";
 
+/** The font list diagrams are drawn with; the saved-drawing font fingerprint measures it. */
+export const DIAGRAM_FONT = "Inter, Segoe UI, sans-serif";
+
 let engine: Promise<typeof Mermaid> | undefined;
 
 // The source a code block hands Mermaid, or undefined when the block is not a Mermaid
@@ -53,7 +56,7 @@ export async function renderDiagram(id: string, source: string) {
         noteBkgColor: "#242735",
         noteTextColor: "#e0e5ef",
         noteBorderColor: "#657894",
-        fontFamily: "Inter, Segoe UI, sans-serif",
+        fontFamily: DIAGRAM_FONT,
         fontSize: "14px",
       },
     });

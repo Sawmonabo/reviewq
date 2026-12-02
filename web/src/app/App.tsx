@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, Dispatch, ReactNode, SetStateAction } from "react";
-import { findRunSession, readOverview, readRun, resolveReview } from "../api/client";
+import { findRunSession, readOverview, readRun, resolveReview } from "../api/review";
 import type {
   Notification,
   RunDetail,
@@ -12,7 +12,8 @@ import { readNotifications } from "../api/workspace";
 import { ActionMenu } from "../components/ActionMenu";
 import { Icon } from "../components/Icon";
 import { PanelBoundary } from "../components/PanelBoundary";
-import { Loading, Notice } from "../components/PanelState";
+import { Loading } from "../components/Loading";
+import { Notice } from "../components/Notice";
 import { Wordmark } from "../components/Wordmark";
 import { startBrowserAlerts } from "../features/notifications/browser-alerts";
 import { BrowserAlertsButton } from "../features/notifications/BrowserAlertsButton";

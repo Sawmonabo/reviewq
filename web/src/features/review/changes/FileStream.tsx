@@ -11,16 +11,18 @@ import {
 import type { CSSProperties, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isRichPatch, PATCH_SOURCE_WINDOW_BYTES, PATCH_WINDOW_BYTES } from "../../../api/changes";
-import type { PatchIndex, readPatchPathCatalog } from "../../../api/changes";
+import type { readPatchPathCatalog } from "../../../api/changes";
 import type {
   DiscussionDestination,
   DiscussionSearchMatch,
   PatchDiscussion,
   PatchFile,
+  PatchFileIndex,
   PatchPath,
   PatchSearchMatch,
 } from "../../../api/generated";
-import { Empty, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Notice } from "../../../components/Notice";
 import { safeUrl } from "../../../lib/presentation";
 import { ChangedFilePicker } from "./ChangedFilePicker";
 import { FilePatch } from "./FilePatch";
@@ -43,10 +45,11 @@ import type { PatchLine, SourcePosition, ThreadJump } from "./patch-position";
 import { createPatchReadQueue } from "./patch/read-queue";
 import { usePatchScroll } from "./patch/usePatchScroll";
 import { pageAt, pageStart, usePatchPages } from "./usePatchPages";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Props = {
   readonly reviewId: string;
-  readonly initial: PatchIndex;
+  readonly initial: PatchFileIndex;
   readonly catalog: {
     readonly data?: Awaited<ReturnType<typeof readPatchPathCatalog>>["data"] | null;
     readonly error?: string;
@@ -136,7 +139,7 @@ export function FileStream({
       ...(saved?.source && { source: saved.source }),
     };
   });
-  const scroller = host?.closest<HTMLElement>(".drawer-body") ?? null;
+  const scroller = drawerScroller(host);
   const patchScroll = usePatchScroll(host, scroller, toolbar);
   const end = pageStart(index.tail.pageNumber) + index.tail.length;
   const count = index.tail.nextCursor

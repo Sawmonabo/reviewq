@@ -1,10 +1,10 @@
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../api/client";
 import type { DeliveryReceipt } from "../../api/generated";
-import { readReceipt, sendMessage } from "../../api/history";
-import type { SessionAddress } from "../../api/history";
+import { readReceipt, sendMessage } from "../../api/transcripts";
+import type { SessionAddress } from "../../api/transcripts";
 import { Icon } from "../../components/Icon";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { useDraft } from "../../hooks/useDraft";
 import { useResource } from "../../hooks/useResource";
 import { useWorkspaceRecovery } from "../../hooks/useWorkspaceRecovery";

@@ -1,5 +1,4 @@
-import { decodeUtf8, readBoundedBytes } from "../../api/bounded-bytes";
-import { request } from "../../api/client";
+import { readDrawing } from "../../api/drawings";
 import type { DrawingHint } from "../../api/generated";
 import type { DiagramCache } from "./diagram-cache";
 import { parseDiagram, renderDiagram } from "./mermaid";
@@ -7,7 +6,6 @@ import {
   diagramFontIdentity,
   digestDrawing,
   DRAWING_RECIPE,
-  MAX_SAVED_SVG_BYTES,
   normalizeDrawing,
   SAVED_DIAGRAM_ID,
   savedDiagram,
@@ -27,12 +25,8 @@ async function retrieve(
   if (!candidates.length) return;
   const hint = candidates.find((drawing) => drawing.font === font);
   if (!hint) return;
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(250)]);
-  const response = await request(`/drawings/${encodeURIComponent(hint.reference)}`, {
-    signal: deadline,
-  });
-  if (!response.headers.get("content-type")?.startsWith("image/svg+xml")) return;
-  const svg = decodeUtf8(await readBoundedBytes(response, MAX_SAVED_SVG_BYTES));
+  const svg = await readDrawing(hint.reference, signal);
+  if (svg === undefined) return;
   savedDiagram(svg, SAVED_DIAGRAM_ID);
   return svg;
 }

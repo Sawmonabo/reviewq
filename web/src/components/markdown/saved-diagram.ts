@@ -1,7 +1,11 @@
+import { sha256Hex } from "../../api/bounded-bytes";
 import { rememberDrawingFont } from "../../api/drawing-font";
+import { MAX_SAVED_SVG_BYTES } from "../../api/drawings";
+import { DIAGRAM_FONT } from "./mermaid";
 
+// `ID` in crates/reviewq/src/runtime/diagram/svg.rs is the service's twin.
 export const SAVED_DIAGRAM_ID = "reviewq-saved-drawing";
-export const MAX_SAVED_SVG_BYTES = 64 * 1024;
+// `DRAWING_RECIPE` in crates/reviewq-core/src/markdown/mermaid.rs is the service's twin.
 export const DRAWING_RECIPE = "mermaid-12.2.0-classic-dark-1";
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const externalElement =
@@ -12,13 +16,13 @@ const fragment = /#([\w-]+)/g;
 const ariaIds =
   /^(?:aria-labelledby|aria-describedby|aria-controls|aria-owns|aria-flowto|aria-activedescendant|aria-details|aria-errormessage)$/;
 const keyframes = /(@keyframes\s+|(?:animation|animation-name)\s*:\s*)([-\w]+)/g;
-const textProbe = "Review π 0123 mWWiq café é 漢字 🌱 العربية";
+// Latin, Greek, Han, an emoji and Arabic, written as escapes: the sample measures the fonts a diagram uses.
+const textProbe =
+  "Review \u03C0 0123 mWWiq caf\u00E9 e\u0301 \u6F22\u5B57 \u{1F331} \u0627\u0644\u0639\u0631\u0628\u064A\u0629";
 let fingerprint: Promise<string> | undefined;
 
-export async function digestDrawing(source: string) {
-  const bytes = new TextEncoder().encode(source);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+export function digestDrawing(source: string) {
+  return sha256Hex(new TextEncoder().encode(source));
 }
 
 export function diagramFontIdentity() {
@@ -36,11 +40,7 @@ async function measureFont() {
   canvas.height = 100;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Cannot identify diagram fonts");
-  const choices = [
-    "14px Inter, Segoe UI, sans-serif",
-    "bold 14px Inter, Segoe UI, sans-serif",
-    "14px monospace",
-  ];
+  const choices = [`14px ${DIAGRAM_FONT}`, `bold 14px ${DIAGRAM_FONT}`, "14px monospace"];
   const metrics = choices.map((choice, index) => {
     ctx.font = choice;
     ctx.fillText(textProbe, 2, 25 + 25 * index);
@@ -106,6 +106,8 @@ export function normalizeDrawing(original: SVGSVGElement) {
   }
 }
 
+// The checks of a saved drawing; `valid` in crates/reviewq/src/runtime/diagram/svg.rs is the
+// service's twin for the drawings it stores, with its own rules.
 export function savedDiagram(svg: string, id: string) {
   if (
     new TextEncoder().encode(svg).length > MAX_SAVED_SVG_BYTES ||

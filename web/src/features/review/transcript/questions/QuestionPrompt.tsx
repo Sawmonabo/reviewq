@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Form, Question } from "../../../../api/generated";
-import { Notice } from "../../../../components/PanelState";
+import { Notice } from "../../../../components/Notice";
 import { submits } from "../../../../lib/submit-key";
 import {
   clearSecrets,

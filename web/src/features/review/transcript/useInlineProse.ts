@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Root } from "hast";
 import type { DocumentDisplay, TranscriptItem, TranscriptPart } from "../../../api/generated";
-import { historyContent } from "../../../api/history";
-import type { SessionAddress } from "../../../api/history";
+import { transcriptContent } from "../../../api/transcripts";
+import type { SessionAddress } from "../../../api/transcripts";
 import { parseMarkdown } from "../../../components/markdown/parse-markdown";
 import { completeDocument, documentTree } from "./document";
 
@@ -152,7 +152,7 @@ export function useInlineProse(
           if (prepared === "paged") return undefined;
           const data =
             prepared?.content ??
-            (await historyContent(
+            (await transcriptContent(
               bodyTarget,
               entryId,
               sourceGeneration,

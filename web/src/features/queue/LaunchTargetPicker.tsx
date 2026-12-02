@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { LaunchTarget } from "./types";
-import { Loading, Notice } from "../../components/PanelState";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 
 export function LaunchTargetPicker({
   choices,

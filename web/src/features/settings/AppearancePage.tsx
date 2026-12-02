@@ -1,11 +1,8 @@
 import { useState } from "react";
 import { Icon } from "../../components/Icon";
+import { modes, palettes, spacings } from "../../hooks/useAppearance";
 import type { Appearance } from "../../hooks/useAppearance";
 import "./appearance.css";
-
-const palettes = ["blue", "violet"] as const;
-const modes = ["system", "light", "dark"] as const;
-const spacings = ["regular", "compact"] as const;
 
 const sampleQueue = [
   ["RQ-241 · !184", "Keep the selected run on refresh", "Waiting on author", "1 finding"],

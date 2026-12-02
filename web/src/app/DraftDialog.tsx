@@ -1,10 +1,10 @@
 import { useState, useSyncExternalStore } from "react";
 import type { Tab } from "../api/generated";
 import { Modal } from "../components/Modal";
-import { Notice } from "../components/PanelState";
+import { Notice } from "../components/Notice";
+import { draftContent, draftRoute } from "../lib/draft-keys";
 import type { DraftStore } from "../lib/drafts";
 import { describeError } from "../lib/presentation";
-import { questionDraftValues } from "../lib/question-draft";
 
 export function DraftDialog({
   drafts,
@@ -70,40 +70,4 @@ export function DraftDialog({
       </div>
     </Modal>
   );
-}
-
-function draftContent(key: string, text: string) {
-  if (key.startsWith('["question",')) return questionDraftValues(text).join(", ");
-  if (!key.startsWith('["quote",')) return text;
-  try {
-    const value: unknown = JSON.parse(text);
-    if (value && typeof value === "object" && "text" in value && typeof value.text === "string")
-      return value.text;
-  } catch {
-    /* Preserve the charged draft string. */
-  }
-  return text;
-}
-
-function draftRoute(key: string): { review: string; run: string; tab: Tab } | undefined {
-  try {
-    const value: unknown = JSON.parse(key);
-    if (
-      Array.isArray(value) &&
-      (value[0] === "message" ||
-        value[0] === "feedback" ||
-        value[0] === "disposition" ||
-        value[0] === "quote") &&
-      typeof value[1] === "string" &&
-      typeof value[2] === "string"
-    ) {
-      return {
-        review: value[1],
-        run: value[2],
-        tab: value[0] === "message" ? "agent" : "findings",
-      };
-    }
-  } catch {
-    /* Draft keys are local to this tab. */
-  }
 }

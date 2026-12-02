@@ -1,24 +1,27 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { PATH_MATCHES_PER_PAGE, readPatchPathMatches } from "../../../api/changes";
-import type { PatchIndex, readPatchPathCatalog } from "../../../api/changes";
+import type { readPatchPathCatalog } from "../../../api/changes";
 import type {
   DiscussionSearchMatch,
   PatchFile,
+  PatchFileIndex,
   PatchPath,
   PatchSearchMatch,
 } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
-import { Loading, Notice } from "../../../components/PanelState";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { pathMatch, splitPath } from "./file-search";
 import type { MatchRange } from "./file-search";
 import { usePatchSearch } from "./usePatchSearch";
 import { useDiscussionSearch } from "./useDiscussionSearch";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Props = {
   readonly reviewId: string;
-  readonly index: PatchIndex;
+  readonly index: PatchFileIndex;
   readonly files: ReadonlyMap<number, PatchFile>;
   readonly selected: PatchFile | undefined;
   readonly position: number;
@@ -209,7 +212,7 @@ function FileDialog({
     window.addEventListener("resize", place);
     window.visualViewport?.addEventListener("resize", place);
     window.visualViewport?.addEventListener("scroll", place);
-    const scroller = anchor.closest(".drawer-body");
+    const scroller = drawerScroller(anchor);
     scroller?.addEventListener("scroll", place, { passive: true });
     place();
     element.showModal();

@@ -612,11 +612,6 @@
   background: var(--surface);
   color: var(--text);
 }
-.quiet-button {
-  border-color: transparent;
-  background: transparent;
-  color: var(--link);
-}
 .list-heading {
   margin: 0 0 8px;
   min-height: 33px;

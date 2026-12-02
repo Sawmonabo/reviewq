@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PatchDiscussion } from "../../../api/generated";
 import { ChangesThread } from "./ChangesThread";
 import { discussionPreview } from "./discussion-preview";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type CompactNotes = "all" | ReadonlySet<string>;
 type ReadingAnchor = { viewport: Element; target: Element | Range; top: number };
@@ -29,7 +30,7 @@ export function OtherDiscussions({ threads }: { readonly threads: readonly Patch
 
   useEffect(() => {
     const element = group.current;
-    const viewport = element?.closest(".drawer-body");
+    const viewport = drawerScroller(element);
     if (!element || !viewport) return;
     const stream = viewport.querySelector(".file-stream");
 

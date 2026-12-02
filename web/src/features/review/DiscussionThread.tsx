@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Icon } from "../../components/Icon";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated";
+import { initials } from "../../lib/initials";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
 import "./discussion-thread.css";
 
@@ -169,7 +170,9 @@ export function DiscussionThread({
               >
                 <header className="discussion-note-meta">
                   <span className="avatar" aria-hidden="true">
-                    {changes ? authorInitials(note.author) : note.author.slice(0, 2).toUpperCase()}
+                    {changes
+                      ? initials(note.author, "first-and-last")
+                      : initials(note.author, "first-two-units")}
                   </span>
                   <strong title={note.author}>{note.author}</strong>
                   {note.ours && (
@@ -206,11 +209,4 @@ export function DiscussionThread({
       )}
     </details>
   );
-}
-
-function authorInitials(author: string) {
-  const words = author.trim().split(/\s+/);
-  const first = Array.from(words[0]!);
-  const initials = words.length > 1 ? [first[0], Array.from(words.at(-1)!)[0]] : first.slice(0, 2);
-  return initials.join("").toUpperCase();
 }

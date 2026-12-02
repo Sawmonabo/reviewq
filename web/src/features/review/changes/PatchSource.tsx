@@ -2,7 +2,9 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import { isPatchScopeChanged, PatchRangeUnavailable } from "../../../api/changes";
 import type { PatchRange } from "../../../api/changes";
 import type { PatchDiscussion, PatchFile } from "../../../api/generated";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { PatchDocumentView } from "./PatchDocumentView";
 import { copyPatchRange } from "./patch/copy-range";
 import { createPatchLookahead, sourceTargetKey } from "./patch/lookahead";
@@ -14,6 +16,7 @@ import { patchDocument } from "./patch-document";
 import { sourceReadingTop } from "./patch-position";
 import type { PatchLine, SourcePosition } from "./patch-position";
 import { indexAtByte } from "./patch-rows";
+import { drawerScroller } from "../../../lib/drawer-scroller";
 
 type Move = {
   readonly range: PatchRange;
@@ -124,7 +127,7 @@ export function PatchSource({
     const page = loaded[0]!;
     try {
       const element = pre.current;
-      const scroll = element?.closest<HTMLElement>(".drawer-body");
+      const scroll = drawerScroller(element);
       const backwards = target.direction === "before";
       if (target.direction && element && scroll && head && tail) {
         if (backwards ? page.next !== head.first : page.first !== tail.next)
@@ -239,7 +242,7 @@ export function PatchSource({
 
   useLayoutEffect(() => {
     const element = pre.current;
-    const scroll = element?.closest<HTMLElement>(".drawer-body");
+    const scroll = drawerScroller(element);
     const pending = adjustment.current;
     adjustment.current = undefined;
     if (!element || !scroll) return;
@@ -269,7 +272,7 @@ export function PatchSource({
   const hasPages = Boolean(head);
   const approach = useEffectEvent((backwards: boolean, travel = 0, prepareOnly = false) => {
     const element = pre.current;
-    const scroll = element?.closest<HTMLElement>(".drawer-body");
+    const scroll = drawerScroller(element);
     if (stale || !element || !scroll || !head || !tail || failure) return;
     const box = element.getBoundingClientRect();
     const view = scroll.getBoundingClientRect();
@@ -403,7 +406,7 @@ export function PatchSource({
 
   useEffect(() => {
     const element = pre.current;
-    const scroll = element?.closest<HTMLElement>(".drawer-body");
+    const scroll = drawerScroller(element);
     if (!element || !scroll) return;
     lastScroll.current = scroll.scrollTop;
     let readerGesture = false;

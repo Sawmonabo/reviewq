@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReportSummary, ResultSummary, RunDetail } from "../../../api/generated";
 import { markReportViewed, reportView } from "../../../api/reports";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import type { DraftStore } from "../../../lib/drafts";
 import { describeError } from "../../../lib/presentation";

@@ -1,9 +1,18 @@
+type Draft = { readonly key: string; readonly label: string; readonly text: string };
+type Snapshot = { readonly entries: readonly Draft[]; readonly full: boolean };
+/**
+ * One draft's state, read from the saved entry and the copy frozen while it is sent:
+ * - `none`: neither;
+ * - `saved`: the entry only;
+ * - `frozen`: both, the same object, so an accepted send deletes the entry;
+ * - `edited_while_frozen`: both, different, so the edit outlives the send;
+ * - `cleared_while_frozen`: the frozen copy only.
+ */
+type DraftState = "none" | "saved" | "frozen" | "edited_while_frozen" | "cleared_while_frozen";
+
 const MAX_DRAFTS = 128;
 const MAX_BYTES = 8 * 1024 * 1024;
 const ENTRY_BYTES = 256;
-
-type Draft = { readonly key: string; readonly label: string; readonly text: string };
-type Snapshot = { readonly entries: readonly Draft[]; readonly full: boolean };
 
 export class DraftStore {
   #entries = new Map<string, Draft>();
@@ -43,16 +52,23 @@ export class DraftStore {
 
   freeze(key: string): Draft | undefined {
     const value = this.#entries.get(key);
-    if (!value || this.#pending.has(key)) return;
+    if (!value || this.#state(key) !== "saved") return;
     this.#pending.set(key, value);
     return value;
   }
 
   finish(key: string, accepted: boolean) {
-    const captured = this.#pending.get(key);
-    if (accepted && captured === this.#entries.get(key)) this.#entries.delete(key);
+    if (accepted && this.#state(key) === "frozen") this.#entries.delete(key);
     this.#pending.delete(key);
     this.#publish(false);
+  }
+
+  #state(key: string): DraftState {
+    const entry = this.#entries.get(key);
+    const frozen = this.#pending.get(key);
+    if (!frozen) return entry ? "saved" : "none";
+    if (!entry) return "cleared_while_frozen";
+    return entry === frozen ? "frozen" : "edited_while_frozen";
   }
 
   #budget() {

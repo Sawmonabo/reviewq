@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { browseCatalog } from "../../api/settings";
 import type { CatalogItem } from "../../api/generated";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import { CatalogDialog } from "./catalog/CatalogDialog";
 import { catalogChoice } from "./catalog/picker-items";

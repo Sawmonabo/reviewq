@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { observeSnapshot, watchResources } from "../api/events";
 import type { ResourceKey } from "../api/generated";
+import { describeError } from "../lib/presentation";
 
 type Envelope<T> = { readonly data: T; readonly cursor: string };
-type Result<T> = {
-  readonly key: string;
-  readonly data?: T;
-  readonly error?: string;
-  readonly errorCause?: unknown;
-  readonly confirmedAt?: number;
-};
+/** What a read has shown for one key: nothing yet, its data, its failure, or both. */
+export type ResourceState<T> =
+  | { readonly kind: "pending" }
+  | { readonly kind: "loaded"; readonly data: T; readonly confirmedAt: number }
+  | { readonly kind: "failed"; readonly error: string; readonly cause: unknown }
+  | {
+      readonly kind: "failed_with_data";
+      readonly data: T;
+      readonly confirmedAt: number;
+      readonly error: string;
+      readonly cause: unknown;
+    };
+type Result<T> = { readonly key: string; readonly state: ResourceState<T> };
 
 export function useResource<T>(
   key: string,
@@ -68,7 +75,7 @@ export function useResource<T>(
       ({ data, cursor }) => {
         settle();
         if (controller.signal.aborted) return;
-        setResult({ key, data, confirmedAt: Date.now() });
+        setResult({ key, state: { kind: "loaded", data, confirmedAt: Date.now() } });
         if (registered) registered.snapshot(cursor);
         else observeSnapshot(cursor);
       },
@@ -76,12 +83,25 @@ export function useResource<T>(
         settle();
         if (!controller.signal.aborted) {
           const retain = !discard(error);
-          setResult((previous) => ({
-            ...(retain && previous?.key === key ? previous : {}),
-            key,
-            error: errorMessage(error),
-            errorCause: error,
-          }));
+          setResult((previous) => {
+            const kept = retain && previous?.key === key ? previous.state : undefined;
+            const failure = {
+              error: describeError(error, "ReviewQ could not load this information."),
+              cause: error,
+            };
+            return {
+              key,
+              state:
+                kept && "data" in kept
+                  ? {
+                      kind: "failed_with_data",
+                      data: kept.data,
+                      confirmedAt: kept.confirmedAt,
+                      ...failure,
+                    }
+                  : { kind: "failed", ...failure },
+            };
+          });
         }
       },
     );
@@ -93,15 +113,14 @@ export function useResource<T>(
     };
   }, [key, keys, epoch]);
 
-  const current = result?.key === key ? result : undefined;
+  const state: ResourceState<T> = result?.key === key ? result.state : { kind: "pending" };
   return {
-    ...current,
-    pending: current === undefined,
+    ...(state.kind === "pending" ? {} : { key }),
+    ...("data" in state ? { data: state.data, confirmedAt: state.confirmedAt } : {}),
+    ...("error" in state ? { error: state.error, errorCause: state.cause } : {}),
+    state,
+    pending: state.kind === "pending",
     retry,
     retryIfIdle,
   };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "ReviewQ could not load this information.";
 }

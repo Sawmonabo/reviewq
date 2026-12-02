@@ -11,8 +11,10 @@ import type {
   SettingsView,
   TokenInput,
 } from "../../api/generated";
-import { Modal, ModalFrame } from "../../components/Modal";
-import { Loading, Notice } from "../../components/PanelState";
+import { Modal } from "../../components/Modal";
+import { ModalFrame } from "../../components/ModalFrame";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import { Wordmark } from "../../components/Wordmark";
 import type { Appearance } from "../../hooks/useAppearance";
 import { useResource } from "../../hooks/useResource";

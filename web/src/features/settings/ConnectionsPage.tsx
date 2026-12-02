@@ -1,5 +1,5 @@
 import type { Identity, Provider, SettingsDraft, SettingsView } from "../../api/generated";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import gitlabLogo from "./gitlab.svg";
 import jiraLogo from "./jira.svg";
 

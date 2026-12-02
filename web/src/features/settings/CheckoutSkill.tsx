@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CheckoutSkillsRequest, Skill } from "../../api/generated";
 import { checkoutSkills } from "../../api/settings";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { describeError } from "../../lib/presentation";
 
 export function CheckoutSkill({

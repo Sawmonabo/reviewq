@@ -24,6 +24,8 @@ type SyntaxTree = ReturnType<typeof syntax.parse>;
 type SyntaxNode = SyntaxTree | SyntaxTree["children"][number];
 type SyntaxPosition = NonNullable<SyntaxTree["position"]>;
 
+// `MAX_DEPTH` in crates/reviewq-core/src/markdown/text.rs and `MAX_PARSE_NODES` in
+// crates/reviewq-core/src/markdown.rs are the service's twins.
 const MAX_DEPTH = 128;
 export const MAX_MARKDOWN_NODES = 60_000;
 const MARKDOWN_SYNTAX = /[*_`~[<>&\\|#]|^(?:[ \t]*[+-]|\d+[.)])[ \t]/m;
@@ -74,6 +76,7 @@ export function prepareMarkdown(
   return { tree, nodes: count };
 }
 
+// `project` in crates/reviewq-core/src/markdown/text.rs is the service's twin.
 export function projectMarkdownText(source: string): string {
   if (!admitMarkdown(source) || !MARKDOWN_SYNTAX.test(source)) return source;
   // Use the syntax tree for searchable prose without creating the rendered HTML tree.
@@ -85,6 +88,14 @@ export function projectMarkdownText(source: string): string {
   }
 }
 
+/** A link that opens outside ReviewQ, or undefined when `href` is not a safe address. */
+export function externalLink(href: string, base: string | undefined) {
+  const safe = safeUrl(href, base);
+  return safe ? { href: safe, target: "_blank", rel: ["noreferrer"] } : undefined;
+}
+
+// The admission limits. Their service twins: `MAX_MARKDOWN_BYTES` and `MAX_MARKDOWN_LINE_BYTES`
+// in crates/reviewq-core/src/markdown.rs, `MAX_LINES` in crates/reviewq-core/src/markdown/text.rs.
 export function admitMarkdown(source: string): boolean {
   const encoder = new TextEncoder();
   if (source.length > 1024 * 1024 || encoder.encode(source).length > 1024 * 1024) return false;
@@ -200,16 +211,16 @@ function imageLabel(alt: unknown): string {
 
 function safeElement(node: Element, base: string | undefined) {
   if (node.tagName === "img") {
-    const href =
-      typeof node.properties.src === "string" ? safeUrl(node.properties.src, base) : undefined;
+    const link =
+      typeof node.properties.src === "string" ? externalLink(node.properties.src, base) : undefined;
     const label = imageLabel(node.properties.alt);
-    node.tagName = href ? "a" : "span";
-    node.properties = href ? { href, target: "_blank", rel: ["noreferrer"] } : {};
+    node.tagName = link ? "a" : "span";
+    node.properties = link ?? {};
     node.children = [{ type: "text", value: label }];
   } else if (node.tagName === "a" && typeof node.properties.href === "string") {
     if (node.properties.href.startsWith("#")) return;
-    const href = safeUrl(node.properties.href, base);
-    if (href) node.properties = { ...node.properties, href, target: "_blank", rel: ["noreferrer"] };
+    const link = externalLink(node.properties.href, base);
+    if (link) node.properties = { ...node.properties, ...link };
     else delete node.properties.href;
   }
 }

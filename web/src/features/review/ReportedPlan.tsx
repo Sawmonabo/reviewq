@@ -1,7 +1,7 @@
 import type { PlanTask } from "../../api/generated";
 import { readPlan } from "../../api/review";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
-import { Notice } from "../../components/PanelState";
+import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import "./reported-plan.css";
 

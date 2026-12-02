@@ -9,7 +9,9 @@ import {
 } from "../../../api/changes";
 import type { PatchDiscussion, PatchFile } from "../../../api/generated";
 import { Icon } from "../../../components/Icon";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { DiffCount, FileKind } from "./ChangedFilePicker";
 import { ChangesThread } from "./ChangesThread";

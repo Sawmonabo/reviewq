@@ -2,7 +2,7 @@ import { useContext, useEffectEvent, useId, useLayoutEffect, useRef, useState } 
 import { completedDiagram } from "./completed-diagram";
 import { DiagramCacheContext, DiagramDisplayContext } from "./diagram-cache";
 import { eligibleDiagram, parseDiagram, renderDiagram } from "./mermaid";
-import { useDiagramViewport } from "./useDiagramViewport";
+import { MAX_ZOOM, useDiagramViewport } from "./useDiagramViewport";
 
 type Drawing = {
   readonly source: string;
@@ -16,10 +16,11 @@ type Revision = {
   readonly provisional: boolean;
   readonly eligible: boolean;
 };
+// `scheduled` holds the timer; `closed` is final.
+type RenderPhase = "idle" | "scheduled" | "running" | "closed";
 type Rendering = {
   inView: boolean;
-  closed: boolean;
-  running: boolean;
+  phase: RenderPhase;
   requested?: Revision;
   attempted?: Revision;
   timer: number | undefined;
@@ -77,34 +78,40 @@ export default function MermaidDiagram({
       const current = state.requested;
       // A completed live draw is useful while this fence is still live. The same
       // serial renderer will prepare the newest queued source on its next turn.
-      if (state.closed || (current !== revision && !(current?.provisional && provisional))) return;
+      if (
+        state.phase === "closed" ||
+        (current !== revision && !(current?.provisional && provisional))
+      )
+        return;
       setDrawing({ source, provisional, size, svg: document.importNode(root, true) });
       setFailedSource(undefined);
     } catch {
-      if (!state.closed && state.requested === revision) setFailedSource(source);
+      if (state.phase !== "closed" && state.requested === revision) setFailedSource(source);
     }
   });
 
   const schedule = useEffectEvent(function schedule(state: Rendering) {
     if (
-      state.closed ||
+      state.phase !== "idle" ||
       !state.inView ||
-      state.running ||
-      state.timer !== undefined ||
       !state.requested?.eligible ||
       state.requested === state.attempted
     )
       return;
+    state.phase = "scheduled";
     state.timer = window.setTimeout(
       () => {
         state.timer = undefined;
+        if (state.phase !== "scheduled") return;
         const revision = state.requested;
-        if (state.closed || !state.inView || !revision?.eligible || revision === state.attempted)
+        if (!state.inView || !revision?.eligible || revision === state.attempted) {
+          state.phase = "idle";
           return;
+        }
         state.attempted = revision;
-        state.running = true;
+        state.phase = "running";
         void prepare(state, revision).finally(() => {
-          state.running = false;
+          if (state.phase === "running") state.phase = "idle";
           schedule(state);
         });
       },
@@ -115,7 +122,7 @@ export default function MermaidDiagram({
   useLayoutEffect(() => {
     const host = figure.current;
     if (!host) return;
-    const state: Rendering = { inView: false, closed: false, running: false, timer: undefined };
+    const state: Rendering = { inView: false, phase: "idle", timer: undefined };
     rendering.current = state;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -126,7 +133,7 @@ export default function MermaidDiagram({
     );
     observer.observe(host);
     return () => {
-      state.closed = true;
+      state.phase = "closed";
       rendering.current = undefined;
       observer.disconnect();
       window.clearTimeout(state.timer);
@@ -177,7 +184,7 @@ export default function MermaidDiagram({
             </button>
             <button
               type="button"
-              disabled={zoom >= 3}
+              disabled={zoom >= MAX_ZOOM}
               onClick={zoomIn}
               aria-label="Zoom in diagram"
             >

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../../../api/client";
 import type { TranscriptSearchHit, TranscriptSearchPage } from "../../../../api/generated";
-import { historySearch } from "../../../../api/history";
-import type { SessionAddress } from "../../../../api/history";
+import { transcriptSearch } from "../../../../api/transcripts";
+import type { SessionAddress } from "../../../../api/transcripts";
 import { Icon } from "../../../../components/Icon";
 import { describeError } from "../../../../lib/presentation";
 import { clearOccurrence, holdOccurrence, prepareDestination } from "./destination";
@@ -387,12 +387,12 @@ async function readMatches(
 
 async function searchWithRetry(
   target: SessionAddress,
-  parameters: Parameters<typeof historySearch>[1],
+  parameters: Parameters<typeof transcriptSearch>[1],
   signal: AbortSignal,
 ) {
   for (const delay of [70, 150, 300, 600, 1200]) {
     try {
-      return await historySearch(target, parameters, signal);
+      return await transcriptSearch(target, parameters, signal);
     } catch (error) {
       if (!(error instanceof ApiResponseError) || !error.retryable || error.code !== "busy")
         throw error;
@@ -410,5 +410,5 @@ async function searchWithRetry(
       });
     }
   }
-  return historySearch(target, parameters, signal);
+  return transcriptSearch(target, parameters, signal);
 }

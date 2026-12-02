@@ -5,7 +5,8 @@ import { loadSprints, readQueue, readQueueSync, refreshQueue } from "../../api/w
 import { FilterSelect } from "../../components/FilterSelect";
 import { Icon } from "../../components/Icon";
 import { Pagination } from "../../components/Pagination";
-import { Loading, Notice } from "../../components/PanelState";
+import { Loading } from "../../components/Loading";
+import { Notice } from "../../components/Notice";
 import { ReviewRow, UnmatchedReviewRow } from "../../components/ReviewRow";
 import { useWorkspaceRecovery } from "../../hooks/useWorkspaceRecovery";
 import { useWorkspaceResource } from "../../hooks/useWorkspaceResource";

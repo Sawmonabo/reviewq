@@ -1,16 +1,17 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { readPatchDiscussions, readPatchFiles } from "../../../api/changes";
-import { readOverview } from "../../../api/client";
+import { changeFollowup, followupEnrollment, readOverview } from "../../../api/review";
 import type {
   FollowupConfigureRequest,
   PatchDiscussion,
   SelectedThread,
   Selection,
 } from "../../../api/generated";
-import { changeFollowup, followupEnrollment } from "../../../api/review";
 import { Modal } from "../../../components/Modal";
-import { Empty, Loading, Notice } from "../../../components/PanelState";
+import { Empty } from "../../../components/Empty";
+import { Loading } from "../../../components/Loading";
+import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { describeError, formatTime, readable } from "../../../lib/presentation";
 import { DiscussionThread } from "../DiscussionThread";
