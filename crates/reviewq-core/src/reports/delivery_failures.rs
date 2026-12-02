@@ -1,19 +1,18 @@
 //! Delivery failures: one unresolved row per run, pass and kind, with its notification, until
 //! a publish resolves it.
 
-use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::api::notifications::NotificationSource;
 use reviewq_protocol::api::reports::FailureKind;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, TurnId};
 use reviewq_protocol::labelled;
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
 use crate::notifications::record_notification;
-use crate::reports::PassId;
+use crate::reports::{PassId, ReportNotice};
 use crate::rows::{parse, text};
 
 labelled!(
@@ -92,18 +91,19 @@ pub(crate) fn note(
     let notification = if closed {
         None
     } else {
-        let occurrence = Uuid::new_v4().to_string();
+        let notice = ReportNotice::Failed;
+        let occurrence = notice.occurrence("");
         record_notification(
             db,
             Observation {
                 source: NotificationSource::Report,
                 occurrence_id: occurrence.clone(),
-                kind: NotificationKind::ReportFailed,
+                kind: notice.kind(),
                 review: lead.review_id().clone(),
                 run: Some(lead.run_id().clone()),
                 session: Some(lead.session_key().clone()),
                 event_ref: Some(occurrence),
-                label: "Report could not be published".to_owned(),
+                label: notice.label().to_owned(),
                 occurred_at_ms: time,
                 desktop_episode: None,
             },

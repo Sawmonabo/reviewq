@@ -3,7 +3,7 @@
 //! successor batch or archiving. Also the stop gate, the read-back and the Codex stop hook's
 //! report.
 
-use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::api::notifications::NotificationSource;
 use reviewq_protocol::api::reports::{CallerRole, PassKind, PassState};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{ReviewId, RunId, TurnId};
@@ -22,7 +22,7 @@ use crate::reports::record_rows::LINE_COLUMNS;
 use crate::reports::rules::{GateDecision, GateFacts, gate, may_call};
 use crate::reports::{
     CallBinding, FindingLine, FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession,
-    OpenPass, PassId, ReadBack,
+    OpenPass, PassId, ReadBack, ReportNotice,
 };
 use crate::reports::{record_rows, tool_calls};
 use crate::rows::{parse, text};
@@ -36,19 +36,6 @@ pub(crate) const PASS_STATE: &str = "CASE WHEN p.state='waiting' AND (
       OR EXISTS(SELECT 1 FROM runs r JOIN claude_companions c ON c.session_key=r.lead_session_key
              WHERE r.run_id=p.run_id AND p.held_turn_id IS NOT NULL AND c.turn_id<>p.held_turn_id))
     THEN 'open' ELSE p.state END";
-
-/// Whether settling decides anything for the run `run`, an SQL expression, once its lead is
-/// idle: it has a pass that `PASS_STATE` reads as open, or no pass and records changed after
-/// its published version. The other facts `settle` reads only hold a run back.
-pub(crate) fn awaits_idle_lead(run: &str) -> String {
-    format!(
-        "(EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id={run} AND p.state<>'closed'
-            AND {PASS_STATE}='open')
-          OR (NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id={run} AND p.state<>'closed')
-            AND EXISTS(SELECT 1 FROM report_drafts l JOIN report_heads h USING(run_id)
-              WHERE l.run_id={run} AND l.sequence>l.published_sequence)))"
-    )
-}
 
 /// The hold reason that frees an executing batch's slot once the lead is idle.
 const INPUT_REQUIRED: &str = "followup_native_input_required";
@@ -365,18 +352,20 @@ pub(crate) fn hold(
         sequence(db, run)?,
         &result,
     )?;
-    if let Some(occurrence) = occurrence {
+    if let Some(hold) = occurrence {
+        let notice = ReportNotice::NeedsInput;
+        let occurrence = notice.occurrence(&hold);
         let notification = record_notification(
             db,
             Observation {
                 source: NotificationSource::Report,
                 occurrence_id: occurrence.clone(),
-                kind: NotificationKind::AgentQuestion,
+                kind: notice.kind(),
                 review: lead.review_id().clone(),
                 run: Some(lead.run_id().clone()),
                 session: Some(lead.session_key().clone()),
                 event_ref: Some(occurrence),
-                label: "Review needs input".to_owned(),
+                label: notice.label().to_owned(),
                 occurred_at_ms: time,
                 desktop_episode: None,
             },

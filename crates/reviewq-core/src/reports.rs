@@ -65,7 +65,7 @@ mod display_index;
 mod dispositions;
 mod drawings;
 mod field_checks;
-mod findings;
+pub(crate) mod findings;
 pub mod passes;
 pub(crate) mod publishing;
 mod quotes;
@@ -76,7 +76,7 @@ pub mod reminder;
 mod required;
 mod revision;
 pub mod rules;
-mod sections;
+pub(crate) mod sections;
 mod settling;
 pub(crate) mod snapshot;
 #[cfg(test)]
@@ -542,6 +542,49 @@ pub async fn send_feedback(
             SubmitMessage::user_input(target, submission_id, text, Some(reference)),
         )
         .await
+}
+
+/// What reports raises in the notification list.
+pub(crate) enum ReportNotice {
+    /// The lead waits for the user; held by the pass hold the occurrence names.
+    NeedsInput,
+    /// A version that needs the user's attention.
+    Ready,
+    /// An unchanged batch result, by its batch.
+    FollowupReady(String),
+    /// A report that could not be published.
+    Failed,
+}
+
+impl ReportNotice {
+    pub(crate) fn kind(&self) -> reviewq_protocol::api::notifications::NotificationKind {
+        use reviewq_protocol::api::notifications::NotificationKind;
+        match self {
+            Self::NeedsInput => NotificationKind::AgentQuestion,
+            Self::Ready => NotificationKind::ReportReady,
+            Self::FollowupReady(_) => NotificationKind::FollowupReady,
+            Self::Failed => NotificationKind::ReportFailed,
+        }
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::NeedsInput => "Review needs input",
+            Self::Ready => "Report ready",
+            Self::FollowupReady(_) => "Review follow-up ready",
+            Self::Failed => "Report could not be published",
+        }
+    }
+
+    /// The notice's occurrence: `receipt` (the version's receipt, or the hold), the batch's
+    /// own for a follow-up, and a new one for each failure.
+    pub(crate) fn occurrence(&self, receipt: &str) -> String {
+        match self {
+            Self::NeedsInput | Self::Ready => receipt.to_owned(),
+            Self::FollowupReady(batch) => format!("followup:{batch}"),
+            Self::Failed => uuid::Uuid::new_v4().to_string(),
+        }
+    }
 }
 
 /// `name` with its first letter in upper case, to start a sentence.

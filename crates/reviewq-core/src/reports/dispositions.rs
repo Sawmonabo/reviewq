@@ -15,6 +15,7 @@ use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
+use crate::followups::mark_result_read;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::reports::{
     Descriptor, DispositionEdit, DispositionReceipt, ReportMutationStore, ViewReceipt, ViewedReport,
@@ -67,6 +68,9 @@ fn disposition(
 ) -> Result<Snapshot<DispositionReceipt>, Error> {
     let db = &**tx;
     authorize(db, &actor, &edit.run)?;
+    // An ID that is not a finding's names none: a replay of it has no stored row, and an edit
+    // of it finds no published finding.
+    let finding = edit.finding_id.parse::<FindingId>().ok();
     let digest = disposition_digest(&edit);
     let key = actor.key();
     if verify_replay(db, &key, DISPOSITION, &edit.submission, &digest)? {
@@ -76,7 +80,8 @@ fn disposition(
             params![key.as_slice(), DISPOSITION, edit.submission.as_str()],
             |row| row.get::<_, i64>(0),
         )?;
-        return report_disposition(db, &edit.run, edit.receipt, &edit.finding_id, revision);
+        let finding = finding.ok_or(Error::Internal)?;
+        return report_disposition(db, &edit.run, edit.receipt, finding, revision);
     }
     let head: Option<(String, i64)> = db
         .query_row(
@@ -91,9 +96,12 @@ fn disposition(
     if receipt != edit.receipt.as_str() || revision != edit.expected_revision.as_sqlite_integer() {
         return Err(Error::StaleRevision);
     }
+    let Some(finding) = finding else {
+        return Err(Error::NotFound);
+    };
     let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding_id=?3)",
-        params![edit.run.as_str(), edit.receipt.as_str(), edit.finding_id], |row| row.get(0),
+        "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding=?3)",
+        params![edit.run.as_str(), edit.receipt.as_str(), finding.number()], |row| row.get(0),
     )?;
     if !exists {
         return Err(Error::NotFound);
@@ -101,22 +109,22 @@ fn disposition(
     let previous: Option<(Option<bool>, Option<String>)> = db
         .query_row(
             "SELECT blocking, publication FROM finding_dispositions
-         WHERE run_id=?1 AND finding_id=?2 AND disposition_version<=?3
+         WHERE run_id=?1 AND finding=?2 AND disposition_version<=?3
          ORDER BY disposition_version DESC LIMIT 1",
-            params![edit.run.as_str(), edit.finding_id, revision],
+            params![edit.run.as_str(), finding.number(), revision],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     let (prior_blocking, prior_publication) = previous.unwrap_or_default();
     let next = revision.checked_add(1).ok_or(Error::Internal)?;
     db.execute(
-        "INSERT INTO finding_dispositions(run_id, disposition_version, receipt_id, finding_id,
+        "INSERT INTO finding_dispositions(run_id, disposition_version, receipt_id, finding,
              blocking, publication, reason, removed) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
         params![
             edit.run.as_str(),
             next,
             edit.receipt.as_str(),
-            edit.finding_id,
+            finding.number(),
             edit.blocking.or(prior_blocking),
             edit.publication
                 .map(|p| p.to_string())
@@ -131,12 +139,12 @@ fn disposition(
     record_receipt(tx, &actor, DISPOSITION, &edit.submission, &digest)?;
     db.execute(
         "INSERT INTO report_mutation_receipts(actor_key, operation, submission_id, run_id, receipt_id,
-             disposition_version, finding_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             disposition_version, finding) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![key.as_slice(), DISPOSITION, edit.submission.as_str(), edit.run.as_str(),
-            edit.receipt.as_str(), next, edit.finding_id],
+            edit.receipt.as_str(), next, finding.number()],
     )?;
     crate::events::record(tx, &[ResourceKey::Report(Some(edit.run.clone()))])?;
-    report_disposition(tx, &edit.run, edit.receipt, &edit.finding_id, next)
+    report_disposition(tx, &edit.run, edit.receipt, finding, next)
 }
 
 fn disposition_digest(edit: &DispositionEdit) -> [u8; 32] {
@@ -165,14 +173,14 @@ fn report_disposition(
     db: &Connection,
     run: &RunId,
     receipt: ReceiptId,
-    id: &str,
+    id: FindingId,
     revision: i64,
 ) -> Result<Snapshot<DispositionReceipt>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT blocking, publication, reason FROM finding_dispositions
-         WHERE run_id=?1 AND disposition_version=?2 AND finding_id=?3",
+         WHERE run_id=?1 AND disposition_version=?2 AND finding=?3",
     )?;
-    let mut rows = statement.query(params![run.as_str(), revision, id])?;
+    let mut rows = statement.query(params![run.as_str(), revision, id.number()])?;
     let row = rows.next()?.ok_or(Error::Internal)?;
     snapshot(
         db,
@@ -180,7 +188,7 @@ fn report_disposition(
             receipt_id: receipt,
             disposition_version: Revision::try_from(revision).map_err(|_| Error::Internal)?,
             finding: Descriptor::Disposition {
-                id: id.to_owned(),
+                id: id.to_string(),
                 blocking: row.get(0)?,
                 publication: parsed_optional::<Publication>(row, 1)?,
                 reason: row.get(2)?,
@@ -222,12 +230,7 @@ fn viewed(
             "SELECT review_id FROM followup_results WHERE run_id=?1 AND receipt_id=?2 AND batch_id=?3",
             params![view.run.as_str(), view.receipt.as_str(), batch], |row| row.get::<_, String>(0),
         ).optional()?.ok_or(Error::NotFound)?;
-        let changed = db.execute(
-            "INSERT INTO followup_result_reads(viewer_key, review_id, batch_id, viewed_at_ms)
-             VALUES(?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
-            params![key.as_slice(), review, batch, time],
-        )?;
-        if changed != 0 {
+        if mark_result_read(db, &key, &review, batch, time)? {
             keys.push(ResourceKey::Followup(Some(parse(&review)?)));
         }
     }

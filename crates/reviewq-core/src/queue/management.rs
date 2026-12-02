@@ -2,7 +2,7 @@
 //! one review's runs.
 
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ReceiptId, ReviewId, RunId, SessionKey};
+use reviewq_protocol::ids::{FindingId, ReceiptId, ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, Row, params};
 
 use super::list::{
@@ -29,23 +29,27 @@ const FINDING_SEARCH: &str = "r.review_id IN (SELECT value FROM json_each(?4))";
 /// first match, once per search: the count and the page both reuse the result.
 const FINDING_REVIEWS: &str = "SELECT r.review_id FROM reviews r WHERE EXISTS (SELECT 1
       FROM runs u JOIN report_findings p ON p.run_id=u.run_id
-      WHERE u.review_id=r.review_id AND instr(reviewq_fold(p.title),?1)>0)";
+      JOIN report_draft_changes c ON c.run_id=p.run_id AND c.finding IS NOT NULL
+        AND c.finding=p.finding AND c.revision=p.record_revision
+      WHERE u.review_id=r.review_id AND instr(reviewq_fold(c.title),?1)>0)";
 
 /// The finding `FINDING_REVIEWS` matched for each review of `?1`, a JSON array of review IDs:
 /// the newest version that showed a matching title first, then the lowest finding ID, and
 /// whether that version is its run's current one.
 const FINDING_MATCHES: &str =
-    "SELECT review_id, run_id, lead_session_key, receipt_id, finding_id, title,
+    "SELECT review_id, run_id, lead_session_key, receipt_id, finding, title,
         current
-    FROM (SELECT u.review_id, u.run_id, u.lead_session_key, p.receipt_id, p.finding_id, p.title,
+    FROM (SELECT u.review_id, u.run_id, u.lead_session_key, p.receipt_id, p.finding, c.title,
             h.receipt_id IS NOT NULL AS current,
             row_number() OVER (PARTITION BY u.review_id ORDER BY v.published_at_ms DESC,
-              v.receipt_id DESC, length(p.finding_id), p.finding_id) AS rank
+              v.receipt_id DESC, p.finding) AS rank
           FROM json_each(?1) j JOIN runs u ON u.review_id=j.value
           JOIN report_findings p ON p.run_id=u.run_id
+          JOIN report_draft_changes c ON c.run_id=p.run_id AND c.finding IS NOT NULL
+            AND c.finding=p.finding AND c.revision=p.record_revision
           JOIN report_versions v ON v.run_id=p.run_id AND v.receipt_id=p.receipt_id
           LEFT JOIN report_heads h ON h.run_id=p.run_id AND h.receipt_id=p.receipt_id
-          WHERE instr(reviewq_fold(p.title),?2)>0)
+          WHERE instr(reviewq_fold(c.title),?2)>0)
     WHERE rank=1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,7 +224,9 @@ fn finding_matches(
             run_id: parse(text(row, 1)?)?,
             lead_session_key: parse(text(row, 2)?)?,
             receipt_id: parse(text(row, 3)?)?,
-            finding_id: row.get(4)?,
+            finding_id: FindingId::new(row.get(4)?)
+                .map_err(|_| Error::Internal)?
+                .to_string(),
             title: row.get(5)?,
             current: row.get(6)?,
         });

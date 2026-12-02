@@ -4,16 +4,22 @@
 //! unfinished review gives. A note is the stored text of one section.
 
 use reviewq_protocol::api::reports::NoteSection;
-use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::compose::layout::{FixedSection, repeated_fixed_section};
 use super::field_checks::MarkdownField;
 use super::findings::field_error;
+use super::record_rows::{self, NOTE_COLUMNS, note_title};
 use super::records::{Subject, blank, checked, write_record};
-use super::{CallBinding, RecordWrite, Recorded, Reports, capitalized};
+use super::{
+    CallBinding, Caller, RecordField, RecordWrite, Recorded, Reports, WriteRefusal, capitalized,
+};
 use crate::Error;
+use crate::sqlite::report_drafts::count;
+use crate::sqlite::report_drafts::records::{Planned, author};
 
 /// `extra` notes one run may hold. The store refuses a write that would exceed it.
 pub const MAX_EXTRA_NOTES: u32 = 12;
@@ -154,4 +160,142 @@ pub async fn save_section(
     }
     checked(errors)?;
     write_record(reports, binding, subject, RecordWrite::WriteNote(note)).await
+}
+
+pub(crate) fn write_note(
+    db: &Connection,
+    run: &str,
+    note: NoteWrite,
+) -> Result<Result<Planned, WriteRefusal>, Error> {
+    let NoteWrite {
+        key,
+        body,
+        expected_revision,
+    } = note;
+    let section = key.section().to_string();
+    let title = note_title(&key);
+    let sql = format!(
+        "SELECT c.body<>'', {NOTE_COLUMNS} FROM report_draft_sections n
+         JOIN report_draft_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence
+         WHERE n.run_id=?1 AND n.section=?2 AND n.title=?3"
+    );
+    let stored = {
+        let mut statement = db.prepare_cached(&sql)?;
+        let mut found = statement.query(params![run, section, title])?;
+        match found.next()? {
+            Some(row) => Some((row.get::<_, bool>(0)?, record_rows::note(row, 1)?)),
+            None => None,
+        }
+    };
+    let present = stored.as_ref().is_some_and(|(present, _)| *present);
+    if body.is_empty() && stored.is_none() {
+        return Ok(Err(WriteRefusal::UnknownNote));
+    }
+    // An equal write, including the removal of a removed note, returns the current receipt.
+    if let Some((present, current)) = &stored
+        && (if *present {
+            current.body == body
+        } else {
+            body.is_empty()
+        })
+    {
+        return Ok(Ok(Planned::Note {
+            revision: current.revision,
+            key,
+            body,
+            changed: false,
+        }));
+    }
+    if let Some((_, current)) = &stored {
+        match expected_revision {
+            Some(expected) if expected != current.revision => {
+                let earlier: Option<String> = db
+                    .prepare_cached(
+                        "SELECT body FROM report_draft_changes
+                         WHERE run_id=?1 AND note_section=?2 AND note_title=?3 AND revision=?4",
+                    )?
+                    .query_row(
+                        params![run, section, title, expected.as_sqlite_integer()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let changed = earlier
+                    .is_some_and(|earlier| earlier != current.body)
+                    .then_some(RecordField::Body)
+                    .into_iter()
+                    .collect();
+                return Ok(Err(WriteRefusal::StaleRevision {
+                    current: current.revision,
+                    changed,
+                }));
+            }
+            None if present => {
+                return Ok(Err(WriteRefusal::RevisionRequired {
+                    current: current.revision,
+                }));
+            }
+            _ => {}
+        }
+    }
+    if key.section() == NoteSection::Extra && !present && extra_notes(db, run)? >= MAX_EXTRA_NOTES {
+        return Ok(Err(WriteRefusal::TooManyExtraNotes));
+    }
+    let revision = match &stored {
+        Some((_, current)) => current.revision.next().ok_or(Error::Conflict)?,
+        None => RecordRevision::FIRST,
+    };
+    Ok(Ok(Planned::Note {
+        key,
+        revision,
+        body,
+        changed: true,
+    }))
+}
+
+pub(crate) fn put_note(
+    db: &Connection,
+    caller: &Caller,
+    sequence: Revision,
+    key: &NoteKey,
+    revision: RecordRevision,
+    body: &str,
+) -> Result<(), Error> {
+    let run = caller.lead.run_id().as_str();
+    let section = key.section().to_string();
+    let title = note_title(key);
+    db.prepare_cached(
+        "INSERT INTO report_draft_changes(run_id, sequence, note_section, note_title, revision,
+           author, body)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?
+    .execute(params![
+        run,
+        sequence.as_sqlite_integer(),
+        section,
+        title,
+        revision.as_sqlite_integer(),
+        author(caller),
+        body,
+    ])?;
+    // The note's revision, its presence and its first sequence are its change rows'.
+    db.prepare_cached(
+        "INSERT INTO report_draft_sections(run_id, section, title, sequence) VALUES(?1, ?2, ?3, ?4)
+         ON CONFLICT(run_id, section, title) DO UPDATE SET sequence=excluded.sequence",
+    )?
+    .execute(params![run, section, title, sequence.as_sqlite_integer()])?;
+    Ok(())
+}
+
+/// The run's saved `extra` notes: each with a body at its current revision.
+fn extra_notes(db: &Connection, run: &str) -> Result<u32, Error> {
+    count(
+        db,
+        &format!(
+            "SELECT count(*) FROM report_draft_sections n
+             JOIN report_draft_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence
+             WHERE n.run_id=?1 AND n.section='{}' AND c.body<>''",
+            NoteSection::Extra.as_str()
+        ),
+        run,
+    )
 }

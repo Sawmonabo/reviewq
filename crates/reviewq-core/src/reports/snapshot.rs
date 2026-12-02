@@ -12,7 +12,9 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use super::record_rows::{self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, section_order};
+use super::record_rows::{
+    self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, finding_id, section_order,
+};
 use super::tool_calls::{self, submit_from};
 use super::{
     Assessment, CallBinding, Caller, FindingDisposition, FindingRecord, MAX_TICKET_LINKS,
@@ -430,12 +432,14 @@ fn findings(
     let mut parent: HashMap<u32, ParentFinding> = HashMap::new();
     if let Some(head) = head {
         let mut statement = db.prepare_cached(
-            "SELECT finding_id, record_revision, blocking FROM report_findings
-             WHERE run_id=?1 AND receipt_id=?2",
+            "SELECT p.finding, p.record_revision, c.blocking FROM report_findings p
+             LEFT JOIN report_draft_changes c ON c.run_id=p.run_id AND c.finding IS NOT NULL
+               AND c.finding=p.finding AND c.revision=p.record_revision
+             WHERE p.run_id=?1 AND p.receipt_id=?2",
         )?;
         let mut found = statement.query(params![run, head])?;
         while let Some(row) = found.next()? {
-            let id: FindingId = parse(text(row, 0)?)?;
+            let id = finding_id(row.get(0)?)?;
             parent.insert(
                 id.number(),
                 ParentFinding {
@@ -500,15 +504,15 @@ fn dispositions(
     at: Revision,
 ) -> Result<HashMap<u32, FindingDisposition>, Error> {
     let mut statement = db.prepare_cached(
-        "SELECT d.finding_id, d.blocking, d.publication, d.reason FROM finding_dispositions d
+        "SELECT d.finding, d.blocking, d.publication, d.reason FROM finding_dispositions d
          WHERE d.run_id=?1 AND d.removed=0 AND d.disposition_version=(
            SELECT max(h.disposition_version) FROM finding_dispositions h
-           WHERE h.run_id=d.run_id AND h.finding_id=d.finding_id AND h.disposition_version<=?2)",
+           WHERE h.run_id=d.run_id AND h.finding=d.finding AND h.disposition_version<=?2)",
     )?;
     let mut found = statement.query(params![run, at.as_sqlite_integer()])?;
     let mut dispositions = HashMap::new();
     while let Some(row) = found.next()? {
-        let id: FindingId = parse(text(row, 0)?)?;
+        let id = finding_id(row.get(0)?)?;
         dispositions.insert(
             id.number(),
             FindingDisposition {
@@ -546,11 +550,15 @@ fn discussions(db: &Connection, lead: &LeadTarget) -> Result<HashMap<u32, Vec<St
 }
 
 /// The run's notes: fixed sections in their order, then extra notes in the order first saved.
+/// A note's first sequence is its oldest change row's; the `+` keeps the lookup on the note's
+/// own rows (`report_draft_change_section`) rather than a walk of the run's changes in order.
 fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, Error> {
     let sql = format!(
-        "SELECT {NOTE_COLUMNS}, n.first_sequence FROM report_draft_sections n
+        "SELECT {NOTE_COLUMNS}, (SELECT min(+f.sequence) FROM report_draft_changes f
+           WHERE f.run_id=n.run_id AND f.note_section=n.section AND f.note_title=n.title)
+         FROM report_draft_sections n
          JOIN report_draft_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence
-         WHERE n.run_id=?1 AND n.present=1"
+         WHERE n.run_id=?1 AND c.body<>''"
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut found = statement.query([run])?;

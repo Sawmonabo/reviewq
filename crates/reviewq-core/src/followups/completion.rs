@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reviewq_protocol::api::reports::FindingConclusion;
+use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::{Connection, params};
 
@@ -22,6 +23,24 @@ pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, Err
         |row| row.get(0),
     )?;
     serde_json::from_str(&source).map_err(|_| Error::Internal)
+}
+
+/// Marks a batch's result read by one viewer, at `time` the first time. Whether this was the
+/// first time.
+pub(crate) fn mark_result_read(
+    db: &Connection,
+    viewer: &[u8; 32],
+    review: &str,
+    batch: &str,
+    time: i64,
+) -> Result<bool, Error> {
+    let changed = db
+        .prepare_cached(
+            "INSERT INTO followup_result_reads(viewer_key, review_id, batch_id, viewed_at_ms)
+             VALUES(?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+        )?
+        .execute(params![viewer.as_slice(), review, batch, time])?;
+    Ok(changed != 0)
 }
 
 /// The finding IDs each batch discussion tracks, across its observations.
@@ -108,16 +127,20 @@ pub(crate) fn edit_errors(
             .is_some_and(|ids| ids.contains(finding))
     };
     let mut existing = db.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding_id=?3)",
+        "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding=?3)",
     )?;
     let mut errors = Vec::new();
     let mut findings = BTreeSet::new();
     for edit in &edits.findings {
         let finding = edit.finding_id.as_str();
-        let known: bool = existing
-            .query_row(params![run, manifest.report_receipt_id, finding], |row| {
-                row.get(0)
-            })?;
+        // A label that is not a finding ID names no published finding.
+        let known = match finding.parse::<FindingId>() {
+            Ok(id) => existing.query_row(
+                params![run, manifest.report_receipt_id, id.number()],
+                |row| row.get(0),
+            )?,
+            Err(_) => false,
+        };
         if known {
             findings.insert(finding);
         }
@@ -224,6 +247,7 @@ mod tests {
 
     use reviewq_protocol::api::followups::NextAction;
     use reviewq_protocol::api::reports::FindingConclusion;
+    use reviewq_protocol::ids::numbers::RecordRevision;
 
     use crate::reports::{Assessment, FindingEdit, ReportEdits};
 
@@ -235,6 +259,7 @@ mod tests {
         let fixed = || ReportEdits {
             findings: vec![FindingEdit {
                 finding_id: "F-01".into(),
+                record_revision: RecordRevision::FIRST,
                 conclusion: FindingConclusion::Fixed,
                 reason: "The retry is bounded.".into(),
                 checked_sha: None,

@@ -2,10 +2,13 @@
 
 use reviewq_protocol::api::reports::FindingConclusion;
 use reviewq_protocol::ids::GitSha;
+use reviewq_protocol::ids::numbers::RecordRevision;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FindingEdit {
     pub finding_id: String,
+    /// The revision of the finding's record the outcome was taken from.
+    pub record_revision: RecordRevision,
     pub conclusion: FindingConclusion,
     pub reason: String,
     /// The exact reviewed revision, or `None` when the revision is unknown.

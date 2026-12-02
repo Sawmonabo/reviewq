@@ -205,11 +205,15 @@ fn note_index(
     run: &RunId,
     sections: Option<&[NoteSection]>,
 ) -> Result<Vec<NoteIndex>, Error> {
+    // A note's first sequence is its oldest change row's; the `+` keeps the lookup on the
+    // note's own rows (`report_draft_change_section`) rather than a walk of the run's changes.
     let mut statement = db.prepare_cached(
-        "SELECT n.section, n.title, n.revision, n.sequence, n.first_sequence,
+        "SELECT n.section, n.title, c.revision, n.sequence,
+           (SELECT min(+f.sequence) FROM report_draft_changes f
+             WHERE f.run_id=n.run_id AND f.note_section=n.section AND f.note_title=n.title),
            length(CAST(c.body AS BLOB)), length(c.body)
          FROM report_draft_sections n JOIN report_draft_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence
-         WHERE n.run_id=?1 AND n.present=1",
+         WHERE n.run_id=?1 AND c.body<>''",
     )?;
     let mut found = statement.query([run.as_str()])?;
     let mut notes = Vec::new();

@@ -4,7 +4,7 @@
 pub(crate) mod caller;
 mod pages;
 pub(crate) mod passes;
-mod records;
+pub(crate) mod records;
 
 use crate::Error;
 use crate::reports::{

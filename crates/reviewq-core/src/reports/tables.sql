@@ -1,8 +1,10 @@
 -- What reports publishes to other features' statements: the versions and heads
 -- (`report_versions`, `report_heads`), the published findings (`report_findings`), the passes
 -- (`review_passes`), the closing calls (`report_tool_calls`, by `report_tool_call_closing`),
--- the unresolved delivery failures (`report_delivery_failures`), and the draft and pass state
--- the Codex poll reads. Every other table here is read and written by reports alone.
+-- a published finding's title (`report_draft_changes` at `run_id`, `finding` and `revision`,
+-- for the queue's title search), the unresolved delivery failures (`report_delivery_failures`),
+-- and the runs an idle lead would let settling decide (`report_settle_waiting`, which the Codex
+-- poll reads). Every other table here is read and written by reports alone.
 
 CREATE TABLE artifacts (
     artifact_id TEXT PRIMARY KEY,
@@ -39,8 +41,6 @@ CREATE TABLE report_versions (
     coverage_source_sha TEXT CHECK (length(coverage_source_sha) IN (40, 64)),
     coverage_target_sha TEXT CHECK (length(coverage_target_sha) IN (40, 64)),
     verdict TEXT NOT NULL CHECK (verdict IN ('approve', 'request_changes', 'blocked', 'not_specified')),
-    finding_count INTEGER NOT NULL CHECK (finding_count >= 0),
-    change_count INTEGER NOT NULL CHECK (change_count >= 0),
     published_at_ms INTEGER NOT NULL,
     checked_at_ms INTEGER NOT NULL,
     starting_disposition_version INTEGER NOT NULL CHECK (starting_disposition_version >= 0),
@@ -64,20 +64,18 @@ CREATE TABLE report_heads (
     FOREIGN KEY (run_id, receipt_id) REFERENCES report_versions(run_id, receipt_id)
 ) STRICT, WITHOUT ROWID;
 
--- Each `finding_id` below is a finding ID in its canonical form (`F-01`, `F-100`), the only
--- form ReviewQ writes, so ordering by length, then text, is finding-number order.
+-- A published finding or outcome names the draft change row it was read from, at
+-- `(run_id, finding, record_revision)`: its title, severity and blocking value, or its
+-- conclusion, reason and discussions, are that row's, which is never changed or removed.
 CREATE TABLE report_findings (
     run_id TEXT NOT NULL,
     receipt_id TEXT NOT NULL,
-    finding_id TEXT NOT NULL,
+    finding INTEGER NOT NULL CHECK (finding BETWEEN 1 AND 999999999),
     record_revision INTEGER NOT NULL CHECK (record_revision > 0),
-    title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
-    severity TEXT NOT NULL CHECK (severity IN ('P0', 'P1', 'P2', 'P3')),
-    blocking INTEGER NOT NULL CHECK (blocking IN (0, 1)),
     scalar_offset INTEGER NOT NULL CHECK (scalar_offset >= 0),
     scalar_length INTEGER NOT NULL CHECK (scalar_length > 0),
     evidence_sha256 TEXT NOT NULL CHECK (length(evidence_sha256) = 64),
-    PRIMARY KEY (run_id, receipt_id, finding_id),
+    PRIMARY KEY (run_id, receipt_id, finding),
     FOREIGN KEY (run_id, receipt_id) REFERENCES report_versions(run_id, receipt_id)
 ) STRICT, WITHOUT ROWID;
 
@@ -96,40 +94,28 @@ CREATE TABLE report_sections (
 CREATE TABLE report_changes (
     run_id TEXT NOT NULL,
     receipt_id TEXT NOT NULL,
-    finding_id TEXT NOT NULL,
-    conclusion TEXT NOT NULL CHECK (conclusion IN (
-        'fixed', 'clarified_withdrawn', 'superseded', 'partly_addressed', 'still_present', 'unverified')),
-    reason TEXT NOT NULL CHECK (length(CAST(reason AS BLOB)) BETWEEN 1 AND 1024),
+    finding INTEGER NOT NULL CHECK (finding BETWEEN 1 AND 999999999),
+    record_revision INTEGER NOT NULL CHECK (record_revision > 0),
     checked_sha TEXT CHECK (length(checked_sha) IN (40, 64)),
-    PRIMARY KEY (run_id, receipt_id, finding_id),
+    PRIMARY KEY (run_id, receipt_id, finding),
     FOREIGN KEY (run_id, receipt_id) REFERENCES report_versions(run_id, receipt_id)
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE report_change_discussions (
-    run_id TEXT NOT NULL,
-    receipt_id TEXT NOT NULL,
-    finding_id TEXT NOT NULL,
-    discussion_id TEXT NOT NULL CHECK (length(CAST(discussion_id AS BLOB)) BETWEEN 1 AND 256),
-    PRIMARY KEY (run_id, receipt_id, finding_id, discussion_id),
-    FOREIGN KEY (run_id, receipt_id, finding_id)
-        REFERENCES report_changes(run_id, receipt_id, finding_id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE finding_dispositions (
     run_id TEXT NOT NULL,
     disposition_version INTEGER NOT NULL CHECK (disposition_version > 0),
     receipt_id TEXT NOT NULL,
-    finding_id TEXT NOT NULL,
+    finding INTEGER NOT NULL CHECK (finding BETWEEN 1 AND 999999999),
     blocking INTEGER CHECK (blocking IN (0, 1)),
     publication TEXT CHECK (publication IN ('withheld', 'authorized', 'published')),
     reason TEXT NOT NULL CHECK (length(CAST(reason AS BLOB)) BETWEEN 1 AND 384),
     removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
-    PRIMARY KEY (run_id, disposition_version, finding_id),
+    PRIMARY KEY (run_id, disposition_version, finding),
     FOREIGN KEY (run_id, receipt_id) REFERENCES report_versions(run_id, receipt_id),
     CHECK (removed=0 OR (blocking IS NULL AND publication IS NULL))
 ) STRICT, WITHOUT ROWID;
 
-CREATE INDEX finding_disposition_at ON finding_dispositions(run_id, finding_id, disposition_version DESC);
+CREATE INDEX finding_disposition_at ON finding_dispositions(run_id, finding, disposition_version DESC);
 CREATE INDEX finding_disposition_receipt ON finding_dispositions(run_id, receipt_id);
 
 CREATE TABLE report_reads (
@@ -149,7 +135,7 @@ CREATE TABLE report_mutation_receipts (
     run_id TEXT NOT NULL,
     receipt_id TEXT NOT NULL,
     disposition_version INTEGER,
-    finding_id TEXT,
+    finding INTEGER,
     previous_receipt_id TEXT,
     rendered_batch_id TEXT,
     PRIMARY KEY (actor_key, operation, submission_id),
@@ -157,9 +143,9 @@ CREATE TABLE report_mutation_receipts (
         REFERENCES mutation_receipts(actor_key, operation, submission_id),
     FOREIGN KEY (run_id, receipt_id) REFERENCES report_versions(run_id, receipt_id),
     FOREIGN KEY (run_id, previous_receipt_id) REFERENCES report_versions(run_id, receipt_id),
-    FOREIGN KEY (run_id, disposition_version, finding_id)
-        REFERENCES finding_dispositions(run_id, disposition_version, finding_id),
-    CHECK ((operation='report_disposition') = (disposition_version IS NOT NULL AND finding_id IS NOT NULL))
+    FOREIGN KEY (run_id, disposition_version, finding)
+        REFERENCES finding_dispositions(run_id, disposition_version, finding),
+    CHECK ((operation='report_disposition') = (disposition_version IS NOT NULL AND finding IS NOT NULL))
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE report_drafts (
@@ -251,10 +237,9 @@ CREATE TABLE report_draft_sections (
     section TEXT NOT NULL CHECK (section IN ('title', 'summary', 'rationale', 'flow', 'changes',
         'threads', 'questions', 'verification', 'publication', 'extra')),
     title TEXT NOT NULL CHECK ((section = 'extra') = (title <> '') AND length(title) <= 120),
-    revision INTEGER NOT NULL CHECK (revision > 0),
+    -- The note's newest change row: its revision, and whether it is present (a body that is
+    -- not empty). The note's first sequence is that of its oldest change row.
     sequence INTEGER NOT NULL CHECK (sequence > 0),
-    first_sequence INTEGER NOT NULL CHECK (first_sequence BETWEEN 1 AND sequence),
-    present INTEGER NOT NULL CHECK (present IN (0, 1)),
     PRIMARY KEY (run_id, section, title),
     FOREIGN KEY (run_id, sequence) REFERENCES report_draft_changes(run_id, sequence)
 ) STRICT, WITHOUT ROWID;
@@ -286,6 +271,22 @@ CREATE TABLE review_passes (
 ) STRICT;
 
 CREATE UNIQUE INDEX review_pass_current ON review_passes(run_id) WHERE state <> 'closed';
+
+-- One row per run whose idle lead would let settling decide something: a pass that reads as
+-- open, or no pass and records changed after the published version. The CASE is the pass's
+-- state as the lead sees it, `PASS_STATE` in `sqlite/report_drafts/passes.rs`; keep both equal.
+CREATE VIEW report_settle_waiting AS
+SELECT u.run_id FROM runs u
+WHERE EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id = u.run_id AND p.state <> 'closed'
+        AND CASE WHEN p.state='waiting' AND (
+      EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.run_id=r.run_id AND m.session_key=r.lead_session_key
+             WHERE r.run_id=p.run_id AND m.state='started' AND m.updated_at_ms>p.held_at_ms)
+      OR EXISTS(SELECT 1 FROM runs r JOIN claude_companions c ON c.session_key=r.lead_session_key
+             WHERE r.run_id=p.run_id AND p.held_turn_id IS NOT NULL AND c.turn_id<>p.held_turn_id))
+    THEN 'open' ELSE p.state END = 'open')
+   OR (NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id = u.run_id AND p.state <> 'closed')
+     AND EXISTS(SELECT 1 FROM report_drafts l JOIN report_heads h USING(run_id)
+       WHERE l.run_id = u.run_id AND l.sequence > l.published_sequence));
 
 CREATE TABLE report_tool_calls (
     provider TEXT NOT NULL CHECK (provider IN ('codex', 'claude')),

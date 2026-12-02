@@ -15,7 +15,7 @@ pub use commands::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
     Selection, UpdatePreferences, project_receipt, selection,
 };
-pub(crate) use completion::{assessment_errors, edit_errors, frozen};
+pub(crate) use completion::{assessment_errors, edit_errors, frozen, mark_result_read};
 pub(crate) use monitors::archive_monitor;
 #[cfg(test)]
 pub(crate) use observations::ObservationKind;

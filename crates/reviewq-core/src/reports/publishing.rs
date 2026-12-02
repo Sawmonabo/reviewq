@@ -3,9 +3,9 @@
 //! display index after it.
 
 use reviewq_protocol::api::followups::ResultKind;
-use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+use reviewq_protocol::api::notifications::NotificationSource;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::{ReceiptId, ReportHash, RunId};
+use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, RunId};
 use reviewq_protocol::tools::Tool;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
@@ -24,7 +24,9 @@ use crate::notifications::Observation;
 use crate::notifications::{publish, record_notification, withdraw};
 use crate::queue;
 use crate::reports::RevisionEvidence;
-use crate::reports::{Assessment, Caller, ClosingSummary, SnapshotGuard, SubmitReceipt};
+use crate::reports::{
+    Assessment, Caller, ClosingSummary, ReportNotice, SnapshotGuard, SubmitReceipt,
+};
 use crate::rows::parse;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
@@ -193,7 +195,7 @@ fn update(
         &guard.lead,
         receipt.as_str(),
         time,
-        version.facts.new_attention.then_some(Ready::Report),
+        version.facts.new_attention.then_some(ReportNotice::Ready),
     )?;
     Ok(PublishOutcome::Published(receipt))
 }
@@ -215,7 +217,7 @@ fn close(
     let (receipt, sha256, ready, outcome) = match &version {
         Some(version) => {
             let (receipt, sha256) = store_version(tx, guard, version, time)?;
-            let ready = version.facts.new_attention.then_some(Ready::Report);
+            let ready = version.facts.new_attention.then_some(ReportNotice::Ready);
             (
                 receipt.clone(),
                 sha256,
@@ -231,7 +233,8 @@ fn close(
                      WHERE v.run_id=?1 AND v.receipt_id=?2",
                 )?
                 .query_row(params![run, receipt.as_str()], |row| row.get(0))?;
-            let ready = manifest.map(|manifest| Ready::Followup(manifest.batch_id.clone()));
+            let ready =
+                manifest.map(|manifest| ReportNotice::FollowupReady(manifest.batch_id.clone()));
             (receipt, parse(&sha256)?, ready, PublishOutcome::Unchanged)
         }
     };
@@ -277,13 +280,6 @@ fn close(
     Ok(outcome)
 }
 
-/// Which ready notification a commit raises.
-enum Ready {
-    Report,
-    /// An unchanged batch result, by its batch.
-    Followup(String),
-}
-
 /// Writes the text, appends the version with its rows, moves the head, binds the disposition
 /// revisions and marks the guarded sequence published.
 fn store_version(
@@ -326,8 +322,8 @@ fn store_version(
         "INSERT INTO report_versions(run_id, receipt_id, artifact_id, kind, draft_sequence,
            parent_receipt_id, attention_receipt_id, reviewed_sha, revision_reason,
            full_mr_reviewed_sha, coverage, coverage_source_sha, coverage_target_sha, verdict,
-           finding_count, change_count, published_at_ms, checked_at_ms, starting_disposition_version)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+           published_at_ms, checked_at_ms, starting_disposition_version)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
     )?
     .execute(params![
         run,
@@ -344,8 +340,6 @@ fn store_version(
         facts.coverage_source_sha.as_ref().map(|sha| sha.as_str()),
         facts.coverage_target_sha.as_ref().map(|sha| sha.as_str()),
         facts.verdict.to_string(),
-        composed.cards.len() as i64,
-        version.changes.findings.len() as i64,
         time,
         facts.checked_at_ms,
         disposition,
@@ -371,8 +365,8 @@ fn store_version(
     Ok((receipt, composed.sha256.clone()))
 }
 
-/// The version's finding, section and outcome rows. Each card's columns come from the record
-/// at the guarded sequence.
+/// The version's finding, section and outcome rows. Each names the draft change row it was
+/// read from: a card the record at the guarded sequence, an outcome the record it was taken from.
 fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Result<(), Error> {
     let text = &version.composed.text;
     let evidence = |range: &std::ops::Range<usize>| -> Result<String, Error> {
@@ -384,30 +378,25 @@ fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Resu
         )
     };
     let mut record = db.prepare_cached(
-        "SELECT c.revision, c.title, c.severity, c.blocking
+        "SELECT c.revision
          FROM report_draft_findings f JOIN report_draft_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
          WHERE f.run_id=?1 AND f.finding=?2 AND f.state='active'",
     )?;
     let mut finding = db.prepare_cached(
-        "INSERT INTO report_findings(run_id, receipt_id, finding_id, record_revision, title, severity,
-           blocking, scalar_offset, scalar_length, evidence_sha256)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO report_findings(run_id, receipt_id, finding, record_revision, scalar_offset,
+           scalar_length, evidence_sha256)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for card in &version.composed.cards {
-        let (revision, title, severity, blocking): (i64, String, String, bool) = record
-            .query_row(params![run, card.id.number()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
+        let revision: i64 = record
+            .query_row(params![run, card.id.number()], |row| row.get(0))
             .optional()?
             .ok_or(Error::Internal)?;
         finding.execute(params![
             run,
             receipt,
-            card.id.to_string(),
+            card.id.number(),
             revision,
-            title,
-            severity,
-            blocking,
             card.span.scalar_offset as i64,
             card.span.scalar_length as i64,
             evidence(&card.span.bytes)?,
@@ -428,25 +417,18 @@ fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Resu
         ])?;
     }
     let mut change = db.prepare_cached(
-        "INSERT INTO report_changes(run_id, receipt_id, finding_id, conclusion, reason, checked_sha)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-    )?;
-    let mut discussion = db.prepare_cached(
-        "INSERT INTO report_change_discussions(run_id, receipt_id, finding_id, discussion_id)
-         VALUES(?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+        "INSERT INTO report_changes(run_id, receipt_id, finding, record_revision, checked_sha)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
     )?;
     for edit in &version.changes.findings {
+        let id: FindingId = parse(&edit.finding_id)?;
         change.execute(params![
             run,
             receipt,
-            edit.finding_id,
-            edit.conclusion.to_string(),
-            edit.reason,
+            id.number(),
+            edit.record_revision.as_sqlite_integer(),
             edit.checked_sha.as_ref().map(|sha| sha.as_str()),
         ])?;
-        for id in &edit.discussion_ids {
-            discussion.execute(params![run, receipt, edit.finding_id, id])?;
-        }
     }
     Ok(())
 }
@@ -458,7 +440,7 @@ fn finish(
     lead: &LeadTarget,
     receipt: &str,
     time: i64,
-    ready: Option<Ready>,
+    ready: Option<ReportNotice>,
 ) -> Result<(), Error> {
     let run = lead.run_id().as_str();
     let mut alerts = super::delivery_failures::resolve(tx, run)?;
@@ -470,29 +452,18 @@ fn finish(
     let mut changed = withdraw(tx, alerts)?;
     let notification = match ready {
         Some(ready) => {
-            let (kind, label, occurrence) = match ready {
-                Ready::Report => (
-                    NotificationKind::ReportReady,
-                    "Report ready",
-                    receipt.to_owned(),
-                ),
-                Ready::Followup(batch) => (
-                    NotificationKind::FollowupReady,
-                    "Review follow-up ready",
-                    format!("followup:{batch}"),
-                ),
-            };
+            let occurrence = ready.occurrence(receipt);
             record_notification(
                 tx,
                 Observation {
                     source: NotificationSource::Report,
                     occurrence_id: occurrence.clone(),
-                    kind,
+                    kind: ready.kind(),
                     review: lead.review_id().clone(),
                     run: Some(lead.run_id().clone()),
                     session: Some(lead.session_key().clone()),
                     event_ref: Some(occurrence),
-                    label: label.to_owned(),
+                    label: ready.label().to_owned(),
                     occurred_at_ms: time,
                     desktop_episode: None,
                 },

@@ -266,7 +266,9 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
            EXISTS(SELECT 1 FROM report_heads h WHERE h.run_id=x.run_id),
            coalesce(l.sequence>l.published_sequence, 0),
            CASE WHEN p.kind='full_review' THEN coalesce((SELECT group_concat(DISTINCT n.section)
-             FROM report_draft_sections n WHERE n.run_id=x.run_id AND n.present=1), '') END
+             FROM report_draft_sections n
+             JOIN report_draft_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence
+             WHERE n.run_id=x.run_id AND c.body<>''), '') END
          FROM candidates x JOIN runs r ON r.run_id=x.run_id
          JOIN reviews v ON v.review_id=r.review_id AND v.state='open'
          LEFT JOIN report_drafts l ON l.run_id=x.run_id

@@ -2,18 +2,22 @@
 //! per-run limit of active findings, and the Markdown checks of the fields a call gives.
 
 use reviewq_protocol::api::reports::{FindingConclusion, FindingKind, Severity};
-use reviewq_protocol::ids::numbers::RecordRevision;
+use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::{FindingId, GitSha};
 use reviewq_protocol::labelled;
 use reviewq_protocol::tools::field_errors::FieldError;
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::field_checks::{FieldProblem, MarkdownField, check_field};
+use super::record_rows::{self, FINDING_COLUMNS, finding_changes, locations_json};
 use super::records::{Subject, blank, checked, write_record};
 use super::{
-    Author, CallBinding, FindingBasis, FindingDetails, FindingLocation, RecordWrite, Recorded,
-    Reports,
+    Author, CallBinding, Caller, FindingBasis, FindingDetails, FindingLocation, RecordWrite,
+    Recorded, Reports, WriteRefusal,
 };
 use crate::Error;
+use crate::sqlite::report_drafts::active_findings;
+use crate::sqlite::report_drafts::records::{Planned, author};
 
 labelled!(
     /// Whether a saved finding is in the run's active set, as its draft row stores it.
@@ -229,6 +233,209 @@ pub async fn set_finding_outcome(
     .await
 }
 
+pub(crate) fn create(
+    db: &Connection,
+    caller: &Caller,
+    fields: FindingFields,
+) -> Result<Result<Planned, WriteRefusal>, Error> {
+    if replies_without_comment(&fields) {
+        return Ok(Err(WriteRefusal::ReplyWithoutComment));
+    }
+    let run = caller.lead.run_id().as_str();
+    let first = fields.body.locations.first();
+    let matched: Option<i64> = db
+        .prepare_cached(
+            "SELECT finding FROM report_draft_findings
+             WHERE run_id=?1 AND state='active' AND title=?2 AND first_path IS ?3 AND first_line IS ?4
+             ORDER BY finding LIMIT 1",
+        )?
+        .query_row(
+            params![
+                run,
+                fields.title,
+                first.map(|location| location.path.as_str()),
+                first.and_then(|location| location.line)
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let matched = match matched {
+        Some(id) => {
+            current_finding(db, run, record_rows::finding_id(id)?)?.map(|(record, _)| record)
+        }
+        None => None,
+    };
+    if let Some(record) = matched {
+        if record.fields != fields {
+            return Ok(Err(WriteRefusal::DuplicateFinding { id: record.id }));
+        }
+        return Ok(Ok(Planned::Finding {
+            record: Box::new(record),
+            assessed: false,
+            changed: false,
+        }));
+    }
+    if active_findings(db, run)? >= MAX_ACTIVE_FINDINGS {
+        return Ok(Err(WriteRefusal::TooManyFindings));
+    }
+    let next: i64 = db
+        .prepare_cached(
+            "SELECT coalesce(max(finding), 0) + 1 FROM report_draft_findings WHERE run_id=?1",
+        )?
+        .query_row([run], |row| row.get(0))?;
+    let id = record_rows::finding_id(next).map_err(|_| Error::Conflict)?;
+    Ok(Ok(Planned::Finding {
+        record: Box::new(FindingRecord {
+            id,
+            revision: RecordRevision::FIRST,
+            author: Author::of(caller),
+            fields,
+            outcome: None,
+        }),
+        assessed: false,
+        changed: true,
+    }))
+}
+
+pub(crate) fn change(
+    db: &Connection,
+    run: &str,
+    id: FindingId,
+    expected: RecordRevision,
+    patch: FindingPatch,
+) -> Result<Result<Planned, WriteRefusal>, Error> {
+    let Some((mut record, active)) = current_finding(db, run, id)? else {
+        return Ok(Err(WriteRefusal::UnknownFinding));
+    };
+    if !patch_changes(&record.fields, &patch) {
+        return Ok(Ok(Planned::Finding {
+            record: Box::new(record),
+            assessed: false,
+            changed: false,
+        }));
+    }
+    if let Some(refusal) = stale_finding(db, run, &record, expected)? {
+        return Ok(Err(refusal));
+    }
+    apply(&mut record.fields, patch);
+    if replies_without_comment(&record.fields) {
+        return Ok(Err(WriteRefusal::ReplyWithoutComment));
+    }
+    if !active && active_findings(db, run)? >= MAX_ACTIVE_FINDINGS {
+        return Ok(Err(WriteRefusal::TooManyFindings));
+    }
+    if !active {
+        record.outcome = None;
+    }
+    record.revision = record.revision.next().ok_or(Error::Conflict)?;
+    Ok(Ok(Planned::Finding {
+        record: Box::new(record),
+        assessed: false,
+        changed: true,
+    }))
+}
+
+pub(crate) fn assess(
+    db: &Connection,
+    run: &str,
+    assessment: FindingAssessment,
+) -> Result<Result<Planned, WriteRefusal>, Error> {
+    let Some((mut record, active)) = current_finding(db, run, assessment.id)? else {
+        return Ok(Err(WriteRefusal::UnknownFinding));
+    };
+    if record.outcome.as_ref() == Some(&assessment.outcome) {
+        return Ok(Ok(Planned::Finding {
+            record: Box::new(record),
+            assessed: false,
+            changed: false,
+        }));
+    }
+    if let Some(refusal) = stale_finding(db, run, &record, assessment.expected_revision)? {
+        return Ok(Err(refusal));
+    }
+    let reopens = !active && !assessment.outcome.conclusion.retires_finding();
+    if reopens && active_findings(db, run)? >= MAX_ACTIVE_FINDINGS {
+        return Ok(Err(WriteRefusal::TooManyFindings));
+    }
+    record.outcome = Some(assessment.outcome);
+    record.revision = record.revision.next().ok_or(Error::Conflict)?;
+    Ok(Ok(Planned::Finding {
+        record: Box::new(record),
+        assessed: true,
+        changed: true,
+    }))
+}
+
+pub(crate) fn record_finding(
+    db: &Connection,
+    caller: &Caller,
+    sequence: Revision,
+    record: &FindingRecord,
+    assessed: bool,
+) -> Result<(), Error> {
+    let run = caller.lead.run_id().as_str();
+    let fields = &record.fields;
+    let body = &fields.body;
+    let outcome = record.outcome.as_ref();
+    let discussions = outcome
+        .map(|outcome| serde_json::to_string(&outcome.discussion_ids))
+        .transpose()
+        .map_err(|_| Error::Internal)?;
+    db.prepare_cached(
+        "INSERT INTO report_draft_changes(run_id, sequence, finding, revision, author, severity,
+           blocking, kind, title, category, evidence_kind, conclusion, checked_sha,
+           outcome_reason, discussion_ids, locations, issue, consequence, evidence,
+           proposed_comment, reply_to_note, details)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+    )?
+    .execute(params![
+        run,
+        sequence.as_sqlite_integer(),
+        record.id.number(),
+        record.revision.as_sqlite_integer(),
+        author(caller),
+        fields.severity.to_string(),
+        fields.blocking,
+        fields.kind.to_string(),
+        fields.title,
+        fields.category,
+        body.evidence.kind.to_string(),
+        outcome.map(|outcome| outcome.conclusion.to_string()),
+        outcome.and_then(|outcome| outcome.checked_sha.as_ref().map(|sha| sha.as_str())),
+        outcome.map(|outcome| outcome.reason.as_str()),
+        discussions,
+        locations_json(&body.locations),
+        body.issue,
+        body.consequence,
+        body.evidence.text,
+        body.proposed_comment,
+        body.reply_to_note,
+        body.details,
+    ])?;
+    let first = body.locations.first();
+    db.prepare_cached(
+        "INSERT INTO report_draft_findings(run_id, finding, sequence, outcome_sequence, state,
+           title, first_path, first_line)
+         VALUES(?1, ?2, ?3, CASE WHEN ?4 THEN ?3 END, ?5, ?6, ?7, ?8)
+         ON CONFLICT(run_id, finding) DO UPDATE SET sequence=excluded.sequence,
+           outcome_sequence=CASE WHEN ?4 THEN ?3 WHEN ?9 THEN report_draft_findings.outcome_sequence END,
+           state=excluded.state, title=excluded.title, first_path=excluded.first_path,
+           first_line=excluded.first_line",
+    )?
+    .execute(params![
+        run,
+        record.id.number(),
+        sequence.as_sqlite_integer(),
+        assessed,
+        DraftFindingState::of(record).as_str(),
+        fields.title,
+        first.map(|location| location.path.as_str()),
+        first.and_then(|location| location.line),
+        outcome.is_some(),
+    ])?;
+    Ok(())
+}
+
 /// The Markdown errors of a new finding's fields.
 fn new_finding_errors(fields: &FindingFields) -> Vec<FieldError> {
     let body = &fields.body;
@@ -300,4 +507,141 @@ pub(super) fn field_error(path: &str, field: MarkdownField, text: &str) -> Optio
 /// A Markdown problem as the field error at `path`. The problem's message names its line.
 fn problem_error(path: &str, problem: FieldProblem) -> FieldError {
     FieldError::new(path, problem.to_string())
+}
+
+/// The finding at its current revision and whether it is active.
+fn current_finding(
+    db: &Connection,
+    run: &str,
+    id: FindingId,
+) -> Result<Option<(FindingRecord, bool)>, Error> {
+    let sql = format!(
+        "SELECT f.state='active', {FINDING_COLUMNS} FROM report_draft_findings f
+         JOIN report_draft_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
+         WHERE f.run_id=?1 AND f.finding=?2"
+    );
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut rows = statement.query(params![run, id.number()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    Ok(Some((record_rows::finding(row, 1)?, row.get(0)?)))
+}
+
+/// `StaleRevision` naming the fields that differ between `expected` and `current`, unless
+/// `expected` is current.
+fn stale_finding(
+    db: &Connection,
+    run: &str,
+    current: &FindingRecord,
+    expected: RecordRevision,
+) -> Result<Option<WriteRefusal>, Error> {
+    if expected == current.revision {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {FINDING_COLUMNS} FROM report_draft_changes c
+         WHERE c.run_id=?1 AND c.finding=?2 AND c.revision=?3"
+    );
+    let earlier = db
+        .prepare_cached(&sql)?
+        .query_row(
+            params![run, current.id.number(), expected.as_sqlite_integer()],
+            |row| Ok(record_rows::finding(row, 0)),
+        )
+        .optional()?
+        .transpose()?;
+    Ok(Some(WriteRefusal::StaleRevision {
+        current: current.revision,
+        changed: earlier.map_or_else(Vec::new, |earlier| finding_changes(&earlier, current)),
+    }))
+}
+
+/// Whether any field `patch` gives differs from `fields`.
+fn patch_changes(fields: &FindingFields, patch: &FindingPatch) -> bool {
+    fn differs<T: PartialEq>(given: Option<&T>, stored: &T) -> bool {
+        given.is_some_and(|given| given != stored)
+    }
+    let body = &fields.body;
+    differs(patch.title.as_ref(), &fields.title)
+        || differs(patch.severity.as_ref(), &fields.severity)
+        || differs(patch.blocking.as_ref(), &fields.blocking)
+        || differs(patch.kind.as_ref(), &fields.kind)
+        || patch
+            .category
+            .as_ref()
+            .is_some_and(|category| fields.category.as_ref() != Some(category))
+        || differs(patch.locations.as_ref(), &body.locations)
+        || differs(patch.issue.as_ref(), &body.issue)
+        || differs(patch.consequence.as_ref(), &body.consequence)
+        || differs(patch.evidence.as_ref(), &body.evidence)
+        || differs(patch.proposed_comment.as_ref(), &body.proposed_comment)
+        || differs(patch.reply_to_note.as_ref(), &body.reply_to_note)
+        || differs(patch.details.as_ref(), &body.details)
+}
+
+/// Whether `fields` name a note for the proposed comment to reply to without a proposed
+/// comment. The one rule of the reply target: it exists only with a comment, so a write that
+/// would leave one alone is refused, and `apply` removes it with the comment.
+fn replies_without_comment(fields: &FindingFields) -> bool {
+    fields.body.reply_to_note.is_some() && fields.body.proposed_comment.is_none()
+}
+
+/// Stores each field `patch` gives. Removing the proposed comment also removes the reply
+/// target unless the patch names one, which `replies_without_comment` then refuses.
+fn apply(fields: &mut FindingFields, patch: FindingPatch) {
+    let body = &mut fields.body;
+    let FindingPatch {
+        title,
+        severity,
+        blocking,
+        kind,
+        category,
+        locations,
+        issue,
+        consequence,
+        evidence,
+        proposed_comment,
+        reply_to_note,
+        details,
+    } = patch;
+    if let Some(value) = title {
+        fields.title = value;
+    }
+    if let Some(value) = severity {
+        fields.severity = value;
+    }
+    if let Some(value) = blocking {
+        fields.blocking = value;
+    }
+    if let Some(value) = kind {
+        fields.kind = value;
+    }
+    if let Some(value) = category {
+        fields.category = Some(value);
+    }
+    if let Some(value) = locations {
+        body.locations = value;
+    }
+    if let Some(value) = issue {
+        body.issue = value;
+    }
+    if let Some(value) = consequence {
+        body.consequence = value;
+    }
+    if let Some(value) = evidence {
+        body.evidence = value;
+    }
+    if let Some(value) = proposed_comment {
+        if value.is_none() && reply_to_note.is_none() {
+            body.reply_to_note = None;
+        }
+        body.proposed_comment = value;
+    }
+    if let Some(value) = reply_to_note {
+        body.reply_to_note = value;
+    }
+    if let Some(value) = details {
+        body.details = value;
+    }
 }

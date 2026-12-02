@@ -48,16 +48,16 @@ impl NativeAttentionStore for Core {
 /// the first once the end is reached, so a poll observes a page whenever any session is
 /// tracked and no session twice in one page.
 fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedSession>, Error> {
-    let idle_decides = crate::sqlite::report_drafts::passes::awaits_idle_lead("s.run_id");
-    let mut statement = db.prepare_cached(&format!(
+    let mut statement = db.prepare_cached(
         "SELECT s.run_id,s.session_key,f.native_turn_id,s.child_scan_cursor,s.child_scan_archived,x.started_at_ms,
-           s.parent_session_key IS NULL AND {idle_decides}
+           s.parent_session_key IS NULL
+             AND EXISTS(SELECT 1 FROM report_settle_waiting w WHERE w.run_id=s.run_id)
          FROM sessions s JOIN runs x USING(run_id)
          JOIN reviews r USING(review_id) LEFT JOIN notification_native_failures f USING(session_key)
          WHERE s.provider='codex' AND r.state='open'
            AND EXISTS(SELECT 1 FROM settings_projects c WHERE c.origin=r.origin AND c.project_id=r.project_id)
-         ORDER BY s.session_key>?1 DESC, s.session_key LIMIT 8"
-    ))?;
+         ORDER BY s.session_key>?1 DESC, s.session_key LIMIT 8",
+    )?;
     let rows = statement.query_map([after.as_ref().map_or("", |id| id.as_str())], |row| {
         Ok((
             row.get::<_, String>(0)?,

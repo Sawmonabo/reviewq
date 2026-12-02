@@ -37,10 +37,13 @@ struct SectionSource<'a> {
     stats: &'a ArtifactStats,
 }
 
+/// A version's two counts are of its own rows, each read on its table's key prefix.
 const VERSION_SELECT: &str = "
     SELECT v.receipt_id, a.sha256, v.parent_receipt_id, v.attention_receipt_id,
         v.reviewed_sha, v.revision_reason, v.full_mr_reviewed_sha, v.coverage, v.verdict,
-        v.finding_count, v.change_count, v.published_at_ms, v.artifact_id,
+        (SELECT count(*) FROM report_findings f WHERE f.run_id=v.run_id AND f.receipt_id=v.receipt_id),
+        (SELECT count(*) FROM report_changes c WHERE c.run_id=v.run_id AND c.receipt_id=v.receipt_id),
+        v.published_at_ms, v.artifact_id,
         a.byte_length, a.total_code_points, a.line_count, a.max_line_bytes,
         v.coverage_source_sha, v.coverage_target_sha, v.kind, v.draft_sequence, v.checked_at_ms
     FROM report_versions v JOIN artifacts a USING(artifact_id)

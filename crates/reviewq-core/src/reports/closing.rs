@@ -537,6 +537,7 @@ pub(super) fn new_version(
                 let outcome = recorded_outcome(finding)?;
                 Some(FindingEdit {
                     finding_id: finding.record.id.to_string(),
+                    record_revision: finding.record.revision,
                     conclusion: outcome.conclusion,
                     reason: outcome.reason.clone(),
                     checked_sha: checked_revision(outcome, &facts.reviewed).cloned(),

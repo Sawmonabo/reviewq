@@ -368,17 +368,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = AbsolutePath::from_canonical(temp.path().join("lists.sqlite3")).unwrap();
-        let schema = runtime.block_on(async {
+        let mut schema = runtime.block_on(async {
             let core = Core::open(Options {
                 database: path,
                 cursor_key: [0; 32],
             })
             .await
             .unwrap();
-            let names: Vec<String> = lists
+            let mut names: Vec<String> = lists
                 .iter()
                 .map(|(name, _, _)| (*name).to_owned())
                 .collect();
+            names.push("report_tool_call_closing".to_owned());
             let schema = core
                 .store()
                 .read(move |db| {
@@ -399,6 +400,9 @@ mod tests {
             core.close().await.unwrap();
             schema
         });
+        let closing = schema.pop().unwrap();
+        let closing_tool = format!("WHERE tool = '{}'", Tool::SubmitReview.as_str());
+        assert!(closing.contains(&closing_tool), "{closing}");
         for ((name, column, expected), sql) in lists.into_iter().zip(schema) {
             let mut expected = expected;
             expected.sort_unstable();

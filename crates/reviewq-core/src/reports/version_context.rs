@@ -1,8 +1,8 @@
-use reviewq_protocol::ids::RunId;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{FindingId, RunId};
 use rusqlite::{Connection, Row, params};
 
-use super::record_rows::locations;
+use super::record_rows::{finding_id, locations};
 use super::versions::{current_receipt, read_count, version};
 use crate::Error;
 use crate::reports::{
@@ -61,15 +61,18 @@ pub(super) fn read(
     let key = after.map(|page| page.key);
     let mut items = Vec::with_capacity(usize::from(limit));
     let mut statement = connection.prepare_cached(query(collection))?;
-    let key_value: rusqlite::types::Value = match (&key, collection) {
-        (Some(ContextKey::Offset(offset)), Collection::Sections) => i64::try_from(*offset)
-            .map_err(|_| Error::CursorExpired)?
-            .into(),
-        (Some(ContextKey::Identity(id)), collection) if collection != Collection::Sections => {
-            id.clone().into()
+    // A cursor holds only keys this read wrote; one that does not fit its page is expired.
+    let key_value: i64 = match (&key, collection) {
+        (Some(ContextKey::Offset(offset)), Collection::Sections) => {
+            i64::try_from(*offset).map_err(|_| Error::CursorExpired)?
         }
-        (None, Collection::Sections) => (-1_i64).into(),
-        (None, _) => String::new().into(),
+        (Some(ContextKey::Identity(id)), collection) if collection != Collection::Sections => id
+            .parse::<FindingId>()
+            .map_err(|_| Error::CursorExpired)?
+            .number()
+            .into(),
+        (None, Collection::Sections) => -1,
+        (None, _) => 0,
         _ => return Err(Error::CursorExpired),
     };
     let shared = params![
@@ -109,66 +112,63 @@ pub(super) fn read(
     })
 }
 
-/// The page query of each collection. Finding IDs are canonical (`F-01`, `F-99`, `F-100`), so
-/// ordering and paging by length, then text, follow the finding number.
+/// The page query of each collection, paged and ordered by finding number.
 ///
 /// A `Findings` read selects from what the version itself records: the findings it shows
 /// (`report_findings`, when `?6`), and the findings it retires (when `?7`), which are its
 /// outcomes (`report_changes`) on findings it no longer shows, each with the row its parent
 /// version showed. `?8` names a kind, `?9` asks for the issue, the proposed comment and the
 /// note the comment replies to. A finding's fields come from `report_draft_changes` at the record
-/// revision the version published, so a later unsubmitted revision is never read.
+/// revision the version published, and an outcome's from the revision it was taken from, so a
+/// later unsubmitted revision is never read.
 fn query(collection: Collection) -> &'static str {
     match collection {
         Collection::Findings => {
-            "SELECT x.finding_id, x.title, x.severity, x.blocking, x.record_revision,
+            "SELECT x.finding, c.title, c.severity, c.blocking, x.record_revision,
                     x.scalar_offset, x.scalar_length, x.evidence_sha256,
                     d.blocking, d.publication, d.reason,
                     c.kind, c.locations, c.consequence, c.evidence_kind, c.evidence,
                     CASE WHEN ?9 THEN c.issue END, CASE WHEN ?9 THEN c.proposed_comment END,
                     CASE WHEN ?9 THEN c.reply_to_note END,
-                    x.retired, o.conclusion, o.reason, o.checked_sha
+                    x.retired, oc.conclusion, oc.outcome_reason, o.checked_sha
              FROM (
-                 SELECT f.finding_id, f.title, f.severity, f.blocking, f.record_revision,
-                        f.scalar_offset, f.scalar_length, f.evidence_sha256, 0 AS retired
+                 SELECT f.finding, f.record_revision, f.scalar_offset, f.scalar_length,
+                        f.evidence_sha256, 0 AS retired
                  FROM report_findings f
-                 WHERE ?6 AND f.run_id=?1 AND f.receipt_id=?2
-                   AND (length(f.finding_id), f.finding_id)>(length(?3), ?3)
+                 WHERE ?6 AND f.run_id=?1 AND f.receipt_id=?2 AND f.finding>?3
                  UNION ALL
-                 SELECT p.finding_id, p.title, p.severity, p.blocking, p.record_revision,
-                        NULL, NULL, NULL, 1
+                 SELECT p.finding, p.record_revision, NULL, NULL, NULL, 1
                  FROM report_changes g
                  JOIN report_versions v ON v.run_id=g.run_id AND v.receipt_id=g.receipt_id
                  JOIN report_findings p ON p.run_id=g.run_id AND p.receipt_id=v.parent_receipt_id
-                   AND p.finding_id=g.finding_id
-                 WHERE ?7 AND g.run_id=?1 AND g.receipt_id=?2
-                   AND (length(g.finding_id), g.finding_id)>(length(?3), ?3)
+                   AND p.finding=g.finding
+                 WHERE ?7 AND g.run_id=?1 AND g.receipt_id=?2 AND g.finding>?3
                    AND NOT EXISTS (SELECT 1 FROM report_findings s WHERE s.run_id=g.run_id
-                     AND s.receipt_id=g.receipt_id AND s.finding_id=g.finding_id)
+                     AND s.receipt_id=g.receipt_id AND s.finding=g.finding)
              ) x
              LEFT JOIN report_draft_changes c ON c.run_id=?1 AND c.finding IS NOT NULL
-               AND c.finding=CAST(substr(x.finding_id, 3) AS INTEGER)
-               AND c.revision=x.record_revision
-             LEFT JOIN report_changes o ON o.run_id=?1 AND o.receipt_id=?2
-               AND o.finding_id=x.finding_id
-             LEFT JOIN finding_dispositions d ON d.run_id=?1 AND d.finding_id=x.finding_id
+               AND c.finding=x.finding AND c.revision=x.record_revision
+             LEFT JOIN report_changes o ON o.run_id=?1 AND o.receipt_id=?2 AND o.finding=x.finding
+             LEFT JOIN report_draft_changes oc ON oc.run_id=?1 AND oc.finding IS NOT NULL
+               AND oc.finding=o.finding AND oc.revision=o.record_revision
+             LEFT JOIN finding_dispositions d ON d.run_id=?1 AND d.finding=x.finding
                AND d.removed=0 AND d.disposition_version=(
                  SELECT MAX(a.disposition_version) FROM finding_dispositions a
-                 WHERE a.run_id=?1 AND a.finding_id=x.finding_id AND a.disposition_version<=?4
+                 WHERE a.run_id=?1 AND a.finding=x.finding AND a.disposition_version<=?4
                )
              WHERE ?8 IS NULL OR c.kind=?8
-             ORDER BY length(x.finding_id), x.finding_id LIMIT ?5"
+             ORDER BY x.finding LIMIT ?5"
         }
         Collection::Changes => {
-            "SELECT c.finding_id, c.conclusion, c.reason, c.checked_sha,
-                (SELECT json_group_array(d.discussion_id) FROM (
-                    SELECT discussion_id FROM report_change_discussions
-                    WHERE run_id=c.run_id AND receipt_id=c.receipt_id AND finding_id=c.finding_id
-                    ORDER BY discussion_id
+            "SELECT g.finding, c.conclusion, c.outcome_reason, g.checked_sha,
+                (SELECT json_group_array(d.value) FROM (
+                    SELECT DISTINCT j.value FROM json_each(c.discussion_ids) j ORDER BY j.value
                 ) d)
-             FROM report_changes c WHERE c.run_id=?1 AND c.receipt_id=?2
-               AND (length(c.finding_id), c.finding_id)>(length(?3), ?3)
-             ORDER BY length(c.finding_id), c.finding_id LIMIT ?5"
+             FROM report_changes g
+             LEFT JOIN report_draft_changes c ON c.run_id=g.run_id AND c.finding IS NOT NULL
+               AND c.finding=g.finding AND c.revision=g.record_revision
+             WHERE g.run_id=?1 AND g.receipt_id=?2 AND g.finding>?3
+             ORDER BY g.finding LIMIT ?5"
         }
         Collection::Sections => {
             "SELECT title, scalar_offset, scalar_length, evidence_sha256
@@ -176,21 +176,20 @@ fn query(collection: Collection) -> &'static str {
              ORDER BY scalar_offset LIMIT ?5"
         }
         Collection::Dispositions => {
-            "WITH available(finding_id) AS (
-                 SELECT finding_id FROM report_findings WHERE run_id=?1 AND receipt_id=?2
-                   AND (length(finding_id), finding_id)>(length(?3), ?3)
+            "WITH available(finding) AS (
+                 SELECT finding FROM report_findings WHERE run_id=?1 AND receipt_id=?2
+                   AND finding>?3
                  UNION
-                 SELECT finding_id FROM finding_dispositions
-                 WHERE run_id=?1 AND receipt_id=?2 AND disposition_version<=?4
-                   AND (length(finding_id), finding_id)>(length(?3), ?3)
+                 SELECT finding FROM finding_dispositions
+                 WHERE run_id=?1 AND receipt_id=?2 AND disposition_version<=?4 AND finding>?3
              )
-             SELECT a.finding_id, d.blocking, d.publication, d.reason
+             SELECT a.finding, d.blocking, d.publication, d.reason
              FROM available a JOIN finding_dispositions d ON d.run_id=?1
-               AND d.finding_id=a.finding_id AND d.disposition_version=(
+               AND d.finding=a.finding AND d.disposition_version=(
                  SELECT MAX(h.disposition_version) FROM finding_dispositions h
-                 WHERE h.run_id=?1 AND h.finding_id=a.finding_id AND h.disposition_version<=?4
+                 WHERE h.run_id=?1 AND h.finding=a.finding AND h.disposition_version<=?4
                )
-             WHERE d.removed=0 ORDER BY length(a.finding_id), a.finding_id LIMIT ?5"
+             WHERE d.removed=0 ORDER BY a.finding LIMIT ?5"
         }
     }
 }
@@ -206,7 +205,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
     };
     Ok(match collection {
         Collection::Findings => Descriptor::Finding {
-            id: row.get(0)?,
+            id: label(row)?,
             title: row.get(1)?,
             severity: parse(text(row, 2)?)?,
             blocking: row.get(3)?,
@@ -237,7 +236,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
                 .transpose()?,
         },
         Collection::Changes => Descriptor::Change {
-            id: row.get(0)?,
+            id: label(row)?,
             conclusion: parse(text(row, 1)?)?,
             reason: row.get(2)?,
             checked_sha: parsed_optional(row, 3)?,
@@ -249,7 +248,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
             cursor_offset: read_count(row, 1)?,
         },
         Collection::Dispositions => Descriptor::Disposition {
-            id: row.get(0)?,
+            id: label(row)?,
             blocking: row.get(1)?,
             publication: parsed_optional(row, 2)?,
             reason: row.get(3)?,
@@ -275,6 +274,11 @@ fn finding_fields(row: &Row<'_>, at: usize) -> Result<Option<FindingPreview>, Er
         proposed_comment: row.get(at + 6)?,
         reply_to_note: row.get(at + 7)?,
     }))
+}
+
+/// The finding ID in the first column, as the reply spells it.
+fn label(row: &Row<'_>) -> Result<String, Error> {
+    Ok(finding_id(row.get(0)?)?.to_string())
 }
 
 fn revision(value: i64) -> Result<Revision, Error> {
