@@ -54,10 +54,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     "\n",
     include_str!("sqlite/schema/notifications.sql"),
     "\n\n",
-    include_str!("sqlite/schema/decisions.sql"),
-    "\n",
-    include_str!("sqlite/schema/followups.sql"),
-    "\n",
     include_str!("sqlite/schema/workflow_receipts.sql"),
     "\n",
     include_str!("sqlite/schema/recovery.sql"),
@@ -99,6 +95,7 @@ impl Core {
             companions,
             display_builds,
             markdown: markdown::State::new(),
+            decisions: decisions::State::default(),
         })))
     }
 
@@ -146,6 +143,8 @@ struct Inner {
     display_builds: Arc<Builds>,
     /// The prepared tables and the indexed long table.
     markdown: markdown::State,
+    /// The checkpoints the review page handed out.
+    decisions: decisions::State,
 }
 
 /// What the program passes in: what is not in the database.
@@ -157,8 +156,8 @@ pub struct Options {
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `followups` and `actions` run before `sqlite`: none of them makes an index or trigger on
-/// another's tables.
+/// `followups`, `actions`, `decisions` and `notifications` run before `sqlite`: none of them
+/// makes an index or trigger on another's tables.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
     let sqlite = match companions {
@@ -171,7 +170,14 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
         }
         None => sqlite,
     };
-    vec![settings::SCHEMA, followups::SCHEMA, actions::SCHEMA, sqlite]
+    vec![
+        settings::SCHEMA,
+        followups::SCHEMA,
+        actions::SCHEMA,
+        decisions::SCHEMA,
+        notifications::SCHEMA,
+        sqlite,
+    ]
 }
 
 #[cfg(test)]
@@ -179,11 +185,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use reviewq_protocol::api::actions::{ActionState, Approval, Evidence, Intent};
+    use reviewq_protocol::api::decisions::Disposition;
     use reviewq_protocol::api::followups::{BatchState, MonitorState, NextAction, ResultKind};
+    use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
     use reviewq_utils::fs::AbsolutePath;
 
     use super::{Core, Error, Options};
+    use crate::decisions::DecisionOperation;
     use crate::followups::ObservationKind;
+    use crate::notifications::{DesktopReason, DesktopReceiptState};
 
     /// A schema step's text is fixed, so each value list it repeats in a check or a partial index
     /// is compared with the one list the code reads and writes: the object, its column, and the
@@ -246,6 +256,41 @@ mod tests {
                 "followup_command_receipts",
                 "state",
                 texts(MonitorState::ALL, MonitorState::as_str),
+            ),
+            (
+                "review_decisions",
+                "disposition",
+                texts(Disposition::ALL, Disposition::as_str),
+            ),
+            (
+                "review_decision_receipts",
+                "operation",
+                texts(DecisionOperation::ALL, DecisionOperation::as_str),
+            ),
+            (
+                "review_decision_receipts",
+                "disposition",
+                texts(Disposition::ALL, Disposition::as_str),
+            ),
+            (
+                "notifications",
+                "source",
+                texts(NotificationSource::ALL, NotificationSource::as_str),
+            ),
+            (
+                "notifications",
+                "kind",
+                texts(NotificationKind::ALL, NotificationKind::as_str),
+            ),
+            (
+                "desktop_receipts",
+                "state",
+                texts(DesktopReceiptState::ALL, DesktopReceiptState::as_str),
+            ),
+            (
+                "desktop_receipts",
+                "reason",
+                texts(DesktopReason::ALL, DesktopReason::as_str),
             ),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()

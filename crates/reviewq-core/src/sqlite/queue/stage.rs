@@ -70,7 +70,7 @@ pub(crate) fn observe_source(
     reviewers: &BTreeSet<u64>,
 ) -> Result<(), Error> {
     if tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM notification_gitlab_observations n WHERE n.review_id=?1 AND n.observed_at_ms>?2)",
+        "SELECT EXISTS(SELECT 1 FROM notification_observations n WHERE n.review_id=?1 AND n.observed_at_ms>?2)",
         params![review.as_str(), source.observed_at_ms],
         |row| row.get::<_, bool>(0),
     )? {

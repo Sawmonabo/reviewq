@@ -1,7 +1,6 @@
 CREATE TABLE service_state (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    queue_revision INTEGER NOT NULL DEFAULT 0 CHECK (queue_revision >= 0),
-    inbox_revision INTEGER NOT NULL DEFAULT 0 CHECK (inbox_revision >= 0)
+    queue_revision INTEGER NOT NULL DEFAULT 0 CHECK (queue_revision >= 0)
 ) STRICT;
 
 CREATE TABLE source_refresh (

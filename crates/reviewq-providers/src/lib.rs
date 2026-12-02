@@ -2,7 +2,6 @@
 
 mod claude;
 mod codex;
-mod desktop;
 mod history;
 mod jira;
 mod question_wire;
@@ -15,7 +14,6 @@ pub use codex::{
     Codex, HookRevocation, MCP_SERVER as CODEX_MCP_SERVER, approve_hooks as approve_codex_hooks,
     revoke_hooks as revoke_codex_hooks,
 };
-pub use desktop::{LinuxDesktopNotifier, WindowsDesktopNotifier};
 pub use history::FileHistory;
 pub use jira::valid_issue_key;
 pub use settings::SourceAccounts;

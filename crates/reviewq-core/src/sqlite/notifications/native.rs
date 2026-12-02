@@ -8,14 +8,15 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
-use super::{insert_notification, publish};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::history::HistorySession;
 use crate::hosts::NativeSessionMetadata;
 use crate::hosts::identity::HostProvider;
-use crate::notifications::{NativeAttentionStore, NativeOccurrence, Observation};
+use crate::notifications::{
+    NativeAttentionStore, NativeOccurrence, Observation, publish, record_notification,
+};
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::{Attention, NativeChildCursor, TrackedSession};
 use crate::rows::parse;
@@ -242,7 +243,7 @@ pub(crate) fn insert(
     for part in [scope, kind.as_str(), occurrence] {
         update_framed(&mut identity, part.as_bytes());
     }
-    insert_notification(
+    record_notification(
         db,
         Observation {
             source,

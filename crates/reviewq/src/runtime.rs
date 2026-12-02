@@ -12,7 +12,6 @@ use reviewq_core::actor::Actor;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, recover_delivery};
 use reviewq_core::launch::{LaunchStore, NativeLauncher, NativeLaunchers, NativeModels};
-use reviewq_core::notifications::DesktopStore;
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
@@ -371,7 +370,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         store.recover_delivery_claims().await?;
         store.recover_launches().await?;
         if browser_desktop.is_some() {
-            store.recover_desktop_claims().await?;
+            store.notifications().recover_desktop().await?;
         }
         activate.send_replace(StartupState::Recovered);
         if let Some(managed) = &managed

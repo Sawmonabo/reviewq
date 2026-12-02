@@ -18,6 +18,7 @@ use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::notifications::Observation;
+use crate::notifications::record_notification;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
@@ -25,7 +26,6 @@ use crate::rows::parse;
 use crate::settings;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::hosts::claude::watch;
-use crate::sqlite::notifications::insert_notification;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, configured};
 use crate::workflow::{WorkflowAdmission, WorkflowBinding};
@@ -490,7 +490,7 @@ fn emit(
         ResourceKey::Queue,
     ];
     if let Some(action) = notify
-        && let Some(notification) = insert_notification(
+        && let Some(notification) = record_notification(
             tx,
             Observation {
                 source: NotificationSource::Action,

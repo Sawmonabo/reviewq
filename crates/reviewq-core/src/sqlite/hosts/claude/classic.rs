@@ -76,7 +76,7 @@ pub(super) fn record(
             if changed != 0 {
                 crate::sqlite::hosts::record_activity(db, key, Some("blocked"), true)?;
                 if let Some(event) = permission_alert(db, &lead, active)? {
-                    crate::sqlite::notifications::publish(tx, &[event])?;
+                    crate::notifications::publish(tx, &[event])?;
                 }
                 affected(tx, &lead)?;
             }

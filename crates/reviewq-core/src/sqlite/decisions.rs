@@ -1,39 +1,34 @@
 //! Exact source and revision checks for local decisions.
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::decisions::Disposition;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId, SubmissionId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::Core;
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::decisions::{
-    Decision, DecisionRequest, DecisionResult, DecisionStore, Disposition, FollowupFrontier,
-    Frontier, ObservedAttention, ReportFrontier, SessionFrontier, TerminalDecision,
+    Decision, DecisionOperation, DecisionRequest, DecisionResult, DecisionStore, Frontier,
+    TerminalDecision, current, decode, mark_handled,
 };
 use crate::events::Snapshot;
 use crate::events::snapshot;
+use crate::notifications::{publish, withdraw};
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::queue::RunSummary;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sqlite::notifications::{publish, withdraw};
 use crate::sqlite::queue::{identity_for_review, save_observations, source_for_review};
 use crate::sqlite::reports::failures::unresolved_alerts;
 use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope};
-
-const DECISION: &str = "review_decision";
-const CHECKPOINT: &str = "review_checkpoint";
-const TERMINAL: &str = "terminal_review_decision";
 
 impl DecisionStore for Core {
     fn terminal_decision_replay(
@@ -48,10 +43,11 @@ impl DecisionStore for Core {
                     let key = actor.key();
                     let digest =
                         terminal_digest(&input.target, &input.source_sha, input.disposition);
-                    if !verify_replay(db, &key, TERMINAL, &input.submission, &digest)? {
+                    let operation = DecisionOperation::Terminal.as_str();
+                    if !verify_replay(db, &key, operation, &input.submission, &digest)? {
                         return Ok(None);
                     }
-                    let result = read_receipt(db, &key, TERMINAL, &input.submission)?;
+                    let result = read_receipt(db, &key, operation, &input.submission)?;
                     authorized(db, &actor, &result.review)?;
                     Ok(Some(snapshot(db, result)?))
                 })
@@ -215,11 +211,11 @@ fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIde
 
 fn operation(input: &DecisionRequest) -> &'static str {
     if input.terminal_target.is_some() {
-        TERMINAL
+        DecisionOperation::Terminal.as_str()
     } else if input.disposition.is_some() {
-        DECISION
+        DecisionOperation::Decision.as_str()
     } else {
-        CHECKPOINT
+        DecisionOperation::Checkpoint.as_str()
     }
 }
 
@@ -331,171 +327,5 @@ fn record(
             input.checkpoint_id
         ],
     )?;
-    Ok(())
-}
-
-pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, Error> {
-    let mut statement = db.prepare_cached(
-        "SELECT revision, disposition, reviewed_sha, reviewed_at_ms FROM review_decisions WHERE review_id=?1",
-    )?;
-    let mut rows = statement.query([review.as_str()])?;
-    match rows.next()? {
-        Some(row) => decode(row, 0),
-        None => Ok(Decision {
-            revision: revision(0)?,
-            disposition: None,
-            reviewed_sha: None,
-            reviewed_at_ms: None,
-        }),
-    }
-}
-
-pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, Error> {
-    Ok(Decision {
-        revision: revision(row.get(column)?)?,
-        disposition: row
-            .get::<_, Option<String>>(column + 1)?
-            .as_deref()
-            .map(parse)
-            .transpose()?,
-        reviewed_sha: row
-            .get::<_, Option<String>>(column + 2)?
-            .as_deref()
-            .map(parse)
-            .transpose()?,
-        reviewed_at_ms: row.get(column + 3)?,
-    })
-}
-
-fn revision(value: i64) -> Result<Revision, Error> {
-    Revision::try_from(value).map_err(|_| Error::Internal)
-}
-
-pub(crate) fn capture_frontier(
-    db: &Connection,
-    review: &ReviewId,
-    visible_runs: &[RunSummary],
-) -> Result<Frontier, Error> {
-    let mut source = db.prepare_cached(
-        "SELECT ordinal, notification_id, kind, label FROM notifications n
-         WHERE n.review_id=?1 AND n.source='gitlab' AND n.ordinal>coalesce(
-            (SELECT source_ordinal FROM review_handled_frontiers WHERE review_id=?1), 0)
-         ORDER BY n.ordinal LIMIT 20",
-    )?;
-    let mut source_rows = source.query([review.as_str()])?;
-    let mut frontier = Frontier::default();
-    while let Some(row) = source_rows.next()? {
-        frontier.source.push(attention(row)?);
-    }
-    let mut reports = db.prepare_cached(
-        "SELECT v.receipt_id, v.attention_receipt_id FROM report_heads h
-         JOIN report_versions v USING(run_id, receipt_id)
-         WHERE h.run_id=?1 AND NOT EXISTS (SELECT 1 FROM review_handled_reports handled
-            WHERE handled.review_id=?2 AND handled.run_id=h.run_id
-              AND handled.attention_receipt_id=v.attention_receipt_id)",
-    )?;
-    let mut sessions = db.prepare_cached(
-        "SELECT ordinal, notification_id, kind, label FROM notifications n
-         WHERE n.review_id=?1 AND n.run_id=?2 AND n.session_key=?3
-            AND n.source IN ('codex', 'claude') AND n.ordinal>coalesce((
-                SELECT ordinal FROM review_handled_sessions h
-                WHERE h.review_id=?1 AND h.run_id=?2 AND h.session_key=?3
-            ), 0)
-         ORDER BY n.ordinal LIMIT 3",
-    )?;
-    for run in visible_runs {
-        let mut report = reports.query(params![run.run_id.as_str(), review.as_str()])?;
-        if let Some(row) = report.next()? {
-            frontier.reports.push(ReportFrontier {
-                run: run.run_id.clone(),
-                receipt: parse(text(row, 0)?)?,
-                attention: parse(text(row, 1)?)?,
-            });
-        }
-        let mut rows = sessions.query(params![
-            review.as_str(),
-            run.run_id.as_str(),
-            run.lead_session_key.as_str()
-        ])?;
-        while let Some(row) = rows.next()? {
-            frontier.sessions.push(SessionFrontier {
-                run: run.run_id.clone(),
-                session: run.lead_session_key.clone(),
-                event: attention(row)?,
-            });
-        }
-    }
-    let mut followups = db.prepare_cached(
-        "SELECT ordinal, run_id, batch_id, receipt_id, completed_at_ms
-         FROM pending_followup_results WHERE review_id=?1 ORDER BY ordinal LIMIT 20",
-    )?;
-    let mut rows = followups.query([review.as_str()])?;
-    while let Some(row) = rows.next()? {
-        frontier.followups.push(FollowupFrontier {
-            ordinal: row.get(0)?,
-            run: parse(text(row, 1)?)?,
-            batch_id: row.get(2)?,
-            receipt: row
-                .get::<_, Option<String>>(3)?
-                .as_deref()
-                .map(parse)
-                .transpose()?,
-            completed_at_ms: row.get(4)?,
-        });
-    }
-    Ok(frontier)
-}
-
-fn attention(row: &Row<'_>) -> Result<ObservedAttention, Error> {
-    Ok(ObservedAttention {
-        ordinal: row.get(0)?,
-        id: parse(text(row, 1)?)?,
-        kind: parse(text(row, 2)?)?,
-        label: row.get(3)?,
-    })
-}
-
-fn mark_handled(db: &Connection, review: &ReviewId, frontier: Frontier) -> Result<(), Error> {
-    if let Some(ordinal) = frontier.source.last().map(|event| event.ordinal) {
-        db.execute(
-            "INSERT INTO review_handled_frontiers(review_id, source_ordinal) VALUES(?1, ?2)
-             ON CONFLICT(review_id) DO UPDATE SET source_ordinal=max(coalesce(source_ordinal, 0), excluded.source_ordinal)",
-            params![review.as_str(), ordinal],
-        )?;
-    }
-    for report in frontier.reports {
-        db.prepare_cached(
-            "INSERT INTO review_handled_reports(review_id, run_id, attention_receipt_id) VALUES(?1, ?2, ?3)
-             ON CONFLICT DO NOTHING",
-        )?.execute(params![review.as_str(), report.run.as_str(), report.attention.as_str()])?;
-    }
-    for session in frontier.sessions {
-        db.prepare_cached(
-            "INSERT INTO review_handled_sessions(review_id, run_id, session_key, ordinal)
-             VALUES(?1, ?2, ?3, ?4) ON CONFLICT(review_id, run_id, session_key) DO UPDATE
-             SET ordinal=max(ordinal, excluded.ordinal)",
-        )?
-        .execute(params![
-            review.as_str(),
-            session.run.as_str(),
-            session.session.as_str(),
-            session.event.ordinal
-        ])?;
-    }
-    for followup in frontier.followups {
-        db.prepare_cached(
-            "INSERT INTO review_handled_followup_results(result_ordinal)
-             SELECT ordinal FROM followup_results
-             WHERE ordinal=?1 AND review_id=?2 AND run_id=?3 AND batch_id=?4 AND receipt_id IS ?5
-             ON CONFLICT DO NOTHING",
-        )?
-        .execute(params![
-            followup.ordinal,
-            review.as_str(),
-            followup.run.as_str(),
-            followup.batch_id,
-            followup.receipt.as_ref().map(|id| id.as_str())
-        ])?;
-    }
     Ok(())
 }

@@ -506,7 +506,7 @@ fn monitor(
         params![key.as_slice(), MONITOR, input.submission.as_str(), input.review.as_str(),
             generation.as_sqlite_integer(), state.to_string(), batch_id],
     )?;
-    crate::sqlite::notifications::publish(tx, &new_notifications)?;
+    crate::notifications::publish(tx, &new_notifications)?;
     if changed {
         advance_queue(tx)?;
         let keys = [

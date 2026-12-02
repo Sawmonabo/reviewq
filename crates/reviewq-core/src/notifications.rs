@@ -1,39 +1,143 @@
-//! Private inbox occurrences and independent desktop delivery receipts.
+//! The inbox, desktop notifications, and what changed on a merge request: every notification is
+//! recorded here once, read and marked here, and offered to the desktop from here.
 
-mod desktop;
-mod native;
-pub use desktop::{DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop};
-use futures_util::future::BoxFuture;
-pub use native::{NativeAttentionStore, NativeOccurrence, poll_native_attention};
+use std::future::Future;
 
-use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::MergeRequestIid;
-use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey, TicketKey};
+use reviewq_platform::desktop::DesktopOutcome;
+use reviewq_protocol::api::notifications::{
+    InboxView, NotificationDetail, NotificationKind, NotificationPage, NotificationSource,
+    StateRequest, StateResult,
+};
+use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey};
+use reviewq_store::Schema;
 use reviewq_store::events::Topic;
 
-use crate::Error;
+pub use desktop::{DesktopClaim, DesktopFallback, DesktopReason, DesktopReceiptState};
+pub use native::{NativeAttentionStore, NativeOccurrence, poll_native_attention};
+pub(crate) use recording::{publish, record_notification, withdraw};
+
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::{Core, Error};
 
-pub const MAX_INBOX_PAGE: u16 = 100;
-pub const MAX_INBOX_SELECTION: usize = 2000;
-/// A committed change to a notification, which wakes the desktop dispatcher.
+mod desktop;
+mod inbox;
+mod native;
+mod recording;
+
+/// The notifications tables: the inbox revision, each notification, the desktop receipts and
+/// their members, and what was last seen on each merge request.
+pub(crate) const SCHEMA: Schema =
+    Schema::new("notifications", &[include_str!("notifications/tables.sql")]);
+/// A committed change to what the desktop job should send, which wakes it.
 pub const DESKTOP: Topic = Topic::new("notifications.desktop");
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InboxView {
-    Unread,
-    All,
+/// What notifications does for a caller: the inbox and its items, marking them, and the desktop
+/// job's claims.
+pub struct Notifications<'a> {
+    pub(crate) core: &'a Core,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NotificationAction {
-    Read,
-    Unread,
-    Dismiss,
+impl Notifications<'_> {
+    /// One page of the actor's inbox, from the inbox route's query.
+    pub async fn inbox(
+        &self,
+        actor: Actor,
+        view: InboxView,
+        limit: Option<u16>,
+        cursor: Option<String>,
+    ) -> Result<Snapshot<NotificationPage>, Error> {
+        inbox::read_page(self.core, actor, view, limit, cursor).await
+    }
+
+    /// One notification, even one since dismissed, with its review's context.
+    pub async fn item(
+        &self,
+        actor: Actor,
+        id: &str,
+    ) -> Result<Snapshot<NotificationDetail>, Error> {
+        inbox::read_item(self.core, actor, id).await
+    }
+
+    /// Marks the selected notifications read or unread, or dismisses them.
+    pub async fn update(
+        &self,
+        actor: Actor,
+        request: StateRequest,
+    ) -> Result<Snapshot<StateResult>, Error> {
+        inbox::update(self.core, actor, request).await
+    }
+
+    /// At start: a claim a stopped service left open is uncertain.
+    pub async fn recover_desktop(&self) -> Result<(), Error> {
+        self.core.store().write(desktop::desktop_restart).await
+    }
+
+    /// Claims the next notification for the desktop, sends it with `send` while it is still
+    /// unread, and records what became of it. False when there was nothing to claim.
+    pub async fn dispatch_desktop<F, Sent>(&self, send: F) -> Result<bool, Error>
+    where
+        F: FnOnce(DesktopClaim) -> Sent,
+        Sent: Future<Output = Result<DesktopOutcome, Error>>,
+    {
+        let Some(claim) = self.core.store().write(desktop::claim_desktop).await? else {
+            return Ok(false);
+        };
+        let Some(current) = self.refresh_desktop_claim(claim.clone()).await? else {
+            self.finish_desktop(
+                claim,
+                DesktopOutcome::NotStarted(DesktopReason::NoLongerUnread.as_str()),
+            )
+            .await?;
+            return Ok(true);
+        };
+        let result = send(current.clone())
+            .await
+            .unwrap_or(DesktopOutcome::Uncertain(
+                DesktopReason::BridgeUnknown.as_str(),
+            ));
+        self.finish_desktop(current, result).await?;
+        Ok(true)
+    }
+
+    /// The claim pointed at an unread member, read again; `None` when no member is unread.
+    pub async fn refresh_desktop_claim(
+        &self,
+        claim: DesktopClaim,
+    ) -> Result<Option<DesktopClaim>, Error> {
+        self.core
+            .store()
+            .write(move |tx| desktop::refresh_desktop_claim(tx, &claim))
+            .await
+    }
+
+    /// When the earliest failed receipt is due again, if one is.
+    pub async fn next_desktop_due(&self) -> Result<Option<i64>, Error> {
+        self.core
+            .store()
+            .read(|db| desktop::next_desktop_due(db))
+            .await
+    }
+
+    async fn finish_desktop(
+        &self,
+        claim: DesktopClaim,
+        result: DesktopOutcome,
+    ) -> Result<(), Error> {
+        self.core
+            .store()
+            .write(move |tx| desktop::finish_desktop(tx, &claim, &result))
+            .await
+    }
 }
 
+impl Core {
+    pub fn notifications(&self) -> Notifications<'_> {
+        Notifications { core: self }
+    }
+}
+
+/// One notification to record: where it comes from, its occurrence, and what it says.
 pub struct Observation {
     pub source: NotificationSource,
     pub occurrence_id: String,
@@ -47,88 +151,19 @@ pub struct Observation {
     pub desktop_episode: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InboxPosition {
-    pub scope: [u8; 32],
-    pub limit: u16,
-    pub view: InboxView,
-    pub watermark: i64,
-    pub revision: Revision,
-    pub occurred_at_ms: i64,
-    pub source: NotificationSource,
-    pub id: NotificationId,
-}
-
-pub struct Notification {
-    pub id: NotificationId,
-    pub source: NotificationSource,
-    pub kind: NotificationKind,
-    pub review: ReviewId,
-    pub run: Option<RunId>,
-    pub session: Option<SessionKey>,
-    pub label: String,
-    pub event_ref: Option<String>,
-    pub occurred_at_ms: i64,
-    pub read_at_ms: Option<i64>,
-    pub notified_at_ms: Option<i64>,
-    pub desktop_status: Option<String>,
-    pub desktop_reason: Option<String>,
-}
-
-pub struct InboxPage {
-    pub items: Vec<Notification>,
-    pub review_contexts: Vec<ReviewContext>,
-    pub next: Option<InboxPosition>,
-    pub counts: UnreadCounts,
-}
-
-/// An exact occurrence from a notification link, even if it has since been dismissed.
-pub struct InboxItem {
-    pub item: Notification,
-    pub review_context: ReviewContext,
-    pub dismissed: bool,
-}
-
-/// Compact context shared by all occurrences for a review on the same page.
-pub struct ReviewContext {
-    pub review_id: ReviewId,
-    pub title: String,
-    pub ticket_title: Option<String>,
-    pub project_path: String,
-    pub iid: MergeRequestIid,
-    pub ticket_keys: Vec<TicketKey>,
-    pub our_comments: u64,
-    pub unread_replies: u64,
-    pub personal_approval: Option<bool>,
-}
-
-pub struct InboxChange {
-    pub affected: Vec<NotificationId>,
-    pub counts: UnreadCounts,
-}
-
-pub struct UnreadCounts {
-    pub event_count: u64,
-    pub mr_count: u64,
-}
-
-pub trait InboxStore: Send + Sync {
-    fn read_inbox_item(
-        &self,
-        actor: Actor,
-        id: NotificationId,
-    ) -> BoxFuture<'_, Result<Snapshot<InboxItem>, Error>>;
-    fn read_inbox(
-        &self,
-        actor: Actor,
-        view: InboxView,
-        after: Option<InboxPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<InboxPage>, Error>>;
-    fn assign_notifications(
-        &self,
-        actor: Actor,
-        action: NotificationAction,
-        ids: Vec<NotificationId>,
-    ) -> BoxFuture<'_, Result<Snapshot<InboxChange>, Error>>;
+/// One recorded notification as the inbox reads it.
+pub(crate) struct Notification {
+    pub(crate) id: NotificationId,
+    pub(crate) source: NotificationSource,
+    pub(crate) kind: NotificationKind,
+    pub(crate) review: ReviewId,
+    pub(crate) run: Option<RunId>,
+    pub(crate) session: Option<SessionKey>,
+    pub(crate) label: String,
+    pub(crate) event_ref: Option<String>,
+    pub(crate) occurred_at_ms: i64,
+    pub(crate) read_at_ms: Option<i64>,
+    pub(crate) notified_at_ms: Option<i64>,
+    pub(crate) desktop_status: Option<DesktopReceiptState>,
+    pub(crate) desktop_reason: Option<DesktopReason>,
 }

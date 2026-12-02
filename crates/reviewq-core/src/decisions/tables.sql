@@ -51,3 +51,20 @@ CREATE TABLE review_handled_sessions (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX review_handled_session_owner ON review_handled_sessions(run_id, session_key);
+
+CREATE TABLE review_handled_followup_results (
+    result_ordinal INTEGER PRIMARY KEY REFERENCES followup_results(ordinal)
+) STRICT;
+
+CREATE VIEW unhandled_source_attention AS
+    SELECT n.review_id, n.ordinal, n.notification_id, n.kind, n.label FROM notifications n
+    WHERE n.source='gitlab' AND n.ordinal>coalesce(
+        (SELECT source_ordinal FROM review_handled_frontiers WHERE review_id=n.review_id), 0);
+
+CREATE VIEW unhandled_reports AS
+    SELECT x.review_id, h.run_id, v.receipt_id, v.attention_receipt_id FROM report_heads h
+    JOIN report_versions v USING(run_id, receipt_id)
+    JOIN runs x ON x.run_id=h.run_id
+    WHERE NOT EXISTS (SELECT 1 FROM review_handled_reports handled
+        WHERE handled.review_id=x.review_id AND handled.run_id=h.run_id
+          AND handled.attention_receipt_id=v.attention_receipt_id);

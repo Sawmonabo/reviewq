@@ -10,8 +10,8 @@ use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::FailureRecord;
 use crate::notifications::Observation;
+use crate::notifications::record_notification;
 use crate::rows::{parse, text};
-use crate::sqlite::notifications::insert_notification;
 
 /// What recording a failure did.
 pub(crate) enum Noted {
@@ -64,7 +64,7 @@ pub(crate) fn note(
         None
     } else {
         let occurrence = Uuid::new_v4().to_string();
-        insert_notification(
+        record_notification(
             db,
             Observation {
                 source: NotificationSource::Report,

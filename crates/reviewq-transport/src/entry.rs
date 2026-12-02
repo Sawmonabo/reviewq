@@ -10,7 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::actor::Actor;
 use reviewq_core::changes::DiscussionEpochStore;
-use reviewq_core::decisions::{Checkpoints, DecisionStore};
+use reviewq_core::decisions::DecisionStore;
 use reviewq_core::events::EventLog;
 use reviewq_core::followups::FollowupCommands;
 use reviewq_core::history::{HistoryStore, NativeHistoryReader};
@@ -19,7 +19,6 @@ use reviewq_core::hosts::{
 };
 use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
 use reviewq_core::ledger::LedgerStore;
-use reviewq_core::notifications::InboxStore;
 use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
@@ -95,7 +94,6 @@ pub trait Store:
     + ReportStore
     + ReportMutationStore
     + MessageHistoryStore
-    + InboxStore
     + DecisionStore
     + FollowupCommands
     + SettingsStore
@@ -125,7 +123,6 @@ impl<
         + ReportStore
         + ReportMutationStore
         + MessageHistoryStore
-        + InboxStore
         + DecisionStore
         + FollowupCommands
         + SettingsStore
@@ -174,7 +171,6 @@ pub(super) struct Entry {
     startup: watch::Receiver<StartupState>,
     event_slots: Arc<Semaphore>,
     auth: Auth,
-    checkpoints: Checkpoints,
     codex_hook_reports: hosts::CodexHookReports,
     /// The turns of agent tool calls, shared by `/mcp` and the bridge's management route.
     tool_gates: mcp::Gates,
@@ -281,7 +277,6 @@ pub fn router(
         startup: runtime.startup.clone(),
         event_slots: Arc::new(Semaphore::new(32)),
         auth: Auth::new(runtime.endpoint)?,
-        checkpoints: Checkpoints::default(),
         codex_hook_reports: hosts::CodexHookReports::default(),
         tool_gates: mcp::Gates::default(),
     });

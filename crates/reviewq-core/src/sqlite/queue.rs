@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
+use crate::decisions;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::LeadTarget;
@@ -27,7 +28,6 @@ use crate::queue::{
 };
 use crate::rows::{parse, parsed, parsed_optional, path, text};
 use crate::settings;
-use crate::sqlite::decisions;
 use crate::sqlite::workspace::{ReadScope, advance_queue, allow_review, queue_revision, scope};
 
 mod archive;
@@ -156,7 +156,7 @@ pub(crate) fn save_observations(
                 unix_millis().ok_or(Error::Internal)?,
             )?;
             let alerts = crate::sqlite::reports::failures::unresolved_alerts(tx, &id, None)?;
-            inbox.extend(crate::sqlite::notifications::withdraw(tx, alerts)?);
+            inbox.extend(crate::notifications::withdraw(tx, alerts)?);
         }
         if written {
             if let Some(id) = crate::sqlite::notifications::gitlab::observe_head(
@@ -179,7 +179,7 @@ pub(crate) fn save_observations(
             crate::events::record(tx, &keys)?;
         }
     }
-    crate::sqlite::notifications::publish(tx, &inbox)?;
+    crate::notifications::publish(tx, &inbox)?;
     Ok(results)
 }
 

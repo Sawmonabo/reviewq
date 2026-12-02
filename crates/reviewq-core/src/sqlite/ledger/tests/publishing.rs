@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use reviewq_protocol::api::notifications::NotificationKind;
+use reviewq_protocol::api::notifications::{InboxView, NotificationKind};
 use reviewq_protocol::api::reports::{
     Coverage, FailureKind, FindingConclusion, NoteSection, PassKind, ReportDeliveryState, Severity,
     Verdict, VersionKind,
@@ -25,7 +25,6 @@ use crate::ledger::{
     PublishCommit, PublishOutcome, RecordWrite, ReportLinks, SectionSpan, Span, SubmitReceipt,
     SubmitReview, VersionFacts,
 };
-use crate::notifications::{InboxStore, InboxView};
 use crate::reports::{
     ArtifactStats, Assessment, Collection, ContextRequest, Descriptor, DispositionEdit,
     ReportEdits, ReportMutationStore, ReportStore, RevisionEvidence,
@@ -381,10 +380,17 @@ fn span(text: &str, start: usize) -> Span {
 /// The kinds of the notifications the inbox lists, read or unread.
 async fn inbox(store: &Core) -> Vec<NotificationKind> {
     let page = store
-        .read_inbox(Actor::local_operator(), InboxView::All, None, 10)
+        .notifications()
+        .inbox(Actor::local_operator(), InboxView::All, Some(10), None)
         .await
         .unwrap();
-    page.value.items.iter().map(|item| item.kind).collect()
+    let page = serde_json::to_value(page.value).unwrap();
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["kind"].as_str().unwrap().parse().unwrap())
+        .collect()
 }
 
 /// Starts a selected-thread batch for discussion D1, which tracks F-01, against `receipt`.

@@ -22,8 +22,8 @@ use crate::ledger::{
     OpenPass, PassId, ReadBack,
 };
 use crate::notifications::Observation;
+use crate::notifications::{publish, record_notification};
 use crate::rows::{parse, text};
-use crate::sqlite::notifications::{insert_notification, publish};
 use crate::sqlite::workspace::advance_queue;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
@@ -378,7 +378,7 @@ pub(super) fn hold(
         &result,
     )?;
     if let Some(occurrence) = occurrence {
-        let notification = insert_notification(
+        let notification = record_notification(
             db,
             Observation {
                 source: NotificationSource::Report,

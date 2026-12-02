@@ -5,18 +5,17 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::decisions::{DecisionRequest, TerminalDecision};
-use reviewq_core::notifications::NotificationAction;
+use reviewq_core::decisions::{DecisionRequest, TerminalDecision, project_result};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview};
 use reviewq_protocol::api::decisions as decision_dto;
+use reviewq_protocol::api::notifications::{NotificationAction, StateRequest};
 use reviewq_protocol::ids::{GitSha, ResourceId, SubmissionId};
 use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
 
 use super::control::ControlRequest;
 use super::error::ApiBytes;
-use super::features::{decisions, notifications};
-use super::pages::parse;
+use super::pages::{parse, success};
 use super::{ApiError, Entry};
 
 #[derive(Deserialize)]
@@ -51,7 +50,7 @@ async fn decide(
     let actor = Actor::local_operator();
     let submission: SubmissionId = parse(body.submission_id.as_str())?;
     let source_sha: GitSha = parse(body.source_sha.as_str())?;
-    let disposition = decisions::domain_disposition(body.disposition);
+    let disposition = body.disposition;
     if let Some(previous) = entry
         .store
         .terminal_decision_replay(
@@ -65,7 +64,7 @@ async fn decide(
         )
         .await?
     {
-        return decisions::project_result(previous);
+        return success(project_result(previous.value)?, previous.cursor);
     }
     let review =
         match targets::resolve(entry.store.as_ref(), &entry.source, &actor, &body.target).await? {
@@ -76,22 +75,25 @@ async fn decide(
         .store
         .read_review(actor.clone(), review.clone(), None, 1)
         .await?;
-    let stored = decisions::execute(
-        entry,
-        actor,
-        DecisionRequest {
-            review,
-            submission,
-            source_sha,
-            disposition: Some(disposition),
-            checkpoint_id: None,
-            terminal_target: Some(body.target),
-            expected_revision: snapshot.value.item.decision.revision,
-            expected_settings: snapshot.value.settings_revision,
-        },
-    )
-    .await?;
-    decisions::project_result(stored)
+    let stored = entry
+        .core
+        .decisions()
+        .execute(
+            &entry.source,
+            actor,
+            DecisionRequest {
+                review,
+                submission,
+                source_sha,
+                disposition: Some(disposition),
+                checkpoint_id: None,
+                terminal_target: Some(body.target),
+                expected_revision: snapshot.value.item.decision.revision,
+                expected_settings: snapshot.value.settings_revision,
+            },
+        )
+        .await?;
+    success(stored.value, stored.cursor)
 }
 
 pub(super) async fn ack(
@@ -103,16 +105,16 @@ pub(super) async fn ack(
     let proof = authenticate(&entry, &uri, &headers, &bytes)?;
     let result = async {
         let body: Ack = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
-        let ids = body
-            .ids
-            .iter()
-            .map(|id| parse(id.as_str()))
-            .collect::<Result<Vec<_>, _>>()?;
+        let request = StateRequest {
+            action: NotificationAction::Read,
+            ids: body.ids,
+        };
         let changed = entry
-            .store
-            .assign_notifications(Actor::local_operator(), NotificationAction::Read, ids)
+            .core
+            .notifications()
+            .update(Actor::local_operator(), request)
             .await?;
-        notifications::project_change(changed)
+        success(changed.value, changed.cursor)
     }
     .await;
     signed(&entry, &proof, StatusCode::OK, result)

@@ -487,7 +487,7 @@ fn heartbeat(
             ],
         )?;
     }
-    crate::sqlite::notifications::publish(tx, &attention)?;
+    crate::notifications::publish(tx, &attention)?;
     let label = tx.query_row(
         "SELECT project_path || ' · !' || iid FROM reviews WHERE review_id=?1",
         [lead.review_id().as_str()],

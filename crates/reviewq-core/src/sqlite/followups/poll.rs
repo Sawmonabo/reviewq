@@ -16,10 +16,11 @@ use crate::followups::{
     adopt_remote, archive_monitor, monitored_reviewers, pause_on_approval, require_known_threads,
     set_monitor_reason, start_monitor,
 };
+use crate::notifications::publish;
 use crate::providers::git_hosting::provider::{DiscoveryEvidence, WorkflowSnapshot};
 use crate::rows::{parse, stored, text};
 use crate::settings;
-use crate::sqlite::notifications::{gitlab, publish};
+use crate::sqlite::notifications::gitlab;
 use crate::sqlite::queue::{identity_for_review, save_observations};
 use crate::sqlite::workspace::{advance_queue, configured};
 

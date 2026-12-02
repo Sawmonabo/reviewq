@@ -25,11 +25,11 @@ use crate::ledger::{
     SubmitReceipt,
 };
 use crate::notifications::Observation;
+use crate::notifications::{publish, record_notification, withdraw};
 use crate::reports::RevisionEvidence;
 use crate::rows::parse;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
-use crate::sqlite::notifications::{insert_notification, publish, withdraw};
 use crate::sqlite::queue::identity_for_review;
 use crate::sqlite::reports::authority::for_project;
 use crate::sqlite::reports::{artifact, failures};
@@ -409,7 +409,7 @@ fn finish(
                     format!("followup:{batch}"),
                 ),
             };
-            insert_notification(
+            record_notification(
                 tx,
                 Observation {
                     source: NotificationSource::Report,

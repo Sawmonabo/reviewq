@@ -26,7 +26,7 @@ CREATE VIEW review_activity_evidence AS
          OR EXISTS (SELECT 1 FROM settings_reviewers u WHERE u.reviewer_id=r.author_id),0) AS own,
       s.personal_approval, coalesce(s.our_comments,0) AS our_comments,
       (SELECT count(*) FROM notifications n WHERE n.review_id=r.review_id AND n.source='gitlab'
-         AND n.kind IN ('reply','edited_reply') AND n.read_at_ms IS NULL AND n.dismissed_at_ms IS NULL) AS unread_replies,
+         AND n.kind IN ('reply','edited_reply') AND n.read_at_ms IS NULL AND n.dismissed=0) AS unread_replies,
       (EXISTS (SELECT 1 FROM review_active_sessions n JOIN runs nr USING(run_id)
          WHERE nr.review_id=r.review_id AND n.host_questions=1
           AND (nr.run_id=x.run_id OR EXISTS (SELECT 1 FROM notifications q

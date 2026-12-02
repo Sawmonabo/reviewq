@@ -4,9 +4,8 @@ use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource}
 use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::insert_notification;
 use crate::Error;
-use crate::notifications::Observation;
+use crate::notifications::{Observation, record_notification};
 use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowSnapshot};
 use crate::rows::parse;
 
@@ -18,14 +17,14 @@ pub(crate) fn observe_head(
 ) -> Result<Option<NotificationId>, Error> {
     let prior: Option<(String, i64, i64)> = db
         .query_row(
-            "SELECT sha,updated_at_ms,version FROM notification_gitlab_heads WHERE review_id=?1",
+            "SELECT sha,updated_at_ms,version FROM notification_heads WHERE review_id=?1",
             [review.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     let Some((previous, last, version)) = prior else {
         db.execute(
-            "INSERT INTO notification_gitlab_heads VALUES(?1,?2,?3,1)",
+            "INSERT INTO notification_heads VALUES(?1,?2,?3,1)",
             params![review.as_str(), head.as_str(), updated_at],
         )?;
         return Ok(None);
@@ -36,8 +35,8 @@ pub(crate) fn observe_head(
     let changed = previous != head.as_str();
     let version = next_version(version, changed)?;
     db.execute(
-        "UPDATE notification_gitlab_heads SET sha=?2,updated_at_ms=?3,version=?4 WHERE review_id=?1",
-        params![review.as_str(),head.as_str(),updated_at,version],
+        "UPDATE notification_heads SET sha=?2,updated_at_ms=?3,version=?4 WHERE review_id=?1",
+        params![review.as_str(), head.as_str(), updated_at, version],
     )?;
     if !changed {
         return Ok(None);
@@ -48,7 +47,7 @@ pub(crate) fn observe_head(
            UNION ALL SELECT 1 FROM runs r JOIN report_heads h USING(run_id)
              JOIN report_versions v USING(run_id,receipt_id)
              WHERE r.review_id=?1 AND v.full_mr_reviewed_sha<>?2
-           UNION ALL SELECT 1 FROM notification_gitlab_observations WHERE review_id=?1 AND personally_approved=1
+           UNION ALL SELECT 1 FROM notification_observations WHERE review_id=?1 AND personally_approved=1
          )", params![review.as_str(),head.as_str()], |row| row.get(0),
     )?;
     if !reviewed {
@@ -81,7 +80,7 @@ pub(crate) fn collect(
         events.push(id);
     }
     let prior: Option<(String, i64, Option<bool>, i64)> = db.query_row(
-        "SELECT actor_id,observed_at_ms,personally_approved,approval_version FROM notification_gitlab_observations WHERE review_id=?1",
+        "SELECT actor_id,observed_at_ms,personally_approved,approval_version FROM notification_observations WHERE review_id=?1",
         [review.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional()?;
     if prior
@@ -124,7 +123,7 @@ pub(crate) fn collect(
         compare.discussion(discussion)?;
     }
     db.execute(
-        "INSERT INTO notification_gitlab_observations VALUES(?1,?2,?3,?4,?5)
+        "INSERT INTO notification_observations VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(review_id) DO UPDATE SET actor_id=excluded.actor_id,
            observed_at_ms=excluded.observed_at_ms,personally_approved=excluded.personally_approved,
            approval_version=excluded.approval_version",
@@ -161,15 +160,15 @@ impl Compare<'_> {
             return Ok(());
         };
         let prior: Option<(bool, i64)> = self.db.query_row(
-            "SELECT resolved,version FROM notification_gitlab_threads WHERE review_id=?1 AND root_note_id=?2",
+            "SELECT resolved,version FROM notification_threads WHERE review_id=?1 AND root_note_id=?2",
             params![self.review.as_str(),root], |row| Ok((row.get(0)?,row.get(1)?)),
         ).optional()?;
         self.resolution(discussion, &root, prior)?;
         let mut lookup = self.db.prepare_cached(
-            "SELECT actor_id,sha256,version FROM notification_gitlab_notes WHERE review_id=?1 AND note_id=?2"
+            "SELECT actor_id,sha256,version FROM notification_notes WHERE review_id=?1 AND note_id=?2"
         )?;
         let mut upsert = self.db.prepare_cached(
-            "INSERT INTO notification_gitlab_notes VALUES(?1,?2,?3,?4,?5)
+            "INSERT INTO notification_notes VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(review_id,note_id) DO UPDATE SET actor_id=excluded.actor_id,sha256=excluded.sha256,version=excluded.version",
         )?;
         for note in discussion.notes.iter().skip(first_owned + 1) {
@@ -233,7 +232,7 @@ impl Compare<'_> {
         let version = next_version(prior.map_or(0, |(_, version)| version), changed)?;
         if changed {
             self.db.prepare_cached(
-                "INSERT INTO notification_gitlab_threads VALUES(?1,?2,?3,?4)
+                "INSERT INTO notification_threads VALUES(?1,?2,?3,?4)
                  ON CONFLICT(review_id,root_note_id) DO UPDATE SET resolved=excluded.resolved,version=excluded.version",
             )?.execute(params![self.review.as_str(),root,resolved,version])?;
         }
@@ -280,7 +279,7 @@ impl Compare<'_> {
             self.observed,
         )? {
             self.db
-                .prepare_cached("INSERT INTO notification_gitlab_evidence VALUES(?1,?2,?3,?4,?5)")?
+                .prepare_cached("INSERT INTO notification_evidence VALUES(?1,?2,?3,?4,?5)")?
                 .execute(params![
                     id.as_str(),
                     self.review.as_str(),
@@ -304,7 +303,7 @@ pub(crate) fn occurrence_for(
     observed: i64,
 ) -> Result<Option<NotificationId>, Error> {
     let found: Option<String> = db.prepare_cached(
-        "SELECT n.notification_id FROM notification_gitlab_evidence g JOIN notifications n USING(notification_id)
+        "SELECT n.notification_id FROM notification_evidence g JOIN notifications n USING(notification_id)
          WHERE g.review_id=?1 AND g.discussion_id=?2 AND g.note_id IS ?3 AND g.sha256 IS ?4 AND n.kind=?5
            AND n.occurred_at_ms=?6 ORDER BY n.ordinal DESC LIMIT 1",
     )?.query_row(params![review.as_str(),discussion,note.map(|id|id.to_string()),hash,kind.to_string(),observed], |row| row.get(0)).optional()?;
@@ -329,7 +328,7 @@ fn observe(
         NotificationKind::Reopened => "A review discussion was reopened",
         _ => return Err(Error::Internal),
     };
-    insert_notification(
+    record_notification(
         db,
         Observation {
             source: NotificationSource::GitLab,

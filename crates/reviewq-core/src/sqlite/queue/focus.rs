@@ -48,7 +48,7 @@ pub(super) fn hydrate<'a>(
                     WHERE rr.review_id=(p.value->>1) LIMIT 2
                 )),
                 (SELECT count(*) FROM notifications n WHERE n.review_id=(p.value->>1)
-                    AND n.read_at_ms IS NULL AND n.dismissed_at_ms IS NULL
+                    AND n.read_at_ms IS NULL AND n.dismissed=0
                     AND NOT (n.source='gitlab' AND n.kind IN ('reply','edited_reply'))), lead.native_name
          FROM json_each(?1) p
          LEFT JOIN runs r ON r.run_id=(p.value->>2) AND r.review_id=(p.value->>1)

@@ -3,11 +3,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::access::{GITLAB, provider_texts};
+use reviewq_core::decisions::{project, project_attention};
 use reviewq_core::error::ProblemKind;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::HostPhase;
@@ -26,7 +25,7 @@ use reviewq_protocol::api::sessions::{
 use reviewq_protocol::api::settings::ConnectionsState;
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
 use reviewq_protocol::ids::provider::UpstreamIdDto;
-use reviewq_protocol::ids::{CheckpointId, PageCursor, ResourceId, ReviewId, RunId};
+use reviewq_protocol::ids::{PageCursor, ResourceId, ReviewId, RunId};
 use reviewq_protocol::reply::{ErrorBody, ErrorCode, Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -187,15 +186,10 @@ pub(super) async fn overview(
             )
         })
         .transpose()?;
-    let attention = super::features::decisions::project_attention(&value.frontier)?;
-    let checkpoint = URL_SAFE_NO_PAD.encode(super::control::random()?);
-    entry.checkpoints.remember(
-        checkpoint.clone(),
-        actor,
-        id,
-        value.settings_revision,
-        value.frontier,
-    )?;
+    let attention = project_attention(&value.frontier)?;
+    let checkpoint =
+        core.decisions()
+            .remember_checkpoint(actor, id, value.settings_revision, value.frontier)?;
     let data = ReviewOverview {
         review: project_review(&value.item)?,
         our_discussions: value
@@ -209,10 +203,10 @@ pub(super) async fn overview(
             .transpose()?,
         web_url: value.item.source.web_url()?,
         decision_revision: value.item.decision.revision,
-        decision: Some(super::features::decisions::project(&value.item.decision)?),
+        decision: Some(project(&value.item.decision)?),
         attention: Some(attention),
         settings_revision: value.settings_revision,
-        checkpoint_id: Some(CheckpointId::new(&checkpoint).map_err(|_| Error::Internal)?),
+        checkpoint_id: Some(checkpoint),
         runs: Page::new(runs, next).ok_or(Error::Internal)?,
     };
     Ok(Json(success(data, cursor)?))
@@ -431,8 +425,7 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, Error>
         current_disposition: item
             .decision
             .disposition
-            .filter(|_| item.decision.reviewed_sha.as_ref() == Some(&source.head_sha))
-            .map(super::features::decisions::project_disposition),
+            .filter(|_| item.decision.reviewed_sha.as_ref() == Some(&source.head_sha)),
         focused_lead_name: signals.focused_lead_name.clone(),
         focused_launch: signals.focused_launch.as_ref().map(|launch| FocusedLaunch {
             observed_model: launch.observed_model.clone(),
