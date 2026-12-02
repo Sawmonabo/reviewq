@@ -1,47 +1,15 @@
-import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { parseArgs, promisify } from "node:util";
 import { createServer as createViteServer } from "vite";
-import { createDevBackend } from "./tools/dev/backend.mjs";
-import { devApiProxy } from "./tools/dev/proxy.mjs";
 
-const { values } = parseArgs({
-  options: {
-    profile: { type: "string" },
-    installed: { type: "boolean" },
-    validation: { type: "boolean" },
-    "read-only": { type: "boolean" },
-    "backend-port": { type: "string" },
-  },
-});
-if (values.installed && values.profile)
-  throw new Error("Choose the installed service or a separate development profile.");
-if (!values.profile && (values.validation || values["read-only"] || values["backend-port"]))
-  throw new Error("Backend options require --profile /absolute/dev/profile.");
+// Vite's own listener probes the wildcard addresses before it binds, and on WSL that probe can
+// reserve the port. So this binds loopback once and runs Vite on it; vite.config.mjs holds the
+// rest of the dev server (its guard, the proxy, the headers and the file rule).
 const webPort = port(process.env.REVIEWQ_WEB_PORT ?? "5173");
-const backendPort = port(values["backend-port"] ?? "0");
-
-// Bind loopback once. Probing a wildcard port first can reserve it on WSL.
 const http = createServer();
-let address;
-let backend;
-const api = devApiProxy(
-  () => address,
-  () => backend?.origin(),
-  values.installed || values.validation || values["read-only"],
-);
 const vite = await createViteServer({
   root: import.meta.dirname,
-  server: {
-    middlewareMode: { server: http },
-    ws: { server: http },
-    fs: { strict: true, allow: [import.meta.dirname] },
-    proxy: { "/api/v1/": api.config },
-    headers: { "X-Frame-Options": "DENY", "Cross-Origin-Opener-Policy": "same-origin" },
-  },
+  server: { middlewareMode: { server: http }, ws: { server: http } },
 });
 
 let stopping = false;
@@ -49,30 +17,10 @@ try {
   const listening = once(http, "listening");
   http.listen(webPort, "127.0.0.1");
   await listening;
-  address = `http://127.0.0.1:${http.address().port}`;
-  http.on("request", (request, response) => {
-    if (api.allow(request, response)) vite.middlewares(request, response);
-  });
+  http.on("request", vite.middlewares);
   process.once("SIGINT", () => void close());
   process.once("SIGTERM", () => void close());
-  console.log(`ReviewQ ${address}/`);
-  if (values.installed) {
-    const binary = join(homedir(), ".local/bin/reviewq");
-    const { stdout } = await promisify(execFile)(binary, ["status"], { timeout: 5000 });
-    const { browser, ready } = JSON.parse(stdout).data;
-    if (!ready || typeof browser !== "string" || !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(browser))
-      throw new Error("Start the installed ReviewQ service before opening its live frontend.");
-    const origin = new URL(`http://${browser}`).origin;
-    backend = { origin: () => origin };
-    console.log(`Read-only preview of ${origin}.`);
-  } else if (values.profile) {
-    backend = await createDevBackend(resolve(import.meta.dirname, ".."), {
-      profile: values.profile,
-      backendPort,
-      validation: values.validation,
-    });
-    if (stopping) await backend.close();
-  }
+  console.log(`ReviewQ http://127.0.0.1:${http.address().port}/`);
 } catch (error) {
   await close();
   throw error;
@@ -82,9 +30,8 @@ async function close() {
   if (stopping) return;
   stopping = true;
   try {
-    await backend?.close?.();
-  } finally {
     await vite.close();
+  } finally {
     http.closeAllConnections();
     http.close();
   }

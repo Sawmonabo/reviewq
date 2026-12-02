@@ -42,6 +42,18 @@ export default {
       from: { path: "^src/features/([^/.]+)(?:/|[.])" },
       to: { path: "^src/features/", pathNot: "^src/features/$1(?:/|[.])" },
     },
+    {
+      name: "nothing-imports-an-entry",
+      severity: "error",
+      from: { path: "^src/" },
+      to: { path: "^src/(main\\.tsx|diagram-producer\\.ts)$" },
+    },
+    {
+      name: "diagram-entry-imports-only-components",
+      severity: "error",
+      from: { path: "^src/diagram-producer\\.ts$" },
+      to: { path: "^src/", pathNot: "^src/components/" },
+    },
   ],
   options: {
     doNotFollow: { path: "node_modules" },

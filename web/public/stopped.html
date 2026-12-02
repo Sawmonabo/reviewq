@@ -12,7 +12,7 @@
     />
     <title>ReviewQ isn’t running</title>
     <script>
-      // Follow the appearance the app saved for this address.
+      // Follow the appearance the app saved for this address. Its twin is src/hooks/useAppearance.ts.
       try {
         const saved = JSON.parse(localStorage.getItem("reviewq.v1.appearance") ?? "null");
         const root = document.documentElement;
@@ -367,8 +367,9 @@
     </main>
     <script>
       (() => {
-        // systemd holds the start port, the dashboard port + 4, while ReviewQ is stopped. Keep the
-        // default referrer policy: the start port accepts only this page's Origin header.
+        // systemd holds the start port, the dashboard port + 4, while ReviewQ is stopped; its twin is
+        // START_PORT_OFFSET in crates/reviewq/src/runtime_settings.rs. Keep the default referrer
+        // policy: the start port accepts only this page's Origin header.
         const startUrl = `http://127.0.0.1:${Number(location.port) + 4}/start`;
         const startButton = document.getElementById("start");
         const copyButtons = document.querySelectorAll("[data-copy]");

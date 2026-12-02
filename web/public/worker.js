@@ -1,5 +1,6 @@
 // This worker handles notification clicks and shows the stopped page when a page load cannot reach
 // ReviewQ. Every other request goes to the network. Only the app writes the stopped-page cache.
+// Served as written, so it repeats the cache name STOPPED_CACHE in src/app/worker.ts.
 const STOPPED_CACHE = "reviewq-stopped";
 
 self.addEventListener("install", (event) =>

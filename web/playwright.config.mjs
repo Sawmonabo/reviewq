@@ -17,7 +17,7 @@ export default defineConfig({
     ? undefined
     : {
         command: "pnpm run dev",
-        env: { REVIEWQ_WEB_PORT: "0" },
+        env: { REVIEWQ_WEB_PORT: "0", REVIEWQ_BACKEND: "" },
         wait: { stdout: /ReviewQ (?<playwright_test_base_url>http:\/\/127\.0\.0\.1:\d+\/)/ },
       },
 });
