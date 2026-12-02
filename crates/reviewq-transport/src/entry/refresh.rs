@@ -5,15 +5,11 @@ use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
-use reviewq_core::events::Snapshot;
-use reviewq_core::sources::{RefreshReceipt, RefreshState, refresh_queue};
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::reply::Success;
-use reviewq_protocol::timestamp::Timestamp;
 
 use super::error::ApiPath as Path;
-use super::pages::{count, parse, queue_sync, source_failure, success};
+use super::pages::parse;
 use super::{ApiError, Entry, control_ops};
 
 pub(super) async fn sync(
@@ -21,12 +17,11 @@ pub(super) async fn sync(
     headers: HeaderMap,
 ) -> Result<Json<Success<dto::QueueSync>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let active = entry.source.current().await?;
-    let state = entry.store.refresh_sync(actor, active.revision).await?;
-    Ok(Json(success(
-        queue_sync(&active, state.value),
-        state.cursor,
-    )?))
+    let state = entry.core.queue().sync(&entry.source, actor).await?;
+    Ok(Json(Success {
+        data: state.value,
+        cursor: state.cursor,
+    }))
 }
 
 pub(super) async fn start(
@@ -40,7 +35,7 @@ pub(super) async fn start(
         &headers,
         "POST",
         StatusCode::ACCEPTED,
-        async { project(enqueue(&entry).await?) },
+        entry.core.queue().refresh(&entry.source),
     )
     .await
 }
@@ -52,11 +47,7 @@ pub(super) async fn status(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     respond(&entry, &uri, &headers, "GET", StatusCode::OK, async {
-        let receipt = entry
-            .store
-            .refresh_receipt(Actor::local_operator(), parse(&id)?)
-            .await?;
-        project(receipt)
+        entry.core.queue().refresh_receipt(parse(&id)?).await
     })
     .await
 }
@@ -76,52 +67,4 @@ async fn respond(
     }
     entry.auth.browser_actor(headers, method == "POST")?;
     Ok((status, Json(value.await?)).into_response())
-}
-
-pub(super) async fn enqueue(entry: &Arc<Entry>) -> Result<Snapshot<RefreshReceipt>, Error> {
-    let context = entry.source.current().await?;
-    if !context.collection_enabled || context.reader.is_none() {
-        return Err(Error::Unavailable);
-    }
-    let store = entry.store.clone();
-    tokio::spawn(async move {
-        let actor = Actor::local_operator();
-        let admission = store.begin_refresh(actor.clone(), context.revision).await?;
-        if admission.started {
-            if let Some(tickets) = &context.tickets {
-                tickets.invalidate_issue_details(None);
-            }
-            let attempt = admission.receipt.value.attempt;
-            tokio::spawn(async move {
-                let _ = refresh_queue(store.as_ref(), context, actor, attempt).await;
-            });
-        }
-        Ok(admission.receipt)
-    })
-    .await
-    .map_err(|_| Error::Internal)?
-}
-
-fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, Error> {
-    let value = stored.value;
-    let state = match value.state {
-        RefreshState::Running => dto::RefreshState::Running,
-        RefreshState::Succeeded => dto::RefreshState::Succeeded,
-        RefreshState::Failed => dto::RefreshState::Failed,
-        RefreshState::Superseded => dto::RefreshState::Superseded,
-    };
-    success(
-        dto::RefreshReceipt {
-            refresh_id: value.attempt.id,
-            settings_revision: value.attempt.settings_revision,
-            state,
-            finished_at: value
-                .finished_at_ms
-                .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(Error::Internal))
-                .transpose()?,
-            total_rows: value.total_rows.map(count).transpose()?,
-            error: value.error.map(source_failure),
-        },
-        stored.cursor,
-    )
 }

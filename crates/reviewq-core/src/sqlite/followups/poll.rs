@@ -18,11 +18,10 @@ use crate::followups::{
 };
 use crate::notifications::publish;
 use crate::providers::git_hosting::provider::{DiscoveryEvidence, WorkflowSnapshot};
+use crate::queue;
 use crate::rows::{parse, stored, text};
 use crate::settings;
 use crate::sqlite::notifications::gitlab;
-use crate::sqlite::queue::{identity_for_review, save_observations};
-use crate::sqlite::workspace::{advance_queue, configured};
 
 /// An active automatic monitor, over the monitor `m` and the review `r`.
 pub(crate) const ACTIVE: &str = "
@@ -130,7 +129,7 @@ fn list(db: &Connection, after: Option<ReviewId>, limit: u16) -> Result<Vec<Trac
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
         let review = parse(text(row, 0)?)?;
-        let identity = identity_for_review(db, &review)?;
+        let identity = queue::identity(db, &review)?;
         let run = row.get::<_, Option<String>>(1)?;
         let monitor = match run {
             Some(run) => Some(MonitoredReview {
@@ -164,11 +163,11 @@ fn record_discovery(
 ) -> Result<(), Error> {
     let db = &**tx;
     let head = target.discovery_head.ok_or(Error::Internal)?;
-    let current = crate::sqlite::queue::source_for_review(db, &target.review)?;
+    let current = crate::queue::source(db, &target.review)?;
     if target.settings != settings::revision(db)?
         || current.identity != target.identity
         || current.head_sha != head
-        || !configured(db, &target.identity)?
+        || !queue::configured(db, &target.identity)?
         || !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM review_discoveries WHERE review_id=?1)",
             [target.review.as_str()],
@@ -191,21 +190,21 @@ fn record_discovery(
         {
             return Err(Error::StaleRevision);
         }
-        crate::sqlite::queue::check_observation(db, target.observed_before, &value.review)?;
+        crate::queue::check_observation(db, target.observed_before, &value.review)?;
         let reviewers = monitored_reviewers(db, value.authenticated_actor)?;
         let approval = value
             .approved_reviewers
             .map(|actors| actors.into_iter().any(|actor| reviewers.contains(&actor)));
         let comments = value.discussions.map(|threads| {
-            crate::sqlite::queue::stage::count_discussions(
+            crate::queue::count_discussions(
                 threads
                     .into_iter()
                     .map(|thread| (thread.resolution, thread.notes)),
                 &reviewers,
             )
         });
-        save_observations(tx, std::slice::from_ref(&value.review))?;
-        crate::sqlite::queue::stage::observe_signals(
+        queue::save_observations(tx, std::slice::from_ref(&value.review))?;
+        crate::queue::observe_signals(
             tx,
             &target.review,
             target.settings,
@@ -215,7 +214,7 @@ fn record_discovery(
             comments,
         )?;
         if let Some(fingerprint) = value.discussion_fingerprint {
-            crate::sqlite::queue::discussions::record(
+            crate::queue::record_discussions(
                 tx,
                 &target.review,
                 target.settings,
@@ -245,13 +244,13 @@ fn record(
 ) -> Result<(), Error> {
     let db = &**tx;
     if tracked.settings != settings::revision(db)?
-        || !configured(db, &tracked.identity)?
+        || !queue::configured(db, &tracked.identity)?
         || observation.review.identity != tracked.identity
-        || identity_for_review(db, &tracked.review)? != tracked.identity
+        || queue::identity(db, &tracked.review)? != tracked.identity
     {
         return Err(Error::StaleRevision);
     }
-    crate::sqlite::queue::check_observation(db, tracked.observed_before, &observation.review)?;
+    crate::queue::check_observation(db, tracked.observed_before, &observation.review)?;
     let local_updated: i64 = db.query_row(
         "SELECT updated_at_ms FROM reviews WHERE review_id=?1",
         [tracked.review.as_str()],
@@ -279,8 +278,8 @@ fn record(
         }
         Vec::new()
     };
-    save_observations(tx, std::slice::from_ref(&observation.review))?;
-    crate::sqlite::queue::stage::observe_source(
+    queue::save_observations(tx, std::slice::from_ref(&observation.review))?;
+    crate::queue::observe_source(
         tx,
         &tracked.review,
         tracked.settings,
@@ -334,7 +333,7 @@ fn record(
             None,
             true,
         )?;
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(tx, &keys)?;
         return Ok(());
     }
@@ -390,7 +389,7 @@ fn record(
             return Ok(());
         }
     }
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(tx, &keys)?;
     Ok(())
 }

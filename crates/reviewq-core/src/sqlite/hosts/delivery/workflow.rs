@@ -13,12 +13,11 @@ use crate::actor::Actor;
 use crate::followups::apply_batch_delivery;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
+use crate::queue;
 use crate::rows::{parse, text};
 use crate::settings;
 use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
 use crate::sqlite::hosts::bytes;
-use crate::sqlite::queue::identity_for_review;
-use crate::sqlite::workspace::advance_queue;
 use crate::workflow::{
     ReadyWorkflow, SelectedDiscussion, WorkflowAdmission, WorkflowBinding, WorkflowGuard,
     WorkflowRequirement, WorkflowRequirements,
@@ -273,7 +272,7 @@ pub(super) fn requirements(
     lead: &LeadTarget,
     guard: &WorkflowGuard,
 ) -> Result<WorkflowRequirements, Error> {
-    let identity = identity_for_review(db, lead.review_id())?;
+    let identity = queue::identity(db, lead.review_id())?;
     match &guard.binding {
         WorkflowBinding::Recovery(auth) => {
             crate::sqlite::hosts::recovery::requirements(db, identity, auth)
@@ -389,7 +388,7 @@ pub(super) fn advance(
         }
     };
     if let Some(resource) = resource {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(
             tx,
             &[
@@ -435,7 +434,7 @@ fn uncertain(
         .then_some(ResourceKey::Followup(Some(target.review_id().clone()))),
     };
     if let Some(resource) = resource {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(tx, &[resource, ResourceKey::Queue])?;
     }
     Ok(())

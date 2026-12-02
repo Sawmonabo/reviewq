@@ -28,11 +28,11 @@ use crate::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, SavedConnection, VerifiedAccount,
 };
 use crate::providers::http::ResponseReader;
+use crate::queue::MatchedReview;
 use crate::settings::SourceLease;
 use crate::settings::workspace::{
     CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
-use crate::sources::MatchedReview;
 
 /// A Git hosting provider, built once at start-up from its services. It holds no connection.
 pub trait GitHostingProvider: Send + Sync {

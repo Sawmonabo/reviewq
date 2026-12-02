@@ -21,9 +21,9 @@ use super::recording::{advance_inbox, inbox_revision};
 use super::{DESKTOP, Notification};
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::queue;
 use crate::rows::{parse, parsed_optional, text};
 use crate::settings;
-use crate::sqlite::workspace::{ReadScope, advance_queue, scope};
 use crate::{Core, Error};
 
 /// The most notifications one page holds, and the page size when the query names none.
@@ -237,7 +237,7 @@ pub(super) async fn update(
     let stored = core
         .store()
         .write(move |tx| {
-            let (scope_code, scope_id) = define_scope(scope(tx, &actor)?);
+            let (scope_code, scope_id) = define_scope(queue::scope(tx, &actor)?);
             let authorized_sql = format!(
                 "SELECT count(*) FROM json_each(?3) selected
                  JOIN notifications n ON n.notification_id=selected.value
@@ -261,7 +261,7 @@ pub(super) async fn update(
                     vec![ResourceKey::Notification(None)]
                 };
                 if stage_changed {
-                    advance_queue(tx)?;
+                    queue::advance(tx)?;
                 }
                 keys.push(ResourceKey::Queue);
                 crate::events::record(tx, &keys)?;
@@ -335,7 +335,7 @@ pub(super) fn assign(
 }
 
 fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<InboxItem, Error> {
-    let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
+    let (scope_code, scope_id) = define_scope(queue::scope(db, &actor)?);
     let sql = format!(
         "SELECT {NOTIFICATION_COLUMNS}, n.dismissed
          FROM notifications n JOIN reviews r USING(review_id)
@@ -356,11 +356,11 @@ fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<Inbox
     })
 }
 
-fn define_scope(scope: ReadScope) -> (i64, String) {
+fn define_scope(scope: queue::ReadScope) -> (i64, String) {
     match scope {
-        ReadScope::Local => (0, String::new()),
-        ReadScope::Agent => (1, String::new()),
-        ReadScope::Review(id) => (2, id.to_string()),
+        queue::ReadScope::Local => (0, String::new()),
+        queue::ReadScope::Agent => (1, String::new()),
+        queue::ReadScope::Review(id) => (2, id.to_string()),
     }
 }
 
@@ -371,7 +371,7 @@ fn page(
     after: Option<InboxPosition>,
     limit: u16,
 ) -> Result<InboxPage, Error> {
-    let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
+    let (scope_code, scope_id) = define_scope(queue::scope(db, &actor)?);
     let mut digest = Sha256::new();
     digest.update(actor.key());
     digest.update(settings::revision(db)?.get().to_be_bytes());

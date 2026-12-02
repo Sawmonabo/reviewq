@@ -2,8 +2,8 @@ use rusqlite::Connection;
 
 use crate::Error;
 use crate::followups::ExecutingCheck;
+use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::queue::lead_for_run;
 
 /// An executing batch whose lead's idle turn lets go of its slot, over the batch `b` and its
 /// review `r`.
@@ -30,7 +30,7 @@ pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, Error> {
     let mut output = Vec::new();
     for row in rows {
         let (batch_id, run, session, turn) = row?;
-        let Some(lead) = lead_for_run(db, &parse(&run)?)? else {
+        let Some(lead) = queue::lead_for_run(db, &parse(&run)?)? else {
             continue;
         };
         if lead.session_key().as_str() != session {

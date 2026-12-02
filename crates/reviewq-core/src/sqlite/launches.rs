@@ -28,10 +28,6 @@ use crate::launch::{
 use crate::providers::agents::provider::SessionProof;
 use crate::rows::{parse, parsed, path, text};
 use crate::settings;
-use crate::sqlite::queue::{
-    identity_for_review, lead_for_run, save_observations, source_for_review,
-};
-use crate::sqlite::workspace::{allow_review, configured, scope};
 
 mod queue;
 
@@ -104,9 +100,11 @@ impl LaunchStore for Core {
                     if queue::cancelled(db, &actor, &submission)? {
                         return Err(Error::Conflict);
                     }
-                    let identity = identity_for_review(db, &input.review)?;
+                    let identity = crate::queue::identity(db, &input.review)?;
                     authorize(db, &actor, &input.review)?;
-                    if identity != input.source.identity || !configured(db, &identity)? {
+                    if identity != input.source.identity
+                        || !crate::queue::configured(db, &identity)?
+                    {
                         return Err(Error::NotFound);
                     }
                     if settings::revision(db)? != input.settings
@@ -114,7 +112,7 @@ impl LaunchStore for Core {
                     {
                         return Err(Error::StaleRevision);
                     }
-                    let current = source_for_review(db, &input.review)?;
+                    let current = crate::queue::source(db, &input.review)?;
                     if current != input.source && current != input.prior_source {
                         return Err(Error::StaleRevision);
                     }
@@ -123,7 +121,7 @@ impl LaunchStore for Core {
                     {
                         return Err(Error::StaleRevision);
                     }
-                    save_observations(tx, std::slice::from_ref(&input.source))?;
+                    crate::queue::save_observations(tx, std::slice::from_ref(&input.source))?;
                     let db = &**tx;
                     let id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
                     let created_at_ms = unix_millis().ok_or(Error::Internal)?;
@@ -522,14 +520,14 @@ fn register_bound(
         |row| row.get::<_, Option<String>>(0),
     )?;
     if let Some(run) = found {
-        return lead_for_run(tx, &parse(&run)?)?
+        return crate::queue::lead_for_run(tx, &parse(&run)?)?
             .filter(|target| {
                 target.binding() == &proof.binding && target.review_id() == &bound.review
             })
             .ok_or(Error::Conflict);
     }
     let native = proof.binding.identity();
-    let source = source_for_review(tx, &bound.review)?;
+    let source = crate::queue::source(tx, &bound.review)?;
     let session_key = native
         .provider()
         .session_key(native.native_id())
@@ -638,8 +636,8 @@ fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Er
     if matches!(actor.scope(), ActorScope::AgentSession(_)) {
         return Err(Error::Forbidden);
     }
-    let identity = identity_for_review(db, review)?;
-    allow_review(db, scope(db, actor)?, review, &identity)
+    let identity = crate::queue::identity(db, review)?;
+    crate::queue::allow_review(db, crate::queue::scope(db, actor)?, review, &identity)
 }
 
 fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {

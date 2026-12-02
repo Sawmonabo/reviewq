@@ -22,9 +22,8 @@ use crate::hosts::{
     RecoverableDeliveryState, RegisterLead, SubmitMessage,
 };
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::queue::{identity_for_review, lead_for_run, save_review};
-use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope};
 
 pub(crate) mod children;
 pub(crate) mod claude;
@@ -85,7 +84,7 @@ impl LeadStore for Core {
         Box::pin(async move {
             self.store()
                 .read(move |tx| {
-                    let target = lead_for_run(tx, &run_id)?.ok_or(Error::NotFound)?;
+                    let target = queue::lead_for_run(tx, &run_id)?.ok_or(Error::NotFound)?;
                     if target.session_key() != &session_key {
                         return Err(Error::NotFound);
                     }
@@ -260,12 +259,12 @@ pub(crate) fn register(
     match actor.scope() {
         ActorScope::LocalOperator => {}
         ActorScope::Agent => {
-            if !configured(tx, &input.review.identity)? {
+            if !queue::configured(tx, &input.review.identity)? {
                 return Err(Error::NotFound);
             }
         }
         ActorScope::AgentSession(native) => {
-            if native != binding.identity() || !configured(tx, &input.review.identity)? {
+            if native != binding.identity() || !queue::configured(tx, &input.review.identity)? {
                 return Err(Error::Forbidden);
             }
         }
@@ -278,7 +277,7 @@ pub(crate) fn register(
     };
     if let Some(target) = native_lead(tx, native)? {
         if target.binding() != &binding
-            || identity_for_review(tx, target.review_id())? != input.review.identity
+            || queue::identity(tx, target.review_id())? != input.review.identity
         {
             return Err(Error::Conflict);
         }
@@ -306,7 +305,7 @@ pub(crate) fn register(
         if let Some(activity) = input.activity {
             let (phase, questions) = activity_columns(Some(activity));
             if record_activity(tx, target.session_key().as_str(), phase, questions)? {
-                advance_queue(tx)?;
+                queue::advance(tx)?;
                 crate::events::record(
                     tx,
                     &[
@@ -331,7 +330,7 @@ pub(crate) fn register(
         return Err(Error::Conflict);
     }
 
-    let (review_id, _) = save_review(tx, &input.review, false)?;
+    let (review_id, _) = queue::save_review(tx, &input.review, false)?;
     let run_id: RunId = parse(&Uuid::new_v4().to_string())?;
     tx.execute(
         "INSERT INTO runs(run_id, review_id, lead_session_key, started_at_ms) VALUES (?1, ?2, ?3, ?4)",
@@ -357,7 +356,7 @@ pub(crate) fn register(
         &input.metadata,
         metadata_update,
     )?;
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[
@@ -386,7 +385,7 @@ fn native_lead(tx: &Connection, identity: &AgentIdentity) -> Result<Option<LeadT
     if parent.is_some() {
         return Err(Error::Conflict);
     }
-    let target = lead_for_run(tx, &parse(&run)?)?.ok_or(Error::Conflict)?;
+    let target = queue::lead_for_run(tx, &parse(&run)?)?.ok_or(Error::Conflict)?;
     Ok(Some(target))
 }
 
@@ -399,9 +398,9 @@ fn row_exists(_: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
 }
 
 fn allow_target(connection: &Connection, actor: &Actor, target: &LeadTarget) -> Result<(), Error> {
-    let access = scope(connection, actor)?;
-    let source = identity_for_review(connection, target.review_id())?;
-    allow_review(connection, access, target.review_id(), &source)?;
+    let access = queue::scope(connection, actor)?;
+    let source = queue::identity(connection, target.review_id())?;
+    queue::allow_review(connection, access, target.review_id(), &source)?;
     if let ActorScope::AgentSession(identity) = actor.scope()
         && identity != target.binding().identity()
     {

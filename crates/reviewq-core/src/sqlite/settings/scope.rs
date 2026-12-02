@@ -176,11 +176,7 @@ pub(crate) fn replace(db: &Connection, origin: &str, scope: WorkspaceScope) -> R
             [integer(reviewer)?],
         )?;
     }
-    db.execute(
-        "DELETE FROM source_history_projects AS h WHERE NOT EXISTS(
-            SELECT 1 FROM settings_projects p WHERE (p.origin,p.project_id)=(h.origin,h.project_id))",
-        [],
-    )?;
+    crate::queue::prune_history(db)?;
     Ok(())
 }
 

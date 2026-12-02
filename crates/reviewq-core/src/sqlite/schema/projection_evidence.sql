@@ -1,11 +1,3 @@
-CREATE TABLE review_reviewer_activity (
-    review_id TEXT PRIMARY KEY REFERENCES reviews(review_id) ON DELETE CASCADE,
-    settings_revision INTEGER NOT NULL CHECK (settings_revision >= 0),
-    source_sha TEXT NOT NULL CHECK (length(source_sha) IN (40,64)),
-    latest_comment_at_ms INTEGER,
-    observed_at_ms INTEGER NOT NULL
-) STRICT, WITHOUT ROWID;
-
 CREATE TABLE report_delivery_failures (
     failure_id INTEGER PRIMARY KEY,
     notification_id TEXT UNIQUE REFERENCES notifications(notification_id),

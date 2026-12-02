@@ -14,11 +14,10 @@ use crate::followups::{
     PendingCheck, PreparedCheck, hold_batch, monitored_reviewers, preferences, reserve_batch,
     settle_idle_batch,
 };
+use crate::queue;
 use crate::reports::ReportReference;
 use crate::rows::{parse, stored, text};
 use crate::settings;
-use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::advance_queue;
 use crate::workflow::SelectedNote;
 
 pub(crate) mod idle;
@@ -149,7 +148,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
         let batch_id = text(row, 0)?.to_owned();
         let review = parse(text(row, 1)?)?;
         let run = parse(text(row, 2)?)?;
-        let lead = lead_for_run(db, &run)?.ok_or(Error::NotFound)?;
+        let lead = queue::lead_for_run(db, &run)?.ok_or(Error::NotFound)?;
         if lead.review_id() != &review || lead.session_key().as_str() != text(row, 4)? {
             continue;
         }
@@ -165,7 +164,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
             authenticated_reviewer,
             configured_reviewers: monitored_reviewers(db, authenticated_reviewer)?,
             monitor: MonitoredReview {
-                identity: identity_for_review(db, &review)?,
+                identity: queue::identity(db, &review)?,
                 review,
                 run,
                 generation: stored::<_, i64>(row.get(3)?)?,
@@ -273,7 +272,7 @@ pub(crate) fn emit(
     review: &ReviewId,
     run: &RunId,
 ) -> Result<(), Error> {
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[

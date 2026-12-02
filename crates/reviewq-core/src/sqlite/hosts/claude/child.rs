@@ -8,8 +8,8 @@ use super::workflow::ensure_lead;
 use crate::Error;
 use crate::hosts::ProvenClaudeChild;
 use crate::hosts::identity::LeadTarget;
+use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::workspace::advance_queue;
 
 pub(super) fn record(
     tx: &mut WriteTransaction<'_>,
@@ -88,7 +88,7 @@ pub(super) fn record(
             super::super::metadata::MetadataUpdate::Partial,
         )?;
     if changed != 0 {
-        advance_queue(db)?;
+        queue::advance(db)?;
     }
     if changed != 0 || metadata_changed {
         let child = parse(&bound)?;

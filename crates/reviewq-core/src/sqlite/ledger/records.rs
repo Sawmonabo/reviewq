@@ -23,7 +23,7 @@ use crate::ledger::{
     MAX_ACTIVE_FINDINGS, MAX_EXTRA_NOTES, NoteKey, NoteWrite, RecordField, RecordReceipt,
     RecordWrite, Recorded, WriteRefusal,
 };
-use crate::sqlite::workspace::advance_queue;
+use crate::queue;
 
 /// A write that passed every rule: the record to store, or the stored one when the write
 /// equals it.
@@ -121,7 +121,7 @@ pub(super) fn write(
     let result = calls::receipt_json(&receipt);
     calls::store(db, &caller, tool, &target, sequence, &result)?;
     if activity_changed {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(
             tx,
             &[ResourceKey::Queue, ResourceKey::Run(Some(run.clone()))],

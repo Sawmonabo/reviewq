@@ -24,11 +24,10 @@ use crate::followups::{
 };
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
+use crate::queue;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, stored, text};
 use crate::settings;
-use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{advance_queue, configured};
 
 const SET_PREFERENCES: &str = "followup_preferences";
 const MONITOR: &str = "followup_monitor";
@@ -89,7 +88,7 @@ impl FollowupCommands for Core {
             self.store()
                 .read(move |db| {
                     authorize_command(db, &actor, &review)?;
-                    let identity = identity_for_review(db, &review)?;
+                    let identity = queue::identity(db, &review)?;
                     Ok((identity, settings::revision(db)?))
                 })
                 .await
@@ -178,14 +177,14 @@ fn validated_observation(
     observed: Option<WorkflowSnapshot>,
 ) -> Result<WorkflowSnapshot, Error> {
     let value = observed.ok_or(Error::Unavailable)?;
-    let identity = identity_for_review(db, review)?;
+    let identity = queue::identity(db, review)?;
     let (head, state): (String, String) = db.query_row(
         "SELECT head_sha, state FROM reviews WHERE review_id=?1",
         [review.as_str()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if value.review.identity != identity
-        || !configured(db, &identity)?
+        || !queue::configured(db, &identity)?
         || head != value.review.head_sha.as_str()
         || state != "open"
         || value.review.state != MergeRequestState::Open
@@ -335,7 +334,7 @@ fn monitor(
             state,
             selections,
         } => {
-            let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+            let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
             if lead.review_id() != &input.review {
                 return Err(Error::NotFound);
             }
@@ -508,7 +507,7 @@ fn monitor(
     )?;
     crate::notifications::publish(tx, &new_notifications)?;
     if changed {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         let keys = [
             ResourceKey::Followup(Some(input.review.clone())),
             ResourceKey::Review(Some(input.review.clone())),

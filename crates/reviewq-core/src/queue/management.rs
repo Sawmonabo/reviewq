@@ -1,19 +1,22 @@
-use reviewq_protocol::ids::ReviewId;
+//! The agent tools' lists: reviews by filter and search, with the finding a search matched, and
+//! one review's runs.
+
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::{ReceiptId, ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, Row, params};
 
-use super::workspace::MR_SEARCH;
-use super::{
-    CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, ReadScope, SCOPE_PREDICATE, allow_review, cached,
-    identity_for_review, queue_item, scope,
+use super::list::{
+    CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, QueueItem, SCOPE_PREDICATE, queue_item,
 };
+use super::overview::RunSummary;
+use super::projection;
+use super::refresh::{SourceSync, read_sync};
+use super::reviews::{ReadScope, allow_review, scope};
+use super::runs::MR_SEARCH;
 use crate::Error;
 use crate::actor::Actor;
-use crate::queue::{
-    FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns, QueueItem, RunSummary,
-};
 use crate::rows::{parse, parsed, text};
 use crate::settings;
-use crate::sqlite::refresh::read_sync;
 
 /// A review one of whose runs published a finding titled with the search: one of the reviews
 /// in `?4`, the JSON array `FINDING_REVIEWS` read.
@@ -45,6 +48,50 @@ const FINDING_MATCHES: &str =
           WHERE instr(reviewq_fold(p.title),?2)>0)
     WHERE rank=1";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagementFilter {
+    All,
+    Unstarted,
+    Archived,
+    NeedsInput,
+    Working,
+    Waiting,
+    AgentQuestions,
+}
+
+#[derive(Debug)]
+pub struct ManagementReviews {
+    pub items: Vec<QueueItem>,
+    /// For each listed review whose published finding title matched the search, that finding.
+    pub findings: Vec<FindingMatch>,
+    pub total: u64,
+    pub sync: SourceSync,
+    pub settings: Revision,
+}
+
+/// The finding whose title a management search matched, on the newest published version of
+/// one of the review's runs that showed such a title, then the lowest finding ID.
+#[derive(Debug)]
+pub struct FindingMatch {
+    pub review_id: ReviewId,
+    pub run_id: RunId,
+    pub lead_session_key: SessionKey,
+    pub receipt_id: ReceiptId,
+    pub finding_id: String,
+    pub title: String,
+    /// Whether that version is the run's current one.
+    pub current: bool,
+}
+
+#[derive(Debug)]
+pub struct ManagementRuns {
+    pub item: QueueItem,
+    pub runs: Vec<RunSummary>,
+    pub total: u64,
+    pub sync: SourceSync,
+    pub settings: Revision,
+}
+
 pub(super) fn reviews(
     tx: &Connection,
     actor: Actor,
@@ -59,7 +106,7 @@ pub(super) fn reviews(
     }
     let search = search.to_lowercase();
     let access = scope(tx, &actor)?;
-    cached::projection(tx)?;
+    projection::projection(tx)?;
     let (scope_kind, scope_id) = match &access {
         ReadScope::Local => (0, None),
         ReadScope::Agent => (1, None),
@@ -119,32 +166,6 @@ pub(super) fn reviews(
     })
 }
 
-/// The finding each listed review matched by title, in one read for the whole page. The
-/// reviews are the page's, already scoped, so the read adds no review to what the actor sees.
-fn finding_matches(
-    tx: &Connection,
-    items: &[QueueItem],
-    search: &str,
-) -> Result<Vec<FindingMatch>, Error> {
-    let ids: Vec<&str> = items.iter().map(|item| item.review_id.as_str()).collect();
-    let ids = serde_json::to_string(&ids).map_err(|_| Error::Internal)?;
-    let mut statement = tx.prepare_cached(FINDING_MATCHES)?;
-    let mut rows = statement.query(params![ids, search])?;
-    let mut found = Vec::new();
-    while let Some(row) = rows.next()? {
-        found.push(FindingMatch {
-            review_id: parse(text(row, 0)?)?,
-            run_id: parse(text(row, 1)?)?,
-            lead_session_key: parse(text(row, 2)?)?,
-            receipt_id: parse(text(row, 3)?)?,
-            finding_id: row.get(4)?,
-            title: row.get(5)?,
-            current: row.get(6)?,
-        });
-    }
-    Ok(found)
-}
-
 pub(super) fn runs(
     tx: &Connection,
     actor: Actor,
@@ -153,7 +174,7 @@ pub(super) fn runs(
     limit: u16,
 ) -> Result<ManagementRuns, Error> {
     let access = scope(tx, &actor)?;
-    let mr = identity_for_review(tx, &review)?;
+    let mr = super::identity(tx, &review)?;
     allow_review(tx, access, &review, &mr)?;
     let sql = format!("SELECT {ITEM_COLUMNS} {ITEM_FROM} WHERE r.review_id=?1");
     let mut statement = tx.prepare_cached(&sql)?;
@@ -179,6 +200,32 @@ pub(super) fn runs(
         sync: read_sync(tx, settings)?,
         settings,
     })
+}
+
+/// The finding each listed review matched by title, in one read for the whole page. The
+/// reviews are the page's, already scoped, so the read adds no review to what the actor sees.
+fn finding_matches(
+    tx: &Connection,
+    items: &[QueueItem],
+    search: &str,
+) -> Result<Vec<FindingMatch>, Error> {
+    let ids: Vec<&str> = items.iter().map(|item| item.review_id.as_str()).collect();
+    let ids = serde_json::to_string(&ids).map_err(|_| Error::Internal)?;
+    let mut statement = tx.prepare_cached(FINDING_MATCHES)?;
+    let mut rows = statement.query(params![ids, search])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        found.push(FindingMatch {
+            review_id: parse(text(row, 0)?)?,
+            run_id: parse(text(row, 1)?)?,
+            lead_session_key: parse(text(row, 2)?)?,
+            receipt_id: parse(text(row, 3)?)?,
+            finding_id: row.get(4)?,
+            title: row.get(5)?,
+            current: row.get(6)?,
+        });
+    }
+    Ok(found)
 }
 
 fn run(row: &Row<'_>) -> Result<RunSummary, Error> {

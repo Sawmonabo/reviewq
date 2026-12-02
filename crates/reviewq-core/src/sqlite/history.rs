@@ -13,9 +13,8 @@ use crate::history::{
     HistoryParent, HistorySession, HistoryStore, PromptOverviewCheckpoint, SourceAnchor,
 };
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use crate::queue;
 use crate::rows::{parse, parsed, path, text};
-use crate::sqlite::queue::identity_for_review;
-use crate::sqlite::workspace::{allow_review, scope};
 
 mod index;
 
@@ -104,7 +103,7 @@ pub(crate) fn history_session(
     run: RunId,
     session: SessionKey,
 ) -> Result<HistorySession, Error> {
-    let access = scope(connection, actor)?;
+    let access = queue::scope(connection, actor)?;
     let mut query = connection.prepare_cached(
         "SELECT r.review_id,s.provider,s.profile,s.native_id,s.cwd,s.source_path,
                 p.session_key,p.native_id,p.source_path,
@@ -117,8 +116,8 @@ pub(crate) fn history_session(
     let mut rows = query.query(params![run.as_str(), session.as_str()])?;
     let row = rows.next()?.ok_or(Error::NotFound)?;
     let review = parse(text(row, 0)?)?;
-    let source = identity_for_review(connection, &review)?;
-    allow_review(connection, access, &review, &source)?;
+    let source = queue::identity(connection, &review)?;
+    queue::allow_review(connection, access, &review, &source)?;
     let identity = AgentIdentity::new(parsed(row, 1)?, path(row.get(2)?)?, parse(text(row, 3)?)?);
     if matches!(actor.scope(), ActorScope::AgentSession(owner) if *owner != identity) {
         return Err(Error::NotFound);

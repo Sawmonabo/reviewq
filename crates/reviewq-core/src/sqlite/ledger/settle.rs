@@ -13,12 +13,11 @@ use crate::Error;
 use crate::ledger::rules::SettleFacts;
 use crate::ledger::{FailureRecord, PassId, SettleCandidate};
 use crate::notifications::publish;
+use crate::queue;
 use crate::rows::{parse, text};
 use crate::sqlite::hosts::claude::watch;
-use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::reports::failures;
 use crate::sqlite::reports::failures::Noted;
-use crate::sqlite::workspace::advance_queue;
 
 /// A session that is working, blocked or asking is not idle. Reads `review_active_sessions`,
 /// the same evidence the stage classifier reads, which keeps a Claude session's stored state
@@ -117,7 +116,7 @@ pub(super) fn record_failure(
     tx: &mut WriteTransaction<'_>,
     failure: &FailureRecord,
 ) -> Result<(), Error> {
-    let lead = lead_for_run(tx, &failure.run)?.ok_or(Error::NotFound)?;
+    let lead = queue::lead_for_run(tx, &failure.run)?.ok_or(Error::NotFound)?;
     let time = unix_millis().ok_or(Error::Internal)?;
     let noted = failures::note(tx, &lead, failure, time)?;
     if failure.kind == FailureKind::UnfinishedReview
@@ -129,7 +128,7 @@ pub(super) fn record_failure(
     if let Noted::First(notification) = noted {
         publish(tx, notification.as_slice())?;
     }
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[

@@ -7,9 +7,9 @@ use sha2::{Digest, Sha256};
 use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
+use crate::queue;
 use crate::reports::ReportAuthority;
 use crate::rows::parse;
-use crate::sqlite::queue::lead_for_run;
 
 /// Hashes the configured project, its GitLab principal and its checkout, or `None` when the
 /// project is not configured. A changed hash means the report's authority changed.
@@ -44,7 +44,7 @@ pub(crate) fn run_lead(db: &Connection, session: &SessionKey) -> Result<LeadTarg
         )
         .optional()?
         .ok_or(Error::NotFound)?;
-    let lead = lead_for_run(db, &parse(&run)?)?.ok_or(Error::NotFound)?;
+    let lead = queue::lead_for_run(db, &parse(&run)?)?.ok_or(Error::NotFound)?;
     if lead.session_key() != session {
         return Err(Error::NotFound);
     }

@@ -22,12 +22,11 @@ use crate::notifications::record_notification;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
+use crate::queue;
 use crate::rows::parse;
 use crate::settings;
 use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::hosts::claude::watch;
-use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{advance_queue, configured};
 use crate::workflow::{WorkflowAdmission, WorkflowBinding};
 
 impl Actions<'_> {
@@ -129,11 +128,11 @@ pub(super) fn work_for_lead(
 }
 
 fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, Error> {
-    if lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
+    if queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
         return Err(Error::NotFound);
     }
-    let identity = identity_for_review(db, lead.review_id())?;
-    if !configured(db, &identity)? {
+    let identity = queue::identity(db, lead.review_id())?;
+    if !queue::configured(db, &identity)? {
         return Err(Error::Unavailable);
     }
     Ok(identity)
@@ -508,7 +507,7 @@ fn emit(
     {
         keys.push(ResourceKey::Notification(Some(notification)));
     }
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(tx, &keys)?;
     Ok(())
 }

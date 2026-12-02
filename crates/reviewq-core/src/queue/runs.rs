@@ -1,21 +1,18 @@
+//! The run cards page: the reviews with a run, by stage.
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::RunStage;
-use reviewq_protocol::ids::RunId;
+use reviewq_protocol::ids::{ReviewId, RunId};
 use rusqlite::{Connection, params};
 
-use super::{
-    CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, queue_item,
-};
+use super::list::{CACHED_ITEM_FROM, ITEM_COLUMNS, QueueItem, SCOPE_PREDICATE, queue_item};
+use super::reviews::{ReadScope, scope};
+use super::{PageContext, check_limit, make_context, projection};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::events::Snapshot;
-use crate::events::snapshot;
-use crate::queue::{
-    RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue,
-};
+use crate::events::{Snapshot, snapshot};
 use crate::rows::{parse, text};
-use crate::sqlite::workspace::{ReadScope, scope};
 
 pub(super) const MR_SEARCH: &str = "(:search='' OR instr(reviewq_fold(r.title),:search)>0
       OR instr(reviewq_fold(r.project_path),:search)>0
@@ -26,6 +23,49 @@ pub(super) const MR_SEARCH: &str = "(:search='' OR instr(reviewq_fold(r.title),:
           AND (instr(reviewq_fold(i.ticket_key),:search)>0 OR instr(reviewq_fold(i.title),:search)>0)))";
 pub(super) const RUN_IDS: &str = "(SELECT json_group_array(run_id) FROM (
     SELECT run_id FROM runs WHERE review_id=r.review_id ORDER BY started_at_ms DESC,run_id DESC LIMIT 25))";
+
+pub struct RunCardsFilter {
+    pub stage: Option<RunStage>,
+    pub reason: Option<String>,
+    pub has_questions: Option<bool>,
+    pub search: String,
+}
+
+pub struct RunCardsPosition {
+    pub context: PageContext,
+    pub activity: i64,
+    pub review: ReviewId,
+}
+
+pub struct RunCard {
+    pub review: QueueItem,
+    pub runs: Vec<RunId>,
+}
+
+pub struct RunCards {
+    pub items: Vec<RunCard>,
+    pub next: Option<RunCardsPosition>,
+    pub counts: StageCounts,
+    pub total: u64,
+}
+
+#[derive(Default)]
+pub struct StageCounts {
+    pub needs_input: u64,
+    pub working: u64,
+    pub waiting: u64,
+    pub archived: u64,
+}
+
+pub trait WorkspaceQueue: Send + Sync {
+    fn run_cards(
+        &self,
+        actor: Actor,
+        filter: RunCardsFilter,
+        after: Option<RunCardsPosition>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Snapshot<RunCards>, Error>>;
+}
 
 impl WorkspaceQueue for Core {
     fn run_cards(
@@ -41,6 +81,22 @@ impl WorkspaceQueue for Core {
                 .read(move |db| snapshot(db, cards(db, actor, filter, after, limit)?))
                 .await
         })
+    }
+}
+
+pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, Error> {
+    serde_json::from_str::<Vec<String>>(value)
+        .map_err(|_| Error::Internal)?
+        .iter()
+        .map(|id| parse(id))
+        .collect()
+}
+
+pub(super) fn read_scope(access: &ReadScope) -> (i64, Option<&str>) {
+    match access {
+        ReadScope::Local => (0, None),
+        ReadScope::Agent => (1, None),
+        ReadScope::Review(review) => (2, Some(review.as_str())),
     }
 }
 
@@ -64,7 +120,7 @@ fn cards(
     }
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
-    let generation = cached::projection(db)?;
+    let generation = projection::projection(db)?;
     let context = make_context(
         db,
         &actor,
@@ -154,22 +210,6 @@ fn cards(
         counts,
         total: positive(total)?,
     })
-}
-
-pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, Error> {
-    serde_json::from_str::<Vec<String>>(value)
-        .map_err(|_| Error::Internal)?
-        .iter()
-        .map(|id| parse(id))
-        .collect()
-}
-
-pub(super) fn read_scope(access: &ReadScope) -> (i64, Option<&str>) {
-    match access {
-        ReadScope::Local => (0, None),
-        ReadScope::Agent => (1, None),
-        ReadScope::Review(review) => (2, Some(review.as_str())),
-    }
 }
 
 fn positive(value: i64) -> Result<u64, Error> {

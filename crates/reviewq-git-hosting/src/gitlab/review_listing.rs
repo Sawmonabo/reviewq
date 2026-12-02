@@ -11,9 +11,9 @@ use reviewq_core::providers::git_hosting::provider::{
 };
 use reviewq_core::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use reviewq_core::providers::git_hosting::update_seek::UpdateSeek;
+use reviewq_core::queue::MatchedReview;
 use reviewq_core::settings::read_checkout;
 use reviewq_core::settings::workspace::CheckoutBinding;
-use reviewq_core::sources::MatchedReview;
 use reviewq_protocol::ids::TicketKey;
 
 use super::client::GitLab;

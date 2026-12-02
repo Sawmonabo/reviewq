@@ -23,12 +23,12 @@ use reviewq_core::providers::agents::provider::AgentInterrupts;
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
+use reviewq_core::queue::SourceRefreshStore;
 use reviewq_core::queue::{
     ArchiveStore, QueueStore, ReviewLookup, SprintStore, TrackingStore, WorkspaceQueue,
 };
 use reviewq_core::reports::{DrawingRenderer, ReportMutationStore, ReportStore};
 use reviewq_core::settings::{ConnectionSources, NativeSkills, RuntimeSources, SettingsStore};
-use reviewq_core::sources::SourceRefreshStore;
 use reviewq_core::system::SystemControl;
 use reviewq_core::workflow::NativeWorkflowProof;
 use reviewq_core::workspace::WorkspaceStore;
@@ -492,9 +492,10 @@ async fn poll_source(
         {
             break;
         }
+        let queue = entry.core.queue();
         tokio::select! {
             _ = shutdown.changed() => break,
-            _ = refresh::enqueue(&entry) => {},
+            _ = queue.refresh(&entry.source) => {},
         }
     }
 }
@@ -598,7 +599,7 @@ async fn status(
             settings_revision: queue.value.settings,
             configured_projects: queue.value.projects,
             total_mrs: queue.value.total_mrs,
-            sync: pages::queue_sync(&active, queue.value.sync),
+            sync: reviewq_core::queue::queue_sync(&active, queue.value.sync),
         },
         cursor: queue.cursor,
     };

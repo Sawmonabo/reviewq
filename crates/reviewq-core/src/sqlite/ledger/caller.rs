@@ -7,8 +7,8 @@ use rusqlite::{Connection, params};
 use crate::Error;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::ledger::{CallBinding, Caller, CallingAgent, HookSession, HostSession};
+use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::reports::authority::run_lead;
 
 /// The lead or verified child that made `binding`'s call. `Forbidden` when the call cannot be
@@ -121,7 +121,7 @@ fn run_codex_lead(db: &Connection, runs: Vec<String>) -> Result<Option<LeadTarge
     let [run] = runs.as_slice() else {
         return Ok(None);
     };
-    let Some(lead) = lead_for_run(db, &parse(run)?)? else {
+    let Some(lead) = queue::lead_for_run(db, &parse(run)?)? else {
         return Ok(None);
     };
     let bound = thread_lead(db, lead.binding().identity().native_id().as_str())?;

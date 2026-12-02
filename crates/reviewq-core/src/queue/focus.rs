@@ -2,9 +2,9 @@
 
 use rusqlite::Connection;
 
+use super::list::{FocusedLaunch, QueueItem};
 use crate::Error;
 use crate::hosts::HostPhase;
-use crate::queue::{FocusedLaunch, QueueItem};
 use crate::rows::{parse, parsed_optional, text};
 
 pub(super) fn hydrate<'a>(

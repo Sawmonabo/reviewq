@@ -38,15 +38,13 @@ pub mod retry;
 mod rows;
 pub mod search;
 pub mod settings;
-pub mod sources;
 mod sqlite;
 pub mod system;
 pub mod workflow;
 pub mod workspace;
 
 /// The one step of the owner `sqlite`: the tables of every feature without an owner of its
-/// own, in today's order, and the feature counters' one row. The store runs its own tables
-/// before it.
+/// own, in today's order. The store runs its own tables before it.
 const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/reviews.sql"),
     "\n",
@@ -60,9 +58,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     "\n",
     include_str!("sqlite/schema/history_index.sql"),
     "\n",
-    include_str!("sqlite/schema/sources.sql"),
-    include_str!("sqlite/schema/source_history.sql"),
-    "\n",
     include_str!("sqlite/schema/launches.sql"),
     "\n",
     include_str!("sqlite/schema/claude.sql"),
@@ -74,7 +69,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     include_str!("sqlite/schema/queue.sql"),
     "\n",
     include_str!("sqlite/schema/questions.sql"),
-    "\nINSERT INTO service_state(singleton) VALUES (1);\n",
 )];
 
 /// The running core. Cheap to clone; every clone is the same core.
@@ -156,22 +150,27 @@ pub struct Options {
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `followups`, `actions`, `decisions` and `notifications` run before `sqlite`: none of them
-/// makes an index or trigger on another's tables.
+/// `queue`, `followups`, `actions`, `decisions` and `notifications` run before `sqlite`: none
+/// of them makes an index or trigger on another's tables, and a view or a foreign key may name
+/// a table a later step makes.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
+    let queue = queue::SCHEMA;
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
-    let sqlite = match companions {
+    let (queue, sqlite) = match companions {
         Some(companions) => {
             let companions = Arc::clone(companions);
-            sqlite.with_functions(Arc::new(move |connection| {
-                sqlite::queue::stage::register(connection)?;
-                watch::register(connection, &companions)
-            }))
+            (
+                queue.with_functions(Arc::new(queue::sql_functions)),
+                sqlite.with_functions(Arc::new(move |connection| {
+                    watch::register(connection, &companions)
+                })),
+            )
         }
-        None => sqlite,
+        None => (queue, sqlite),
     };
     vec![
         settings::SCHEMA,
+        queue,
         followups::SCHEMA,
         actions::SCHEMA,
         decisions::SCHEMA,
@@ -188,6 +187,7 @@ mod tests {
     use reviewq_protocol::api::decisions::Disposition;
     use reviewq_protocol::api::followups::{BatchState, MonitorState, NextAction, ResultKind};
     use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+    use reviewq_protocol::api::queue::RefreshState;
     use reviewq_utils::fs::AbsolutePath;
 
     use super::{Core, Error, Options};
@@ -291,6 +291,11 @@ mod tests {
                 "desktop_receipts",
                 "reason",
                 texts(DesktopReason::ALL, DesktopReason::as_str),
+            ),
+            (
+                "queue_refresh_attempts",
+                "state",
+                texts(RefreshState::ALL, RefreshState::as_str),
             ),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()

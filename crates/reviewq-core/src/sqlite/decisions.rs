@@ -23,12 +23,11 @@ use crate::events::snapshot;
 use crate::notifications::{publish, withdraw};
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue;
 use crate::receipts::{record_receipt, verify_replay};
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sqlite::queue::{identity_for_review, save_observations, source_for_review};
 use crate::sqlite::reports::failures::unresolved_alerts;
-use crate::sqlite::workspace::{advance_queue, allow_review, configured, scope};
 
 impl DecisionStore for Core {
     fn terminal_decision_replay(
@@ -81,10 +80,10 @@ impl DecisionStore for Core {
             self.store()
                 .read(move |db| {
                     let identity = authorized(db, &actor, &review)?;
-                    if !configured(db, &identity)? {
+                    if !queue::configured(db, &identity)? {
                         return Err(Error::Unavailable);
                     }
-                    source_for_review(db, &review)
+                    queue::source(db, &review)
                 })
                 .await
         })
@@ -108,7 +107,7 @@ impl DecisionStore for Core {
                     }
                     if current_identity != prior.identity
                         || current_identity != observed.identity
-                        || !configured(db, &current_identity)?
+                        || !queue::configured(db, &current_identity)?
                         || settings::revision(db)? != input.expected_settings
                     {
                         return Err(Error::StaleRevision);
@@ -122,7 +121,7 @@ impl DecisionStore for Core {
                     {
                         return Err(Error::InvalidRequest);
                     }
-                    let source = source_for_review(db, &input.review)?;
+                    let source = queue::source(db, &input.review)?;
                     if observed.head_sha != input.source_sha
                         || observed.state != MergeRequestState::Open
                         || (source != prior && source != observed)
@@ -135,7 +134,7 @@ impl DecisionStore for Core {
                     if outcome.revision != input.expected_revision {
                         return Err(Error::StaleRevision);
                     }
-                    save_observations(tx, std::slice::from_ref(&observed))?;
+                    queue::save_observations(tx, std::slice::from_ref(&observed))?;
                     let db = &**tx;
                     outcome.revision = outcome.revision.checked_add(1).ok_or(Error::Internal)?;
                     if let Some(disposition) = input.disposition {
@@ -151,7 +150,7 @@ impl DecisionStore for Core {
                     }
                     record(tx, &actor, &input, &outcome)?;
                     let withdrawn = withdraw(db, answered_alerts(db, &input)?)?;
-                    advance_queue(db)?;
+                    queue::advance(db)?;
                     publish(tx, &withdrawn)?;
                     crate::events::record(
                         tx,
@@ -203,9 +202,9 @@ fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIde
     if matches!(actor.scope(), ActorScope::AgentSession(_)) {
         return Err(Error::Forbidden);
     }
-    let access = scope(db, actor)?;
-    let identity = identity_for_review(db, review)?;
-    allow_review(db, access, review, &identity)?;
+    let access = queue::scope(db, actor)?;
+    let identity = queue::identity(db, review)?;
+    queue::allow_review(db, access, review, &identity)?;
     Ok(identity)
 }
 

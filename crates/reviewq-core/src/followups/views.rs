@@ -17,9 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::page_fit::fit_page;
+use crate::queue;
 use crate::rows::{parsed, parsed_optional, stored, text};
-use crate::sqlite::queue::identity_for_review;
-use crate::sqlite::workspace::{allow_review, scope};
 use crate::{Core, Error};
 
 /// The most original notes one monitor generation selects.
@@ -158,7 +157,7 @@ pub(super) async fn read_preferences(
     let stored = core
         .store()
         .read(move |db| {
-            scope(db, &actor)?;
+            queue::scope(db, &actor)?;
             snapshot(db, preferences(db)?)
         })
         .await?;
@@ -369,9 +368,9 @@ pub fn project_preferences(value: Preferences) -> Result<dto::FollowupPreference
 
 /// Refuses an actor who may not see the review.
 pub(crate) fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
-    let access = scope(db, actor)?;
-    let identity = identity_for_review(db, review)?;
-    allow_review(db, access, review, &identity)
+    let access = queue::scope(db, actor)?;
+    let identity = queue::identity(db, review)?;
+    queue::allow_review(db, access, review, &identity)
 }
 
 /// The stored preferences, or today's defaults before the first save.

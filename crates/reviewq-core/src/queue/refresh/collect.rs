@@ -1,3 +1,5 @@
+//! The scoped collection: the boards' issues and sprints, and the merge requests that name them.
+
 use std::collections::{HashMap, HashSet};
 
 use reviewq_protocol::api::settings::BoardType;
@@ -13,7 +15,7 @@ use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::issue_trackers::provider::{
     BoardScope, IssueTrackerConnection, ScopedSprint, ScopedTicket,
 };
-use crate::queue::LoadedSprint;
+use crate::queue::sprints::LoadedSprint;
 use crate::settings::workspace::WorkspaceScope;
 
 const MAX_PAGES: usize = 2_000;
@@ -75,7 +77,7 @@ pub(super) async fn collect(
     let mut total_memberships = 0;
     for board in scope.boards.iter().filter(|board| board.selection.enabled) {
         let board_id = board.selection.board_id;
-        let mut issues = issues(jira, board, None).await.map_err(by_jira)?;
+        let mut issues = scoped_issues(jira, board, None).await.map_err(by_jira)?;
         if observation.issues.len() + issues.len() > MAX_ISSUES {
             return Err(Error::PayloadTooLarge);
         }
@@ -95,7 +97,7 @@ pub(super) async fn collect(
                 return Err(Error::PayloadTooLarge);
             }
             for sprint in sprints {
-                let members = self::issues(jira, board, Some(sprint.id)).await;
+                let members = scoped_issues(jira, board, Some(sprint.id)).await;
                 for key in members.map_err(by_jira)?.keys() {
                     let issue = issues.get_mut(key).ok_or(Error::Conflict)?;
                     total_memberships += 1;
@@ -116,7 +118,7 @@ pub(super) async fn collect(
             if keys.is_empty() {
                 continue;
             }
-            let listed = super::project_history::open_matches(
+            let listed = crate::queue::history::open_matches(
                 gitlab,
                 project,
                 keys.keys().cloned().collect(),
@@ -142,7 +144,7 @@ pub(super) async fn collect(
             });
             // Run with no key left too: that moves the stored history on a little, so lookups
             // find it nearer current, and never holds the refresh back.
-            for found in super::project_history::closed_matches(
+            for found in crate::queue::history::closed_matches(
                 store,
                 gitlab,
                 &project,
@@ -194,7 +196,7 @@ pub(super) async fn collect(
                 .map(|issue| issue.ticket.key.clone())
                 .collect::<std::collections::BTreeSet<_>>()
         } else {
-            match issues(jira, board, Some(sprint.id)).await {
+            match scoped_issues(jira, board, Some(sprint.id)).await {
                 Ok(issues) => issues.into_keys().collect(),
                 Err(Error::NotFound) => {
                     observation.retired_sprints.push((sprint.board, sprint.id));
@@ -215,17 +217,7 @@ pub(super) async fn collect(
     Ok(observation)
 }
 
-/// A refusal from a refresh's GitLab read, named as GitLab's for the stored failure.
-fn by_gitlab(error: Error) -> Error {
-    error.refused_by(&GITLAB)
-}
-
-/// A refusal from a refresh's Jira read, named as Jira's for the stored failure.
-fn by_jira(error: Error) -> Error {
-    error.refused_by(&JIRA)
-}
-
-pub(crate) async fn issues(
+pub(crate) async fn scoped_issues(
     jira: &dyn IssueTrackerConnection,
     board: &BoardScope,
     sprint: Option<u64>,
@@ -261,6 +253,16 @@ pub(crate) async fn issues(
         next = Some(token);
     }
     Err(Error::PayloadTooLarge)
+}
+
+/// A refusal from a refresh's GitLab read, named as GitLab's for the stored failure.
+fn by_gitlab(error: Error) -> Error {
+    error.refused_by(&GITLAB)
+}
+
+/// A refusal from a refresh's Jira read, named as Jira's for the stored failure.
+fn by_jira(error: Error) -> Error {
+    error.refused_by(&JIRA)
 }
 
 async fn active_sprints(

@@ -26,14 +26,13 @@ use crate::ledger::{
 };
 use crate::notifications::Observation;
 use crate::notifications::{publish, record_notification, withdraw};
+use crate::queue;
 use crate::reports::RevisionEvidence;
 use crate::rows::parse;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
-use crate::sqlite::queue::identity_for_review;
 use crate::sqlite::reports::authority::for_project;
 use crate::sqlite::reports::{artifact, failures};
-use crate::sqlite::workspace::advance_queue;
 
 pub(super) fn commit(
     tx: &mut WriteTransaction<'_>,
@@ -69,7 +68,7 @@ pub(super) fn commit(
         return Ok(PublishOutcome::Stale);
     }
     // 3. The authority, or a closing call's pass or batch changed.
-    let authority = for_project(db, &identity_for_review(db, guard.lead.review_id())?)?;
+    let authority = for_project(db, &queue::identity(db, guard.lead.review_id())?)?;
     if authority.as_ref() != Some(&guard.authority) {
         return Err(Error::Conflict);
     }
@@ -429,7 +428,7 @@ fn finish(
     };
     changed.extend(notification);
     publish(tx, &changed)?;
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[

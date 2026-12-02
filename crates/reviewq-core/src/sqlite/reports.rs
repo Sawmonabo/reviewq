@@ -25,9 +25,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Core;
 use crate::events::snapshot;
+use crate::queue;
 use crate::rows::{parse, parsed_optional, text};
-use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::{allow_review, scope};
 
 pub(crate) struct Version {
     pub(crate) summary: ReportSummary,
@@ -292,9 +291,9 @@ pub(crate) fn authorize_run(
     actor: &Actor,
     run: &RunId,
 ) -> Result<(), Error> {
-    let access = scope(connection, actor)?;
+    let access = queue::scope(connection, actor)?;
     let review = if let ActorScope::AgentSession(identity) = actor.scope() {
-        let lead = lead_for_run(connection, run)?.ok_or(Error::NotFound)?;
+        let lead = queue::lead_for_run(connection, run)?.ok_or(Error::NotFound)?;
         if identity != lead.binding().identity() {
             return Err(Error::NotFound);
         }
@@ -310,11 +309,11 @@ pub(crate) fn authorize_run(
             .ok_or(Error::NotFound)?;
         parse(&review)?
     };
-    allow_review(
+    queue::allow_review(
         connection,
         access,
         &review,
-        &identity_for_review(connection, &review)?,
+        &queue::identity(connection, &review)?,
     )
 }
 

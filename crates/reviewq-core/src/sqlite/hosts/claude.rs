@@ -21,9 +21,8 @@ use crate::hosts::{
 };
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::services::{Polling, Presence, QuestionCallbacks, SessionCallbacks};
+use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::queue::lead_for_run;
-use crate::sqlite::workspace::advance_queue;
 
 mod child;
 mod classic;
@@ -169,7 +168,7 @@ impl Presence for Core {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
-                    let lead = lead_for_run(db, target.run_id())?.ok_or(Error::NotFound)?;
+                    let lead = queue::lead_for_run(db, target.run_id())?.ok_or(Error::NotFound)?;
                     if lead.target() != &target {
                         return Err(Error::NotFound);
                     }
@@ -359,7 +358,7 @@ fn heartbeat(
     let db = &**tx;
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
-        || lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
+        || queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
     {
         return Err(Error::NotFound);
     }
@@ -476,7 +475,7 @@ fn heartbeat(
         visible |= crate::sqlite::hosts::record_activity(db, key, phase, questions)?;
     }
     if visible {
-        advance_queue(db)?;
+        queue::advance(db)?;
         crate::events::record(
             tx,
             &[

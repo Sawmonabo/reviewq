@@ -7,10 +7,10 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext};
+use crate::queue;
 use crate::rows::parse;
 use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::allow_target;
-use crate::sqlite::queue::lead_for_run;
 
 pub(super) fn context(
     db: &Connection,
@@ -136,7 +136,7 @@ pub(super) fn finish_turn(
 pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
-        || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
+        || queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
     {
         return Err(Error::NotFound);
     }

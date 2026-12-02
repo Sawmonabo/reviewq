@@ -9,7 +9,7 @@ use crate::Error;
 use crate::providers::git_hosting::GitHostingOrigin;
 use crate::providers::git_hosting::provider::ProjectHistoryRow;
 use crate::providers::git_hosting::reviews::ConfiguredProject;
-use crate::sources::{HistoryPage, ProjectHistoryStore};
+use crate::queue::history::{HistoryPage, ProjectHistoryStore};
 
 fn key(text: &str) -> TicketKey {
     text.parse().unwrap()
@@ -148,7 +148,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
         store
             .store()
             .write(|tx| {
-                tx.execute("UPDATE source_history_projects SET valid=0", [])?;
+                tx.execute("UPDATE project_history SET valid=0", [])?;
                 Ok::<_, Error>(())
             })
             .await

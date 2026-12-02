@@ -11,8 +11,8 @@ use rusqlite::{Connection, params};
 use super::inbox::{assign, selection};
 use super::{DESKTOP, Observation};
 use crate::Error;
+use crate::queue;
 use crate::rows::{parse, stored};
-use crate::sqlite::workspace::advance_queue;
 
 /// Records one notification once: a repeat of its source and occurrence records nothing and
 /// answers `None`.
@@ -49,7 +49,7 @@ pub(crate) fn publish(tx: &mut WriteTransaction<'_>, ids: &[NotificationId]) -> 
         return Ok(());
     }
     tx.touch(DESKTOP);
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     let mut keys = vec![ResourceKey::Queue];
     if ids.len() < MAX_INVALIDATION_KEYS {
         keys.extend(

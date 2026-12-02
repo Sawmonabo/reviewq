@@ -1,14 +1,17 @@
-//! Visible workflow classification over observed facts.
+//! Visible workflow classification over observed facts, and the SQL functions the queue's
+//! views call.
 
 use reviewq_protocol::api::queue::{RunStage, StageReason};
+use rusqlite::Connection;
+use rusqlite::functions::FunctionFlags;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Stage {
+struct Stage {
     pub stage: RunStage,
     pub reason: StageReason,
 }
 
-pub struct WorkspaceEvidence<'a> {
+struct WorkspaceEvidence<'a> {
     pub open: bool,
     pub registered: bool,
     pub newest_activity: Option<&'a str>,
@@ -30,7 +33,57 @@ pub struct WorkspaceEvidence<'a> {
     pub recovery: Option<&'a str>,
 }
 
-pub fn classify_review(evidence: &WorkspaceEvidence<'_>) -> Option<Stage> {
+pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    db.create_scalar_function("reviewq_stage", 19, flags, |args| {
+        let newest: Option<String> = args.get(2)?;
+        let action: Option<String> = args.get(7)?;
+        let intent: Option<String> = args.get(8)?;
+        let followup: Option<String> = args.get(10)?;
+        let decision: Option<String> = args.get(16)?;
+        let recovery: Option<String> = args.get(18)?;
+        let stage = classify_review(&WorkspaceEvidence {
+            open: args.get(0)?,
+            registered: args.get(1)?,
+            newest_activity: newest.as_deref(),
+            blocking_question: args.get(3)?,
+            any_question: args.get(4)?,
+            family_working: args.get(5)?,
+            family_failed: args.get(6)?,
+            action: action.as_deref(),
+            action_intent: intent.as_deref(),
+            report_failed: args.get(9)?,
+            followup_state: followup.as_deref(),
+            uncertain_delivery: args.get(11)?,
+            personal_approval: args.get(12)?,
+            approval_withdrawn: args.get(13)?,
+            pending_source: args.get(14)?,
+            pending_report: args.get(15)?,
+            decision: decision.as_deref(),
+            reviewer_comments: args.get(17)?,
+            recovery: recovery.as_deref(),
+        });
+        Ok(stage.map(|stage| format!("{}/{}", stage.stage, stage.reason)))
+    })?;
+    db.create_scalar_function("reviewq_fold", 1, flags, |args| {
+        Ok(args.get::<String>(0)?.to_lowercase())
+    })?;
+    db.create_scalar_function("reviewq_queue_state", 6, flags, |args| {
+        let decision: Option<String> = args.get(4)?;
+        Ok(queue_state(
+            args.get(0)?,
+            args.get(1)?,
+            args.get(2)?,
+            args.get(3)?,
+            decision.as_deref(),
+            args.get(5)?,
+        ))
+    })
+}
+
+fn classify_review(evidence: &WorkspaceEvidence<'_>) -> Option<Stage> {
     use RunStage::{Archived, NeedsInput, Waiting, Working};
     use StageReason as Reason;
     if !evidence.registered {
@@ -92,7 +145,7 @@ pub fn classify_review(evidence: &WorkspaceEvidence<'_>) -> Option<Stage> {
     Some(Stage { stage, reason })
 }
 
-pub fn queue_state(
+fn queue_state(
     open: bool,
     approved: Option<bool>,
     pending: bool,

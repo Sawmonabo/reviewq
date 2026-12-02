@@ -23,8 +23,8 @@ use crate::ledger::{
 };
 use crate::notifications::Observation;
 use crate::notifications::{publish, record_notification};
+use crate::queue;
 use crate::rows::{parse, text};
-use crate::sqlite::workspace::advance_queue;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
 /// is newer than the hold, a started ReviewQ message or a new Claude turn. Writes that see a
@@ -395,7 +395,7 @@ pub(super) fn hold(
         )?;
         let (review, run) = (lead.review_id().clone(), lead.run_id().clone());
         publish(tx, notification.as_slice())?;
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(
             tx,
             &[
@@ -406,7 +406,7 @@ pub(super) fn hold(
             ],
         )?;
     } else if working {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(
             tx,
             &[

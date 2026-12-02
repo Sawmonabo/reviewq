@@ -10,8 +10,8 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::recovery::{InterruptClaim, InterruptState, ManagedInterruptTarget};
+use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::queue::lead_for_run;
 
 pub(super) fn target(
     db: &Connection,
@@ -122,7 +122,7 @@ fn scoped(
     run: &RunId,
     session: &SessionKey,
 ) -> Result<LeadTarget, Error> {
-    let target = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let target = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if target.session_key() != session {
         return Err(Error::NotFound);
     }

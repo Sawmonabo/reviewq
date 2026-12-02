@@ -7,8 +7,8 @@ use super::commands::{record_evidence, work_for_lead};
 use crate::Core;
 use crate::Error;
 use crate::actions::{ActionWork, PublicationEvidence, PublicationRetry, PublicationWorkerStore};
+use crate::queue;
 use crate::rows::{parse, text};
-use crate::sqlite::queue::lead_for_run;
 
 impl PublicationWorkerStore for Core {
     fn due_publications(&self, limit: u16) -> BoxFuture<'_, Result<Vec<ActionWork>, Error>> {
@@ -79,7 +79,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, Error> {
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run = parse(text(row, 0)?)?;
-        let Some(lead) = lead_for_run(db, &run)? else {
+        let Some(lead) = queue::lead_for_run(db, &run)? else {
             continue;
         };
         if let Some(item) = work_for_lead(db, lead)? {

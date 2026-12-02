@@ -9,7 +9,7 @@ use super::workflow::ensure_lead;
 use crate::Error;
 use crate::hosts::ClaudeClassicEvent;
 use crate::hosts::identity::LeadTarget;
-use crate::sqlite::workspace::advance_queue;
+use crate::queue;
 
 pub(super) fn record(
     tx: &mut WriteTransaction<'_>,
@@ -134,7 +134,7 @@ fn affected(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), Erro
 }
 
 fn announce(tx: &mut WriteTransaction<'_>, run: &RunId, session: &SessionKey) -> Result<(), Error> {
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[

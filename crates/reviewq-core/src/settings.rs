@@ -22,11 +22,9 @@ use crate::providers::git_hosting::reviews::ReviewAuthor;
 use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::settings::scope::Provider;
 use crate::settings::workspace::{CheckoutBinding, WorkspaceDraft, WorkspaceScope};
-use crate::sqlite::queue::tracking::retain_current_tickets;
 use crate::sqlite::settings::scope::{discovery_changed, replace};
 use crate::sqlite::settings::{account, kind, pinned, save, view};
-use crate::sqlite::workspace::advance_queue;
-use crate::{Core, Error};
+use crate::{Core, Error, queue};
 
 pub use checkout::read_checkout;
 pub use reduction::{ReducedWorkspace, local_reduction};
@@ -232,7 +230,7 @@ impl Settings<'_> {
                     return snapshot(tx, view(tx)?);
                 }
                 if provider == Provider::GitLab {
-                    invalidate_history(tx)?;
+                    queue::invalidate_history(tx)?;
                 }
                 advance(tx, expected)
             })
@@ -278,7 +276,7 @@ impl Settings<'_> {
                         )?;
                     changed |= !same_access;
                     if provider == Provider::GitLab && !same_access {
-                        invalidate_history(tx)?;
+                        queue::invalidate_history(tx)?;
                     }
                     save(tx, connection)?;
                 }
@@ -385,14 +383,6 @@ pub(crate) fn recheck(db: &Database, expected: Revision) -> Result<(), Error> {
     Ok(())
 }
 
-fn invalidate_history(db: &Database) -> Result<(), Error> {
-    db.execute(
-        "UPDATE source_history_projects SET valid=0 WHERE valid<>0",
-        [],
-    )?;
-    Ok(())
-}
-
 fn commit_scope(
     tx: &mut WriteTransaction<'_>,
     expected: Revision,
@@ -401,10 +391,7 @@ fn commit_scope(
     changed: bool,
 ) -> Result<Snapshot<Connections>, Error> {
     if changed {
-        retain_current_tickets(tx, None)?;
-        tx.execute_batch(
-            "DELETE FROM review_discoveries; DELETE FROM scoped_issues; DELETE FROM scoped_sprints;",
-        )?;
+        queue::forget_scope(tx)?;
         events::record(tx, &[ResourceKey::Ticket(None)])?;
     }
     replace(tx, origin, scope)?;
@@ -420,7 +407,7 @@ fn advance(
         "UPDATE settings_revision SET revision=?1 WHERE singleton=1",
         [next.as_sqlite_integer()],
     )?;
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     events::record(tx, &[ResourceKey::Settings, ResourceKey::Queue])?;
     snapshot(tx, view(tx)?)
 }

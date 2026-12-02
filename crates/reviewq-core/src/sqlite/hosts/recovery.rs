@@ -19,10 +19,9 @@ use crate::hosts::recovery::{
     Candidate, Episode, InterruptClaim, InterruptState, NativeFailure, Preferences,
     PreparedRecovery, RecoveryStore,
 };
+use crate::queue;
 use crate::rows::parse;
 use crate::settings;
-use crate::sqlite::queue::{identity_for_review, lead_for_run};
-use crate::sqlite::workspace::advance_queue;
 
 mod dispatch;
 mod managed;
@@ -256,7 +255,7 @@ fn lead(
     run: &RunId,
     session: &SessionKey,
 ) -> Result<LeadTarget, Error> {
-    let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if lead.session_key() != session {
         return Err(Error::NotFound);
     }
@@ -311,7 +310,7 @@ fn set_preferences(
         )?;
     }
     tx.touch(crate::hosts::DELIVERY);
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[
@@ -336,7 +335,7 @@ pub(crate) fn observe_failure(
 ) -> Result<(), Error> {
     let db = &**tx;
     let lease = &session.target;
-    let Some(lead) = lead_for_run(db, lease.run_id())? else {
+    let Some(lead) = queue::lead_for_run(db, lease.run_id())? else {
         return Ok(());
     };
     if lead.target() != lease || lead.binding() != &session.binding {
@@ -481,7 +480,7 @@ fn retire_obsolete(tx: &mut WriteTransaction<'_>) -> Result<(), Error> {
     );
     if tx.execute(&sql, [])? > 0 {
         tx.touch(crate::hosts::DELIVERY);
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(tx, &[ResourceKey::Queue, ResourceKey::Run(None)])?;
     }
     Ok(())
@@ -507,7 +506,7 @@ fn due(db: &Connection) -> Result<Vec<Candidate>, Error> {
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run: RunId = parse(&row.get::<_, String>(6)?)?;
-        let Some(lead) = lead_for_run(db, &run)? else {
+        let Some(lead) = queue::lead_for_run(db, &run)? else {
             continue;
         };
         if lead.session_key().as_str() != row.get::<_, String>(7)? {
@@ -515,7 +514,7 @@ fn due(db: &Connection) -> Result<Vec<Candidate>, Error> {
         }
         output.push(Candidate {
             episode: decode(row, 13)?,
-            identity: identity_for_review(db, lead.review_id())?,
+            identity: queue::identity(db, lead.review_id())?,
             lead,
             head: parse(&row.get::<_, String>(8)?)?,
             settings: revision_for(row.get(9)?)?,
@@ -552,7 +551,7 @@ fn revision_for(value: i64) -> Result<Revision, Error> {
 }
 
 fn emit(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), Error> {
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[

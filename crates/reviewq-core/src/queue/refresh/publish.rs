@@ -1,16 +1,138 @@
+//! Staging a finished scan in the connection's TEMP tables, and publishing it in one write.
+
+use std::collections::HashSet;
+
+use reviewq_protocol::events::ResourceKey;
+use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, params};
 
+use super::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceObservation};
 use crate::Error;
+use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::sources::SourceObservation;
-use crate::sqlite::queue::author_number;
+use crate::queue::reviews::{author_number, row_identity, save_observations};
+use crate::queue::{advance, tracking};
 
-pub(super) fn initialize(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(include_str!("stage.sql"))?;
+const CHANGED_FACTS: &str = "(q.project_path,q.title,q.head_sha,q.state,q.updated_at_ms,q.author_id,q.author_username,q.draft)
+            IS DISTINCT FROM (r.project_path,r.title,r.head_sha,r.state,r.updated_at_ms,r.author_id,r.author_username,r.draft)";
+
+pub(super) fn prepare(
+    db: &mut Connection,
+    source: Option<&SourceObservation>,
+) -> Result<(), Error> {
+    let scratch = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    initialize(&scratch)?;
+    clear(&scratch)?;
+    if let Some(source) = source {
+        if source.reviews.len() > MAX_PUBLICATION_REVIEWS
+            || source.owned.len() > MAX_PUBLICATION_REVIEWS
+        {
+            return Err(Error::PayloadTooLarge);
+        }
+        load(&scratch, source)?;
+    }
+    scratch.commit()?;
     Ok(())
 }
 
-pub(super) fn load(db: &Connection, source: &SourceObservation) -> Result<(), Error> {
+/// All persistent source writes happen after staging and the observation fence.
+pub(super) fn publish(
+    tx: &mut WriteTransaction<'_>,
+    attempt: RefreshAttempt,
+    source: SourceObservation,
+) -> Result<Option<i64>, Error> {
+    let excluded: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM refresh_mrs q WHERE q.discovered=1 AND NOT EXISTS (
+           SELECT 1 FROM settings_projects p WHERE (p.origin,p.project_id)=(q.origin,q.project_id)))",
+        [],
+        |row| row.get(0),
+    )?;
+    if excluded {
+        return Err(Error::NotFound);
+    }
+    let stale: bool = tx.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM refresh_mrs q JOIN reviews r USING(origin,project_id,iid)
+               WHERE (r.observation_cursor>?1 OR q.updated_at_ms<r.updated_at_ms) AND {CHANGED_FACTS})"
+        ),
+        [attempt.id.as_sqlite_integer()],
+        |row| row.get(0),
+    )?;
+    if stale {
+        return Ok(None);
+    }
+    let changed = changed_sources(tx)?;
+    let updated = source
+        .reviews
+        .into_values()
+        .map(|(review, _)| review)
+        .chain(source.owned)
+        .filter(|review| changed.contains(&review.identity))
+        .collect::<Vec<_>>();
+    if !updated.is_empty() {
+        save_observations(tx, &updated)?;
+    }
+    let retained = tracking::retain_current_tickets(tx, None)?;
+    let discoveries = discover(tx)?;
+    let scope = replace_scope(tx)?;
+    let retained = if scope {
+        tracking::retain_current_tickets(tx, Some(attempt.id))? || retained
+    } else {
+        retained
+    };
+    if discoveries || scope || retained {
+        if updated.is_empty() {
+            advance(tx)?;
+        }
+        crate::events::record(
+            tx,
+            if scope || retained {
+                &[ResourceKey::Queue, ResourceKey::Ticket(None)]
+            } else {
+                &[ResourceKey::Queue]
+            },
+        )?;
+    }
+    let total = tx.query_row(
+        "SELECT (SELECT count(*) FROM review_discoveries)
+            + (SELECT count(DISTINCT i.ticket_key) FROM scoped_issues i
+               WHERE NOT EXISTS (SELECT 1 FROM scoped_review_issues a WHERE a.ticket_key=i.ticket_key))",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(Some(total))
+}
+
+pub(super) fn clear(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "DELETE FROM refresh_mrs; DELETE FROM refresh_sprints; DELETE FROM refresh_issues;
+         DELETE FROM refresh_membership; DELETE FROM refresh_links; DELETE FROM refresh_review_issues;
+         DELETE FROM refresh_loaded_sprints; DELETE FROM refresh_loaded_sprint_issues;",
+    )?;
+    Ok(())
+}
+
+fn changed_sources(db: &Connection) -> Result<HashSet<MrIdentity>, Error> {
+    let statement = format!(
+        "SELECT q.origin,q.project_id,q.iid FROM refresh_mrs q
+         LEFT JOIN reviews r USING(origin,project_id,iid)
+         WHERE r.review_id IS NULL OR (q.updated_at_ms>=r.updated_at_ms AND {CHANGED_FACTS})"
+    );
+    let mut query = db.prepare_cached(&statement)?;
+    let mut rows = query.query([])?;
+    let mut result = HashSet::new();
+    while let Some(row) = rows.next()? {
+        result.insert(row_identity(row, 0)?);
+    }
+    Ok(result)
+}
+
+fn initialize(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(include_str!("staging.sql"))?;
+    Ok(())
+}
+
+fn load(db: &Connection, source: &SourceObservation) -> Result<(), Error> {
     let mut mrs = db
         .prepare_cached("INSERT INTO refresh_mrs VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)")?;
     let mut attach = db.prepare_cached("INSERT INTO refresh_links VALUES(?1,?2,?3,?4,?5)")?;
@@ -93,7 +215,7 @@ pub(super) fn load(db: &Connection, source: &SourceObservation) -> Result<(), Er
     Ok(())
 }
 
-pub(super) fn discover(db: &Connection) -> Result<bool, Error> {
+fn discover(db: &Connection) -> Result<bool, Error> {
     let removed = db.execute(
         "DELETE FROM review_discoveries AS d
          WHERE NOT EXISTS (SELECT 1 FROM reviews r JOIN refresh_mrs q USING(origin,project_id,iid)
@@ -110,7 +232,7 @@ pub(super) fn discover(db: &Connection) -> Result<bool, Error> {
     Ok(removed != 0 || added != 0)
 }
 
-pub(super) fn replace_scope(db: &Connection) -> Result<bool, Error> {
+fn replace_scope(db: &Connection) -> Result<bool, Error> {
     db.execute(
         "INSERT INTO refresh_review_issues
          SELECT r.review_id,s.board_id,s.ticket_key FROM refresh_links s JOIN reviews r USING(origin,project_id,iid)",
@@ -157,15 +279,6 @@ pub(super) fn replace_scope(db: &Connection) -> Result<bool, Error> {
         changed |= db.prepare_cached(statement)?.execute([])? != 0;
     }
     Ok(changed)
-}
-
-pub(in crate::sqlite::refresh) fn clear(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "DELETE FROM refresh_mrs; DELETE FROM refresh_sprints; DELETE FROM refresh_issues;
-         DELETE FROM refresh_membership; DELETE FROM refresh_links; DELETE FROM refresh_review_issues;
-         DELETE FROM refresh_loaded_sprints; DELETE FROM refresh_loaded_sprint_issues;",
-    )?;
-    Ok(())
 }
 
 fn number(id: u64) -> Result<i64, Error> {

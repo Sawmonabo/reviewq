@@ -17,7 +17,7 @@ use crate::hosts::{
 };
 use crate::providers::agents::provider::TranscriptAnchor;
 use crate::providers::agents::services::{Polling, Presence};
-use crate::sqlite::queue::lead_for_run;
+use crate::queue;
 
 pub(super) async fn restarted_companion(store: &Core) {
     // After a restart a companion that has not reported yet is unknown: neither idle for
@@ -27,7 +27,7 @@ pub(super) async fn restarted_companion(store: &Core) {
     sql(store, companion).await;
     let lead = store
         .store()
-        .read(|db| Ok::<_, Error>(lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
+        .read(|db| Ok::<_, Error>(queue::lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
     let lead = lead.await.unwrap();
     let live = async || {
         let context = store.claude_workflow_context(lead.clone(), None);

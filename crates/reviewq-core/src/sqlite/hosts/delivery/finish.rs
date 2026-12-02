@@ -190,7 +190,7 @@ fn finish_with(
         }
         emit_delivery(tx, &stored.receipt.target)?;
         if (state == "uncertain") != (prior == "uncertain") {
-            crate::sqlite::workspace::advance_queue(tx)?;
+            crate::queue::advance(tx)?;
             crate::events::record(
                 tx,
                 &[

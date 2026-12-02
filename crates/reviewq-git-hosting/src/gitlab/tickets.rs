@@ -12,7 +12,7 @@ use reviewq_core::providers::git_hosting::provider::{
 };
 use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
 use reviewq_core::providers::git_hosting::update_seek::UpdateSeek;
-use reviewq_core::sources::{MAX_PUBLICATION_REVIEWS, MatchedReview};
+use reviewq_core::queue::{MAX_PUBLICATION_REVIEWS, MatchedReview};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::ProjectId;

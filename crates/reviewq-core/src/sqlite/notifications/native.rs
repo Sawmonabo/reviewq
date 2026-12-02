@@ -19,9 +19,9 @@ use crate::notifications::{
 };
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::{Attention, NativeChildCursor, TrackedSession};
+use crate::queue;
 use crate::rows::parse;
 use crate::sqlite::history::history_session;
-use crate::sqlite::workspace::advance_queue;
 
 impl NativeAttentionStore for Core {
     fn tracked_native(
@@ -189,7 +189,7 @@ fn record(
         }
     }
     if (changed || metadata || questions_changed || !children.is_empty()) && ids.is_empty() {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
     }
     if changed || metadata || questions_changed || !children.is_empty() {
         let mut keys = vec![

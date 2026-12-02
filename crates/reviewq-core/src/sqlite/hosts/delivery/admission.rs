@@ -19,10 +19,10 @@ use crate::hosts::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
 };
 use crate::providers::agents::identity::SessionTarget;
+use crate::queue;
 use crate::receipts::record_receipt;
 use crate::rows::parse;
 use crate::sqlite::hosts::allow_target;
-use crate::sqlite::queue::lead_for_run;
 use crate::sqlite::reports::authorize_feedback;
 
 const OPERATION: &str = "message";
@@ -180,7 +180,7 @@ pub(super) fn validate_target(
     actor: &Actor,
     target: &SessionTarget,
 ) -> Result<LeadTarget, Error> {
-    let lead = lead_for_run(connection, target.run_id())?.ok_or(Error::NotFound)?;
+    let lead = queue::lead_for_run(connection, target.run_id())?.ok_or(Error::NotFound)?;
     if lead.target() != target {
         return Err(Error::NotFound);
     }

@@ -1,188 +1,71 @@
-//! Verified review observations and scoped selection reads.
+//! The review queue: the merge requests a refresh found or the reviewer tracks, what each
+//! needs, and the pages that list them.
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{
-    AgentSessionId, GitSha, ReceiptId, ReviewId, RunId, SessionKey, TicketKey,
-};
+use reviewq_protocol::ids::{ReviewId, RunId};
+use reviewq_store::Schema;
+use rusqlite::Connection;
 
-use crate::Error;
 use crate::actor::Actor;
-use crate::decisions::{Decision, Frontier};
-use crate::events::Snapshot;
-use crate::hosts::HostPhase;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::providers::agents::identity::SessionTarget;
-use crate::providers::git_hosting::MrIdentity;
-use crate::providers::git_hosting::provider::MergeRequestAddress;
-use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::sources::SourceSync;
+use crate::events::{Snapshot, snapshot};
+use crate::settings;
+use crate::{Core, Error};
 
-mod archive;
-mod filters;
-pub mod resolve;
-mod sprints;
-pub mod stage;
-mod tracking;
-mod workspace;
 pub use archive::{
     ArchiveBoard, ArchiveDate, ArchiveFilter, ArchiveItem, ArchiveMembership, ArchiveMetadata,
     ArchivePage, ArchivePosition, ArchiveScope, ArchiveStore, ArchiveTarget, read_archive_metadata,
 };
-pub use filters::{
-    QueueFacet, QueueFacets, QueueFilter, QueueOrder, QueueOwnership, QueuePhase, QueueSortKey,
-    SprintFilter, SprintPair,
+pub use history::{HistoryPage, HistoryStart, ProjectHistoryStore};
+pub use list::{
+    CompactTicket, FocusedLaunch, QueueFacet, QueueFacets, QueueFilter, QueueItem, QueueListItem,
+    QueueOrder, QueueOwnership, QueuePage, QueuePhase, QueuePosition, QueueSortKey, ReviewSignals,
+    SprintFilter, SprintPair, UnmatchedTicket,
 };
+pub use lookup::{ReviewLookup, SelectedLead};
+pub use management::{FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns};
+pub use overview::{
+    DiscussionCounts, ReviewOverview, RunDetail, RunPosition, RunSummary, SessionPosition,
+    SessionSummary,
+};
+pub use refresh::{
+    MAX_PUBLICATION_REVIEWS, MatchedReview, RefreshAdmission, RefreshAttempt, RefreshReceipt,
+    ScopedIssue, ScopedMatch, SourceFailure, SourceObservation, SourceRefreshStore, SourceSync,
+    queue_sync, refresh_queue,
+};
+pub use runs::{RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue};
 pub use sprints::{LoadedSprint, SprintStore, collect_sprint_pairs};
 pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
-pub use workspace::{
-    RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue,
+
+pub(crate) use discussions::record_discussions;
+pub(crate) use overview::lead_for_run;
+pub(crate) use reviews::{
+    ReadScope, allow_review, check_observation, configured, identity, save_observations,
+    save_review, scope, source,
 };
+pub(crate) use signals::{count_discussions, observe_signals, observe_source};
 
-impl ReviewSource {
-    pub fn web_url(&self) -> Result<String, Error> {
-        let mut url =
-            url::Url::parse(self.identity.origin().as_str()).map_err(|_| Error::Internal)?;
-        url.path_segments_mut()
-            .map_err(|_| Error::Internal)?
-            .extend(self.project_path.split('/'))
-            .extend(["-", "merge_requests", &self.identity.iid().to_string()]);
-        Ok(url.into())
-    }
-}
+mod archive;
+mod discussions;
+mod focus;
+mod history;
+mod list;
+mod lookup;
+mod management;
+mod overview;
+mod projection;
+mod refresh;
+pub mod resolve;
+mod reviews;
+mod runs;
+mod signals;
+mod sprints;
+mod stage;
+mod tracking;
 
-/// One scoped review and its requested or default registered lead.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SelectedLead {
-    review_id: ReviewId,
-    lead: Option<LeadTarget>,
-}
-
-impl SelectedLead {
-    pub fn new(review_id: ReviewId, lead: Option<LeadTarget>) -> Result<Self, Error> {
-        if lead
-            .as_ref()
-            .is_some_and(|target| target.review_id() != &review_id)
-        {
-            return Err(Error::NotFound);
-        }
-        Ok(Self { review_id, lead })
-    }
-
-    pub fn review_id(&self) -> &ReviewId {
-        &self.review_id
-    }
-
-    pub fn lead(&self) -> Option<&LeadTarget> {
-        self.lead.as_ref()
-    }
-}
-
-/// Direct lookup used by review bookmarks and the selected-run browser path.
-pub trait ReviewLookup: Send + Sync {
-    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> BoxFuture<'_, Result<ReviewId, Error>>;
-
-    /// The stored review at `address` when the store can vouch that its path is the one
-    /// GitLab gave at the last refresh: the last refresh under the current settings
-    /// succeeded, the review is the only stored row with that origin, path and IID, and it
-    /// is open and discovered in a configured project. `None` otherwise, so the caller asks
-    /// the source.
-    fn known_review(
-        &self,
-        address: MergeRequestAddress,
-    ) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>>;
-
-    fn authorized_source(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-    ) -> BoxFuture<'_, Result<Snapshot<(Revision, ReviewSource)>, Error>>;
-
-    fn registered_session(
-        &self,
-        actor: Actor,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<Option<SessionTarget>, Error>>;
-
-    fn run_for_session(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<RunId, Error>>;
-
-    /// A page of the reviews `filter` selects. A non-empty `search` also requires the text the
-    /// dashboard's queue search matches, or the title of a finding a published version of one
-    /// of the review's runs showed; it is at most 200 characters.
-    fn management_reviews(
-        &self,
-        actor: Actor,
-        filter: ManagementFilter,
-        search: String,
-        offset: u32,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ManagementReviews>, Error>>;
-
-    fn management_runs(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        offset: u32,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ManagementRuns>, Error>>;
-
-    /// An explicit missing or foreign run always returns scoped not-found.
-    fn resolve_selection(
-        &self,
-        actor: Actor,
-        review_id: ReviewId,
-        run_id: Option<RunId>,
-    ) -> BoxFuture<'_, Result<Snapshot<SelectedLead>, Error>>;
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ManagementFilter {
-    All,
-    Unstarted,
-    Archived,
-    NeedsInput,
-    Working,
-    Waiting,
-    AgentQuestions,
-}
-
-#[derive(Debug)]
-pub struct ManagementReviews {
-    pub items: Vec<QueueItem>,
-    /// For each listed review whose published finding title matched the search, that finding.
-    pub findings: Vec<FindingMatch>,
-    pub total: u64,
-    pub sync: SourceSync,
-    pub settings: Revision,
-}
-
-/// The finding whose title a management search matched, on the newest published version of
-/// one of the review's runs that showed such a title, then the lowest finding ID.
-#[derive(Debug)]
-pub struct FindingMatch {
-    pub review_id: ReviewId,
-    pub run_id: RunId,
-    pub lead_session_key: SessionKey,
-    pub receipt_id: ReceiptId,
-    pub finding_id: String,
-    pub title: String,
-    /// Whether that version is the run's current one.
-    pub current: bool,
-}
-
-#[derive(Debug)]
-pub struct ManagementRuns {
-    pub item: QueueItem,
-    pub runs: Vec<RunSummary>,
-    pub total: u64,
-    pub sync: SourceSync,
-    pub settings: Revision,
-}
+/// The queue's tables, the views of what each review needs, and its refresh attempts. Read by
+/// other features: see the opening comment of `tables.sql`.
+pub(crate) const SCHEMA: Schema = Schema::new("queue", &[include_str!("queue/tables.sql")]);
 
 /// Maximum rows in one compact queue, overview, or run-detail read.
 pub const MAX_QUEUE_PAGE: u16 = 100;
@@ -195,143 +78,22 @@ pub struct PageContext {
     pub projection: Option<i64>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QueuePosition {
-    pub context: PageContext,
-    pub key: QueueSortKey,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CompactTicket {
-    pub key: TicketKey,
-    pub title: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UnmatchedTicket {
-    pub ticket: CompactTicket,
-    pub status: String,
-    pub assignee: Option<String>,
-    pub priority: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum QueueListItem {
-    Review(Box<QueueItem>),
-    Unmatched(UnmatchedTicket),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QueueItem {
-    pub review_id: ReviewId,
-    pub source: ReviewSource,
-    pub tickets: Vec<CompactTicket>,
-    pub registered_lead_count: u64,
-    pub decision: Decision,
-    pub signals: ReviewSignals,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReviewSignals {
-    pub own: bool,
-    pub personal_approval: Option<bool>,
-    pub our_comments: u64,
-    pub unread_replies: u64,
-    pub has_questions: bool,
-    pub stage_reason: Option<String>,
-    pub queue_state: String,
-    pub run: Option<RunId>,
-    pub focus: Option<SessionKey>,
-    pub focused_provider: Option<HostProvider>,
-    pub focused_lead_name: Option<String>,
-    pub focused_activity: Option<HostPhase>,
-    pub registered_providers: Vec<HostProvider>,
-    pub unread_non_reply_count: u64,
-    pub focused_launch: Option<FocusedLaunch>,
-    pub focused_report_reviewed_sha: Option<GitSha>,
-    pub full_mr_reviewed_sha: Option<GitSha>,
-    pub coverage: Option<String>,
-    pub last_activity_ms: i64,
-}
-
-/// Original invocation settings for the focused run's managed launch.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FocusedLaunch {
-    pub observed_model: Option<String>,
-    pub observed_effort: Option<String>,
-    pub requested_model: Option<String>,
-    pub requested_effort: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QueuePage {
-    pub items: Vec<QueueListItem>,
-    pub next: Option<QueuePosition>,
-    pub total: u64,
+pub struct QueueReadiness {
+    pub settings: Revision,
+    pub projects: usize,
     pub total_mrs: u64,
-    pub facets: QueueFacets,
-    pub settings_revision: Revision,
     pub sync: SourceSync,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunPosition {
-    pub context: PageContext,
-    pub review_id: ReviewId,
-    pub started_at_ms: i64,
-    pub run_id: RunId,
+/// What the queue does for a caller: the routes' bodies, over the running core.
+pub struct Queue<'a> {
+    core: &'a Core,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunSummary {
-    pub run_id: RunId,
-    pub started_at_ms: i64,
-    pub lead_session_key: SessionKey,
-    pub provider: HostProvider,
-    pub lead_name: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReviewOverview {
-    pub item: QueueItem,
-    pub our_discussions: Option<DiscussionCounts>,
-    pub settings_revision: Revision,
-    pub frontier: Frontier,
-    pub runs: Vec<RunSummary>,
-    pub next_run: Option<RunPosition>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DiscussionCounts {
-    pub total: u32,
-    pub open: Option<u32>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionSummary {
-    pub session_key: SessionKey,
-    pub parent: Option<SessionKey>,
-    pub provider: HostProvider,
-    pub native_id: AgentSessionId,
-    pub cwd: reviewq_utils::fs::AbsolutePath,
-    pub metadata: crate::hosts::NativeSessionMetadata,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionPosition {
-    pub context: PageContext,
-    pub run_id: RunId,
-    pub session_key: SessionKey,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunDetail {
-    pub lead: LeadTarget,
-    pub lead_metadata: crate::hosts::NativeSessionMetadata,
-    pub sessions: Vec<SessionSummary>,
-    pub next_session: Option<SessionPosition>,
-    pub launch: Option<crate::launch::LaunchDetails>,
-    pub request_evidence: Option<crate::launch::RequestEvidence>,
+impl Core {
+    pub fn queue(&self) -> Queue<'_> {
+        Queue { core: self }
+    }
 }
 
 pub trait QueueStore: Send + Sync {
@@ -364,9 +126,165 @@ pub trait QueueStore: Send + Sync {
     ) -> BoxFuture<'_, Result<Snapshot<RunDetail>, Error>>;
 }
 
-pub struct QueueReadiness {
-    pub settings: Revision,
-    pub projects: usize,
-    pub total_mrs: u64,
-    pub sync: SourceSync,
+impl QueueStore for Core {
+    fn queue_readiness(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<QueueReadiness>, Error>> {
+        Box::pin(async move {
+            actor.require_operator()?;
+            self.store().read(|db| {
+                let settings = settings::revision(db)?;
+                let (projects,total) = db.query_row(
+                    "SELECT (SELECT count(*) FROM settings_projects),
+                      (SELECT count(*) FROM reviews r JOIN settings_projects p USING(origin,project_id)
+                       WHERE r.state='open' AND (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
+                            OR EXISTS(SELECT 1 FROM review_tracking t WHERE t.review_id=r.review_id)))",
+                    [],
+                    |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))
+                )?;
+                snapshot(db,QueueReadiness {
+                    settings,projects:projects.try_into().map_err(|_|Error::Internal)?,
+                    total_mrs:total.try_into().map_err(|_|Error::Internal)?,
+                    sync:refresh::read_sync(db,settings)?,
+                })
+            }).await
+        })
+    }
+    fn read_queue(
+        &self,
+        actor: Actor,
+        filter: QueueFilter,
+        after: Option<QueuePosition>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Snapshot<QueuePage>, Error>> {
+        Box::pin(async move {
+            check_limit(limit)?;
+            self.store()
+                .read(move |tx| snapshot(tx, list::queue(tx, actor, filter, after, limit)?))
+                .await
+        })
+    }
+
+    fn read_review(
+        &self,
+        actor: Actor,
+        review_id: ReviewId,
+        after: Option<RunPosition>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Snapshot<ReviewOverview>, Error>> {
+        Box::pin(async move {
+            check_limit(limit)?;
+            self.store()
+                .read(move |tx| {
+                    snapshot(tx, overview::overview(tx, actor, review_id, after, limit)?)
+                })
+                .await
+        })
+    }
+
+    fn read_run(
+        &self,
+        actor: Actor,
+        run_id: RunId,
+        after: Option<SessionPosition>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Snapshot<RunDetail>, Error>> {
+        Box::pin(async move {
+            check_limit(limit)?;
+            self.store()
+                .read(move |tx| {
+                    snapshot(tx, overview::run_detail(tx, actor, run_id, after, limit)?)
+                })
+                .await
+        })
+    }
+}
+
+/// The queue's SQL functions: the stage classifier and the queue state.
+pub(crate) fn sql_functions(connection: &Connection) -> rusqlite::Result<()> {
+    stage::register(connection)
+}
+
+/// The queue's revision: every change to what a queue page shows moves it.
+pub(crate) fn revision(connection: &Connection) -> Result<Revision, Error> {
+    let value = connection.query_row(
+        "SELECT revision FROM queue_revision WHERE singleton=1",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+    Revision::try_from(value).map_err(|_| Error::Internal)
+}
+
+/// Moves the queue's revision, so every page cursor read before is refused.
+pub(crate) fn advance(connection: &Connection) -> Result<(), Error> {
+    let next = revision(connection)?
+        .checked_add(1)
+        .ok_or(Error::Internal)?;
+    connection.execute(
+        "UPDATE queue_revision SET revision=?1 WHERE singleton=1",
+        [next.as_sqlite_integer()],
+    )?;
+    Ok(())
+}
+
+/// Forgets what the last refresh found in the boards' scope, keeping the tickets the reviewer's
+/// own reviews hold.
+pub(crate) fn forget_scope(connection: &Connection) -> Result<(), Error> {
+    tracking::retain_current_tickets(connection, None)?;
+    connection.execute_batch(
+        "DELETE FROM review_discoveries; DELETE FROM scoped_issues; DELETE FROM scoped_sprints;",
+    )?;
+    Ok(())
+}
+
+/// Marks every project's history as not valid: the next scan reads it from the start.
+pub(crate) fn invalidate_history(connection: &Connection) -> Result<(), Error> {
+    connection.execute("UPDATE project_history SET valid=0 WHERE valid<>0", [])?;
+    Ok(())
+}
+
+/// Removes the history of every project no longer configured.
+pub(crate) fn prune_history(connection: &Connection) -> Result<(), Error> {
+    connection.execute(
+        "DELETE FROM project_history AS h WHERE NOT EXISTS(
+            SELECT 1 FROM settings_projects p WHERE (p.origin,p.project_id)=(h.origin,h.project_id))",
+        [],
+    )?;
+    Ok(())
+}
+
+fn check_limit(limit: u16) -> Result<(), Error> {
+    if !(1..=MAX_QUEUE_PAGE).contains(&limit) {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn page_context(
+    connection: &Connection,
+    actor: &Actor,
+    limit: u16,
+    previous: Option<&PageContext>,
+) -> Result<PageContext, Error> {
+    make_context(connection, actor, limit, previous, None)
+}
+
+fn make_context(
+    connection: &Connection,
+    actor: &Actor,
+    limit: u16,
+    previous: Option<&PageContext>,
+    projection: Option<i64>,
+) -> Result<PageContext, Error> {
+    let context = PageContext {
+        generation: revision(connection)?,
+        authority: actor.key(),
+        limit,
+        projection,
+    };
+    if previous.is_some_and(|previous| previous != &context) {
+        return Err(Error::CursorExpired);
+    }
+    Ok(context)
 }

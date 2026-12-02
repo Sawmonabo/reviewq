@@ -1,65 +1,22 @@
+//! What a workflow snapshot says about a review: its source signals, our discussions, and
+//! the reviewers' latest comment.
+
 use std::collections::BTreeSet;
 
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReviewId};
 use reviewq_store::WriteTransaction;
-use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 
 use crate::Error;
 use crate::providers::git_hosting::provider::{DiscussionNoteTime, WorkflowSnapshot};
-use crate::queue::stage::{WorkspaceEvidence, classify_review, queue_state};
-use crate::sqlite::workspace::advance_queue;
 
-pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8
-        | FunctionFlags::SQLITE_DETERMINISTIC
-        | FunctionFlags::SQLITE_INNOCUOUS;
-    db.create_scalar_function("reviewq_stage", 19, flags, |args| {
-        let newest: Option<String> = args.get(2)?;
-        let action: Option<String> = args.get(7)?;
-        let intent: Option<String> = args.get(8)?;
-        let followup: Option<String> = args.get(10)?;
-        let decision: Option<String> = args.get(16)?;
-        let recovery: Option<String> = args.get(18)?;
-        let stage = classify_review(&WorkspaceEvidence {
-            open: args.get(0)?,
-            registered: args.get(1)?,
-            newest_activity: newest.as_deref(),
-            blocking_question: args.get(3)?,
-            any_question: args.get(4)?,
-            family_working: args.get(5)?,
-            family_failed: args.get(6)?,
-            action: action.as_deref(),
-            action_intent: intent.as_deref(),
-            report_failed: args.get(9)?,
-            followup_state: followup.as_deref(),
-            uncertain_delivery: args.get(11)?,
-            personal_approval: args.get(12)?,
-            approval_withdrawn: args.get(13)?,
-            pending_source: args.get(14)?,
-            pending_report: args.get(15)?,
-            decision: decision.as_deref(),
-            reviewer_comments: args.get(17)?,
-            recovery: recovery.as_deref(),
-        });
-        Ok(stage.map(|stage| format!("{}/{}", stage.stage, stage.reason)))
-    })?;
-    db.create_scalar_function("reviewq_fold", 1, flags, |args| {
-        Ok(args.get::<String>(0)?.to_lowercase())
-    })?;
-    db.create_scalar_function("reviewq_queue_state", 6, flags, |args| {
-        let decision: Option<String> = args.get(4)?;
-        Ok(queue_state(
-            args.get(0)?,
-            args.get(1)?,
-            args.get(2)?,
-            args.get(3)?,
-            decision.as_deref(),
-            args.get(5)?,
-        ))
-    })
+pub(crate) struct ObservedComments {
+    count: i64,
+    total: i64,
+    open: Option<i64>,
+    latest_at: Option<i64>,
 }
 
 pub(crate) fn observe_source(
@@ -95,20 +52,13 @@ pub(crate) fn observe_source(
         approval,
         Some(comments),
     )?;
-    super::discussions::record(
+    super::record_discussions(
         tx,
         review,
         settings,
         source.observed_at_ms,
         source.discussion_fingerprint,
     )
-}
-
-pub(crate) struct ObservedComments {
-    count: i64,
-    total: i64,
-    open: Option<i64>,
-    latest_at: Option<i64>,
 }
 
 pub(crate) fn count_discussions<A: IntoIterator<Item = DiscussionNoteTime>>(
@@ -156,7 +106,7 @@ pub(crate) fn observe_signals(
 ) -> Result<(), Error> {
     let comments = comments.as_ref();
     let changed = tx.prepare_cached(
-        "INSERT INTO review_source_signals
+        "INSERT INTO review_signals
             (review_id, settings_revision, source_sha, personal_approval, our_comments,
              observed_at_ms, our_threads, open_threads)
          VALUES (?1, ?2, ?3, ?4, coalesce(?5,0), ?6, ?7, ?8)
@@ -188,13 +138,13 @@ pub(crate) fn observe_signals(
     if changed == 0 {
         // A later, identical snapshot must still fence out older observations.
         tx.execute(
-            "UPDATE review_source_signals SET observed_at_ms=?2
+            "UPDATE review_signals SET observed_at_ms=?2
                         WHERE review_id=?1 AND observed_at_ms<?2",
             params![review.as_str(), observed_at],
         )?;
     }
     if changed != 0 || handoff_changed {
-        advance_queue(tx)?;
+        super::advance(tx)?;
         crate::events::record(
             tx,
             &[

@@ -1,26 +1,116 @@
+//! Finding a stored review: by merge request, by a link the last refresh read, by session, and
+//! the lead a selection names.
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{
-    allow_review, check_limit, find_review_id, identity_for_review, lead_for_run, management,
-    scope, snapshot, source_for_review,
-};
+use super::management::{self, ManagementFilter, ManagementReviews, ManagementRuns};
+use super::overview::lead_for_run;
+use super::refresh::read_sync;
+use super::reviews::{allow_review, find_review_id, scope};
+use super::{check_limit, identity, source};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::events::Snapshot;
+use crate::events::{Snapshot, snapshot};
+use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::MergeRequestAddress;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::queue::{
-    ManagementFilter, ManagementReviews, ManagementRuns, ReviewLookup, SelectedLead,
-};
 use crate::rows::{parse, text};
 use crate::settings;
-use crate::sqlite::refresh::read_sync;
+
+/// One scoped review and its requested or default registered lead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectedLead {
+    review_id: ReviewId,
+    lead: Option<LeadTarget>,
+}
+
+impl SelectedLead {
+    pub fn new(review_id: ReviewId, lead: Option<LeadTarget>) -> Result<Self, Error> {
+        if lead
+            .as_ref()
+            .is_some_and(|target| target.review_id() != &review_id)
+        {
+            return Err(Error::NotFound);
+        }
+        Ok(Self { review_id, lead })
+    }
+
+    pub fn review_id(&self) -> &ReviewId {
+        &self.review_id
+    }
+
+    pub fn lead(&self) -> Option<&LeadTarget> {
+        self.lead.as_ref()
+    }
+}
+
+/// Direct lookup used by review bookmarks and the selected-run browser path.
+pub trait ReviewLookup: Send + Sync {
+    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> BoxFuture<'_, Result<ReviewId, Error>>;
+
+    /// The stored review at `address` when the store can vouch that its path is the one
+    /// GitLab gave at the last refresh: the last refresh under the current settings
+    /// succeeded, the review is the only stored row with that origin, path and IID, and it
+    /// is open and discovered in a configured project. `None` otherwise, so the caller asks
+    /// the source.
+    fn known_review(
+        &self,
+        address: MergeRequestAddress,
+    ) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>>;
+
+    fn authorized_source(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+    ) -> BoxFuture<'_, Result<Snapshot<(Revision, ReviewSource)>, Error>>;
+
+    fn registered_session(
+        &self,
+        actor: Actor,
+        session: SessionKey,
+    ) -> BoxFuture<'_, Result<Option<SessionTarget>, Error>>;
+
+    fn run_for_session(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+        session: SessionKey,
+    ) -> BoxFuture<'_, Result<RunId, Error>>;
+
+    /// A page of the reviews `filter` selects. A non-empty `search` also requires the text the
+    /// dashboard's queue search matches, or the title of a finding a published version of one
+    /// of the review's runs showed; it is at most 200 characters.
+    fn management_reviews(
+        &self,
+        actor: Actor,
+        filter: ManagementFilter,
+        search: String,
+        offset: u32,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Snapshot<ManagementReviews>, Error>>;
+
+    fn management_runs(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+        offset: u32,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Snapshot<ManagementRuns>, Error>>;
+
+    /// An explicit missing or foreign run always returns scoped not-found.
+    fn resolve_selection(
+        &self,
+        actor: Actor,
+        review_id: ReviewId,
+        run_id: Option<RunId>,
+    ) -> BoxFuture<'_, Result<Snapshot<SelectedLead>, Error>>;
+}
 
 impl ReviewLookup for Core {
     fn management_reviews(
@@ -89,7 +179,7 @@ impl ReviewLookup for Core {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
-                    let source = super::source_for_review(db, &review)?;
+                    let source = source(db, &review)?;
                     allow_review(db, scope(db, &actor)?, &review, &source.identity)?;
                     snapshot(db, (settings::revision(db)?, source))
                 })
@@ -118,7 +208,7 @@ impl ReviewLookup for Core {
                         return Ok(None);
                     };
                     let review = parse(&review)?;
-                    let mr = identity_for_review(db, &review)?;
+                    let mr = identity(db, &review)?;
                     allow_review(db, scope(db, &actor)?, &review, &mr)?;
                     Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
                 })
@@ -135,7 +225,7 @@ impl ReviewLookup for Core {
         Box::pin(async move {
             self.store().read(move |connection| {
                 let access = scope(connection, &actor)?;
-                let mr = identity_for_review(connection, &review)?;
+                let mr = identity(connection, &review)?;
                 allow_review(connection, access, &review, &mr)?;
                 let id = connection.query_row(
                     "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
@@ -156,7 +246,7 @@ impl ReviewLookup for Core {
         Box::pin(async move {
             self.store().read(move |tx| {
                 let access = scope(tx, &actor)?;
-                let identity = identity_for_review(tx, &review_id)?;
+                let identity = identity(tx, &review_id)?;
                 allow_review(tx, access, &review_id, &identity)?;
                 let chosen = match run_id {
                     Some(id) => {
@@ -204,7 +294,7 @@ fn known_review(
         found.push((text(row, 0)?.to_owned(), row.get::<_, bool>(1)?));
     }
     match found.as_slice() {
-        [(id, true)] => source_for_review(db, &parse(id)?).map(Some),
+        [(id, true)] => source(db, &parse(id)?).map(Some),
         _ => Ok(None),
     }
 }
@@ -243,8 +333,8 @@ mod tests {
                 .write(|tx| {
                     tx.execute_batch(
                         "INSERT INTO settings_projects VALUES('https://git.example',1);
-                         INSERT INTO source_refresh(singleton,attempt,settings_revision,started_at_ms,last_success_at_ms,active)
-                           SELECT 1,1,revision,0,0,0 FROM settings_revision;
+                         INSERT INTO queue_refresh_attempts(id,settings_revision,state,started_at_ms,finished_at_ms,total_rows)
+                           SELECT 1,revision,'succeeded',0,0,0 FROM settings_revision;
                          INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                            VALUES('current','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),'open',0),
                                  ('foreign','https://git.example',2,7,'billing/old','Old',printf('%040d',0),'open',0),
@@ -277,7 +367,11 @@ mod tests {
                 .store()
                 .write(|tx| {
                     tx
-                        .execute("UPDATE source_refresh SET error='unavailable'", [])?;
+                        .execute(
+                            "INSERT INTO queue_refresh_attempts(id,settings_revision,state,started_at_ms,finished_at_ms,error)
+                             SELECT 2,revision,'failed',0,0,'unavailable' FROM settings_revision",
+                            [],
+                        )?;
                     Ok::<_, Error>(())
                 })
                 .await

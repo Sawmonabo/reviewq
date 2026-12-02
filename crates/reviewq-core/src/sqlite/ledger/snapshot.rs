@@ -22,9 +22,9 @@ use crate::ledger::{
     MAX_TICKET_LINKS, NoteRecord, ParentFinding, ParentVersion, RefusedClosing, ReportLinks,
     SnapshotFinding, SnapshotGuard,
 };
+use crate::queue;
 use crate::reports::FindingDisposition;
 use crate::rows::{parse, parsed_optional, stored, text};
-use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::reports::authority::for_project;
 
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
@@ -95,13 +95,13 @@ fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<Refused
 
 /// An update's snapshot. `NotFound` for an unknown run, `Conflict` without authority.
 pub(super) fn update(db: &Connection, run: &RunId) -> Result<LedgerSnapshot, Error> {
-    let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    let lead = queue::lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     read(db, lead)?.ok_or(Error::Conflict)
 }
 
 /// The snapshot of `lead`'s run, or `None` when its project no longer has authority.
 fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, Error> {
-    let Some(authority) = for_project(db, &identity_for_review(db, lead.review_id())?)? else {
+    let Some(authority) = for_project(db, &queue::identity(db, lead.review_id())?)? else {
         return Ok(None);
     };
     let run = lead.run_id().as_str();

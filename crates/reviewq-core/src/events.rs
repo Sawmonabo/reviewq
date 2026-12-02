@@ -53,15 +53,10 @@ impl EventLog for Core {
     }
 }
 
-/// The text of one journal row: the keys in their protocol form, `{kind, id}`, and the
-/// discussion fields that queue's discussion check reads back from the journal.
+/// The text of one journal row: the keys in their protocol form, `{kind, id}`.
 #[derive(Serialize)]
 struct Entry<'a> {
     keys: &'a [ResourceKey],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    discussion: Option<DiscussionObservation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    discussion_denied_at: Option<u64>,
 }
 
 /// The keys of a recorded row, as replay reads them back.
@@ -77,13 +72,6 @@ struct RecordedKey {
     id: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct DiscussionObservation {
-    pub(crate) settings: u64,
-    pub(crate) observed_at: i64,
-    pub(crate) fingerprint: [u8; 32],
-}
-
 /// For the live-update stream: a batch of key lists, or a reset with its reason.
 pub async fn replay(core: &Core, after: EventCursor, limit: u16) -> Result<Replay, Error> {
     if !(1..=MAX_REPLAY_LIMIT).contains(&limit) {
@@ -94,27 +82,15 @@ pub async fn replay(core: &Core, after: EventCursor, limit: u16) -> Result<Repla
         .await
 }
 
-/// Records a bounded journal row for `keys` in the write and returns its cursor.
+/// Records a bounded journal row for `keys` in the write and returns its cursor. A row with a
+/// notification key also wakes the desktop dispatcher.
 pub(crate) fn record(
     tx: &mut WriteTransaction<'_>,
     keys: &[ResourceKey],
 ) -> Result<EventCursor, Error> {
-    record_observation(tx, keys, None, None)
-}
-
-/// `record` with the discussion fields queue's discussion check keeps in the journal row.
-/// A row with a notification key also wakes the desktop dispatcher.
-pub(crate) fn record_observation(
-    tx: &mut WriteTransaction<'_>,
-    keys: &[ResourceKey],
-    discussion: Option<DiscussionObservation>,
-    discussion_denied_at: Option<u64>,
-) -> Result<EventCursor, Error> {
     let invalidation = Invalidation::new(keys.to_vec()).ok_or(Error::InvalidRequest)?;
     let entry = Entry {
         keys: invalidation.keys(),
-        discussion,
-        discussion_denied_at,
     };
     let resources = serde_json::to_string(&entry).map_err(|_| Error::Internal)?;
     let cursor = journal::record(tx, &resources)?;

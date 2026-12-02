@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::entry::features::{recovery, reports};
 use crate::entry::history::{ContentQuery, HistoryQuery, read, read_content};
-use crate::entry::pages::{PageQuery, parse, project_review, queue_sync, read_run};
+use crate::entry::pages::{PageQuery, parse, project_review, read_run};
 use crate::entry::{Entry, launch, messages, questions};
 
 pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {
@@ -68,7 +68,7 @@ pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Re
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
-    let sync = queue_sync(&active, page.sync);
+    let sync = reviewq_core::queue::queue_sync(&active, page.sync);
     fit_page(&values, offset, page.total, |items, next| {
         json!({
             "lastSyncAt": sync.last_success_at,
@@ -213,7 +213,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
-    let sync = queue_sync(&active, page.sync);
+    let sync = reviewq_core::queue::queue_sync(&active, page.sync);
     let item = project_review(&page.item)?;
     fit_page(&runs, offset, page.total, |runs, next| {
         json!({

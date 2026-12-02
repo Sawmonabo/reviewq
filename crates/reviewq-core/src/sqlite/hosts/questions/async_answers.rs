@@ -15,10 +15,10 @@ use crate::hosts::{
     QuestionKey, QuestionStatus, SubmitMessage,
 };
 use crate::providers::agents::identity::SessionTarget;
+use crate::queue;
 use crate::rows::{parse, text};
 use crate::sqlite::history::history_session;
 use crate::sqlite::hosts::delivery::{find_receipt, insert_intent};
-use crate::sqlite::workspace::advance_queue;
 
 pub(in crate::sqlite::hosts) const OPERATION: &str = "async_question_answer";
 const FIELDS: &str =
@@ -265,7 +265,7 @@ pub(in crate::sqlite::hosts) fn advance(
 }
 
 fn emit(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), Error> {
-    advance_queue(tx)?;
+    queue::advance(tx)?;
     crate::events::record(
         tx,
         &[

@@ -22,8 +22,9 @@ use crate::providers::agents::provider::{
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue::ProjectHistoryStore;
 use crate::queue::ReviewLookup;
-use crate::sources::{ProjectHistoryStore, ReviewResolution, resolve_review};
+use crate::queue::resolve::{ReviewResolution, resolve_review};
 use crate::workspace::WorkspaceStore;
 
 mod claude;

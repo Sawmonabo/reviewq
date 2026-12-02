@@ -13,9 +13,9 @@ use super::MonitoredReview;
 use super::batches::{PendingCancel, cancel_pending_batch};
 use crate::Error;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
+use crate::queue;
 use crate::settings;
 use crate::sqlite::followups::poll::ACTIVE;
-use crate::sqlite::workspace::advance_queue;
 
 /// The first monitor of a review, enabled at generation 1 by the poll, for the account signed
 /// in to `observation`, with its time as the last complete observation.
@@ -147,7 +147,7 @@ pub(crate) fn set_monitor_reason(
         params![review.as_str(), reason.as_str(), now],
     )?;
     if changed != 0 {
-        advance_queue(tx)?;
+        queue::advance(tx)?;
         crate::events::record(
             tx,
             &[

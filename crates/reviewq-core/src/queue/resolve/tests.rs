@@ -10,7 +10,8 @@ use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 
-use super::resolve;
+use super::ReviewResolution;
+use super::resolve_ticket;
 use crate::Error;
 use crate::providers::git_hosting::provider::{
     AuthenticatedReviewHead, DiscoveryEvidence, HistoryCandidate, MergeRequestAddress, OpenListing,
@@ -20,31 +21,15 @@ use crate::providers::git_hosting::provider::{
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::providers::git_hosting::update_seek::UpdateSeek;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
+use crate::queue::history::{HistoryPage, HistoryStart, ProjectHistoryStore};
+use crate::queue::refresh::MatchedReview;
 use crate::settings::workspace::CheckoutBinding;
-use crate::sources::{
-    HistoryPage, HistoryStart, MatchedReview, ProjectHistoryStore, ReviewResolution,
-};
 
 const KEY: &str = "RQ-41";
 /// The watermark the stored history had before the lookup.
 const STORED: i64 = 1_700_000_000_000;
 /// GitLab's clock when it answers the open pass's first read.
 const NOW: i64 = STORED + 10_000;
-
-fn project() -> ConfiguredProject {
-    ConfiguredProject {
-        origin: GitHostingOrigin::from_canonical("https://gitlab.example.com").expect("an origin"),
-        project_id: ProjectId::try_from(11_u64).expect("a project ID"),
-    }
-}
-
-fn key() -> TicketKey {
-    KEY.parse().expect("a ticket key")
-}
-
-fn iid(number: u64) -> MergeRequestIid {
-    MergeRequestIid::try_from(number).expect("an IID")
-}
 
 /// One merge request as GitLab holds it now.
 #[derive(Clone)]
@@ -323,6 +308,21 @@ impl ReviewListing for GitLab {
     }
 }
 
+fn project() -> ConfiguredProject {
+    ConfiguredProject {
+        origin: GitHostingOrigin::from_canonical("https://gitlab.example.com").expect("an origin"),
+        project_id: ProjectId::try_from(11_u64).expect("a project ID"),
+    }
+}
+
+fn key() -> TicketKey {
+    KEY.parse().expect("a ticket key")
+}
+
+fn iid(number: u64) -> MergeRequestIid {
+    MergeRequestIid::try_from(number).expect("an IID")
+}
+
 fn found(resolution: ReviewResolution) -> u64 {
     match resolution {
         ReviewResolution::Found(review) => review.identity.iid().get(),
@@ -356,7 +356,7 @@ async fn an_open_merge_request_the_lists_moved_is_still_found() {
         None,
     );
     let store = Store::default();
-    let resolved = resolve(&store, &gitlab, vec![project()], key())
+    let resolved = resolve_ticket(&store, &gitlab, vec![project()], key())
         .await
         .expect("an answer");
     let ReviewResolution::Ambiguous(urls) = resolved else {
@@ -399,7 +399,7 @@ async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_histor
     );
     let store = Store::default();
     for _ in 0..2 {
-        let resolved = resolve(&store, &gitlab, vec![project()], key())
+        let resolved = resolve_ticket(&store, &gitlab, vec![project()], key())
             .await
             .expect("an answer");
         assert_eq!(found(resolved), 5);
@@ -435,7 +435,7 @@ async fn a_merge_request_reopened_after_the_open_pass_is_found() {
         stored.0 = Some(STORED);
         stored.1.insert(8, STORED - 1_000);
     }
-    let resolved = resolve(&store, &gitlab, vec![project()], key())
+    let resolved = resolve_ticket(&store, &gitlab, vec![project()], key())
         .await
         .expect("an answer");
     assert_eq!(found(resolved), 8);

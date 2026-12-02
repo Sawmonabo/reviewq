@@ -27,8 +27,8 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::questions::async_answers;
+use crate::queue;
 use crate::rows::{parse, text};
-use crate::sqlite::queue::lead_for_run;
 use reviewq_store::WriteTransaction;
 
 /// How long a claim holds its delivery. Its owner records the outcome even after the service
@@ -311,8 +311,8 @@ fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadT
         let session = async_answers::binding(connection, &delivery.receipt.target)?;
         return Ok(LeadTarget::new(session.target, session.binding));
     }
-    let target =
-        lead_for_run(connection, delivery.receipt.target.run_id())?.ok_or(Error::Internal)?;
+    let target = queue::lead_for_run(connection, delivery.receipt.target.run_id())?
+        .ok_or(Error::Internal)?;
     if target.target() != &delivery.receipt.target {
         return Err(Error::Internal);
     }

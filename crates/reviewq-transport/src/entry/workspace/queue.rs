@@ -17,7 +17,7 @@ use reviewq_protocol::reply::Page;
 use serde::{Deserialize, Serialize};
 
 use super::signature;
-use crate::entry::pages::{Context, count, project_review, queue_sync, success};
+use crate::entry::pages::{Context, count, project_review, success};
 use crate::entry::{ApiError, Entry};
 
 const CURSOR: &[u8] = b"reviewq-queue-filter-v1";
@@ -143,7 +143,7 @@ pub(in crate::entry) async fn list(
                 hide_reviewed: count(facets.hide_reviewed)?,
                 hide_in_progress: count(facets.hide_in_progress)?,
             },
-            sync: queue_sync(&active, page.value.sync),
+            sync: reviewq_core::queue::queue_sync(&active, page.value.sync),
             settings_revision: page.value.settings_revision,
         },
         page.cursor,

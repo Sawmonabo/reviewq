@@ -1,16 +1,19 @@
+//! The reader's own TEMP copy of what each review needs, rebuilt when the queue or the
+//! companions' liveness changed.
+
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
 use crate::sqlite::hosts::claude::watch::SILENCE;
-use crate::sqlite::workspace::queue_revision;
+
 const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_approval,our_comments,
   unread_replies,has_questions,stage_reason,queue_state,full_mr_reviewed_sha,coverage,last_activity,hide_reviewed";
 
 /// Shares compact classified rows across reads of the same committed generation.
 /// TEMP storage belongs to the reader connection. Its main database handle is read-only.
 pub(super) fn projection(db: &Connection) -> Result<i64, Error> {
-    let revision = queue_revision(db)?.as_sqlite_integer();
+    let revision = super::revision(db)?.as_sqlite_integer();
     let now = unix_millis().ok_or(Error::Internal)?;
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='queue_projection_stamp')",

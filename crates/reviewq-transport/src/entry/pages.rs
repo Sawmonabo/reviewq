@@ -5,28 +5,23 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Core;
 use reviewq_core::Error;
-use reviewq_core::access::{GITLAB, provider_texts};
 use reviewq_core::decisions::{project, project_attention};
-use reviewq_core::error::ProblemKind;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::HostPhase;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::queue::{MAX_QUEUE_PAGE, PageContext, QueueItem, RunPosition, SessionPosition};
-use reviewq_core::settings::ActiveSource;
-use reviewq_core::sources::{SourceFailure, SourceSync};
 use reviewq_protocol::api::queue::{
-    CompactTicket, FocusedLaunch, MergeRequestRow, QueueStatus, QueueSync, ReviewOverview,
+    CompactTicket, FocusedLaunch, MergeRequestRow, QueueStatus, ReviewOverview,
     ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse, RunStage, RunSummary,
     StageReason,
 };
 use reviewq_protocol::api::sessions::{
     HostProviderDto, RunDetail, RunDetailResponse, SessionMetadata, SessionSummary,
 };
-use reviewq_protocol::api::settings::ConnectionsState;
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
 use reviewq_protocol::ids::provider::UpstreamIdDto;
 use reviewq_protocol::ids::{PageCursor, ResourceId, ReviewId, RunId};
-use reviewq_protocol::reply::{ErrorBody, ErrorCode, Page, Success};
+use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -69,65 +64,6 @@ pub(super) struct Context {
     authority: [u8; 32],
     limit: u16,
     projection: Option<i64>,
-}
-
-/// The queue's sentence for the failure a refresh recorded.
-pub(super) fn source_failure(failure: SourceFailure) -> ErrorBody {
-    if let SourceFailure::Source { provider, kind } = failure
-        && let Some(texts) = provider_texts(provider)
-    {
-        return ErrorBody::from(&Error::Provider(texts.problem(kind, None)));
-    }
-    let (code, message, retryable) = match failure {
-        SourceFailure::Unavailable | SourceFailure::Source { .. } => (
-            ErrorCode::Unavailable,
-            "Could not reach the configured review source. Test the connections in Settings to see why.",
-            true,
-        ),
-        SourceFailure::TooLarge => (
-            ErrorCode::PayloadTooLarge,
-            "The review source exceeded the refresh limit.",
-            false,
-        ),
-        SourceFailure::Interrupted => (
-            ErrorCode::Unavailable,
-            "The previous refresh was interrupted.",
-            true,
-        ),
-        SourceFailure::CatchingUp => {
-            return ErrorBody::from(&Error::Provider(
-                GITLAB.problem(ProblemKind::CatchingUp, None),
-            ));
-        }
-    };
-    ErrorBody {
-        code,
-        message: message.into(),
-        retryable,
-    }
-}
-
-pub(super) fn queue_sync(active: &ActiveSource, sync: SourceSync) -> QueueSync {
-    let error = sync.error.map(source_failure);
-    QueueSync {
-        mode: if active.collection_enabled {
-            ConnectionsState::Connected
-        } else if active.configured {
-            ConnectionsState::Disconnected
-        } else {
-            ConnectionsState::Setup
-        },
-        active: sync.active,
-        stale: active.configured
-            && (!active.collection_enabled || sync.last_success_at_ms.is_none() || error.is_some()),
-        last_attempt_at: sync
-            .last_attempt_at_ms
-            .and_then(Timestamp::from_unix_milliseconds),
-        last_success_at: sync
-            .last_success_at_ms
-            .and_then(Timestamp::from_unix_milliseconds),
-        error,
-    }
 }
 
 pub(super) async fn overview(
