@@ -12,9 +12,7 @@ use reviewq_app::ledger::{
 use reviewq_app::reports::{
     Assessment, FindingBasis, FindingDetails, FindingLocation, RevisionEvidence,
 };
-use reviewq_protocol::api::reports::{
-    FindingBasisKind, FindingConclusion, FindingKind, NoteSection, Severity, Verdict,
-};
+use reviewq_protocol::api::reports::{NoteSection, Verdict};
 use reviewq_protocol::api::{followups as followup_dto, reports as report_dto};
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::ids::provider::NoteId;
@@ -31,9 +29,9 @@ pub(super) fn finding(input: SaveFinding) -> Result<FindingInput, AppError> {
     let Some(id) = input.id else {
         let fields = FindingFields {
             title: given(input.title)?,
-            severity: severity(given(input.severity)?),
+            severity: given(input.severity)?,
             blocking: given(input.blocking)?,
-            kind: kind(given(input.kind)?),
+            kind: given(input.kind)?,
             category: input.category,
             body: FindingDetails {
                 locations: input
@@ -57,9 +55,9 @@ pub(super) fn finding(input: SaveFinding) -> Result<FindingInput, AppError> {
         expected_revision: revision(given(input.expected_revision)?)?,
         patch: FindingPatch {
             title: input.title,
-            severity: input.severity.map(severity),
+            severity: input.severity,
             blocking: input.blocking,
-            kind: input.kind.map(kind),
+            kind: input.kind,
             category: input.category,
             locations: input
                 .locations
@@ -80,7 +78,7 @@ pub(super) fn assessment(input: SetFindingOutcome) -> Result<FindingAssessment, 
         id: input.id,
         expected_revision: revision(input.expected_revision)?,
         outcome: FindingOutcome {
-            conclusion: conclusion(input.outcome),
+            conclusion: input.outcome,
             reason: input.reason,
             discussion_ids: input
                 .discussion_ids
@@ -97,7 +95,7 @@ pub(super) fn assessment(input: SetFindingOutcome) -> Result<FindingAssessment, 
 
 /// `save_section`: an `extra` note by its title, any other section by its name.
 pub(super) fn note(input: SaveSection) -> Result<NoteWrite, AppError> {
-    let key = match note_section(input.section) {
+    let key = match input.section {
         NoteSection::Extra => NoteKey::extra(given(input.title)?),
         section => NoteKey::fixed(section).ok_or(AppError::InvalidRequest)?,
     };
@@ -114,7 +112,7 @@ pub(super) fn read(endpoint: &ServiceEndpoint, input: ReadDraft) -> Result<Ledge
     let selection = if !input.ids.is_empty() {
         LedgerSelection::Findings(input.ids.to_vec())
     } else if !input.sections.is_empty() {
-        LedgerSelection::Notes(input.sections.into_iter().map(note_section).collect())
+        LedgerSelection::Notes(input.sections)
     } else {
         LedgerSelection::Short
     };
@@ -140,7 +138,7 @@ pub(super) fn submit(
             .into_iter()
             .map(|assessment| Assessment {
                 discussion_id: assessment.discussion_id.as_str().to_owned(),
-                conclusion: conclusion(assessment.conclusion),
+                conclusion: assessment.conclusion,
                 reason: assessment.reason,
                 finding_ids: assessment
                     .finding_ids
@@ -198,38 +196,8 @@ fn location(value: report_dto::FindingLocation) -> FindingLocation {
 
 fn basis(value: report_dto::FindingBasis) -> FindingBasis {
     FindingBasis {
-        kind: match value.kind {
-            report_dto::FindingBasisKind::Observed => FindingBasisKind::Observed,
-            report_dto::FindingBasisKind::Gap => FindingBasisKind::Gap,
-        },
+        kind: value.kind,
         text: value.text,
-    }
-}
-
-fn severity(value: report_dto::Severity) -> Severity {
-    match value {
-        report_dto::Severity::P0 => Severity::P0,
-        report_dto::Severity::P1 => Severity::P1,
-        report_dto::Severity::P2 => Severity::P2,
-        report_dto::Severity::P3 => Severity::P3,
-    }
-}
-
-fn kind(value: report_dto::FindingKind) -> FindingKind {
-    match value {
-        report_dto::FindingKind::Functional => FindingKind::Functional,
-        report_dto::FindingKind::Quality => FindingKind::Quality,
-    }
-}
-
-fn conclusion(value: report_dto::FindingConclusion) -> FindingConclusion {
-    match value {
-        report_dto::FindingConclusion::Fixed => FindingConclusion::Fixed,
-        report_dto::FindingConclusion::ClarifiedWithdrawn => FindingConclusion::ClarifiedWithdrawn,
-        report_dto::FindingConclusion::Superseded => FindingConclusion::Superseded,
-        report_dto::FindingConclusion::PartlyAddressed => FindingConclusion::PartlyAddressed,
-        report_dto::FindingConclusion::StillPresent => FindingConclusion::StillPresent,
-        report_dto::FindingConclusion::Unverified => FindingConclusion::Unverified,
     }
 }
 
@@ -238,20 +206,5 @@ fn verdict(value: report_dto::ClosingVerdict) -> Verdict {
         report_dto::ClosingVerdict::Approve => Verdict::Approve,
         report_dto::ClosingVerdict::RequestChanges => Verdict::RequestChanges,
         report_dto::ClosingVerdict::Blocked => Verdict::Blocked,
-    }
-}
-
-fn note_section(value: report_dto::NoteSection) -> NoteSection {
-    match value {
-        report_dto::NoteSection::Title => NoteSection::Title,
-        report_dto::NoteSection::Summary => NoteSection::Summary,
-        report_dto::NoteSection::Rationale => NoteSection::Rationale,
-        report_dto::NoteSection::Flow => NoteSection::Flow,
-        report_dto::NoteSection::Changes => NoteSection::Changes,
-        report_dto::NoteSection::Threads => NoteSection::Threads,
-        report_dto::NoteSection::Questions => NoteSection::Questions,
-        report_dto::NoteSection::Verification => NoteSection::Verification,
-        report_dto::NoteSection::Publication => NoteSection::Publication,
-        report_dto::NoteSection::Extra => NoteSection::Extra,
     }
 }

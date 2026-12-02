@@ -7,7 +7,6 @@ use reviewq_app::access::AppError;
 use reviewq_app::hosts::{MessageBody, ReportQuote, ReportRef};
 use reviewq_app::reports::{DispositionEdit, ViewedReport};
 use reviewq_protocol::api::reports as dto;
-use reviewq_protocol::api::reports::Publication;
 use reviewq_protocol::api::sessions::DeliveryReceiptResponse;
 use reviewq_protocol::ids::{ReportHash, ResourceId};
 use reviewq_protocol::reply::Success;
@@ -41,11 +40,7 @@ pub(in crate::entry::features) async fn set_disposition(
                 finding_id: input.finding_id.to_string(),
                 submission: parse(input.submission_id.as_str())?,
                 blocking: input.disposition.blocking,
-                publication: input.disposition.publication.map(|choice| match choice {
-                    dto::Publication::Withheld => Publication::Withheld,
-                    dto::Publication::Authorized => Publication::Authorized,
-                    dto::Publication::Published => Publication::Published,
-                }),
+                publication: input.disposition.publication,
                 reason: input.disposition.reason,
             },
         )

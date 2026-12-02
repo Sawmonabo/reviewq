@@ -50,12 +50,7 @@ pub(super) async fn runs(
     Query(query): Query<RunQuery>,
 ) -> Result<Json<dto::runs::RunCardsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let stage = query.stage.map(|stage| match stage {
-        dto::RunStage::NeedsInput => RunStage::NeedsInput,
-        dto::RunStage::Working => RunStage::Working,
-        dto::RunStage::Waiting => RunStage::Waiting,
-        dto::RunStage::Archived => RunStage::Archived,
-    });
+    let stage = query.stage;
     let search = query.q.unwrap_or_default();
     if search.chars().count() > 200 {
         return Err(AppError::InvalidRequest.into());

@@ -25,7 +25,7 @@ use reviewq_app::reports::{
 };
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
-use reviewq_protocol::ids::{GitSha, PageCursor, ReceiptId, ReportHash, ResourceId, RunId};
+use reviewq_protocol::ids::{PageCursor, ReceiptId, ReportHash, ResourceId, RunId};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -462,10 +462,6 @@ fn resource(value: &str) -> Result<ResourceId, AppError> {
     ResourceId::new(value).map_err(|_| AppError::Internal)
 }
 
-fn sha(value: &reviewq_protocol::ids::GitSha) -> Result<GitSha, AppError> {
-    Ok(value.clone())
-}
-
 fn reference(value: app::ReportReference) -> Result<dto::ReportReference, AppError> {
     Ok(dto::ReportReference {
         receipt_id: resource(value.receipt_id.as_str())?,
@@ -503,11 +499,11 @@ pub(in crate::entry) fn summary(value: app::ReportSummary) -> Result<dto::Report
             .map(|id| resource(id.as_str()))
             .transpose()?,
         attention_receipt_id: resource(value.attention_receipt_id.as_str())?,
-        reviewed_sha: value.reviewed_sha.as_ref().map(sha).transpose()?,
+        reviewed_sha: value.reviewed_sha,
         revision_reason: value.revision_reason,
-        full_mr_reviewed_sha: value.full_mr_reviewed_sha.as_ref().map(sha).transpose()?,
-        coverage_source_sha: value.coverage_source_sha.as_ref().map(sha).transpose()?,
-        coverage_target_sha: value.coverage_target_sha.as_ref().map(sha).transpose()?,
+        full_mr_reviewed_sha: value.full_mr_reviewed_sha,
+        coverage_source_sha: value.coverage_source_sha,
+        coverage_target_sha: value.coverage_target_sha,
         coverage: value.coverage,
         verdict: value.verdict,
         finding_count: count(value.finding_count)?,
@@ -587,7 +583,7 @@ fn descriptor(value: Descriptor) -> Result<dto::Descriptor, AppError> {
         } => dto::Descriptor::Change {
             finding_id: id,
             reason,
-            checked_sha: checked_sha.as_ref().map(sha).transpose()?,
+            checked_sha,
             discussion_ids: discussion_ids
                 .iter()
                 .map(|id| resource(id))

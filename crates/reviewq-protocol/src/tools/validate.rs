@@ -14,7 +14,7 @@ use super::reviewing::{
     ReviewingInput, SaveFinding, SaveSection, SetFindingOutcome, SubmitReview, WaitForUser,
 };
 use super::{TOOLS, Tool, ToolGroup};
-use crate::api::reports::MAX_FINDING_TEXT_BYTES;
+use crate::api::reports::{MAX_FINDING_TEXT_BYTES, NoteSection};
 use crate::tools::field_errors::{FieldError, collect_schema_errors};
 
 /// The fields a finding saved without `id` must give.
@@ -112,7 +112,7 @@ impl Rules<'_> {
     }
 
     fn save_section(&mut self) {
-        let extra = self.text("/section") == Some("extra");
+        let extra = self.text("/section") == Some(NoteSection::Extra.as_str());
         match (extra, self.input.contains_key("title")) {
             (true, false) => self.refuse("/title", "Required for an extra section."),
             (false, true) => self.refuse("/title", "Give title only for an extra section."),
@@ -120,7 +120,7 @@ impl Rules<'_> {
         }
         self.one_line("/title");
         // A body of only whitespace removes the section, so it is not held to the title's shape.
-        if self.readable("/body") && self.text("/section") == Some("title") {
+        if self.readable("/body") && self.text("/section") == Some(NoteSection::Title.as_str()) {
             let body = self.text("/body").unwrap_or_default();
             let removes = body.trim().is_empty();
             if !removes && (body.chars().any(breaks_line) || body.chars().count() > MAX_TITLE_CHARS)

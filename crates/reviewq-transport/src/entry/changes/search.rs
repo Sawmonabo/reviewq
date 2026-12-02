@@ -5,9 +5,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_app::access::AppError;
 use reviewq_app::changes::{PatchSearchCursor, PatchSearchMatch, PatchSearchRequest};
-use reviewq_protocol::api::changes::{
-    PatchSearch, PatchSearchCoverage, PatchSearchResponse, PatchSide,
-};
+use reviewq_protocol::api::changes::{PatchSearch, PatchSearchCoverage, PatchSearchResponse};
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{FileId, PageCursor, PatchETag, ReviewId};
 use reviewq_protocol::reply::{Page, Success};
@@ -162,10 +160,7 @@ fn hit(
         patch_etag: PatchETag::new(&hit.patch_etag).map_err(|_| AppError::Internal)?,
         old_path: hit.old_path,
         new_path: hit.new_path,
-        side: match hit.side {
-            PatchSide::Old => reviewq_protocol::api::changes::PatchSide::Old,
-            PatchSide::New => reviewq_protocol::api::changes::PatchSide::New,
-        },
+        side: hit.side,
         line: count(hit.line as usize)?,
         hunk: count(hit.hunk)?,
         source_start: count(hit.source_start)?,

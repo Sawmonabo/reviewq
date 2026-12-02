@@ -17,9 +17,9 @@ mod records;
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-/// The schema writes the tool names the domain records as literals, in the `ledger_calls`
-/// check and the closing-call index, so they are compared here: the check lists exactly the
-/// recorded tools, and the index selects `submit_review`.
+/// The schema writes the tool names `Tool::is_recorded` selects as literals, in the
+/// `ledger_calls` check and the closing-call index, so they are compared here: the check lists
+/// exactly the recorded tools, and the index selects `submit_review`.
 #[test]
 fn ledger_schema_names_the_recorded_tools() {
     let schema = include_str!("../schema/ledger.sql");

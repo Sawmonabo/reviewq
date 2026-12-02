@@ -657,17 +657,12 @@ fn discussion(
         })
     };
     let our_participation = discussion.notes.iter().any(|note| ours(note.author_id));
-    let resolution = match DiscussionResolution::from_notes(
+    let resolution = DiscussionResolution::from_notes(
         discussion
             .notes
             .iter()
             .map(|note| (note.resolvable, note.resolved)),
-    ) {
-        DiscussionResolution::Open => dto::DiscussionResolution::Open,
-        DiscussionResolution::Resolved => dto::DiscussionResolution::Resolved,
-        DiscussionResolution::Comment => dto::DiscussionResolution::Comment,
-        DiscussionResolution::Unknown => dto::DiscussionResolution::Unknown,
-    };
+    );
     let anchor = discussion.anchor.as_ref().map(project_anchor).transpose()?;
     let notes = discussion
         .notes

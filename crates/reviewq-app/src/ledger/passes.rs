@@ -34,9 +34,9 @@ pub async fn wait_for_user(
     }
 }
 
-/// Answers a host's stop hook. The store applies the domain's `gate` to its stored facts and
-/// records the block count. Returns the block reason the host shows the model, or `None` to
-/// let the turn end.
+/// Answers a host's stop hook. The store applies `rules::gate` to its stored facts and records
+/// the block count. Returns the block reason the host shows the model, or `None` to let the
+/// turn end.
 pub async fn gate(
     store: &(impl LedgerStore + ?Sized),
     request: GateRequest,

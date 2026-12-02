@@ -6,8 +6,7 @@ use reviewq_app::ledger::{
     Author, FindingLine, FindingRecord, HoldReceipt, LedgerEntries, LedgerPage, NoteKey, NoteLine,
     NoteRecord, OpenPass, RecordReceipt, SubmitReceipt, default_category,
 };
-use reviewq_protocol::api::reports as report_dto;
-use reviewq_protocol::api::reports::{NoteSection, PassKind, PassState};
+use reviewq_protocol::api::reports::{NoteSection, PassState};
 use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{DiscussionId, ResourceId};
 use reviewq_protocol::tools::reviewing::results::{
@@ -107,14 +106,14 @@ pub(super) fn submit(
 /// `wait_for_user`'s acknowledgement.
 pub(super) fn held(receipt: HoldReceipt) -> HeldReceipt {
     HeldReceipt {
-        pass: pass_kind(receipt.pass),
+        pass: receipt.pass,
         unpublished: u64::from(receipt.unpublished),
     }
 }
 
 fn pass(pass: OpenPass) -> Result<LedgerPass, AppError> {
     Ok(LedgerPass {
-        kind: pass_kind(pass.kind),
+        kind: pass.kind,
         waiting: pass.state == PassState::Waiting,
         owes: owed(&pass),
         discussion_ids: pass
@@ -214,32 +213,10 @@ fn author(author: Author) -> String {
     }
 }
 
-fn note_key(key: NoteKey) -> (report_dto::NoteSection, Option<String>) {
-    (note_section(key.section()), key.title().map(str::to_owned))
+fn note_key(key: NoteKey) -> (NoteSection, Option<String>) {
+    (key.section(), key.title().map(str::to_owned))
 }
 
 fn resource(value: &str) -> Result<ResourceId, AppError> {
     ResourceId::new(value).map_err(|_| AppError::Internal)
-}
-
-fn pass_kind(kind: PassKind) -> report_dto::PassKind {
-    match kind {
-        PassKind::FullReview => report_dto::PassKind::FullReview,
-        PassKind::SelectedThreads => report_dto::PassKind::SelectedThreads,
-    }
-}
-
-fn note_section(value: NoteSection) -> report_dto::NoteSection {
-    match value {
-        NoteSection::Title => report_dto::NoteSection::Title,
-        NoteSection::Summary => report_dto::NoteSection::Summary,
-        NoteSection::Rationale => report_dto::NoteSection::Rationale,
-        NoteSection::Flow => report_dto::NoteSection::Flow,
-        NoteSection::Changes => report_dto::NoteSection::Changes,
-        NoteSection::Threads => report_dto::NoteSection::Threads,
-        NoteSection::Questions => report_dto::NoteSection::Questions,
-        NoteSection::Verification => report_dto::NoteSection::Verification,
-        NoteSection::Publication => report_dto::NoteSection::Publication,
-        NoteSection::Extra => report_dto::NoteSection::Extra,
-    }
 }

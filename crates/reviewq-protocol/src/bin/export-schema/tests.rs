@@ -23,8 +23,8 @@ use reviewq_protocol::ids::{
 };
 use reviewq_protocol::message_text::MessageText;
 use reviewq_protocol::timestamp::Timestamp;
-use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::validate::validate_ledger_input;
+use reviewq_protocol::tools::{TOOLS, Tool, ToolGroup};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -111,10 +111,21 @@ fn every_schema_override_accepts_its_own_json() {
     let refused: Vec<_> = ids.into_iter().chain(values).flatten().collect();
     assert!(refused.is_empty(), "{refused:#?}");
 
-    for (tool, input) in tool_inputs() {
-        if let Err(errors) = validate_ledger_input(tool, &input) {
+    let samples = tool_inputs();
+    for (tool, input) in &samples {
+        if let Err(errors) = validate_ledger_input(*tool, input) {
             panic!("the {} sample is refused: {errors:?}", tool.name());
         }
+    }
+    for tool in TOOLS
+        .into_iter()
+        .filter(|tool| tool.group() == ToolGroup::Reviewing)
+    {
+        assert!(
+            samples.iter().any(|(sampled, _)| *sampled == tool),
+            "the {} tool has no sample input",
+            tool.name()
+        );
     }
 }
 
@@ -238,8 +249,9 @@ fn choice() -> Choice {
     }
 }
 
-/// One input per reviewing tool with a schema override, after the spec's worked calls.
-fn tool_inputs() -> [(Tool, Value); 6] {
+/// At least one input per reviewing tool, after the spec's worked calls. `submit_review` has
+/// two, one for each of its shapes.
+fn tool_inputs() -> [(Tool, Value); 7] {
     [
         (
             Tool::SaveFinding,
@@ -286,6 +298,10 @@ fn tool_inputs() -> [(Tool, Value); 6] {
                     "nextAction": "waiting_author",
                 }],
             }),
+        ),
+        (
+            Tool::WaitForUser,
+            json!({ "question": "Should a retried invoice keep its original number?" }),
         ),
     ]
 }

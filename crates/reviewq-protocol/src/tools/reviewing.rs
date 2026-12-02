@@ -205,12 +205,6 @@ pub struct SubmitReview {
     pub assessments: Vec<DiscussionAssessment>,
 }
 
-// A stored version can also read `not_specified`: a version that states no verdict, whose report
-// leaves the verdict line out. A first version or a full review always states one of these
-// three. An update or a selected-thread check that states none carries its parent's verdict,
-// `not_specified` included, so a call never states that value itself and the schema offers no
-// other.
-
 /// Pauses the review until the user replies to a question that must be answered before the
 /// review can be submitted. It publishes nothing.
 #[derive(Debug, Deserialize, Serialize)]

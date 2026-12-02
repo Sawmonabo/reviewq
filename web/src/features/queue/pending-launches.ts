@@ -598,8 +598,7 @@ function savedRequest(value: unknown): RunStartRequest | undefined {
   const valid =
     typeof reviewId === "string" &&
     /^[A-Za-z0-9_-]{1,512}$/.test(reviewId) &&
-    typeof provider === "string" &&
-    /^[a-z0-9-]{1,32}$/.test(provider) &&
+    (provider === "codex" || provider === "claude") &&
     typeof expectedSettingsRevision === "string" &&
     /^(?:0|[1-9][0-9]{0,18})$/.test(expectedSettingsRevision) &&
     BigInt(expectedSettingsRevision) <= 9223372036854775807n &&

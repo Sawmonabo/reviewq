@@ -47,10 +47,7 @@ fn repo_draft(
     Ok(reviewq_app::settings::scope::RepositoryDraft {
         project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
-        board_selection: match value.board_selection {
-            dto::BoardSelection::Selected => dto::BoardSelection::Selected,
-            dto::BoardSelection::Any => dto::BoardSelection::Any,
-        },
+        board_selection: value.board_selection,
         default_skills: reviewq_app::settings::scope::DefaultSkills {
             codex: value.default_skills.codex.map(skill_draft).transpose()?,
             claude: value.default_skills.claude.map(skill_draft).transpose()?,
@@ -90,10 +87,7 @@ pub(super) fn board(
         scope_id: resource(selection.scope_id)?,
         board_id: resource(selection.board_id.to_string())?,
         name: value.label,
-        kind: match value.board_type {
-            dto::BoardType::Scrum => dto::BoardType::Scrum,
-            dto::BoardType::Kanban => dto::BoardType::Kanban,
-        },
+        kind: value.board_type,
         enabled: selection.enabled,
         project_ids: selection.projects.into_iter().collect(),
         review_status_ids: number_dtos(selection.statuses)?,
@@ -116,10 +110,7 @@ pub(super) fn repo(
             .checkout
             .map(|binding| path_text(&binding.root))
             .transpose()?,
-        board_selection: match value.board_selection {
-            dto::BoardSelection::Selected => dto::BoardSelection::Selected,
-            dto::BoardSelection::Any => dto::BoardSelection::Any,
-        },
+        board_selection: value.board_selection,
         default_skills: dto::DefaultSkills {
             codex: value.default_skills.codex.map(skill).transpose()?,
             claude: value.default_skills.claude.map(skill).transpose()?,
