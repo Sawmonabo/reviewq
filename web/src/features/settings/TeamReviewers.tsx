@@ -4,7 +4,8 @@ import type { CatalogItem } from "../../api/generated";
 import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
 import { CatalogDialog } from "./catalog/CatalogDialog";
-import { catalogChoice } from "./catalog/picker-items";
+import { catalogChoice, pickerText } from "./catalog/picker-items";
+import type { PickerChoice } from "./catalog/picker-items";
 import type { CatalogConnection } from "./scope-draft";
 
 export function TeamReviewers({
@@ -61,9 +62,15 @@ export function TeamReviewers({
       return { data: people, cursor };
     },
   );
-  function reviewer(id: string) {
+  function reviewer(id: string): PickerChoice {
     const item = saved.data?.get(id) ?? chosen.get(id);
-    return (item && catalogChoice("reviewers", item)) || { id, label: `GitLab user #${id}` };
+    return (
+      (item && catalogChoice("reviewers", item)) || {
+        id,
+        label: `${pickerText.reviewers.source} #${id}`,
+        known: false,
+      }
+    );
   }
 
   return (
@@ -103,7 +110,7 @@ export function TeamReviewers({
               <li key={id}>
                 <div>
                   <strong>{person.label}</strong>
-                  {person.label !== `GitLab user #${id}` && (
+                  {person.known && (
                     <small>
                       {person.detail && `${person.detail} · `}#{id}
                     </small>

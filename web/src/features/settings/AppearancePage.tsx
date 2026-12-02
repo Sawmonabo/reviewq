@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Icon } from "../../components/Icon";
 import { modes, palettes, spacings } from "../../hooks/useAppearance";
 import type { Appearance } from "../../hooks/useAppearance";
+import { readable } from "../../lib/presentation";
 import "./appearance.css";
 
 const sampleQueue = [
@@ -43,7 +44,7 @@ export function AppearancePage({
                   </span>
                 </span>
                 <span className="appearance-caption">
-                  {title(palette)}
+                  {readable(palette)}
                   <Icon name="check" size={13} />
                 </span>
               </label>
@@ -71,11 +72,11 @@ export function AppearancePage({
             {(["queue", "findings"] as const).map((view) => (
               <button
                 type="button"
-                key={title(view)}
+                key={readable(view)}
                 aria-pressed={preview === view}
                 onClick={() => setPreview(view)}
               >
-                {title(view)}
+                {readable(view)}
               </button>
             ))}
           </div>
@@ -148,15 +149,11 @@ function AppearanceOptions<T extends string>({
               checked={selected === value}
               onChange={() => onChange(value)}
             />
-            <span>{title(value)}</span>
+            <span>{readable(value)}</span>
             <Icon name="check" size={12} />
           </label>
         ))}
       </div>
     </fieldset>
   );
-}
-
-function title(value: string) {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }

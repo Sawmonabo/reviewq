@@ -1,4 +1,4 @@
-import { useDraftCount } from "../../../hooks/useDraftCount";
+import { useDraftCount } from "./useDraftCount";
 
 // The Quit and Uninstall boxes warn while this tab holds unsent drafts, which only live in memory.
 export function DraftsLine() {

@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
+import { Policy } from "./Policy";
+import { Switch } from "./Switch";
 import type { useAgentPreferences } from "./useAgentPreferences";
 
 export function AgentPreferences({
@@ -64,52 +65,5 @@ export function AgentPreferences({
         )}
       </fieldset>
     </section>
-  );
-}
-
-export function Policy({
-  title,
-  description,
-  notice,
-  children,
-}: {
-  readonly title: string;
-  readonly description: string;
-  readonly notice?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="settings-policy">
-      <div>
-        <strong>{title}</strong>
-        <p className="meta">{description}</p>
-        {notice}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-export function Switch({
-  label,
-  checked,
-  onChange,
-}: {
-  readonly label: string;
-  readonly checked: boolean;
-  readonly onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label className="settings-switch">
-      <input
-        className="sr-only"
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        checked={checked}
-        onChange={(event) => onChange(event.currentTarget.checked)}
-      />
-      <span aria-hidden="true" />
-    </label>
   );
 }

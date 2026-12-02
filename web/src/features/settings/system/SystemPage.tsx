@@ -6,18 +6,19 @@ import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
 import { describeError, formatActivityTime, formatClockTime } from "../../../lib/presentation";
-import { Policy, Switch } from "../AgentPreferences";
+import { Policy } from "../Policy";
+import { Switch } from "../Switch";
 import { QuitDialog } from "./QuitDialog";
 import { UninstallDialog } from "./UninstallDialog";
 import { useAppInstall } from "./useAppInstall";
 import type { InstallState } from "./install-offer";
 import "./system.css";
 
-type LoginChange = {
-  readonly value?: boolean;
-  readonly pending?: boolean;
-  readonly error?: string;
-};
+// The login switch: idle has a value only once a change is read back; a failure shows a fresh read.
+type LoginSwitchState =
+  | { readonly kind: "idle"; readonly value?: boolean }
+  | { readonly kind: "saving"; readonly value: boolean }
+  | { readonly kind: "failed"; readonly error: string };
 
 const statuses: Record<SystemMode, ReactNode> = {
   installed: "Running · background service",
@@ -42,23 +43,26 @@ const desktopLines: Record<InstallState, string> = {
   other: "Open this page in Chrome or Edge to install it as an app.",
 };
 
+const byteUnits = ["kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
+
 export function SystemPage() {
   const facts = useResource("system", readSystem);
-  const [login, setLogin] = useState<LoginChange>({});
+  const [login, setLogin] = useState<LoginSwitchState>({ kind: "idle" });
   const [dialog, setDialog] = useState<"quit" | "uninstall">();
   const system = facts.data;
   const dataSize = system?.dataBytes == null ? undefined : formatBytes(system.dataBytes);
-  const startAtLogin = login.value ?? system?.startAtLogin ?? null;
+  const loginValue = login.kind === "failed" ? undefined : login.value;
+  const startAtLogin = loginValue ?? system?.startAtLogin ?? null;
 
   // Show only what the service manager reported: its read-back, or after a failure a fresh read.
   async function changeLogin(enabled: boolean) {
-    if (login.pending) return;
-    setLogin({ value: enabled, pending: true });
+    if (login.kind === "saving") return;
+    setLogin({ kind: "saving", value: enabled });
     try {
       const { data } = await setLoginStart({ enabled });
-      setLogin({ value: data.startAtLogin });
+      setLogin({ kind: "idle", value: data.startAtLogin });
     } catch (error) {
-      setLogin({ error: describeError(error) });
+      setLogin({ kind: "failed", error: describeError(error) });
       facts.retry();
     }
   }
@@ -85,7 +89,11 @@ export function SystemPage() {
                 <Policy
                   title="Start when I log in"
                   description="Runs in the background each time you log in."
-                  notice={login.error && <Notice>{login.error}</Notice>}
+                  notice={
+                    login.kind === "failed" && login.error ? (
+                      <Notice>{login.error}</Notice>
+                    ) : undefined
+                  }
                 >
                   {startAtLogin !== null && (
                     <Switch
@@ -186,8 +194,6 @@ function DesktopApp() {
     </section>
   );
 }
-
-const byteUnits = ["kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1000) {

@@ -4,6 +4,16 @@ import { checkoutSkills } from "../../api/settings";
 import { Notice } from "../../components/Notice";
 import { describeError } from "../../lib/presentation";
 
+type SkillsRead =
+  | { readonly kind: "loaded"; readonly skills: readonly Skill[] }
+  | { readonly kind: "failed"; readonly error: string };
+
+// The checkout's skill list. While a read runs, the last answer stays shown.
+type CheckoutSkillState =
+  | { readonly kind: "unread" }
+  | { readonly kind: "reading"; readonly previous?: SkillsRead | undefined }
+  | SkillsRead;
+
 export function CheckoutSkill({
   body,
   selected,
@@ -13,12 +23,15 @@ export function CheckoutSkill({
   readonly selected: Skill | null;
   readonly onSelect: (skill: Skill | null) => void;
 }) {
-  const [state, setState] = useState<{ skills?: readonly Skill[]; error?: string }>();
-  const [pending, setPending] = useState(false);
+  const [state, setState] = useState<CheckoutSkillState>({ kind: "unread" });
   const request = useRef<AbortController | undefined>(undefined);
   const provider = body.provider === "claude" ? "Claude Code" : "Codex";
   const canBrowse = Boolean(body.checkout.trim());
-  const skills = state?.skills ?? [];
+  const pending = state.kind === "reading";
+  const shown =
+    state.kind === "reading" ? state.previous : state.kind === "unread" ? undefined : state;
+  const loaded = shown?.kind === "loaded" ? shown.skills : undefined;
+  const skills = loaded ?? [];
   useEffect(() => () => request.current?.abort(), []);
 
   async function browse() {
@@ -26,14 +39,12 @@ export function CheckoutSkill({
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setPending(true);
+    setState({ kind: "reading", previous: shown });
     try {
       const { data } = await checkoutSkills(body, controller.signal);
-      if (!controller.signal.aborted) setState({ skills: data.skills });
+      if (!controller.signal.aborted) setState({ kind: "loaded", skills: data.skills });
     } catch (error) {
-      if (!controller.signal.aborted) setState({ error: describeError(error) });
-    } finally {
-      if (request.current === controller) setPending(false);
+      if (!controller.signal.aborted) setState({ kind: "failed", error: describeError(error) });
     }
   }
 
@@ -65,7 +76,7 @@ export function CheckoutSkill({
           {selected && !skills.some((skill) => skill.path === selected.path) && (
             <option value={selected.path}>
               {selected.name}
-              {state?.skills && " · Unavailable"}
+              {loaded && " · Unavailable"}
             </option>
           )}
           {skills.map((skill) => (
@@ -75,7 +86,7 @@ export function CheckoutSkill({
           ))}
         </select>
       </label>
-      {state?.error && <Notice>{state.error}</Notice>}
+      {shown?.kind === "failed" && shown.error && <Notice>{shown.error}</Notice>}
     </div>
   );
 }

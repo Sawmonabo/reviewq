@@ -14,6 +14,8 @@ type Options = {
   readonly enabled: boolean;
 };
 
+type Visit = { readonly cursor: string | undefined; readonly ids: readonly string[] };
+
 type Request = {
   readonly scope: object;
   readonly cursor: string | undefined;
@@ -21,8 +23,6 @@ type Request = {
   readonly immediate: boolean;
   readonly forward: boolean;
 };
-
-type Visit = { readonly cursor: string | undefined; readonly ids: readonly string[] };
 
 type Page = {
   readonly request: Request;
@@ -35,6 +35,13 @@ type Result = {
   readonly page?: Page | undefined;
   readonly error?: string;
 };
+
+// The current request: not asked while disabled, waiting, answered, or failed with its sentence.
+type CatalogLookupState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "answered" }
+  | { readonly kind: "failed"; readonly error: string };
 
 const empty: readonly CatalogItem[] = [];
 
@@ -66,8 +73,9 @@ export function useCatalogLookup({
   );
   const request = requested?.scope === scope ? requested : first;
   const page = result?.page?.request.scope === scope ? result.page : undefined;
-  const pending = enabled && result?.request !== request;
-  const error = result?.request === request ? result.error : undefined;
+  const state = lookupState(enabled, result, request);
+  const pending = state.kind === "pending";
+  const error = state.kind === "failed" ? state.error : undefined;
 
   const bindRead = useEffectEvent(() => {
     const body = {
@@ -164,4 +172,17 @@ export function useCatalogLookup({
       });
     },
   };
+}
+
+function lookupState(
+  enabled: boolean,
+  result: Result | undefined,
+  request: Request,
+): CatalogLookupState {
+  if (result?.request === request) {
+    return result.error === undefined
+      ? { kind: "answered" }
+      : { kind: "failed", error: result.error };
+  }
+  return enabled ? { kind: "pending" } : { kind: "idle" };
 }

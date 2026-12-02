@@ -4,6 +4,7 @@ import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import type { CatalogConnection } from "../scope-draft";
+import { canSearch } from "./picker-items";
 import { useCatalogLookup } from "./useCatalogLookup";
 
 export function SavedFilterPicker({
@@ -69,7 +70,7 @@ export function SavedFilterPicker({
           onChange={(event) => {
             const value = event.currentTarget.value;
             setQuery(value);
-            if (value.trim().length >= 2) setOpen(true);
+            if (canSearch(value)) setOpen(true);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) {

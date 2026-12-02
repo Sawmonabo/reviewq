@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { lostReply, quitReviewQ, stillAnswers } from "../../../api/system";
+import { quitReviewQ } from "../../../api/system";
 import { Modal } from "../../../components/Modal";
 import { Notice } from "../../../components/Notice";
 import { Wordmark } from "../../../components/Wordmark";
-import { describeError } from "../../../lib/presentation";
 import { DraftsLine } from "./DraftsLine";
+import { afterLostReply } from "./lost-reply";
 
 export function QuitDialog({
   startAtLogin,
@@ -19,14 +19,9 @@ export function QuitDialog({
   async function quit() {
     setBusy(true);
     setError(undefined);
-    try {
-      await quitReviewQ();
-      return showStopped();
-    } catch (failure) {
-      if (!lostReply(failure)) setError(describeError(failure));
-      else if (await stillAnswers()) setError("Couldn’t reach ReviewQ. Try again.");
-      else return showStopped();
-    }
+    const failure = await afterLostReply(quitReviewQ, showStopped);
+    if (failure === undefined) return;
+    setError(failure);
     setBusy(false);
   }
 

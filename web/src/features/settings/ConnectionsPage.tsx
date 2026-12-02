@@ -3,6 +3,20 @@ import { Notice } from "../../components/Notice";
 import gitlabLogo from "./gitlab.svg";
 import jiraLogo from "./jira.svg";
 
+// One card's condition. The badge reads the kind; the line under it reads the account when known.
+type ConnectionCardState =
+  | { readonly kind: "verified"; readonly label: string }
+  | { readonly kind: "edited" }
+  | { readonly kind: "configured"; readonly identity?: Identity | undefined }
+  | { readonly kind: "disconnected"; readonly identity?: Identity | undefined };
+
+const badges: Record<ConnectionCardState["kind"], string> = {
+  verified: "Test passed",
+  edited: "Draft settings",
+  configured: "Configured",
+  disconnected: "Disconnected",
+};
+
 export function ConnectionsPage({
   snapshot,
   draft,
@@ -11,8 +25,7 @@ export function ConnectionsPage({
   verified,
   errors,
   busy,
-  onGitLab,
-  onJira,
+  onConnection,
   onToken,
   onCheck,
   onDisconnect,
@@ -24,8 +37,7 @@ export function ConnectionsPage({
   readonly verified: Partial<Record<Provider, Identity>>;
   readonly errors: Partial<Record<Provider, string>>;
   readonly busy: boolean;
-  readonly onGitLab: (origin: string) => void;
-  readonly onJira: (jira: SettingsDraft["jira"]) => void;
+  readonly onConnection: <P extends Provider>(provider: P, values: SettingsDraft[P]) => void;
   readonly onToken: (provider: Provider, token: string) => void;
   readonly onCheck: (provider: Provider) => void;
   readonly onDisconnect: (provider: Provider) => void;
@@ -42,14 +54,7 @@ export function ConnectionsPage({
             : draft.jira.site !== (snapshot.connections.jira.site ?? "") ||
               draft.jira.email !== (snapshot.connections.jira.email ?? "") ||
               draft.jira.tokenType !== (snapshot.connections.jira.tokenType ?? "unscoped"));
-        const label = verified[provider]?.label;
-        const status = label
-          ? "Test passed"
-          : changed
-            ? "Draft settings"
-            : connection.configured
-              ? "Configured"
-              : "Disconnected";
+        const state = cardState(verified[provider]?.label, changed, connection);
         const token = (
           <label className="field">
             {isGitLab ? "Personal access token" : "API token"}
@@ -78,9 +83,9 @@ export function ConnectionsPage({
               </div>
               <span
                 className="settings-state"
-                data-active={Boolean(label) || (!changed && connection.configured) || undefined}
+                data-active={state.kind === "verified" || state.kind === "configured" || undefined}
               >
-                {status}
+                {badges[state.kind]}
               </span>
             </div>
             <div className="settings-fields">
@@ -91,7 +96,9 @@ export function ConnectionsPage({
                     <input
                       type="url"
                       value={draft.gitlab.origin}
-                      onChange={(event) => onGitLab(event.currentTarget.value)}
+                      onChange={(event) =>
+                        onConnection("gitlab", { origin: event.currentTarget.value })
+                      }
                       placeholder="https://gitlab.example.com"
                     />
                   </label>
@@ -105,7 +112,7 @@ export function ConnectionsPage({
                       type="url"
                       value={draft.jira.site}
                       onChange={(event) =>
-                        onJira({ ...draft.jira, site: event.currentTarget.value })
+                        onConnection("jira", { ...draft.jira, site: event.currentTarget.value })
                       }
                       placeholder="https://team.atlassian.net"
                     />
@@ -116,7 +123,7 @@ export function ConnectionsPage({
                       type="email"
                       value={draft.jira.email}
                       onChange={(event) =>
-                        onJira({ ...draft.jira, email: event.currentTarget.value })
+                        onConnection("jira", { ...draft.jira, email: event.currentTarget.value })
                       }
                     />
                   </label>
@@ -126,7 +133,7 @@ export function ConnectionsPage({
                     <select
                       value={draft.jira.tokenType}
                       onChange={(event) =>
-                        onJira({
+                        onConnection("jira", {
                           ...draft.jira,
                           tokenType: event.currentTarget.value === "scoped" ? "scoped" : "unscoped",
                         })
@@ -141,14 +148,11 @@ export function ConnectionsPage({
             </div>
             {errors[provider] && <Notice>{errors[provider]}</Notice>}
             <div className="settings-connection-footer">
-              <p className={label ? "connection-verified meta" : "meta"} role="status">
-                {label
-                  ? `Connected as ${label}`
-                  : changed
-                    ? "Test the connection to check these edits."
-                    : connection.identity
-                      ? `Account · ${connection.identity.label}`
-                      : "Enter an address and token to connect."}
+              <p
+                className={state.kind === "verified" ? "connection-verified meta" : "meta"}
+                role="status"
+              >
+                {footerLine(state)}
               </p>
               <div className="actions">
                 {connection.configured && (
@@ -175,4 +179,31 @@ export function ConnectionsPage({
       })}
     </div>
   );
+}
+
+function cardState(
+  label: string | undefined,
+  changed: boolean,
+  connection: { readonly configured: boolean; readonly identity: Identity | null },
+): ConnectionCardState {
+  if (label) return { kind: "verified", label };
+  if (changed) return { kind: "edited" };
+  const identity = connection.identity ?? undefined;
+  return connection.configured
+    ? { kind: "configured", identity }
+    : { kind: "disconnected", identity };
+}
+
+// A saved connection without an account leaves the line empty rather than asking to connect.
+function footerLine(state: ConnectionCardState) {
+  switch (state.kind) {
+    case "verified":
+      return `Connected as ${state.label}`;
+    case "edited":
+      return "Test the connection to check these edits.";
+    case "configured":
+    case "disconnected":
+      if (state.identity) return `Account · ${state.identity.label}`;
+      return state.kind === "configured" ? "" : "Enter an address and token to connect.";
+  }
 }

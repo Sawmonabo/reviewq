@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { lostReply, stillAnswers, uninstallReviewQ } from "../../../api/system";
+import { uninstallReviewQ } from "../../../api/system";
 import { Modal } from "../../../components/Modal";
 import { Notice } from "../../../components/Notice";
 import { Wordmark } from "../../../components/Wordmark";
-import { describeError } from "../../../lib/presentation";
 import { DraftsLine } from "./DraftsLine";
+import { afterLostReply } from "./lost-reply";
 import { markUninstallStarted } from "./uninstall-state";
 
 export function UninstallDialog({
@@ -21,15 +21,12 @@ export function UninstallDialog({
   async function uninstall() {
     setBusy(true);
     setError(undefined);
-    try {
-      await uninstallReviewQ({ deleteData });
-      return markUninstallStarted();
-    } catch (failure) {
-      if (!lostReply(failure)) setError(describeError(failure));
-      else if (await stillAnswers()) setError("Couldn’t reach ReviewQ. Try again.");
-      // With no reply and no answer, the uninstall most likely started.
-      else return markUninstallStarted();
-    }
+    const failure = await afterLostReply(
+      () => uninstallReviewQ({ deleteData }),
+      markUninstallStarted,
+    );
+    if (failure === undefined) return;
+    setError(failure);
     setBusy(false);
   }
 

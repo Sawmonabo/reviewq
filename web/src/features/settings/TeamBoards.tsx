@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
+  BoardType,
   CatalogItem,
   CatalogResponse,
   SaveSettingsBoardScope,
@@ -16,11 +17,9 @@ import { SavedFilterPicker } from "./catalog/SavedFilterPicker";
 import { boardIncludesRepository, settingsFocus, toggleMembership } from "./scope-draft";
 import type { CatalogConnection } from "./scope-draft";
 
-type StatusCatalog = {
-  readonly entries: ReadonlyMap<string, CatalogItem>;
-  readonly next: string | null;
-};
-const boardReadBatch = 3;
+// A board the provider confirmed, with its type.
+export type VerifiedBoard = CatalogItem & { readonly boardType: BoardType };
+
 type Props = {
   readonly active: boolean;
   readonly boards: readonly SaveSettingsBoardScope[];
@@ -32,10 +31,28 @@ type Props = {
   readonly onDismissCatalog: () => void;
   readonly onRepositories: () => void;
   readonly showErrors: boolean;
-  readonly onAdd: (items: readonly CatalogItem[]) => void;
+  readonly onAdd: (items: readonly VerifiedBoard[]) => void;
   readonly onChange: (board: SaveSettingsBoardScope) => void;
   readonly onRemove: (scopeId: string) => void;
 };
+
+type StatusCatalog = {
+  readonly entries: ReadonlyMap<string, CatalogItem>;
+  readonly next: string | null;
+};
+
+// The status list shared by every board. A read or a failure keeps the pages already loaded.
+type BoardStatusesState =
+  | { readonly kind: "none" }
+  | { readonly kind: "reading"; readonly previous?: StatusCatalog | undefined }
+  | ({ readonly kind: "loaded" } & StatusCatalog)
+  | {
+      readonly kind: "failed";
+      readonly error: string;
+      readonly previous?: StatusCatalog | undefined;
+    };
+
+const boardReadBatch = 3;
 
 export function TeamBoards({
   active,
@@ -53,9 +70,8 @@ export function TeamBoards({
   onRemove,
 }: Props) {
   const [metadata, setMetadata] = useState<ReadonlyMap<string, CatalogItem>>(() => new Map());
-  const [statuses, setStatuses] = useState<StatusCatalog>();
-  const [statusError, setStatusError] = useState<string>();
-  const [readingStatuses, setReadingStatuses] = useState(false);
+  const [statusState, setStatusState] = useState<BoardStatusesState>({ kind: "none" });
+  const statuses = loadedStatuses(statusState);
   const enabledCount = boards.filter((board) => board.enabled).length;
   const statusRequest = useRef<AbortController | undefined>(undefined);
 
@@ -69,7 +85,7 @@ export function TeamBoards({
   async function add(items: readonly CatalogItem[], modalSignal: AbortSignal) {
     const requests = new AbortController();
     const signal = AbortSignal.any([modalSignal, requests.signal]);
-    const verified: CatalogItem[] = [];
+    const verified: VerifiedBoard[] = [];
     try {
       for (let start = 0; start < items.length; start += boardReadBatch) {
         signal.throwIfAborted();
@@ -102,8 +118,7 @@ export function TeamBoards({
     if (disabled || statusRequest.current || (more ? !statuses?.next : statuses)) return;
     const controller = new AbortController();
     statusRequest.current = controller;
-    setReadingStatuses(true);
-    setStatusError(undefined);
+    setStatusState({ kind: "reading", previous: statuses });
     const cursor = more ? statuses?.next : undefined;
     try {
       const { data } = await browseCatalog(
@@ -114,14 +129,12 @@ export function TeamBoards({
       if (cursor && data.nextCursor === cursor) throw new Error("Jira repeated a status page.");
       const entries = new Map(more ? statuses?.entries : undefined);
       for (const item of data.items) entries.set(item.id, item);
-      setStatuses({ entries, next: data.nextCursor });
+      setStatusState({ kind: "loaded", entries, next: data.nextCursor });
     } catch (error) {
-      if (!controller.signal.aborted) setStatusError(describeError(error));
+      if (!controller.signal.aborted)
+        setStatusState({ kind: "failed", error: describeError(error), previous: statuses });
     } finally {
-      if (statusRequest.current === controller) {
-        statusRequest.current = undefined;
-        if (!controller.signal.aborted) setReadingStatuses(false);
-      }
+      if (statusRequest.current === controller) statusRequest.current = undefined;
     }
   }
 
@@ -146,6 +159,7 @@ export function TeamBoards({
             detail: [metadata.get(board.boardId)?.path, readable(board.type)]
               .filter(Boolean)
               .join(" · "),
+            known: true,
           }))}
           onClose={onDismissCatalog}
           onAdd={add}
@@ -167,9 +181,7 @@ export function TeamBoards({
           connection={connection}
           connectionEpoch={connectionEpoch}
           metadata={metadata.get(board.boardId)}
-          statuses={statuses}
-          statusError={statusError}
-          readingStatuses={readingStatuses}
+          statusState={statusState}
           onReadStatuses={(more) => void readStatuses(more)}
           disabled={disabled}
           showErrors={showErrors}
@@ -194,9 +206,7 @@ function BoardEditor({
   connection,
   connectionEpoch,
   metadata,
-  statuses,
-  statusError,
-  readingStatuses,
+  statusState,
   onReadStatuses,
   disabled,
   showErrors,
@@ -211,9 +221,7 @@ function BoardEditor({
   readonly connection: CatalogConnection;
   readonly connectionEpoch: number;
   readonly metadata: CatalogItem | undefined;
-  readonly statuses: StatusCatalog | undefined;
-  readonly statusError: string | undefined;
-  readonly readingStatuses: boolean;
+  readonly statusState: BoardStatusesState;
   readonly onReadStatuses: (more?: boolean) => void;
   readonly disabled: boolean;
   readonly showErrors: boolean;
@@ -222,6 +230,9 @@ function BoardEditor({
   readonly onRepositories: Props["onRepositories"];
 }) {
   const [opened, setOpened] = useState(initiallyOpen);
+  const statuses = loadedStatuses(statusState);
+  const statusError = statusState.kind === "failed" ? statusState.error : undefined;
+  const readingStatuses = statusState.kind === "reading";
   const choose = active && opened;
   const [projectKeys, setProjectKeys] = useState(board.jiraProjectKeys.join(", "));
   const [filterLabel, setFilterLabel] = useState<string>();
@@ -435,6 +446,14 @@ async function readBoard(connection: CatalogConnection, id: string, signal: Abor
     signal,
   );
   const item = result.data.items.find((entry) => entry.id === id && entry.boardId === id);
-  if (!item?.boardType) throw new Error("Jira did not verify this board or its type.");
+  if (!hasBoardType(item)) throw new Error("Jira did not verify this board or its type.");
   return { data: item, cursor: result.cursor };
+}
+
+function hasBoardType(item: CatalogItem | undefined): item is VerifiedBoard {
+  return Boolean(item?.boardType);
+}
+
+function loadedStatuses(state: BoardStatusesState): StatusCatalog | undefined {
+  return state.kind === "loaded" ? state : state.kind === "none" ? undefined : state.previous;
 }

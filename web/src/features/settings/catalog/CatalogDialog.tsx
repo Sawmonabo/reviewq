@@ -7,12 +7,16 @@ import { Icon } from "../../../components/Icon";
 import { Modal } from "../../../components/Modal";
 import { describeError } from "../../../lib/presentation";
 import type { CatalogConnection } from "../scope-draft";
-import { catalogChoice, pickerText } from "./picker-items";
+import { canSearch, catalogChoice, pickerText } from "./picker-items";
 import type { PickerChoice, PickerKind } from "./picker-items";
 import { useCatalogLookup } from "./useCatalogLookup";
 import "./picker.css";
 
 type Option = PickerChoice & { readonly item?: CatalogItem };
+
+// The line under the results, in the order it is decided.
+type CatalogStatus =
+  "confirming" | "loading" | "paged" | "options" | "no_match" | "too_short" | "none" | "search";
 
 const repositoryViews = {
   member: "Member projects",
@@ -56,7 +60,7 @@ export function CatalogDialog({
   }, []);
   const listId = useId();
   const term = query.trim();
-  const canSearch = Array.from(term).length >= 2 || /^[0-9]$/u.test(term);
+  const searchable = canSearch(term, true);
   const lookup = useCatalogLookup({
     connection,
     connectionEpoch,
@@ -64,7 +68,7 @@ export function CatalogDialog({
     browseKind: kind === "reviewers" ? "reviewerSuggestions" : kind,
     query: term,
     view: kind === "projects" ? view : undefined,
-    enabled: term ? canSearch : canBrowse,
+    enabled: term ? searchable : canBrowse,
   });
   const text = pickerText[kind];
   const addedIds = new Set(added);
@@ -90,23 +94,22 @@ export function CatalogDialog({
   const visibleSelected = new Set([...selected.keys()].filter((id) => options.has(id)));
   const hasOptions = options.size + trackedOptions.length > 0;
   const paged = lookup.hasPrevious || lookup.hasNext;
-  const status = confirming
-    ? "Checking Jira board details…"
+  const status: CatalogStatus = confirming
+    ? "confirming"
     : lookup.pending
-      ? term
-        ? "Searching…"
-        : "Loading choices…"
+      ? "loading"
       : paged
-        ? `Page ${lookup.page}`
+        ? "paged"
         : hasOptions
-          ? ""
-          : term && canSearch
-            ? `No matching ${text.plural}.`
+          ? "options"
+          : term && searchable
+            ? "no_match"
             : term
-              ? "Enter at least two characters to search."
+              ? "too_short"
               : canBrowse
-                ? `No ${text.plural} available.`
-                : `Search to find ${text.plural}.`;
+                ? "none"
+                : "search";
+  const statusText = statusLabel(status, term, lookup.page, text.plural);
 
   useEffect(() => () => confirmRequest.current?.abort(), []);
   useLayoutEffect(() => {
@@ -132,7 +135,7 @@ export function CatalogDialog({
     const focus = event.key === "ArrowUp" ? results.at(-1) : results[0];
     if (event.key === "Enter" || focus) event.preventDefault();
     if (focus) focus.focus();
-    else if (event.key === "Enter" && (canSearch || (!term && canBrowse))) lookup.search();
+    else if (event.key === "Enter" && (searchable || (!term && canBrowse))) lookup.search();
   }
 
   function choose(keys: Selection) {
@@ -198,7 +201,7 @@ export function CatalogDialog({
               </Text>
               <Text slot="description" elementType="small">
                 {option.detail && <span>{option.detail}</span>}
-                {option.label !== `${text.source} #${option.id}` && (
+                {option.known && (
                   <span>
                     {text.source} #{option.id}
                   </span>
@@ -327,13 +330,13 @@ export function CatalogDialog({
             </ListBox>
           ) : (
             <p className="catalog-placeholder meta" role="status">
-              {lookup.error ? "" : status}
+              {lookup.error ? "" : statusText}
             </p>
           )}
         </div>
         <div className="catalog-feedback">
           <p className="meta" role="status">
-            {addError || lookup.error || (hasOptions ? status : "")}
+            {addError || lookup.error || (hasOptions ? statusText : "")}
           </p>
           {lookup.error && (
             <button ref={pageButton} type="button" disabled={confirming} onClick={lookup.retry}>
@@ -393,6 +396,27 @@ export function CatalogDialog({
       </div>
     </Modal>
   );
+}
+
+function statusLabel(status: CatalogStatus, term: string, page: number, plural: string) {
+  switch (status) {
+    case "confirming":
+      return "Checking Jira board details…";
+    case "loading":
+      return term ? "Searching…" : "Loading choices…";
+    case "paged":
+      return `Page ${page}`;
+    case "options":
+      return "";
+    case "no_match":
+      return `No matching ${plural}.`;
+    case "too_short":
+      return "Enter at least two characters to search.";
+    case "none":
+      return `No ${plural} available.`;
+    case "search":
+      return `Search to find ${plural}.`;
+  }
 }
 
 function matchesQuery(choice: PickerChoice, query: string) {

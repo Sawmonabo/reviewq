@@ -1,58 +1,8 @@
 import { useEffect } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent } from "react";
 import { Icon } from "../../components/Icon";
-
-const pages = [
-  {
-    id: "connections",
-    title: "Connections",
-    icon: "plug",
-    group: "Workspace",
-    description: "Manage the accounts ReviewQ uses for merge requests, tickets and discussions.",
-  },
-  {
-    id: "scope",
-    title: "Review scope",
-    icon: "board",
-    group: null,
-    description:
-      "Choose which tickets enter the queue and whose GitLab activity counts as your team’s.",
-  },
-  {
-    id: "repositories",
-    title: "Repositories",
-    icon: "folder",
-    group: null,
-    description: "Choose a checkout, review skills and Jira boards for each GitLab project.",
-  },
-  {
-    id: "agents",
-    title: "Agents",
-    icon: "automation",
-    group: "Review workflow",
-    description: "Control how registered reviews resume and how follow-ups start.",
-  },
-  {
-    id: "appearance",
-    title: "Appearance",
-    icon: "palette",
-    group: "App",
-    description: "Choose how your review queue and reports look in this browser.",
-  },
-  {
-    id: "system",
-    title: "System",
-    icon: "system",
-    group: null,
-    description: "See what is running, install ReviewQ as an app, quit or uninstall.",
-  },
-] as const;
-
-export type Page = (typeof pages)[number]["id"];
-
-export function savedPage(value: unknown): Page {
-  return pages.find(({ id }) => id === value)?.id ?? "connections";
-}
+import { pages } from "./settings-pages";
+import type { Page } from "./settings-pages";
 
 export function SettingsNavigation({
   active,
@@ -131,38 +81,5 @@ export function SettingsNavigation({
         ))}
       </div>
     </div>
-  );
-}
-
-export function SettingsPage({
-  page,
-  active,
-  action,
-  children,
-}: {
-  readonly page: Page;
-  readonly active: Page;
-  readonly action?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  const heading = pages.find(({ id }) => id === page);
-  return (
-    <section
-      className="settings-page"
-      id={`settings-page-${page}`}
-      role="tabpanel"
-      tabIndex={0}
-      aria-labelledby={`settings-tab-${page}`}
-      hidden={page !== active}
-    >
-      <header className="settings-page-heading">
-        <div>
-          <h3>{heading?.title}</h3>
-          <p className="meta">{heading?.description}</p>
-        </div>
-        {action}
-      </header>
-      {children}
-    </section>
   );
 }

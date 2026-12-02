@@ -6,6 +6,7 @@ import type {
 } from "../../api/generated";
 import { Icon } from "../../components/Icon";
 import { CatalogDialog } from "./catalog/CatalogDialog";
+import { repositoryName } from "./catalog/picker-items";
 import { CheckoutSkill } from "./CheckoutSkill";
 import { boardIncludesRepository, settingsFocus } from "./scope-draft";
 import type { CatalogConnection } from "./scope-draft";
@@ -13,7 +14,7 @@ import type { CatalogConnection } from "./scope-draft";
 export function Repositories({
   boards,
   repositories,
-  gitlab,
+  gitHostingDraft,
   connection,
   connectionEpoch,
   disabled,
@@ -26,7 +27,7 @@ export function Repositories({
 }: {
   readonly boards: readonly SaveSettingsBoardScope[];
   readonly repositories: readonly SaveSettingsRepositoryBinding[];
-  readonly gitlab: GitlabDraft;
+  readonly gitHostingDraft: GitlabDraft;
   readonly connection: CatalogConnection;
   readonly connectionEpoch: number;
   readonly disabled: boolean;
@@ -47,8 +48,9 @@ export function Repositories({
           added={repositories.map((repo) => repo.projectId)}
           tracked={repositories.map((repo) => ({
             id: repo.projectId,
-            label: repo.path.split("/").at(-1) ?? repo.path,
+            label: repositoryName(repo.path),
             detail: repo.path,
+            known: true,
           }))}
           onClose={onDismissCatalog}
           onAdd={onAdd}
@@ -102,7 +104,6 @@ export function Repositories({
                     <input
                       type="checkbox"
                       checked={boardIncludesRepository(board, repo)}
-                      disabled={repo.boardSelection === "any"}
                       onChange={(event) =>
                         onMembership(board.scopeId, repo.projectId, event.currentTarget.checked)
                       }
@@ -144,7 +145,7 @@ export function Repositories({
                     provider,
                     repo.projectId,
                     repo.checkout,
-                    gitlab.origin,
+                    gitHostingDraft.origin,
                     connection.expectedRevision,
                     connectionEpoch,
                   ])}
@@ -152,7 +153,7 @@ export function Repositories({
                     expectedRevision: connection.expectedRevision,
                     projectId: repo.projectId,
                     checkout: repo.checkout ?? "",
-                    gitlab,
+                    gitlab: gitHostingDraft,
                     token: connection.token,
                     provider,
                   }}
