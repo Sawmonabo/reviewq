@@ -381,23 +381,26 @@
   color: var(--muted);
   padding: 2px 6px;
 }
-.row-tag[data-review-kind] {
+:is(.row-tag, .drawer-state)[data-review-kind] {
   border-color: var(--control-line);
   background: var(--control);
 }
-.row-tag:is([data-review-kind="commented"], [data-review-kind="decision_required"]) {
+:is(.row-tag, .drawer-state):is(
+  [data-review-kind="commented"],
+  [data-review-kind="decision_required"]
+) {
   border-color: #4c3f62;
   background: #1e1828;
   color: #c3b6df;
 }
 /*
  * A tag's kind is a review's `StageReason` or `QueueStatus`. Amber: an agent or a thread is stopped
- * until the user acts. Teal: results to read. Violet: the user's own comments or pending decision.
- * The review drawer's thread tags share the thread reply and reviewed colours.
+ * until the user acts. Teal: results and thread updates to read. Violet: the user's own comments or
+ * pending decision. The opened review's state badge takes the same colours. The review drawer's
+ * thread tags share the thread reply and reviewed colours.
  */
-.row-tag:is(
+:is(.row-tag, .drawer-state):is(
   [data-review-kind="thread_reply"],
-  [data-review-kind="discussion_update"],
   [data-review-kind="followup"],
   [data-review-kind="agent_input"],
   [data-review-kind="permission_required"],
@@ -409,7 +412,7 @@
   background: var(--amber-bg);
   color: var(--amber);
 }
-.row-tag:is(
+:is(.row-tag, .drawer-state):is(
   [data-review-kind="lead_working"],
   [data-review-kind="session_working"],
   [data-review-kind="awaiting_merge"],
@@ -419,12 +422,19 @@
   background: var(--green-bg);
   color: var(--green);
 }
-.row-tag:is([data-review-kind="followup_pending"], [data-review-kind="waiting_author"]) {
+:is(.row-tag, .drawer-state):is(
+  [data-review-kind="followup_pending"],
+  [data-review-kind="waiting_author"]
+) {
   border-color: #344765;
   background: var(--selected);
   color: var(--link);
 }
-.row-tag:is([data-review-kind="report_ready"], [data-review-kind="followup_ready"]) {
+:is(.row-tag, .drawer-state):is(
+  [data-review-kind="report_ready"],
+  [data-review-kind="followup_ready"],
+  [data-review-kind="discussion_update"]
+) {
   border-color: var(--report-line);
   background: var(--report-bg);
   color: var(--report-text);
@@ -449,7 +459,10 @@
 .activity-status[data-review-kind="agent_failed"] {
   color: var(--red);
 }
-.row-tag:is([data-review-kind="report_failed"], [data-review-kind="agent_failed"]) {
+:is(.row-tag, .drawer-state):is(
+  [data-review-kind="report_failed"],
+  [data-review-kind="agent_failed"]
+) {
   border-color: #74453e;
   background: var(--red-bg);
   color: var(--red);

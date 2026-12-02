@@ -105,7 +105,7 @@ This decides what lands in your queue. A merge request shows up when its title o
 | `No review run started` | Nobody has reviewed it with ReviewQ yet. |
 | `Working` | The agent is reviewing now. |
 | `Awaiting input` | The agent asked you a question. |
-| `Agent report ready` | The findings are waiting for you. |
+| `New report` | The findings are waiting for you. |
 | `New commits need review` | The author pushed after your last review. |
 | `New replies · 2` | Two new replies to your comments. |
 | `✓ Reviewed` | You are done with it for now. |

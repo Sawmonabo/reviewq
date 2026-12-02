@@ -19,7 +19,7 @@ Review runs           Search ticket or title…                    Files  ·  Ge
                       Review                       Details       src/clock.rs ▾              +12 −3
                       ENG-41  parser !27            SA Sawmon     18  18   fn read_clock() {
                       Retain review timestamps        Author        19 +     clock.sample()
-                      Codex · Lead working                            ▾  1 open thread
+                      Codex · Working                                 ▾  1 open thread
 Notifications 2
 Settings
 ```

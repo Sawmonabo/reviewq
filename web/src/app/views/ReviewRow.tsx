@@ -42,7 +42,6 @@ export function ReviewRow({
     (tracked || status !== "needs_review") &&
     !(row.mrState === "open" && activityStatusShown(status, row.focusedActivity)) &&
     row.currentDisposition !== status &&
-    !(currentReport && status === "report_ready") &&
     !(changed && status === "followup");
   return (
     <button
@@ -88,11 +87,6 @@ export function ReviewRow({
           {showReason && (
             <span className="row-tag" data-review-kind={status}>
               {reviewReasonLabel(status)}
-            </span>
-          )}
-          {currentReport && (
-            <span className="row-tag" data-review-kind="report_ready">
-              Agent report ready
             </span>
           )}
           {row.currentDisposition && row.currentDisposition !== "needs_review" && (

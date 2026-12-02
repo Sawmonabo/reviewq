@@ -113,10 +113,10 @@ export function RunRow({
   );
 }
 
-/** The run's tag: merged and closed reviews say so, and a review awaiting merge says only that. */
+/** The run's tag: merged and closed reviews say so; any other review shows its reason. */
 function runRowLabel(row: RunCard) {
   if (row.mrState === "merged") return "Merged";
   if (row.mrState === "closed") return "Closed";
   if (!row.reasonKind) return undefined;
-  return row.reasonKind === "awaiting_merge" ? "Awaiting merge" : reviewReasonLabel(row.reasonKind);
+  return reviewReasonLabel(row.reasonKind);
 }

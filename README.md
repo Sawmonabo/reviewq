@@ -29,7 +29,7 @@ ReviewQ lists the merge requests waiting on you and has an AI agent review each 
 
 ## Day to day
 
-- **One queue** with a status on every row, such as `Working`, `Awaiting input`, `Agent report ready` or `New reply`.
+- **One queue** with a status on every row, such as `Working`, `Awaiting input`, `New report` or `New reply`.
 - **Follow-ups.** When the author replies or pushes new commits, the row says so. ReviewQ can re-check replies by itself.
 - **Local.** The dashboard runs on `127.0.0.1`, your tokens stay on your machine, and ReviewQ only reads from GitLab and Jira.
 
