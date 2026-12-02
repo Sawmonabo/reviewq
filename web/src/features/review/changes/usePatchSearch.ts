@@ -3,6 +3,7 @@ import type { PatchSearch } from "../../../api/generated";
 import { readPatchSearch } from "../../../api/patch-search";
 import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";
+import { readUntilHits } from "../skip-empty-pages";
 
 export function usePatchSearch(
   reviewId: string,
@@ -24,16 +25,15 @@ export function usePatchSearch(
         ...(visibleFileId && { visibleFileId }),
       });
     }
-    let page = await read(cursor);
     // A bounded server scan may report progress without any results in this page.
-    for (
-      let scanned = 0;
-      scanned < 4 && !page.data.items.length && page.data.nextCursor;
-      scanned++
-    ) {
-      signal.throwIfAborted();
-      page = await read(page.data.nextCursor);
-    }
+    const page = await readUntilHits({
+      first: cursor,
+      read,
+      hasHits: (next) => next.data.items.length > 0,
+      nextCursor: (next) => next.data.nextCursor,
+      limit: 4,
+      beforeRead: () => signal.throwIfAborted(),
+    });
     signal.throwIfAborted();
     if (page.data.items.length) setLastResults({ key, data: page.data });
     return page;

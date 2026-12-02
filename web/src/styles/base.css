@@ -418,7 +418,22 @@ legend {
 /* The inset focus ring. */
 .patch-row:focus,
 .filter-control:focus-within,
-.filter-control[aria-expanded="true"] {
+.filter-control[aria-expanded="true"],
+.conversation-filter-panel input:focus-visible + span {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
+}
+/* The keyboard focus ring moved inside the element; its colours stay those of :focus-visible. */
+.changes-picker-file:focus-visible,
+:is(.patch-source, .patch-source-window):focus-visible {
+  outline-offset: -2px;
+}
+/* The status dot, in the colour of its label. */
+.activity-status::before,
+.session-menu-status::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
 }

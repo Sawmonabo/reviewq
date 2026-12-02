@@ -7,6 +7,7 @@ import type { SessionAddress } from "../../../../api/transcripts";
 import { Icon } from "../../../../components/Icon";
 import { describeError } from "../../../../lib/presentation";
 import { onReaderInput } from "../reader-input";
+import { readUntilHits } from "../../skip-empty-pages";
 import { clearOccurrence, holdOccurrence, prepareDestination } from "./destination";
 import type { PreparedDestination } from "./destination";
 import "./find.css";
@@ -422,20 +423,20 @@ async function readMatches(
   start: string | undefined,
   signal: AbortSignal,
 ) {
-  let cursor = start;
   let partial = false;
-  for (;;) {
-    const page = await searchWithRetry(
-      target,
-      { q: query, reverse, ...(cursor ? { cursor } : {}) },
-      signal,
-    );
-    partial ||= page.availability === "partial";
-    if (!page.nextCursor || page.hits.length)
-      return partial ? { ...page, availability: "partial" as const } : page;
-    if (page.nextCursor === cursor) throw new Error("Conversation Find received a repeated page.");
-    cursor = page.nextCursor;
-  }
+  const page = await readUntilHits({
+    first: start,
+    read: (cursor) =>
+      searchWithRetry(target, { q: query, reverse, ...(cursor ? { cursor } : {}) }, signal),
+    hasHits: (read) => read.hits.length > 0,
+    nextCursor: (read) => read.nextCursor,
+    onPage: (read, cursor) => {
+      partial ||= read.availability === "partial";
+      if (!read.hits.length && read.nextCursor && read.nextCursor === cursor)
+        throw new Error("Conversation Find received a repeated page.");
+    },
+  });
+  return partial ? { ...page, availability: "partial" as const } : page;
 }
 
 async function searchWithRetry(

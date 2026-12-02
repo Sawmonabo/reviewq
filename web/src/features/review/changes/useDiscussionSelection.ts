@@ -3,6 +3,7 @@ import { readDiscussionDestination } from "../../../api/discussion-search";
 import { watchResources } from "../../../api/events";
 import type { DiscussionDestination, DiscussionSearchMatch } from "../../../api/generated";
 import { describeError } from "../../../lib/presentation";
+import { READING_KEYS } from "../reading-keys";
 import { highlightNote } from "./note-highlight";
 
 /**
@@ -19,7 +20,6 @@ type SelectionState =
 type Confirmed = { readonly value: DiscussionDestination; readonly hit: string };
 
 const NONE: SelectionState = { kind: "none" };
-const readingKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 export function useDiscussionSelection(
   reviewId: string,
@@ -99,7 +99,7 @@ export function useDiscussionSelection(
   useEffect(() => {
     const events = new AbortController();
     function interrupt(event: Event) {
-      if (!event.isTrusted || (event instanceof KeyboardEvent && !readingKeys.has(event.key)))
+      if (!event.isTrusted || (event instanceof KeyboardEvent && !READING_KEYS.has(event.key)))
         return;
       active.current?.abort();
     }

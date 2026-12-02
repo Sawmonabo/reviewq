@@ -1,3 +1,4 @@
+import { canHighlight, setHighlight } from "../../highlight";
 import type { PatchRow } from "./rows";
 import { patchPaintRange } from "./text";
 import type { PatchText } from "./text";
@@ -8,12 +9,7 @@ const SYNTAX =
 const paint = new Map<string, Highlight>();
 
 export function setPatchMatch(ranges: readonly Range[]) {
-  if (typeof CSS.highlights === "undefined" || typeof Highlight === "undefined") return;
-  if (ranges.length) {
-    const highlight = new Highlight(...ranges);
-    highlight.priority = 2;
-    CSS.highlights.set("reviewq-patch-match", highlight);
-  } else CSS.highlights.delete("reviewq-patch-match");
+  setHighlight("reviewq-patch-match", ranges, 2);
 }
 
 export function keepSplitMatch(text: Text, offset: number) {
@@ -68,11 +64,10 @@ export function decoratePatchRow(
     );
   }
   const colors: PaintedRange[] = [];
-  if (row.kind !== "context")
-    addColor(colors, highlight(`reviewq-patch-${row.kind}`), nodes, from, to);
+  if (row.kind !== "context") addColor(colors, `reviewq-patch-${row.kind}`, 0, nodes, from, to);
   if ((row.kind === "add" || row.kind === "delete") && row.byte === row.rowStart) {
     // Paint the source sign in the center of its gutter without moving the text or selection.
-    addColor(colors, highlight(`reviewq-patch-${row.kind}-sign`, 1), nodes, from, from + 1);
+    addColor(colors, `reviewq-patch-${row.kind}-sign`, 1, nodes, from, from + 1);
   }
   if (row.old !== undefined || row.new !== undefined) {
     for (const token of text.matchAll(SYNTAX)) {
@@ -80,13 +75,7 @@ export function decoratePatchRow(
       const kind =
         first === "/" ? "comment" : first === "'" || first === '"' ? "string" : "keyword";
       const start = from + token.index;
-      addColor(
-        colors,
-        highlight(`reviewq-patch-syntax-${kind}`, 1),
-        nodes,
-        start,
-        start + token[0].length,
-      );
+      addColor(colors, `reviewq-patch-syntax-${kind}`, 1, nodes, start, start + token[0].length);
     }
   }
   return { element, colors };
@@ -108,27 +97,23 @@ export function releasePatchMatch(host: HTMLElement) {
   for (const range of active) if (host.contains(range.startContainer)) active.delete(range);
 }
 
+/** Adds one range to the named colour, which is registered with its first range and kept. */
 function addColor(
   colors: PaintedRange[],
-  highlight: Highlight | undefined,
+  name: string,
+  priority: number,
   nodes: PatchText,
   from: number,
   to: number,
 ) {
-  if (!highlight) return;
+  if (!canHighlight()) return;
   const range = patchPaintRange(nodes, from, to);
-  highlight.add(range);
-  colors.push({ highlight, range });
-}
-
-function highlight(name: string, priority = 0) {
-  if (typeof CSS.highlights === "undefined" || typeof Highlight === "undefined") return;
-  let current = paint.get(name);
-  if (!current) {
-    current = new Highlight();
-    current.priority = priority;
-    paint.set(name, current);
-    CSS.highlights.set(name, current);
+  let highlight = paint.get(name);
+  if (highlight) highlight.add(range);
+  else {
+    highlight = setHighlight(name, [range], priority);
+    if (!highlight) return;
+    paint.set(name, highlight);
   }
-  return current;
+  colors.push({ highlight, range });
 }

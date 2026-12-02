@@ -33,14 +33,19 @@ const coverLabels = new Set(["Scope:", "Reviewed source:", "Reviewed target:", "
 // in tone too, but resolution on the Git hosting service alone does not settle a thread.
 const settledLabels = "fixed(?: in code)?|clarified(?: and withdrawn)?|withdrawn|superseded";
 const settledLabel = new RegExp(`^(?:${settledLabels})$`, "i");
-const confirmedLabel = new RegExp(`^(?:${settledLabels}|resolved(?: in GitLab)?)$`, "i");
+const statusColumnLabels = "status|assessment|conclusion|outcome(?: and verification)?";
 // The most columns a table keeps CSS-sized widths for, paired with the previous-threads column
 // widths in report.css; change both together.
 const FOLD_COLUMNS = 3;
 
+/**
+ * `gitHostingColumns` are the lowercased report column names of the Git hosting services: a
+ * thread status column of that name, and a thread resolved there, are read as such.
+ */
 export function reportStructure(
   nodes: readonly RootContent[],
   source: string,
+  gitHostingColumns: readonly string[],
   body?: { readonly previousThreads: boolean },
 ): readonly RootContent[] {
   const article = nodes.filter((node) => node.type !== "text" || node.value.trim());
@@ -86,7 +91,9 @@ export function reportStructure(
       }
     }
     if (node.tagName === "h2") previousThreads = isThreadSection(reportText(node).trim());
-    output.push(node.tagName === "table" ? reportTable(node, previousThreads) : node);
+    output.push(
+      node.tagName === "table" ? reportTable(node, previousThreads, gitHostingColumns) : node,
+    );
   }
   return output;
 }
@@ -182,7 +189,11 @@ function countTone(label: string): CountTone {
         (label.slice(0, 2).toLowerCase() as CountTone);
 }
 
-function reportTable(node: Element, previousThreads: boolean): Element {
+function reportTable(
+  node: Element,
+  previousThreads: boolean,
+  gitHostingColumns: readonly string[],
+): Element {
   const head = node.children.find((child) => child.type === "element" && child.tagName === "thead");
   const rows =
     head?.type === "element" ? head.children.filter((child) => child.type === "element") : [];
@@ -197,10 +208,16 @@ function reportTable(node: Element, previousThreads: boolean): Element {
   )
     return styled(node, "report-before-after");
   if (!previousThreads) return node;
+  const gitHosting = gitHostingColumns.map(escapePattern).join("|");
+  const statusColumn = new RegExp(
+    `^(?:${statusColumnLabels}${gitHosting ? `|${gitHosting}` : ""})$`,
+  );
+  const confirmedLabel = new RegExp(
+    `^(?:${settledLabels}|resolved${gitHosting ? `(?: in (?:${gitHosting}))?` : ""})$`,
+    "i",
+  );
   const statusColumns = headings?.flatMap((label, index) =>
-    /^(?:status|assessment|conclusion|outcome(?: and verification)?|gitlab)$/.test(label)
-      ? [index]
-      : [],
+    statusColumn.test(label) ? [index] : [],
   );
   const table = styled(node, "report-previous-threads");
   if (!statusColumns?.length) return table;
@@ -214,7 +231,7 @@ function reportTable(node: Element, previousThreads: boolean): Element {
               row.type === "element" && row.tagName === "tr"
                 ? {
                     ...row,
-                    children: styleStatuses(row.children, statusColumns),
+                    children: styleStatuses(row.children, statusColumns, confirmedLabel),
                   }
                 : row,
             ),
@@ -223,12 +240,18 @@ function reportTable(node: Element, previousThreads: boolean): Element {
     ),
   };
   // A Git hosting status column is not an outcome column, so the fold reads every other one.
-  const outcomes = statusColumns.filter((index) => headings?.[index] !== "gitlab");
+  const outcomes = statusColumns.filter(
+    (index) => !gitHostingColumns.includes(headings?.[index] ?? ""),
+  );
   // Hidden rows add no width, so only CSS-sized columns stay put when rows open.
   const columns = headings?.length ?? 0;
   return outcomes.length && columns <= FOLD_COLUMNS
     ? foldSettled(styledTable, outcomes, columns)
     : styledTable;
+}
+
+function escapePattern(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // Draws the settled rows after the others, behind one control the reader opens. Each body
@@ -382,7 +405,7 @@ function twoColumnBody(table: Element) {
   );
 }
 
-function styleStatuses(cells: ElementContent[], columns: number[]) {
+function styleStatuses(cells: ElementContent[], columns: number[], confirmedLabel: RegExp) {
   let column = 0;
   return cells.map((cell) => {
     if (cell.type !== "element" || cell.tagName !== "td") return cell;

@@ -1,6 +1,7 @@
 import { useContext } from "react";
 import type { PatchDiscussion, PatchDiscussionNote } from "../../../api/generated";
 import { DiscussionThread } from "../DiscussionThread";
+import { openByDefault } from "../note-kinds";
 import { threadExpansion } from "./useExpandedChangesThread";
 
 export function ChangesThread({
@@ -17,7 +18,7 @@ export function ChangesThread({
   const expansion = useContext(threadExpansion);
   const target =
     expansion?.target?.thread.discussionId === thread.discussionId ? expansion.target : undefined;
-  const expanded = expansion?.state.get(thread.discussionId) ?? thread.resolution !== "resolved";
+  const expanded = expansion?.state.get(thread.discussionId) ?? openByDefault(thread);
   return (
     <DiscussionThread
       thread={thread}

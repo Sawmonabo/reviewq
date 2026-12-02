@@ -8,6 +8,7 @@ import { Icon } from "../../components/Icon";
 import { Notice } from "../../components/Notice";
 import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useResource } from "../../hooks/useResource";
+import { messageDraftKey } from "../../lib/draft-keys";
 import type { DraftStore } from "../../lib/drafts";
 import { formatActivityTime, formatTime, readable, reasonLabel } from "../../lib/presentation";
 import { sessionStatus } from "./session-status";
@@ -177,7 +178,7 @@ export default function AgentPanel({
                 draftLabel: `Message · ${reviewTitle}`,
                 targetLabel: "To lead review",
                 targetTitle: `To lead review${session.metadata.name ? ` · ${session.metadata.name}` : ""}`,
-                draftKey: JSON.stringify(["message", run.reviewId, run.runId, run.leadSessionKey]),
+                draftKey: messageDraftKey(run),
                 deliveryPending: outbox.data?.items.some((item) => pendingDelivery(item.state)),
                 onAccepted: outbox.retry,
               },

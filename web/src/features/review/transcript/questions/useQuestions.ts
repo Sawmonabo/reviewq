@@ -3,9 +3,11 @@ import type { Form, QuestionState } from "../../../../api/generated";
 import { answerQuestion, readQuestions } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { useResource } from "../../../../hooks/useResource";
+import { questionDraftKey } from "../../../../lib/draft-keys";
 import type { DraftStore } from "../../../../lib/drafts";
 import { describeError } from "../../../../lib/presentation";
-import { questionDraftKey, questionKey } from "./question-key";
+import { AttemptStore } from "../../attempt-store";
+import { questionKey } from "./question-key";
 
 export type Questions = ReturnType<typeof useQuestions>;
 type Attempt = {
@@ -18,7 +20,7 @@ type QuestionView = {
   readonly error: string | undefined;
 };
 
-const registries = new WeakMap<DraftStore, Map<string, Attempts>>();
+const registries = new WeakMap<DraftStore, Map<string, AttemptStore<Attempt>>>();
 
 export function useQuestions(
   target: SessionAddress,
@@ -167,46 +169,15 @@ function attemptsFor(store: DraftStore, { runId, sessionKey }: SessionAddress) {
   const scope = JSON.stringify([runId, sessionKey]);
   return (
     registries.get(store)?.get(scope) ??
-    new Attempts((owner, size) => {
-      const sessions = registries.get(store);
-      if (!size) {
-        if (sessions?.get(scope) === owner) sessions.delete(scope);
-      } else if (sessions) sessions.set(scope, owner);
-      else registries.set(store, new Map([[scope, owner]]));
+    new AttemptStore<Attempt>({
+      keep: (attempt) => needsResponse(attempt.status),
+      onSize: (owner, size) => {
+        const sessions = registries.get(store);
+        if (!size) {
+          if (sessions?.get(scope) === owner) sessions.delete(scope);
+        } else if (sessions) sessions.set(scope, owner);
+        else registries.set(store, new Map([[scope, owner]]));
+      },
     })
   );
-}
-
-class Attempts {
-  #entries = new Map<string, Attempt>();
-  #listeners = new Set<() => void>();
-  readonly #retain: (owner: Attempts, size: number) => void;
-
-  constructor(retain: (owner: Attempts, size: number) => void) {
-    this.#retain = retain;
-  }
-
-  getSnapshot = () => this.#entries;
-
-  subscribe = (listener: () => void) => {
-    this.#listeners.add(listener);
-    return () => {
-      this.#listeners.delete(listener);
-      if (!this.#listeners.size) {
-        this.#entries = new Map(
-          [...this.#entries].filter(([, attempt]) => needsResponse(attempt.status)),
-        );
-        this.#retain(this, this.#entries.size);
-      }
-    };
-  };
-
-  set(key: string, attempt: Attempt | undefined) {
-    const next = new Map(this.#entries);
-    if (attempt && (this.#listeners.size || needsResponse(attempt.status))) next.set(key, attempt);
-    else next.delete(key);
-    this.#entries = next;
-    this.#retain(this, next.size);
-    for (const listener of this.#listeners) listener();
-  }
 }

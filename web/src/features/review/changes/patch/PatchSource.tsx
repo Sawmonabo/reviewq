@@ -7,6 +7,7 @@ import { Loading } from "../../../../components/Loading";
 import { Notice } from "../../../../components/Notice";
 import { drawerScroller } from "../../../../lib/drawer-scroller";
 import { describeError } from "../../../../lib/presentation";
+import { isReadingKey } from "../../reading-keys";
 import { PatchDocumentView } from "./PatchDocumentView";
 import { copyPatchRange, pageText } from "./copy-range";
 import { createPatchLookahead, sourceTargetKey } from "./lookahead";
@@ -469,12 +470,7 @@ export function PatchSource({
     };
     const onKey = (event: KeyboardEvent) => {
       wheelDirection = undefined;
-      readerGesture =
-        ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key) &&
-        !(
-          event.target instanceof Element &&
-          event.target.closest("button, a, input, summary, select, textarea")
-        );
+      readerGesture = isReadingKey(event);
     };
     const signals = new AbortController();
     const options = { passive: true, signal: signals.signal };

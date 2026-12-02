@@ -53,10 +53,11 @@ export function canWindowReport(report: ReportSummary) {
 export function wholeDocument(
   source: string,
   tree: NonNullable<ReturnType<typeof parseMarkdown>>,
+  gitHostingColumns: readonly string[],
   changes: Changes,
   display: DocumentDisplay | null | undefined,
 ): ReaderDocument {
-  const groups = reportBlocks(tree, source, changes);
+  const groups = reportBlocks(tree, source, gitHostingColumns, changes);
   const slice = { text: source, utf16: 0, scalar: 0 };
   return {
     groups,
@@ -72,6 +73,7 @@ export function indexedDocument(
   runId: string,
   report: ReportSummary,
   opened: Ready,
+  gitHostingColumns: readonly string[],
   changes: Changes,
   base: string | undefined,
   savedOffset: number | undefined,
@@ -156,6 +158,7 @@ export function indexedDocument(
     const blocks = reportBlocks(
       tree,
       text,
+      gitHostingColumns,
       changes,
       index === 0 ? undefined : { previousThreads: group.previousThreads },
     );
@@ -307,7 +310,7 @@ export function indexedDocument(
     groups,
     prepared: (index) => prepared.get(index),
     finding: (index) => {
-      leads ??= cardLeads(spans, groups, base);
+      leads ??= cardLeads(spans, groups, base, gitHostingColumns);
       return leads.get(index) ?? prepared.get(index)?.block.finding;
     },
     byteAt: (index) => spans[groups[index]!.first]!.byteStart,
@@ -321,6 +324,7 @@ function cardLeads(
   spans: DisplayLayout["blocks"],
   groups: readonly Group[],
   base: string | undefined,
+  gitHostingColumns: readonly string[],
 ) {
   const owners = new Map<string, number>();
   const texts: string[] = [];
@@ -334,7 +338,7 @@ function cardLeads(
   const text = texts.filter(Boolean).join("\n\n");
   const tree = text ? parseMarkdown(text, base, reportMarkdown) : undefined;
   for (const { finding } of tree
-    ? reportBlocks(tree, text, undefined, { previousThreads: false })
+    ? reportBlocks(tree, text, gitHostingColumns, undefined, { previousThreads: false })
     : []) {
     const index = finding && owners.get(finding.id);
     if (finding && index !== undefined) leads.set(index, finding);

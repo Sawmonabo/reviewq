@@ -48,7 +48,7 @@ function source(path) {
 function verifyReportLayout({ parseMarkdown, wholeDocument, reportMarkdown }, markdown) {
   const tree = parseMarkdown(markdown, undefined, reportMarkdown);
   expect(tree, "parses the composed report");
-  const reader = wholeDocument(markdown, tree, null, null);
+  const reader = wholeDocument(markdown, tree, [], null, null);
   const blocks = reader.groups.map((_, index) => reader.prepared(index)?.block);
   expect(blocks.length > 1 && blocks.every(Boolean), "groups the report into blocks");
 

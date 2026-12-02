@@ -97,10 +97,12 @@ export function groupReportItems<T>(
 export function reportBlocks(
   tree: Root,
   source: string,
+  gitHostingColumns: readonly string[],
   changes: ReadonlyMap<string, AcceptedFindingChange> | null | undefined,
   body?: { readonly previousThreads: boolean },
 ): readonly ReportBlock[] {
-  const groups = groupReportItems(reportStructure(tree.children, source, body), (node) => {
+  const structure = reportStructure(tree.children, source, gitHostingColumns, body);
+  const groups = groupReportItems(structure, (node) => {
     const level =
       node.type === "element" && /^h[1-3]$/.test(node.tagName)
         ? Number(node.tagName[1])

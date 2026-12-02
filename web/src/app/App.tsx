@@ -503,16 +503,14 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
                     session={firstPageSession ?? activeSession.data ?? undefined}
                     requestedRun={runId}
                     requestedSession={sessionKey}
-                    selectionError={
-                      selected.error ?? (firstPageSession ? undefined : activeSession.error)
-                    }
-                    selectionUnavailable={
-                      selected.unavailable || (!firstPageSession && activeSession.unavailable)
-                    }
-                    selectionPending={
-                      selected.pending ||
-                      Boolean(selectedRun && !firstPageSession && activeSession.pending)
-                    }
+                    selection={{
+                      error: selected.error ?? (firstPageSession ? undefined : activeSession.error),
+                      unavailable:
+                        selected.unavailable || (!firstPageSession && activeSession.unavailable),
+                      pending:
+                        selected.pending ||
+                        Boolean(selectedRun && !firstPageSession && activeSession.pending),
+                    }}
                     onDefaultRun={() => openReview(reviewId)}
                     tab={route.tab}
                     drafts={drafts}

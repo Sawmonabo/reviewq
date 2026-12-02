@@ -29,6 +29,7 @@ import { RunPicker } from "./drawer/RunPicker";
 import { useReviewActions } from "./drawer/useReviewActions";
 import { ReviewOverviewPane } from "./ReviewOverviewPane";
 import { ReviewAttention } from "./ReviewAttention";
+import type { SessionSelection } from "./session-selection";
 import Changes from "./changes/Changes";
 import { ChangesMonitor } from "./changes/ChangesMonitor";
 import Findings from "./report/Findings";
@@ -44,9 +45,7 @@ type Props = {
   readonly requestedRun: string | undefined;
   readonly requestedSession: string | undefined;
   readonly onDefaultRun: () => void;
-  readonly selectionError: string | undefined;
-  readonly selectionPending: boolean;
-  readonly selectionUnavailable: boolean;
+  readonly selection: SessionSelection;
   readonly tab: Tab;
   readonly drafts: DraftStore;
   readonly ticket: ReactNode;
@@ -75,9 +74,7 @@ export default function ReviewDrawer({
   requestedRun,
   requestedSession,
   onDefaultRun,
-  selectionError,
-  selectionPending,
-  selectionUnavailable,
+  selection,
   drafts,
   ticket,
   onTab,
@@ -100,10 +97,10 @@ export default function ReviewDrawer({
     ? (child.metadata.name ?? "Subagent")
     : (review.tickets[0]?.title ?? review.title);
   const unavailableSession = Boolean(
-    run && !session && !selectionPending && !selectionError && !selectionUnavailable,
+    run && !session && !selection.pending && !selection.error && !selection.unavailable,
   );
   const selected =
-    !selectionPending && !selectionError && !selectionUnavailable && !unavailableSession;
+    !selection.pending && !selection.error && !selection.unavailable && !unavailableSession;
   const canMutate = selected && review.mrState === "open";
   const snapshot = captureAttention(overview);
   const changedSinceCapture =
@@ -483,9 +480,9 @@ export default function ReviewDrawer({
             )}
           </Notice>
         )}
-        {selectionError && (
+        {selection.error && (
           <Notice retry={onReload}>
-            The requested selection is unavailable. {selectionError}{" "}
+            The requested selection is unavailable. {selection.error}{" "}
             <button type="button" onClick={onDefaultRun}>
               Open default run
             </button>
@@ -510,7 +507,7 @@ export default function ReviewDrawer({
                   run={run}
                   ticket={ticket}
                   onLaunch={onLaunch}
-                  pending={selectionPending}
+                  pending={selection.pending}
                   selected={selected}
                 />
               </div>
@@ -544,9 +541,9 @@ export default function ReviewDrawer({
                   }
                   onTerminal={() => void commandFor("open")}
                 />
-              ) : selectionPending ? (
+              ) : selection.pending ? (
                 <Loading label="Resolving selected run…" />
-              ) : selectionUnavailable ? (
+              ) : selection.unavailable ? (
                 <Empty title="Review run details are unavailable" />
               ) : (
                 <Empty title="No review run registered">
@@ -576,7 +573,7 @@ export default function ReviewDrawer({
                     onRun(check.runId);
                   }}
                 />
-              ) : selectionPending ? (
+              ) : selection.pending ? (
                 <Loading label="Resolving selected run…" />
               ) : (
                 <Empty

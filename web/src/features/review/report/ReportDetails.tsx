@@ -7,6 +7,7 @@ import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { useResource } from "../../../hooks/useResource";
+import { dispositionDraftKey } from "../../../lib/draft-keys";
 import type { DraftStore } from "../../../lib/drafts";
 import { describeError, readable } from "../../../lib/presentation";
 import { useBusyAction } from "../useBusyAction";
@@ -166,15 +167,7 @@ function FindingCard({
   const [{ mode, stale, editedAt }, move] = useReducer(dispositionEdit, VIEWING);
   const editing = mode === "editing";
   const { busy, notice, setNotice, run: runAction } = useBusyAction();
-  const draftKey = JSON.stringify([
-    "disposition",
-    run.reviewId,
-    run.runId,
-    run.leadSessionKey,
-    report.receiptId,
-    report.sha256,
-    item.findingId,
-  ]);
+  const draftKey = dispositionDraftKey(run, report, item.findingId);
   const label = `Disposition · ${item.findingId} · ${reviewTitle}`;
   const draft = useDraft(drafts, draftKey);
   const edit = decode(draft);

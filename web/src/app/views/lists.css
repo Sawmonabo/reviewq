@@ -441,13 +441,6 @@
   gap: 5px;
   color: var(--muted);
 }
-.activity-status::before {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  content: "";
-}
 .activity-status[data-review-kind="agent_input"] {
   color: var(--rose);
 }

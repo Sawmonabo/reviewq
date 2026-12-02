@@ -24,6 +24,7 @@ import {
   revealAcross,
   revealDetails,
 } from "../../../../components/markdown/reading-range";
+import { setHighlight } from "../../highlight";
 import { completeDocument, documentSource, documentTree } from "../output/document";
 import { historyKey } from "../timeline-window";
 
@@ -198,7 +199,7 @@ export function holdOccurrence(
 }
 
 export function clearOccurrence() {
-  CSS.highlights?.delete(highlightName);
+  setHighlight(highlightName, []);
 }
 
 function revealOccurrence(
@@ -229,8 +230,6 @@ function revealOccurrence(
     (visible.height <= bounds.height && visible.bottom > bounds.bottom + 1)
   )
     return;
-  if (typeof CSS.highlights !== "undefined" && typeof Highlight !== "undefined") {
-    CSS.highlights.set(highlightName, new Highlight(range));
-  }
+  setHighlight(highlightName, [range]);
   return visible.top - bounds.top;
 }

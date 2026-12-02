@@ -9,6 +9,7 @@ import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
 import { useDraft } from "../useDraft";
 import { useResource } from "../../../hooks/useResource";
+import { feedbackDraftKey, quoteDraftKey } from "../../../lib/draft-keys";
 import type { DraftStore } from "../../../lib/drafts";
 import { formatTime, readable, safeUrl } from "../../../lib/presentation";
 import { Composer } from "../composer/Composer";
@@ -63,8 +64,7 @@ export default function ReportDocument({
   const feedback = useRef<HTMLElement>(null);
   const reader = useRef<HTMLDivElement>(null);
   const reportActions = useRef<HTMLButtonElement>(null);
-  const address = [run.reviewId, run.runId, run.leadSessionKey, report.receiptId, report.sha256];
-  const quoteKey = JSON.stringify(["quote", ...address]);
+  const quoteKey = quoteDraftKey(run, report);
   const quoteLabel = `Quote · ${reviewTitle}`;
   const quoteDraft = useDraft(drafts, quoteKey);
   const quote = readQuote(quoteDraft);
@@ -390,7 +390,7 @@ export default function ReportDocument({
         <Composer
           store={drafts}
           target={target}
-          draftKey={JSON.stringify(["feedback", ...address])}
+          draftKey={feedbackDraftKey(run, report)}
           label="Feedback for the review agent"
           placeholder="What should the agent check, explain, or change?"
           draftLabel={`Feedback · ${reviewTitle}`}

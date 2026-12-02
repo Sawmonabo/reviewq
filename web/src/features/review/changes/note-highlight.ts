@@ -1,5 +1,6 @@
 import type { DiscussionDestination } from "../../../api/generated";
 import { domRange, revealAcross, revealDetails } from "../../../components/markdown/reading-range";
+import { setHighlight } from "../highlight";
 
 /**
  * Where a selected note's matched text stands: its note is not drawn yet, the drawn note no
@@ -29,7 +30,5 @@ export function noteMatch(root: HTMLElement, note: DiscussionDestination): NoteM
 }
 
 export function highlightNote(range?: Range) {
-  if (typeof CSS.highlights === "undefined" || typeof Highlight === "undefined") return;
-  if (range) CSS.highlights.set(highlightName, new Highlight(range));
-  else CSS.highlights.delete(highlightName);
+  setHighlight(highlightName, range ? [range] : []);
 }

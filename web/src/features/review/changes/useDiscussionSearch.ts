@@ -4,6 +4,7 @@ import { observeSnapshot } from "../../../api/events";
 import type { DiscussionSearch } from "../../../api/generated";
 import { useCursorTrail } from "../../../hooks/useCursorTrail";
 import { describeError } from "../../../lib/presentation";
+import { readUntilHits } from "../skip-empty-pages";
 
 type Result = { readonly key: string; readonly data?: DiscussionSearch; readonly error?: string };
 
@@ -25,20 +26,13 @@ export function useDiscussionSearch(
     const controller = new AbortController();
     const { signal } = controller;
     async function search() {
-      let response = await readDiscussionSearch(reviewId, revision, query, cursor, signal);
-      for (
-        let pages = 0;
-        pages < 5 && !response.data.items.length && response.data.nextCursor;
-        pages++
-      ) {
-        response = await readDiscussionSearch(
-          reviewId,
-          revision,
-          query,
-          response.data.nextCursor,
-          signal,
-        );
-      }
+      const response = await readUntilHits({
+        first: cursor,
+        read: (next) => readDiscussionSearch(reviewId, revision, query, next, signal),
+        hasHits: (page) => page.data.items.length > 0,
+        nextCursor: (page) => page.data.nextCursor,
+        limit: 5,
+      });
       signal.throwIfAborted();
       setResult({ key, data: response.data });
       observeSnapshot(response.cursor);

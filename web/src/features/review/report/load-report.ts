@@ -1,4 +1,5 @@
 import type { ReportSummary } from "../../../api/generated";
+import { gitHostingColumns } from "../../../api/providers";
 import { reportContext, reportView, reportWindow } from "../../../api/reports";
 import { parseSettledMarkdown } from "../../../components/markdown/settled";
 import type { readBookmark } from "./report-position";
@@ -50,6 +51,7 @@ export async function loadReport(
         runId,
         report,
         entry.window,
+        gitHostingColumns,
         outcomes.changes,
         base,
         position?.offset,
@@ -92,7 +94,13 @@ export async function loadReport(
     data: {
       reader:
         tree && typeof markdown === "string"
-          ? wholeDocument(markdown, tree, outcomes.changes, response.data.display)
+          ? wholeDocument(
+              markdown,
+              tree,
+              gitHostingColumns,
+              outcomes.changes,
+              response.data.display,
+            )
           : undefined,
       formattingFailure: typeof markdown === "string" && !tree,
       outcomeError: outcomes.error,

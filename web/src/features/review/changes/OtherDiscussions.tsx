@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PatchDiscussion } from "../../../api/generated";
 import { drawerScroller } from "../../../lib/drawer-scroller";
+import { READING_KEYS } from "../reading-keys";
 import { ChangesThread } from "./ChangesThread";
 import { discussionPreview } from "./discussion-preview";
 import { FILE_NAVIGATION, FILE_NAVIGATION_CHANGE, READING_DISCUSSIONS } from "./file-navigation";
@@ -10,17 +11,7 @@ type CompactNotes = "all" | ReadonlySet<string>;
 type ReadingAnchor = { viewport: Element; target: Element | Range; top: number };
 
 const INPUT_SETTLE_MS = 120;
-const SCROLL_KEYS = new Set([
-  "ArrowUp",
-  "ArrowDown",
-  "PageUp",
-  "PageDown",
-  "Home",
-  "End",
-  " ",
-  "Tab",
-  "Enter",
-]);
+const SCROLL_KEYS: ReadonlySet<string> = new Set([...READING_KEYS, "Tab", "Enter"]);
 
 export function OtherDiscussions({ threads }: { readonly threads: readonly PatchDiscussion[] }) {
   const group = useRef<HTMLDivElement>(null);

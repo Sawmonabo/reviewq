@@ -69,7 +69,7 @@ function isCards(node: RootContent) {
 test("the page draws exactly the report sections ReviewQ accepts", async () => {
   for (const { case: name, cell, shown } of fixture.headings) {
     const source = `| ${cell} | After |\n| --- | --- |\n| Reads input unchecked. | Checks it first. |\n`;
-    const [table] = reportStructure(report(source).children, source);
+    const [table] = reportStructure(report(source).children, source, []);
     expect(table?.type === "element" && headings(table)[0], name).toBe(shown);
     expect(table && isCards(table), name).toBe(shown === "before");
   }
@@ -89,7 +89,7 @@ test("the page draws exactly the report sections ReviewQ accepts", async () => {
     } else {
       // The page draws the operations table as a plain table, so what must agree is the
       // text of its headings after the first Before and After table.
-      const tables = reportStructure(tree.children, source);
+      const tables = reportStructure(tree.children, source, []);
       const cards = tables.findIndex(isCards);
       const listed = tables
         .slice(cards + 1)

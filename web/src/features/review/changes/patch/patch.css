@@ -93,9 +93,6 @@
   overflow-wrap: anywhere;
   tab-size: 4;
 }
-:is(.patch-source, .patch-source-window):focus-visible {
-  outline-offset: -2px;
-}
 .patch-source-window {
   position: relative;
 }

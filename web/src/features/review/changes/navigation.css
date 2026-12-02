@@ -284,9 +284,6 @@
 .changes-picker-file:focus-visible {
   background: light-dark(var(--hover), #252837);
 }
-.changes-picker-file:focus-visible {
-  outline-offset: -2px;
-}
 .changes-picker-file[aria-current="true"] {
   background: light-dark(var(--selected), #252b44);
   border-color: #3d486d;

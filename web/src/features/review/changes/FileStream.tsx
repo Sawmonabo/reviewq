@@ -23,6 +23,7 @@ import { Empty } from "../../../components/Empty";
 import { Notice } from "../../../components/Notice";
 import { drawerScroller } from "../../../lib/drawer-scroller";
 import { safeUrl } from "../../../lib/presentation";
+import { isReadingKey } from "../reading-keys";
 import { ChangedFilePicker } from "./file-picker/ChangedFilePicker";
 import { READING_DISCUSSIONS, setFileNavigation } from "./file-navigation";
 import { FilePatch } from "./patch/FilePatch";
@@ -299,13 +300,7 @@ export function FileStream({
 
   const cancelNavigation = useEffectEvent((event: Event) => {
     if (!event.isTrusted) return;
-    if (
-      event instanceof KeyboardEvent &&
-      (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) ||
-        (event.target instanceof Element &&
-          event.target.closest("button, a, input, summary, select, textarea")))
-    )
-      return;
+    if (event instanceof KeyboardEvent && !isReadingKey(event)) return;
     if (
       event instanceof PointerEvent &&
       event.target instanceof Element &&

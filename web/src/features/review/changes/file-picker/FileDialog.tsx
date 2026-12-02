@@ -13,6 +13,7 @@ import { Icon } from "../../../../components/Icon";
 import { Loading } from "../../../../components/Loading";
 import { Notice } from "../../../../components/Notice";
 import { useResource } from "../../../../hooks/useResource";
+import { NOTE_KIND_LABELS } from "../../note-kinds";
 import { DiffCount } from "../DiffCount";
 import { fileKind } from "../file-kind";
 import { pathMatch, splitPath } from "../file-search";
@@ -458,8 +459,8 @@ export function FileDialog({
                       inline:
                         hit.path && hit.line !== null ? `${hit.path} · ${hit.line}` : "Discussion",
                       general: "General comment",
-                      outdated: "Earlier revision",
-                      draft: "GitLab draft",
+                      outdated: NOTE_KIND_LABELS.outdated,
+                      draft: NOTE_KIND_LABELS.draft,
                     }[hit.kind];
                     return (
                       <li key={hit.hit}>

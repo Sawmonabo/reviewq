@@ -1,6 +1,7 @@
 import { useId } from "react";
 import type { RefObject } from "react";
 import { Icon } from "../../../components/Icon";
+import { RESOLUTION_LABELS } from "../note-kinds";
 import { CONVERSATION_STATUSES, filtersActive, resetFilters } from "./conversation-filter";
 import type { ConversationFilterValues } from "./conversation-filter";
 import "./conversation-filters.css";
@@ -18,8 +19,8 @@ export function ConversationFilters({
   const active = filtersActive(value);
   const description = [
     value.involving && "Involving you",
-    value.status === "open" && "Open",
-    value.status === "resolved" && "Resolved",
+    value.status === "open" && RESOLUTION_LABELS.open,
+    value.status === "resolved" && RESOLUTION_LABELS.resolved,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -93,7 +94,7 @@ export function ConversationFilters({
                   checked={value.status === status}
                   onChange={() => onChange({ ...value, status })}
                 />
-                <span>{status === "any" ? "Any" : status === "open" ? "Open" : "Resolved"}</span>
+                <span>{status === "any" ? "Any" : RESOLUTION_LABELS[status]}</span>
               </label>
             ))}
           </div>
