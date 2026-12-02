@@ -4606,6 +4606,11 @@ export interface TicketComment {
   body: string;
   createdAt: Timestamp;
   id: UpstreamIdDto;
+  /**
+   * The length of the text the issue tracker sent, before it became Markdown, in UTF-16
+   * units.
+   */
+  originalLength: number;
   updatedAt: Timestamp | null;
   url: string;
   [k: string]: unknown;

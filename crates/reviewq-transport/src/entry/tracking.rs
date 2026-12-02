@@ -254,6 +254,7 @@ pub(super) async fn ticket(
                 author: comment.author,
                 author_id: comment.author_id,
                 body: comment.body,
+                original_length: comment.original_length,
                 created_at: timestamp(comment.created_at_ms)?,
                 updated_at: comment.updated_at_ms.map(timestamp).transpose()?,
             })

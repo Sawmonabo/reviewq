@@ -1953,6 +1953,7 @@ dependencies = [
  "reviewq-agents",
  "reviewq-core",
  "reviewq-git-hosting",
+ "reviewq-issue-trackers",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-providers",
@@ -2035,6 +2036,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "reviewq-issue-trackers"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "jiff",
+ "regex",
+ "reviewq-core",
+ "reviewq-protocol",
+ "reviewq-utils",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "reviewq-platform"
 version = "0.1.0"
 dependencies = [
@@ -2064,11 +2083,9 @@ dependencies = [
 name = "reviewq-providers"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "futures-util",
  "jiff",
  "notify",
- "reqwest",
  "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
@@ -2082,7 +2099,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
- "url",
  "uuid",
 ]
 

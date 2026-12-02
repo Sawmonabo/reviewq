@@ -1,4 +1,4 @@
-//! Connection verification and catalog reads share the service's source network.
+//! Connection verification and catalog reads, sent to the provider each connection names.
 
 use std::sync::Arc;
 
@@ -6,34 +6,31 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::access::{GITLAB, JIRA};
 use reviewq_core::changes::discussions::observations::DiscussionCache;
-use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, SavedConnection, VerifiedAccount,
 };
 use reviewq_core::providers::git_hosting::provider::{GitHostingConnection, GitHostingProvider};
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
-use reviewq_core::providers::http::HttpClient;
-use reviewq_core::providers::{check_account, origin};
+use reviewq_core::providers::issue_trackers::provider::{
+    IssueTrackerConnection, IssueTrackerProvider,
+};
+use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::settings::ConnectionSources;
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use crate::jira::Jira;
-
 mod scope;
 
 pub struct SourceAccounts {
-    network: Arc<HttpClient>,
-    fixture: bool,
     git_hosting: GitHostingRegistry,
+    issue_trackers: IssueTrackerRegistry,
 }
 
 impl SourceAccounts {
-    pub fn new(network: Arc<HttpClient>, fixture: bool, git_hosting: GitHostingRegistry) -> Self {
+    pub fn new(git_hosting: GitHostingRegistry, issue_trackers: IssueTrackerRegistry) -> Self {
         Self {
-            network,
-            fixture,
             git_hosting,
+            issue_trackers,
         }
     }
 
@@ -41,6 +38,12 @@ impl SourceAccounts {
     fn gitlab(&self) -> Result<&Arc<dyn GitHostingProvider>, Error> {
         let id = ProviderId::new(GITLAB.provider).map_err(|_| Error::Internal)?;
         self.git_hosting.get(&id)
+    }
+
+    /// The built Jira provider.
+    fn jira(&self) -> Result<&Arc<dyn IssueTrackerProvider>, Error> {
+        let id = ProviderId::new(JIRA.provider).map_err(|_| Error::Internal)?;
+        self.issue_trackers.get(&id)
     }
 }
 
@@ -78,51 +81,15 @@ impl ConnectionSources for SourceAccounts {
         &self,
         saved: &SavedConnection,
         lease: reviewq_core::settings::SourceLease,
-    ) -> Result<
-        Arc<dyn reviewq_core::providers::issue_trackers::provider::IssueTrackerConnection>,
-        Error,
-    > {
-        let token = saved.token.as_ref().ok_or(Error::Unauthorized)?;
-        let cloud = saved.account.tenant.as_deref().ok_or(Error::Conflict)?;
-        Ok(Arc::new(Jira::for_bound(
-            self.network.clone(),
-            &saved.account.connection,
-            token,
-            cloud,
-            self.fixture,
-            Some(lease),
-        )?))
+    ) -> Result<Arc<dyn IssueTrackerConnection>, Error> {
+        self.jira()?.connect(saved, lease)
     }
 
     fn normalize(&self, draft: Connection) -> Result<Connection, Error> {
-        let Connection::Jira {
-            site,
-            email,
-            token_type,
-        } = draft
-        else {
-            return self.gitlab()?.normalize(draft);
-        };
-        let origin = origin(&site, self.fixture)
-            .map_err(|_| Error::Provider(JIRA.problem(ProblemKind::InvalidAddress, None)))?
-            .origin()
-            .ascii_serialization();
-        let (local, domain) = email.split_once('@').ok_or(Error::InvalidRequest)?;
-        if local.is_empty()
-            || domain.is_empty()
-            || email.len() > 320
-            || email.contains(':')
-            || email
-                .chars()
-                .any(|ch| ch.is_control() || ch.is_whitespace())
-        {
-            return Err(Error::InvalidRequest);
+        match draft {
+            Connection::GitLab { .. } => self.gitlab()?.normalize(draft),
+            Connection::Jira { .. } => self.jira()?.normalize(draft),
         }
-        Ok(Connection::Jira {
-            site: origin,
-            email,
-            token_type,
-        })
     }
 
     fn verify(
@@ -130,33 +97,10 @@ impl ConnectionSources for SourceAccounts {
         authority: ConnectionAuthority,
     ) -> BoxFuture<'_, Result<VerifiedAccount, Error>> {
         Box::pin(async move {
-            if let Connection::GitLab { .. } = authority.connection {
-                return self.gitlab()?.verify(authority).await;
+            match authority.connection {
+                Connection::GitLab { .. } => self.gitlab()?.verify(authority).await,
+                Connection::Jira { .. } => self.jira()?.verify(authority).await,
             }
-            let ConnectionAuthority {
-                connection,
-                token,
-                pinned_account,
-            } = authority;
-            let cloud = pinned_account
-                .as_ref()
-                .and_then(|account| account.tenant.as_deref());
-            let jira = Jira::connect(
-                self.network.clone(),
-                &connection,
-                &token,
-                cloud,
-                self.fixture,
-            )
-            .await?;
-            let identity = jira.identity().await?;
-            check_account(pinned_account.as_ref(), &identity.id)?;
-            let tenant = Some(jira.cloud_id().to_owned());
-            Ok(VerifiedAccount {
-                connection,
-                identity,
-                tenant,
-            })
         })
     }
 
@@ -171,29 +115,10 @@ impl ConnectionSources for SourceAccounts {
             }) {
                 return Err(Error::InvalidRequest);
             }
-            if let Connection::GitLab { .. } = authority.connection {
-                return self.gitlab()?.catalog(authority, query).await;
+            match authority.connection {
+                Connection::GitLab { .. } => self.gitlab()?.catalog(authority, query).await,
+                Connection::Jira { .. } => self.jira()?.catalog(authority, query).await,
             }
-            let ConnectionAuthority {
-                connection,
-                token,
-                pinned_account,
-            } = authority;
-            let cloud = pinned_account
-                .as_ref()
-                .and_then(|account| account.tenant.as_deref());
-            let jira = Jira::connect(
-                self.network.clone(),
-                &connection,
-                &token,
-                cloud,
-                self.fixture,
-            )
-            .await?;
-            if pinned_account.is_some() {
-                check_account(pinned_account.as_ref(), &jira.identity().await?.id)?;
-            }
-            jira.catalog(query).await
         })
     }
 }

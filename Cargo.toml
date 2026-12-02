@@ -6,6 +6,7 @@ members = [
     "crates/reviewq-core",
     "crates/reviewq-agents",
     "crates/reviewq-git-hosting",
+    "crates/reviewq-issue-trackers",
     "crates/reviewq-store",
     "crates/reviewq-providers",
     "crates/reviewq-transport",
@@ -23,6 +24,7 @@ publish = false
 reviewq-agents = { path = "crates/reviewq-agents" }
 reviewq-core = { path = "crates/reviewq-core" }
 reviewq-git-hosting = { path = "crates/reviewq-git-hosting" }
+reviewq-issue-trackers = { path = "crates/reviewq-issue-trackers" }
 reviewq-platform = { path = "crates/reviewq-platform" }
 reviewq-store = { path = "crates/reviewq-store" }
 reviewq-utils = { path = "crates/reviewq-utils" }

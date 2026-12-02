@@ -1,15 +1,20 @@
+//! Which sprints of a board each archived ticket belongs to.
+
 use std::collections::{BTreeSet, HashSet};
 
 use reviewq_core::Error;
-use reviewq_core::providers::issue_trackers::provider::{BoardScope, IssueTrackerConnection};
+use reviewq_core::providers::issue_trackers::provider::BoardScope;
 use reviewq_core::queue::{ArchiveMembership, SprintPair};
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::issues::validate_token;
-use super::{Jira, METADATA_LIMIT, numeric_id, valid_issue_key, valid_project};
+use super::boards::numeric_id;
+use super::client::{Jira, METADATA_LIMIT};
+use super::issues::{next_page_agrees, validate_token};
+use super::jql::scope_clauses;
+use super::keys::{split_key, valid_issue_key};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,7 +41,7 @@ impl Jira {
         }
         let id = board.selection.board_id;
         let (_, kind) = self.board_kind(id).await?;
-        if (kind == "scrum") != (board.board_type == BoardType::Scrum) {
+        if kind != board.board_type {
             return Err(Error::Unavailable);
         }
         let known = if board.board_type == BoardType::Scrum {
@@ -117,7 +122,7 @@ impl Jira {
         let mut known = BTreeSet::new();
         let mut start = 0;
         for _ in 0..2000 {
-            let response = self.sprints(board, start, true).await?;
+            let response = self.sprint_page(board, start, true).await?;
             for sprint in response.items {
                 if sprint.board != board || !known.insert(sprint.id) {
                     return Err(Error::Conflict);
@@ -149,28 +154,12 @@ impl Jira {
             .map(|key| format!("\"{key}\""))
             .collect::<Vec<_>>()
             .join(",");
-        let mut jql = format!("key IN ({clause})");
-        if !spec.jira_projects.is_empty() {
-            if spec.jira_projects.iter().any(|key| !valid_project(key)) {
-                return Err(Error::InvalidRequest);
-            }
-            let projects = spec
-                .jira_projects
-                .iter()
-                .map(|key| format!("\"{key}\""))
-                .collect::<Vec<_>>()
-                .join(",");
-            jql.push_str(&format!(" AND project IN ({projects})"));
-        }
-        if let Some(filter) = spec.filter {
-            if !(1..=i64::MAX as u64).contains(&filter) {
-                return Err(Error::InvalidRequest);
-            }
-            jql.push_str(&format!(" AND filter = {filter}"));
-        }
+        let mut clauses = vec![format!("key IN ({clause})")];
+        clauses.extend(scope_clauses(spec)?);
         if without_sprint {
-            jql.push_str(" AND sprint IS EMPTY");
+            clauses.push("sprint IS EMPTY".to_owned());
         }
+        let jql = clauses.join(" AND ");
         let route = format!("rest/software/1.0/board/{}/issue", spec.board_id);
         let mut output = Vec::new();
         let mut seen = HashSet::new();
@@ -186,15 +175,16 @@ impl Jira {
             }
             let page: ArchivePage = self.read(&route, &query, METADATA_LIMIT).await?;
             if page.issues.len() + output.len() > keys.len()
-                || (page.next_page_token.is_some() && page.issues.is_empty())
-                || page
-                    .is_last
-                    .is_some_and(|last| last != page.next_page_token.is_none())
+                || !next_page_agrees(
+                    page.is_last,
+                    page.next_page_token.is_some(),
+                    page.issues.is_empty(),
+                )
             {
                 return Err(Error::Unavailable);
             }
             for issue in page.issues {
-                let (project, _) = issue.key.rsplit_once('-').ok_or(Error::Unavailable)?;
+                let (project, _) = split_key(&issue.key).ok_or(Error::Unavailable)?;
                 if issue.fields["project"]["key"].as_str() != Some(project)
                     || !keys.iter().any(|key| key.as_str() == issue.key)
                     || !seen.insert(issue.key.clone())

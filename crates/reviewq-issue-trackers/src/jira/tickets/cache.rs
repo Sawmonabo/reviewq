@@ -1,6 +1,8 @@
-use std::collections::VecDeque;
+//! The ticket openings read in the last minute, so opening the same ticket again rechecks
+//! only its comments.
+
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use reviewq_core::Error;
@@ -8,34 +10,15 @@ use reviewq_core::providers::issue_trackers::provider::{
     CommentOrder, TicketComment, TicketCommentPage, TicketOpening,
 };
 use reviewq_protocol::ids::TicketKey;
+use reviewq_utils::slot_cache::SlotCache;
 use tokio::sync::OnceCell;
 
 const MAX_ENTRIES: usize = 10;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const LIFETIME: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
 pub(in crate::jira) struct Cache {
-    entries: Mutex<VecDeque<Entry>>,
-}
-
-#[derive(Eq, PartialEq)]
-struct Key {
-    ticket: TicketKey,
-    estimate_fields: Vec<String>,
-    limit: u16,
-    order: CommentOrder,
-}
-
-struct Entry {
-    key: Key,
-    load: Arc<OnceCell<Cached>>,
-}
-
-struct Cached {
-    detail: TicketOpening,
-    expires: Instant,
-    bytes: usize,
+    entries: Mutex<SlotCache<Key, Cached>>,
 }
 
 impl Cache {
@@ -91,51 +74,58 @@ impl Cache {
     }
 
     pub(in crate::jira) fn remove(&self, ticket: &TicketKey) {
-        self.entries().retain(|entry| entry.key.ticket != *ticket);
+        self.entries()
+            .remove_where(|slot| slot.key.ticket == *ticket);
     }
 
-    fn entries(&self) -> MutexGuard<'_, VecDeque<Entry>> {
+    fn entries(&self) -> MutexGuard<'_, SlotCache<Key, Cached>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The opening's slot: a built one until it expires, or one a reader is still building.
+    /// `None` when every slot is in use and none is built, so the caller reads without the
+    /// cache.
     fn slot(&self, key: Key) -> Option<Arc<OnceCell<Cached>>> {
         let mut entries = self.entries();
         let now = Instant::now();
-        entries.retain(|entry| match entry.load.get() {
+        entries.retain(|slot| match slot.value.get() {
             Some(value) => value.expires > now,
-            None => Arc::strong_count(&entry.load) > 1,
+            None => Arc::strong_count(&slot.value) > 1,
         });
-        if let Some(index) = entries.iter().position(|entry| entry.key == key) {
-            let entry = entries.remove(index)?;
-            let load = entry.load.clone();
-            entries.push_back(entry);
-            return Some(load);
+        if let Some(slot) = entries.find(&key) {
+            return Some(slot.value.clone());
         }
-        if entries.len() == MAX_ENTRIES {
-            let index = entries.iter().position(|entry| entry.load.initialized())?;
-            entries.remove(index);
+        if entries.is_full() && !entries.evict_first(|slot| slot.value.initialized()) {
+            return None;
         }
-        let load = Arc::new(OnceCell::new());
-        entries.push_back(Entry {
-            key,
-            load: load.clone(),
-        });
-        Some(load)
+        Some(entries.push(key, Weak::new(), ()))
     }
 
     fn trim(&self) {
-        let mut entries = self.entries();
-        let mut remaining = MAX_BYTES;
-        for index in (0..entries.len()).rev() {
-            if let Some(value) = entries[index].load.get() {
-                if value.bytes <= remaining {
-                    remaining -= value.bytes;
-                } else {
-                    entries.remove(index);
-                }
-            }
+        self.entries().trim(MAX_BYTES, |cached| Some(cached.bytes));
+    }
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(SlotCache::new(MAX_ENTRIES)),
         }
     }
+}
+
+#[derive(Eq, PartialEq)]
+struct Key {
+    ticket: TicketKey,
+    estimate_fields: Vec<String>,
+    limit: u16,
+    order: CommentOrder,
+}
+
+struct Cached {
+    detail: TicketOpening,
+    expires: Instant,
+    bytes: usize,
 }
 
 fn retained_bytes(opening: &TicketOpening) -> usize {

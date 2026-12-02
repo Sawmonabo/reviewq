@@ -1,4 +1,5 @@
-//! The parser options the reader uses, and the heading and fence reads built on them.
+//! The parser options the reader uses, the heading and fence reads built on them, and the code
+//! ranges of plain CommonMark.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -118,6 +119,23 @@ pub(crate) fn fenced_code(text: &str) -> Vec<Range<usize>> {
         }
     }
     found
+}
+
+/// The byte range of every code block and code span of `source` read as plain CommonMark, in
+/// source order, for a converter that leaves Markdown code as written. A code block holds no
+/// other element, so nothing inside one is listed.
+pub fn code_ranges(source: &str) -> Vec<Range<usize>> {
+    let skip = source.len() - source.trim_start_matches('\u{feff}').len();
+    let mut ranges = Vec::new();
+    for (event, range) in Parser::new_ext(&source[skip..], Options::empty()).into_offset_iter() {
+        match event {
+            Event::Code(_) | Event::Start(Tag::CodeBlock(_)) => {
+                ranges.push(range.start + skip..range.end + skip);
+            }
+            _ => {}
+        }
+    }
+    ranges
 }
 
 /// Every heading of `text`, in source order.

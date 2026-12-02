@@ -22,6 +22,7 @@ pub(crate) use paged_table::Builder;
 pub use paged_table::{
     ContextRange, Index, MAX_INDEXED_BYTES, RangeInfo, TablePage, project_table,
 };
+pub use parse::code_ranges;
 pub(crate) use parse::{Parse, REPORT_MARKDOWN, fenced_code, shift_headings};
 pub(crate) use table_cache::State;
 pub(crate) use text::displayed_document;

@@ -7,10 +7,8 @@ use reviewq_core::settings::workspace::{
     MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryDraft, WorkspaceDraft,
     WorkspaceScope,
 };
-use reviewq_protocol::api::settings::BoardType;
 
 use super::SourceAccounts;
-use crate::jira::{Jira, valid_estimate_field, valid_project};
 
 impl SourceAccounts {
     pub(super) async fn validate_workspace(
@@ -39,6 +37,7 @@ impl SourceAccounts {
             .iter()
             .map(|repo| repo.project)
             .collect::<HashSet<_>>();
+        let tracker = self.jira()?;
         for board in boards {
             if !valid_id(board.board_id)
                 || board.scope_id.is_empty()
@@ -53,13 +52,9 @@ impl SourceAccounts {
                 || board.statuses.iter().any(|status| !valid_id(*status))
                 || !unique(board.statuses.iter().copied())
                 || board.jira_projects.len() > 100
-                || !board.jira_projects.iter().all(|key| valid_project(key))
+                || !tracker.valid_board_fields(board)
                 || !unique(board.jira_projects.iter())
                 || board.filter.is_some_and(|id| !valid_id(id))
-                || board
-                    .estimate_field
-                    .as_deref()
-                    .is_some_and(|field| !valid_estimate_field(field))
             {
                 return Err(Error::InvalidRequest);
             }
@@ -68,72 +63,18 @@ impl SourceAccounts {
             .gitlab()?
             .verify_projects(gitlab, &draft, &skill_rule)
             .await?;
-        let WorkspaceDraft {
-            boards,
-            additional_reviewers,
-            ..
-        } = draft;
         let mut scope = WorkspaceScope {
-            additional_reviewers,
             repositories: verified.repositories,
             ..WorkspaceScope::default()
         };
-        if boards.is_empty() {
-            return Ok(scope);
+        if !draft.boards.is_empty() {
+            let boards = {
+                let rule = |board: &BoardScope| enabled_rule(&scope, board);
+                tracker.verify_boards(jira, &draft, &rule).await?.boards
+            };
+            scope.boards = boards;
         }
-        let cloud = jira.account.tenant.as_deref().ok_or(Error::Conflict)?;
-        let jira = Jira::for_bound(
-            self.network.clone(),
-            &jira.account.connection,
-            jira.token.as_ref().ok_or(Error::PreconditionFailed)?,
-            cloud,
-            self.fixture,
-            None,
-        )?;
-        let mut global_statuses = None;
-        for mut board in boards {
-            let metadata = jira.board(board.board_id).await?;
-            let board_type = match metadata.board_type.as_deref() {
-                Some("scrum") => BoardType::Scrum,
-                Some("kanban") => BoardType::Kanban,
-                _ => return Err(Error::Unavailable),
-            };
-            let allowed = if metadata.status_ids.is_empty() && !board.statuses.is_empty() {
-                if global_statuses.is_none() {
-                    global_statuses = Some(jira.status_ids().await?);
-                }
-                global_statuses.as_ref().ok_or(Error::Internal)?.clone()
-            } else {
-                metadata.status_ids.into_iter().collect()
-            };
-            if board
-                .statuses
-                .iter()
-                .any(|status| !allowed.contains(&status.to_string()))
-            {
-                return Err(Error::InvalidRequest);
-            }
-            if let Some(filter) = board.filter {
-                jira.verify_filter(filter).await?;
-            }
-            if board.estimate_field.is_none() {
-                board.estimate_field = metadata.estimate_field;
-            }
-            let board = BoardScope {
-                selection: board,
-                label: metadata.label,
-                board_type,
-            };
-            if board.selection.enabled {
-                if board.selection.statuses.is_empty()
-                    || scope.projects_for(&board).next().is_none()
-                {
-                    return Err(Error::InvalidRequest);
-                }
-                jira.issue_page(&board, None, None, 1).await?;
-            }
-            scope.boards.push(board);
-        }
+        scope.additional_reviewers = draft.additional_reviewers;
         Ok(scope)
     }
 }
@@ -141,6 +82,14 @@ impl SourceAccounts {
 /// A repository without a checkout has no default skill: a skill runs in the checkout.
 fn skill_rule(repo: &RepositoryDraft) -> Result<(), Error> {
     if repo.default_skills.codex.is_some() || repo.default_skills.claude.is_some() {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
+}
+
+/// An enabled board needs statuses and at least one configured project.
+fn enabled_rule(scope: &WorkspaceScope, board: &BoardScope) -> Result<(), Error> {
+    if board.selection.statuses.is_empty() || scope.projects_for(board).next().is_none() {
         return Err(Error::InvalidRequest);
     }
     Ok(())

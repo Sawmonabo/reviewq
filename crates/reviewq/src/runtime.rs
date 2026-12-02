@@ -16,15 +16,18 @@ use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
+use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
+use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::reports::DrawingRenderer;
 use reviewq_core::settings::{NativeSkills, RuntimeSources};
 use reviewq_core::sources::SourceRefreshStore;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
+use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
     Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, SourceAccounts, Terminal,
-    TerminalProvider, Workflows, valid_issue_key,
+    TerminalProvider, Workflows,
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
@@ -148,20 +151,30 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         },
     )?;
     let network = Arc::new(HttpClient::new()?);
+    let issue_trackers = IssueTrackerRegistry::new(
+        ISSUE_TRACKER_PROVIDERS,
+        &IssueTrackerServices {
+            http: network.clone(),
+            validation: options.validation,
+        },
+    )?;
+    let is_key: Arc<dyn Fn(&str) -> bool + Send + Sync> = match issue_trackers.iter().next() {
+        Some(tracker) => {
+            let tracker = tracker.clone();
+            Arc::new(move |text| tracker.is_key(text))
+        }
+        None => Arc::new(|_| false),
+    };
     let git_hosting = GitHostingRegistry::new(
         GIT_HOSTING_PROVIDERS,
         &GitHostingServices {
-            http: network.clone(),
+            http: network,
             scratch_dir: profile.clone(),
             validation: options.validation,
-            is_key: Arc::new(valid_issue_key),
+            is_key,
         },
     )?;
-    let settings_sources = Arc::new(SourceAccounts::new(
-        network.clone(),
-        options.validation,
-        git_hosting,
-    ));
+    let settings_sources = Arc::new(SourceAccounts::new(git_hosting, issue_trackers));
     let source = Arc::new(RuntimeSources::new(
         Core::clone(&store),
         settings_sources.clone(),

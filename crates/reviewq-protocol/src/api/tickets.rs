@@ -57,6 +57,9 @@ pub struct TicketComment {
     pub author: Option<String>,
     pub author_id: Option<String>,
     pub body: String,
+    /// The length of the text the issue tracker sent, before it became Markdown, in UTF-16
+    /// units.
+    pub original_length: u32,
     pub created_at: Timestamp,
     pub updated_at: Option<Timestamp>,
 }

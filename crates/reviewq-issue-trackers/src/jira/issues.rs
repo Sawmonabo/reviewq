@@ -1,17 +1,31 @@
+//! Jira as an open issue tracker connection: board issue pages, and the reads the queue and
+//! the ticket view make through the connection.
+
 use std::collections::HashSet;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::issue_trackers::provider::{
-    BoardScope, CommentOrder, IssueTrackerConnection, ScopedSprint, ScopedTicket, SprintPage,
-    TicketCommentPage, TicketIdentity, TicketOpening, TicketPage,
+    BoardScope, CommentOrder, IssueTrackerConnection, ScopedTicket, SprintPage, TicketCommentPage,
+    TicketIdentity, TicketOpening, TicketPage,
 };
+use reviewq_core::providers::safe_label;
+use reviewq_core::queue::ArchiveMembership;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
+use reviewq_utils::text::bounded_line;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Jira, METADATA_LIMIT, numeric_id, safe_label, valid_estimate_field};
+use super::boards::{numeric_id, valid_estimate_field};
+use super::client::{Jira, METADATA_LIMIT, valid_id};
+use super::jql::scope_clauses;
+use super::keys::{split_key, valid_issue_key};
+use super::tickets::estimate;
+
+/// The longest next page token ReviewQ passes back to Jira.
+const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,10 +46,10 @@ impl IssueTrackerConnection for Jira {
         &self,
         board: BoardScope,
         keys: Vec<TicketKey>,
-    ) -> BoxFuture<'_, Result<Vec<(TicketKey, reviewq_core::queue::ArchiveMembership)>, Error>>
-    {
+    ) -> BoxFuture<'_, Result<Vec<(TicketKey, ArchiveMembership)>, Error>> {
         Box::pin(self.archive_board(board, keys))
     }
+
     fn issue_identity(
         &self,
         key: TicketKey,
@@ -77,52 +91,13 @@ impl IssueTrackerConnection for Jira {
         }
     }
 
-    fn rate_pause(&self) -> std::time::Duration {
-        self.network.paused_for(&self.api)
-    }
-
     fn sprints(
         &self,
         board: u64,
         offset: u32,
         include_closed: bool,
     ) -> BoxFuture<'_, Result<SprintPage, Error>> {
-        Box::pin(async move {
-            let mut parameters = vec![
-                ("startAt", offset.to_string()),
-                ("maxResults", "100".into()),
-            ];
-            if !include_closed {
-                parameters.push(("state", "active,future".into()));
-            }
-            let page = self
-                .catalog_page(
-                    &format!("rest/agile/1.0/board/{board}/sprint"),
-                    "values",
-                    &parameters,
-                    offset,
-                    Some(board),
-                )
-                .await?;
-            let mut items = Vec::with_capacity(page.items.len());
-            for item in page.items {
-                if !matches!(item.state.as_deref(), Some("active" | "future"))
-                    && !(include_closed && item.state.as_deref() == Some("closed"))
-                {
-                    return Err(Error::Conflict);
-                }
-                items.push(ScopedSprint {
-                    board,
-                    id: item.id.parse().map_err(|_| Error::Unavailable)?,
-                    label: item.label,
-                    active: item.state.as_deref() == Some("active"),
-                });
-            }
-            Ok(SprintPage {
-                items,
-                next: page.next,
-            })
-        })
+        Box::pin(self.sprint_page(board, offset, include_closed))
     }
 
     fn issues(
@@ -134,10 +109,15 @@ impl IssueTrackerConnection for Jira {
     ) -> BoxFuture<'_, Result<TicketPage, Error>> {
         Box::pin(async move { self.issue_page(&board, sprint, continuation, limit).await })
     }
+
+    fn rate_pause(&self) -> Duration {
+        self.http.paused_for(&self.api)
+    }
 }
 
 impl Jira {
-    pub(crate) async fn issue_page(
+    /// One page of `board`'s issues in its statuses and scope, from `sprint` when given.
+    pub(super) async fn issue_page(
         &self,
         board: &BoardScope,
         sprint: Option<u64>,
@@ -149,9 +129,7 @@ impl Jira {
         }
         let spec = &board.selection;
         let route = match sprint {
-            Some(id)
-                if board.board_type == BoardType::Scrum && (1..=i64::MAX as u64).contains(&id) =>
-            {
+            Some(id) if board.board_type == BoardType::Scrum && valid_id(id) => {
                 format!(
                     "rest/software/1.0/board/{}/sprint/{id}/issue",
                     spec.board_id
@@ -161,23 +139,7 @@ impl Jira {
             None => format!("rest/software/1.0/board/{}/issue", spec.board_id),
         };
         let mut clauses = vec![format!("status IN ({})", join_ids(&spec.statuses)?)];
-        if !spec.jira_projects.is_empty() {
-            if spec.jira_projects.iter().any(|key| !valid_project(key)) {
-                return Err(Error::InvalidRequest);
-            }
-            let projects = spec
-                .jira_projects
-                .iter()
-                .map(|value| format!("\"{value}\""))
-                .collect::<Vec<_>>();
-            clauses.push(format!("project IN ({})", projects.join(",")));
-        }
-        if let Some(filter) = spec.filter {
-            if !(1..=i64::MAX as u64).contains(&filter) {
-                return Err(Error::InvalidRequest);
-            }
-            clauses.push(format!("filter = {filter}"));
-        }
+        clauses.extend(scope_clauses(spec)?);
         let mut fields = "summary,project,status,assignee,priority".to_owned();
         if let Some(estimate) = &spec.estimate_field {
             if !valid_estimate_field(estimate) {
@@ -197,14 +159,17 @@ impl Jira {
         }
         let result: Page = self.read(&route, &parameters, METADATA_LIMIT).await?;
         if result.issues.len() > usize::from(limit)
-            || result.is_last == Some(false) && result.next_page_token.is_none()
-            || result.is_last == Some(true) && result.next_page_token.is_some()
+            || !next_page_agrees(
+                result.is_last,
+                result.next_page_token.is_some(),
+                result.issues.is_empty(),
+            )
         {
             return Err(Error::Unavailable);
         }
         if let Some(token) = &result.next_page_token {
             validate_token(token)?;
-            if result.issues.is_empty() || continuation.as_ref() == Some(token) {
+            if continuation.as_ref() == Some(token) {
                 return Err(Error::Unavailable);
             }
         }
@@ -218,14 +183,8 @@ impl Jira {
                     .ok_or(Error::Unavailable)?,
                 100,
             )?;
-            let (prefix, number) = issue.key.rsplit_once('-').ok_or(Error::Unavailable)?;
-            if prefix != project
-                || !valid_project(prefix)
-                || number.is_empty()
-                || number.len() > 19
-                || number.starts_with('0')
-                || !number.bytes().all(|byte| byte.is_ascii_digit())
-            {
+            let (prefix, _) = split_key(&issue.key).ok_or(Error::Unavailable)?;
+            if prefix != project || !valid_issue_key(&issue.key) {
                 return Err(Error::Conflict);
             }
             let key = issue.key.parse().map_err(|_| Error::Unavailable)?;
@@ -238,23 +197,13 @@ impl Jira {
             {
                 return Err(Error::Conflict);
             }
-            let (estimate, estimate_warning) =
-                match spec.estimate_field.as_ref().and_then(|key| fields.get(key)) {
-                    None | Some(Value::Null) => (None, None),
-                    Some(value) => match value
-                        .as_f64()
-                        .filter(|value| value.is_finite() && *value >= 0.0)
-                    {
-                        Some(value) => (Some(value), None),
-                        None => (None, Some("jira_estimate_invalid".to_owned())),
-                    },
-                };
+            let (estimate, estimate_warning) = estimate(&fields, spec.estimate_field.as_slice());
             items.push(ScopedTicket {
                 key,
                 project,
                 status_id,
                 estimate,
-                estimate_warning,
+                estimate_warning: estimate_warning.map(str::to_owned),
                 title: safe_label(fields["summary"].as_str().ok_or(Error::Unavailable)?, 4096)?,
                 status: safe_label(
                     fields["status"]["name"]
@@ -272,8 +221,9 @@ impl Jira {
         })
     }
 
-    pub(crate) async fn verify_filter(&self, filter: u64) -> Result<(), Error> {
-        if !(1..=i64::MAX as u64).contains(&filter) {
+    /// Whether the saved filter `filter` is one Jira still has.
+    pub(super) async fn verify_filter(&self, filter: u64) -> Result<(), Error> {
+        if !valid_id(filter) {
             return Err(Error::InvalidRequest);
         }
         let found: Value = self
@@ -286,30 +236,22 @@ impl Jira {
     }
 }
 
-pub(crate) fn valid_project(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= 100
-        && key.as_bytes()[0].is_ascii_uppercase()
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
-fn join_ids(ids: &[u64]) -> Result<String, Error> {
-    if ids.is_empty() || ids.len() > 100 || ids.iter().any(|id| !(1..=i64::MAX as u64).contains(id))
-    {
-        return Err(Error::InvalidRequest);
-    }
-    Ok(ids.iter().map(u64::to_string).collect::<Vec<_>>().join(","))
-}
-
+/// A next page token Jira sent, or one passed back to it: `Unavailable` unless it is a
+/// bounded line.
 pub(super) fn validate_token(token: &str) -> Result<(), Error> {
-    if token.is_empty() || token.len() > 4096 || token.chars().any(char::is_control) {
+    if !bounded_line(token, MAX_PAGE_TOKEN_BYTES) {
         return Err(Error::Unavailable);
     }
     Ok(())
 }
 
+/// Whether a page's `isLast`, when Jira sends it, agrees with whether a next page token came,
+/// and no token came with an empty page.
+pub(super) fn next_page_agrees(is_last: Option<bool>, next: bool, empty: bool) -> bool {
+    is_last.is_none_or(|last| last != next) && !(next && empty)
+}
+
+/// The label under `key` of a person or value Jira may leave out.
 pub(super) fn optional_label(value: &Value, key: &str) -> Result<Option<String>, Error> {
     if value.is_null() {
         return Ok(None);
@@ -319,4 +261,11 @@ pub(super) fn optional_label(value: &Value, key: &str) -> Result<Option<String>,
         .ok_or(Error::Unavailable)
         .and_then(|value| safe_label(value, 512))
         .map(Some)
+}
+
+fn join_ids(ids: &[u64]) -> Result<String, Error> {
+    if ids.is_empty() || ids.len() > 100 || ids.iter().any(|id| !valid_id(*id)) {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(ids.iter().map(u64::to_string).collect::<Vec<_>>().join(","))
 }

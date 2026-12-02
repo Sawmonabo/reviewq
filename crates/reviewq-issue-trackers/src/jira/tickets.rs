@@ -1,19 +1,32 @@
+//! A ticket's details and its comments as Markdown, with each comment's link and the length
+//! of the text Jira sent.
+
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use reviewq_core::Error;
 use reviewq_core::providers::issue_trackers::provider::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
+use reviewq_core::providers::safe_label;
 use reviewq_protocol::ids::TicketKey;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::boards::{numeric_id, valid_estimate_field};
+use super::client::{Jira, METADATA_LIMIT};
 use super::issues::optional_label;
-use super::{Jira, METADATA_LIMIT, numeric_id, safe_label, valid_estimate_field, valid_project};
+use super::keys::{split_key, valid_issue_key};
+use super::wiki::to_markdown;
 
-mod cache;
 pub(super) use cache::Cache;
 
+mod cache;
+
+/// The warning for an estimate field whose value is not a number of points.
+const ESTIMATE_INVALID: &str = "jira_estimate_invalid";
+/// The warning for estimate fields that hold different numbers.
+const ESTIMATE_CONFLICT: &str = "jira_estimate_conflict";
 const DESCRIPTION_LIMIT: usize = 256 * 1024;
 const COMMENT_LIMIT: usize = 64 * 1024;
 const COMMENTS_PAGE: u16 = 26;
@@ -100,7 +113,9 @@ impl Jira {
         };
         let description = match &fields["description"] {
             Value::Null => None,
-            Value::String(text) if text.len() <= DESCRIPTION_LIMIT => Some(text.clone()),
+            Value::String(text) if text.len() <= DESCRIPTION_LIMIT => {
+                Some(to_markdown(text).into_owned())
+            }
             Value::String(_) => return Err(Error::PayloadTooLarge),
             _ => return Err(Error::Unavailable),
         };
@@ -187,7 +202,7 @@ impl Jira {
             )
             .await?;
         let fields = item["fields"].take();
-        let (project, _) = key.as_str().rsplit_once('-').ok_or(Error::Internal)?;
+        let (project, _) = split_key(key.as_str()).ok_or(Error::Internal)?;
         // Jira answers for an issue that was moved under its new key, so the key as asked
         // names no issue any more.
         if item["key"].as_str() != Some(key.as_str())
@@ -257,6 +272,12 @@ impl Jira {
             if item.body.len() > COMMENT_LIMIT {
                 return Err(Error::PayloadTooLarge);
             }
+            let original_length =
+                u32::try_from(item.body.encode_utf16().count()).map_err(|_| Error::Unavailable)?;
+            let body = match to_markdown(&item.body) {
+                Cow::Borrowed(_) => item.body,
+                Cow::Owned(converted) => converted,
+            };
             comments.push(TicketComment {
                 id,
                 url: format!("{url}?focusedCommentId={id}#comment-{id}"),
@@ -267,7 +288,8 @@ impl Jira {
                     .map(|author| optional_label(author, "displayName"))
                     .transpose()?
                     .flatten(),
-                body: item.body,
+                body,
+                original_length,
                 created_at_ms,
                 updated_at_ms: item.updated.as_deref().map(time).transpose()?,
             });
@@ -283,17 +305,27 @@ impl Jira {
     }
 }
 
-/// Whether `key` is a ticket key Jira could issue: a project key, a dash, and a number with no
-/// leading zero.
-pub fn valid_issue_key(key: &str) -> bool {
-    let Some((prefix, number)) = key.rsplit_once('-') else {
-        return false;
-    };
-    valid_project(prefix)
-        && !number.is_empty()
-        && number.len() <= 19
-        && !number.starts_with('0')
-        && number.bytes().all(|byte| byte.is_ascii_digit())
+/// The estimate the `columns` of an issue's `fields` agree on, or the warning when one is not
+/// a number of points or two differ.
+pub(super) fn estimate(fields: &Value, columns: &[String]) -> (Option<f64>, Option<&'static str>) {
+    let mut estimate = None;
+    for value in columns
+        .iter()
+        .filter_map(|column| fields.get(column))
+        .filter(|value| !value.is_null())
+    {
+        let Some(points) = value
+            .as_f64()
+            .filter(|number| number.is_finite() && *number >= 0.0)
+        else {
+            return (None, Some(ESTIMATE_INVALID));
+        };
+        if estimate.is_some_and(|previous| previous != points) {
+            return (None, Some(ESTIMATE_CONFLICT));
+        }
+        estimate = Some(points);
+    }
+    (estimate, None)
 }
 
 fn time(value: &str) -> Result<i64, Error> {
@@ -325,25 +357,4 @@ fn detail_names(value: &Value, member: Option<&str>) -> Result<Vec<String>, Erro
             safe_label(value.as_str().ok_or(Error::Unavailable)?, 512)
         })
         .collect()
-}
-
-fn estimate(fields: &Value, columns: &[String]) -> (Option<f64>, Option<&'static str>) {
-    let mut estimate = None;
-    for value in columns
-        .iter()
-        .filter_map(|column| fields.get(column))
-        .filter(|value| !value.is_null())
-    {
-        let Some(points) = value
-            .as_f64()
-            .filter(|number| number.is_finite() && *number >= 0.0)
-        else {
-            return (None, Some("jira_estimate_invalid"));
-        };
-        if estimate.is_some_and(|previous| previous != points) {
-            return (None, Some("jira_estimate_conflict"));
-        }
-        estimate = Some(points);
-    }
-    (estimate, None)
 }

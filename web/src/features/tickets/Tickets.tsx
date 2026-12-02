@@ -1,12 +1,12 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useState } from "react";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import type { TicketComment } from "../../api/generated";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
+import { initials } from "../../lib/initials";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 import { useTicket } from "./useTicket";
-import { jiraWiki } from "./wiki";
 import "./tickets.css";
 
 export default function Tickets({ keys }: { readonly keys: readonly string[] }) {
@@ -204,8 +204,7 @@ const TicketMarkdown = memo(function TicketMarkdown({
   readonly body: string;
   readonly base?: string | undefined;
 }) {
-  const markdown = useMemo(() => jiraWiki(body), [body]);
-  return <MarkdownContent source={markdown} base={base} />;
+  return <MarkdownContent source={body} base={base} />;
 });
 
 function CommentCard({
@@ -216,7 +215,7 @@ function CommentCard({
   readonly base?: string | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const collapsible = comment.body.length > 1400;
+  const collapsible = comment.originalLength > 1400;
   const permalink = safeUrl(comment.url);
   const stamp = <time dateTime={comment.createdAt}>{formatActivityTime(comment.createdAt)}</time>;
   const folded = collapsible && !expanded;
@@ -266,17 +265,10 @@ function TicketPerson({
   readonly fallback: string;
 }) {
   if (!name) return <span className="meta">{fallback}</span>;
-  const initials = name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part.charAt(0))
-    .join("")
-    .toUpperCase();
   return (
     <>
       <span className="ticket-avatar" aria-hidden="true">
-        {initials}
+        {initials(name.trim(), "first-two-words")}
       </span>
       <span>{name}</span>
     </>

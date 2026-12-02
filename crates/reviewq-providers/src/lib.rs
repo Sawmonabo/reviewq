@@ -3,7 +3,6 @@
 mod claude;
 mod codex;
 mod history;
-mod jira;
 mod question_wire;
 mod settings;
 mod terminal;
@@ -15,7 +14,6 @@ pub use codex::{
     revoke_hooks as revoke_codex_hooks,
 };
 pub use history::FileHistory;
-pub use jira::valid_issue_key;
 pub use settings::SourceAccounts;
 pub use terminal::{Terminal, TerminalProvider};
 pub use workflow::Workflows;

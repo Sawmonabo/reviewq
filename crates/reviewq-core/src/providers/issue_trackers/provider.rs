@@ -207,7 +207,10 @@ pub struct TicketComment {
     pub url: String,
     pub created_at_ms: i64,
     pub updated_at_ms: Option<i64>,
+    /// The comment as Markdown.
     pub body: String,
+    /// The length of the text the tracker sent, before any conversion, in UTF-16 units.
+    pub original_length: u32,
 }
 
 /// The kinds of ID an issue tracker provider owns and checks.
