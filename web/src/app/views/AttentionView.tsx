@@ -1,18 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../api/client";
-import type { Notification, NotificationAction, ReviewContext } from "../../api/generated";
+import { lostDiscussionAccess } from "../../api/discussion-search";
+import type {
+  Notification,
+  NotificationAction,
+  NotificationKind,
+  NotificationSource,
+  ReviewContext,
+} from "../../api/generated";
 import { assignNotifications, readNotification, readNotifications } from "../../api/workspace";
 import { Icon } from "../../components/Icon";
 import { Empty } from "../../components/Empty";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
-import { ReviewBadges } from "../../components/ReviewRow";
 import { useWorkspaceResource } from "../../hooks/useWorkspaceResource";
 import { describeError, formatActivityTime, formatTime, readable } from "../../lib/presentation";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 import { notificationAnchor } from "../selection";
 import type { Route } from "../selection";
+import { ReviewBadges } from "./ReviewBadges";
 import "./attention.css";
 
 type InboxHistory = {
@@ -35,18 +42,13 @@ type InboxFocus = {
 const historyLimit = 450;
 const selectionLimit = 100 + historyLimit;
 const historyChanged = "The inbox changed. Load older updates again to continue.";
-const eventLabels: Readonly<Record<string, string>> = {
-  author_reply: "Author reply",
-  code_changed: "New commits",
-  failed: "Agent error",
-  finished: "Review response",
-  needs_input: "Needs your input",
+/** Kinds with their own label; every other kind reads as its code in words. */
+const eventLabels: Readonly<Partial<Record<NotificationKind, string>>> = {
   new_head: "New commits",
   reopened: "Thread reopened",
   reply: "Thread reply",
   report_ready: "Review response",
   resolved: "Thread resolved",
-  thread_reply: "Thread reply",
 };
 
 export function AttentionView({
@@ -78,7 +80,7 @@ export function AttentionView({
     `inbox:${mode}`,
     (signal) => readNotifications({ view: mode }, signal),
     [{ kind: "notification" }, { kind: "review" }, { kind: "queue" }],
-    accessLost,
+    lostDiscussionAccess,
   );
   const { notificationId } = location;
   const link = useWorkspaceResource(
@@ -89,7 +91,7 @@ export function AttentionView({
         ? readNotification(notificationId, signal)
         : Promise.resolve({ data: null, cursor: "" }),
     notificationId ? [{ kind: "notification", id: notificationId }] : [],
-    accessLost,
+    lostDiscussionAccess,
   );
   const linked = link.data;
   const linkedInInbox = linked && !linked.dismissed && (mode === "all" || !linked.item.readAt);
@@ -257,7 +259,7 @@ export function AttentionView({
         refreshHistory();
         setFeedback({ message: historyChanged });
       } else {
-        if (accessLost(error)) {
+        if (lostDiscussionAccess(error)) {
           setSelected(new Map());
           refreshHistory();
         }
@@ -290,7 +292,7 @@ export function AttentionView({
           : "No notifications changed.",
       });
     } catch (error) {
-      if (accessLost(error)) {
+      if (lostDiscussionAccess(error)) {
         setSelected(new Map());
         refreshHistory();
       }
@@ -412,7 +414,7 @@ export function AttentionView({
       {page.error && <Notice retry={page.retry}>{page.error}</Notice>}
       {notificationId && link.pending && <Loading label="Opening notification…" />}
       {link.error &&
-        (accessLost(link.errorCause) ? (
+        (lostDiscussionAccess(link.errorCause) ? (
           <Notice>This notification is unavailable.</Notice>
         ) : (
           <Notice retry={link.retry}>{link.error}</Notice>
@@ -667,13 +669,6 @@ function quantity(count: number, singular: string) {
   return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
-function accessLost(error: unknown) {
-  return (
-    error instanceof ApiResponseError &&
-    (error.code === "unauthorized" || error.code === "forbidden" || error.code === "not_found")
-  );
-}
-
 function compareNotifications(left: Notification, right: Notification) {
   return (
     right.occurredAt.localeCompare(left.occurredAt) ||
@@ -682,9 +677,8 @@ function compareNotifications(left: Notification, right: Notification) {
   );
 }
 
-function notificationSource(source: string): string {
+function notificationSource(source: NotificationSource): string {
   if (source === "gitlab") return "GitLab";
-  if (source === "native") return "Agent";
   return readable(source);
 }
 

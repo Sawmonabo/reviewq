@@ -6,6 +6,11 @@ export const presets = {
   month: "This month",
   custom: "Custom range",
 } as const;
+/** How the archive writes a review day, such as "Mar 4". */
+export const archiveDayFormat = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+});
 
 export type DatePreset = keyof typeof presets;
 

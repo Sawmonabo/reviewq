@@ -1,4 +1,8 @@
-import type { SprintPair } from "../../api/generated";
+import type { SprintPair } from "../../../api/generated";
+
+export type SprintMode = "active" | "any" | "none" | "selected";
+/** null: all; []: none; a list: some. */
+export type Selection = null | readonly string[];
 
 export const ownerships = {
   others: "Others’ MRs",
@@ -19,11 +23,17 @@ export const sorts = {
   author: "Author A–Z",
   ticket: "Ticket number",
 } as const;
+export const sprintModes: Readonly<Record<Exclude<SprintMode, "selected">, string>> = {
+  active: "Active sprints",
+  any: "Any sprint",
+  none: "No sprint",
+};
+const SPRINT_PAIR = /^[1-9]\d{0,18}:[1-9]\d{0,18}$/;
 
 export type QueueFilters = {
-  readonly boardIds: readonly string[] | null;
-  readonly projectIds: readonly string[] | null;
-  readonly sprint: "active" | "any" | "none" | "selected";
+  readonly boardIds: Selection;
+  readonly projectIds: Selection;
+  readonly sprint: SprintMode;
   readonly sprintPairs: readonly string[];
   readonly ownership: keyof typeof ownerships;
   readonly authorId: string;
@@ -56,17 +66,16 @@ export const clearedFilters: QueueFilters = {
 export function readFilters(raw: unknown): QueueFilters {
   if (!raw || typeof raw !== "object") return defaultFilters;
   const input = raw as Record<string, unknown>;
-  const { state, ownership, sort, hideInProgress, hideReviewed } = input;
-  const sprintPairs = selection(input.sprintPairs, /^[1-9]\d{0,18}:[1-9]\d{0,18}$/, 32) ?? [];
+  const { state, ownership, sort, sprint, hideInProgress, hideReviewed } = input;
+  const sprintPairs = selection(input.sprintPairs, SPRINT_PAIR, 32) ?? [];
   return {
     boardIds: selection(input.boardIds, /^[1-9]\d{0,18}$/, 128),
     projectIds: selection(input.projectIds, /^[1-9]\d{0,18}$/, 256),
     authorId: numeric(input.authorId),
     sprint:
-      input.sprint === "any" ||
-      input.sprint === "none" ||
-      (input.sprint === "selected" && sprintPairs.length > 0)
-        ? input.sprint
+      (typeof sprint === "string" && Object.hasOwn(sprintModes, sprint)) ||
+      (sprint === "selected" && sprintPairs.length > 0)
+        ? (sprint as SprintMode)
         : "active",
     sprintPairs,
     q: typeof input.q === "string" ? input.q.slice(0, 200) : "",
@@ -101,9 +110,16 @@ export function queueParams(filters: QueueFilters, cursor: string | undefined) {
   };
 }
 
-export function parseSprint(value: string): SprintPair | undefined {
-  const [boardId, sprintId] = value.split(":");
-  if (boardId && sprintId) return { boardId, sprintId };
+/** The `boardId:sprintId` key a sprint pair is saved and chosen under. */
+export function sprintPairKey(boardId: string, sprintId: string) {
+  return `${boardId}:${sprintId}`;
+}
+
+/** The pair a key names, when both IDs are positive numbers of up to 19 digits. */
+export function parseSprint(key: string): SprintPair | undefined {
+  if (!SPRINT_PAIR.test(key)) return;
+  const [boardId = "", sprintId = ""] = key.split(":");
+  return { boardId, sprintId };
 }
 
 export function filtersActive(filters: QueueFilters) {
@@ -121,7 +137,7 @@ export function filtersActive(filters: QueueFilters) {
   );
 }
 
-function selection(value: unknown, pattern: RegExp, limit: number): readonly string[] | null {
+function selection(value: unknown, pattern: RegExp, limit: number): Selection {
   if (!Array.isArray(value)) return null;
   return [
     ...new Set(value.filter((id): id is string => typeof id === "string" && pattern.test(id))),

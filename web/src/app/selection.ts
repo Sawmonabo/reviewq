@@ -1,7 +1,17 @@
 import type { Tab } from "../api/generated";
 import { savedValue, saveValue } from "../lib/view-preferences";
 
-type View = "queue" | "runs" | "notifications";
+export type OpenReview = (reviewId: string, runId?: string) => void;
+
+/** The workspace's list views, in the rail's order. */
+export const views = [
+  { view: "queue", label: "Review queue" },
+  { view: "runs", label: "Review runs" },
+  { view: "notifications", label: "Notifications" },
+] as const;
+const TABS: readonly Tab[] = ["overview", "agent", "findings", "changes"];
+
+type View = (typeof views)[number]["view"];
 export type Route = {
   readonly view: View;
   readonly reviewId?: string;
@@ -25,8 +35,8 @@ export function readRoute(): Route {
   const sessionKey = identifier(query.get("sessionKey"));
   const ticket = identifier(query.get("ticket"));
   return {
-    view: view === "runs" || view === "notifications" ? view : "queue",
-    tab: tab === "agent" || tab === "findings" || tab === "changes" ? tab : "overview",
+    view: views.find((item) => item.view === view)?.view ?? "queue",
+    tab: TABS.find((item) => item === tab) ?? "overview",
     ...(reviewId ? { reviewId } : {}),
     ...(reviewId && runId ? { runId } : {}),
     ...(reviewId && runId && sessionKey ? { sessionKey } : {}),
@@ -104,6 +114,11 @@ export function settingsScope(route: Route): string {
 
 export function restoreSettings(route: Route) {
   return !route.notificationId && savedValue("settings.open") === settingsScope(route);
+}
+
+/** `ids` with `id` added, or without it when it is there. */
+export function toggleSelection(ids: readonly string[], id: string): readonly string[] {
+  return ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id];
 }
 
 function identifier(value: string | null): string | undefined {

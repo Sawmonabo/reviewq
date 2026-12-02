@@ -13,5 +13,3 @@ export type LaunchTarget = {
 export type LaunchMode = "prepare" | "pick" | "register" | "receipts";
 
 export type Launch = (mode: LaunchMode, targets?: readonly LaunchTarget[]) => void;
-
-export type OpenReview = (reviewId: string, runId?: string) => void;

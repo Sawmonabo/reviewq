@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Icon } from "../../../components/Icon";
 import { FilterPopover } from "../FilterPopover";
+import { SprintBoardGroup } from "../queue-scope/SprintBoardGroup";
 
 type Sprint = { readonly id: string; readonly label: string; readonly board: string };
 
@@ -31,7 +32,7 @@ export function ArchiveSprintFilter({
       icon={<Icon name="refresh" size={15} />}
     >
       {(close) => (
-        <SprintOptions
+        <ArchiveSprintChoices
           options={options}
           selected={selected}
           pending={pending}
@@ -43,7 +44,7 @@ export function ArchiveSprintFilter({
   );
 }
 
-function SprintOptions({
+function ArchiveSprintChoices({
   options,
   selected,
   pending,
@@ -58,8 +59,8 @@ function SprintOptions({
 }) {
   const [search, setSearch] = useState("");
   const query = search.trim().toLocaleLowerCase();
-  const matching = options.filter(({ label, board }) =>
-    `${label} ${board}`.toLocaleLowerCase().includes(query),
+  const matching = options.filter((sprint) =>
+    searchKey(sprint).toLocaleLowerCase().includes(query),
   );
   const boards = new Map<string, Sprint[]>();
   for (const sprint of matching) {
@@ -90,29 +91,20 @@ function SprintOptions({
         {!selected.length && <Icon name="check" size={13} />}
       </button>
       {[...boards].map(([board, sprints]) => (
-        <fieldset key={board} className="archive-sprint-board">
-          <legend>{board}</legend>
-          {sprints.map((sprint) => {
-            const checked = selected.includes(sprint.id);
-            return (
-              <label key={sprint.id} className="archive-sprint-option">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={!checked && selected.length >= 32}
-                  onChange={(event) =>
-                    onChange(
-                      event.currentTarget.checked
-                        ? [...selected, sprint.id]
-                        : selected.filter((id) => id !== sprint.id),
-                    )
-                  }
-                />
-                {sprint.label}
-              </label>
-            );
-          })}
-        </fieldset>
+        <SprintBoardGroup
+          key={board}
+          name={board}
+          className="archive-sprint-board"
+          optionClassName="archive-sprint-option"
+          choices={sprints}
+          query={query}
+          searchKey={searchKey}
+          selected={selected}
+          keyOf={(sprint) => sprint.id}
+          cap={32}
+          render={(sprint) => sprint.label}
+          onChange={onChange}
+        />
       ))}
       {!matching.length && (
         <p className="archive-sprint-empty">
@@ -131,4 +123,8 @@ function SprintOptions({
       </div>
     </>
   );
+}
+
+function searchKey({ label, board }: Sprint) {
+  return `${label} ${board}`;
 }

@@ -35,11 +35,6 @@
   background: var(--control-hover);
   border-color: var(--control-hover-line);
 }
-.filter-control:focus-within,
-.filter-control[aria-expanded="true"] {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
 .filter-control:is(:focus-within, [aria-expanded="true"]) {
   border-color: var(--focus);
 }
@@ -76,12 +71,6 @@
 :root[data-theme="light"] .select-filter > select {
   color: var(--text);
   background: var(--control);
-}
-.select-filter:has(select:disabled) {
-  opacity: 0.55;
-}
-.select-filter > select:disabled {
-  cursor: default;
 }
 .filter-label {
   color: var(--muted);
@@ -205,7 +194,6 @@
   min-height: 24px;
   color: var(--muted);
 }
-.review-list,
 .review-items {
   padding: 0;
   margin: 0;
@@ -245,7 +233,6 @@
   font-size: 13px;
   font-weight: 500;
 }
-.review-list > li + li,
 .review-items > li + li {
   border-top: 1px solid var(--row-line);
 }
@@ -403,27 +390,27 @@
   background: #1e1828;
   color: #c3b6df;
 }
+/*
+ * A tag's kind is a review's `StageReason` or `QueueStatus`. Tags that wait on the user are amber.
+ * The review drawer's thread tags share the thread reply and reviewed colours.
+ */
 .row-tag:is(
   [data-review-kind="thread_reply"],
   [data-review-kind="discussion_update"],
-  [data-review-kind="followup"]
+  [data-review-kind="followup"],
+  [data-review-kind="agent_input"],
+  [data-review-kind="permission_required"],
+  [data-review-kind="action_needs_input"],
+  [data-review-kind="approval_withdrawn"],
+  [data-review-kind="followup_ready"],
+  [data-review-kind="recovery_required"],
+  [data-review-kind="decision_required"]
 ) {
   border-color: #5b4c2c;
   background: var(--amber-bg);
   color: var(--amber);
 }
 .row-tag:is(
-  [data-review-kind="agent_input"],
-  [data-review-kind="needs_input"],
-  [data-review-kind="permission_required"],
-  [data-review-kind="action_needs_input"]
-) {
-  border-color: #6b3a45;
-  background: var(--rose-bg);
-  color: var(--rose);
-}
-.row-tag:is(
-  [data-review-kind="working"],
   [data-review-kind="lead_working"],
   [data-review-kind="session_working"],
   [data-review-kind="awaiting_merge"],
@@ -448,33 +435,29 @@
   background: var(--changed-bg);
   color: var(--changed-text);
 }
-.native-status {
+.activity-status {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   color: var(--muted);
 }
-.native-status::before {
+.activity-status::before {
   width: 5px;
   height: 5px;
   border-radius: 50%;
   background: currentColor;
   content: "";
 }
-.native-status[data-review-kind="agent_input"] {
+.activity-status[data-review-kind="agent_input"] {
   color: var(--rose);
 }
-.native-status[data-review-kind="working"] {
+.activity-status[data-review-kind="working"] {
   color: var(--green);
 }
-.native-status[data-review-kind="agent_failed"] {
+.activity-status[data-review-kind="agent_failed"] {
   color: var(--red);
 }
-.row-tag:is(
-  [data-review-kind="report_failed"],
-  [data-review-kind="agent_failed"],
-  [data-review-kind="approval_withdrawn"]
-) {
+.row-tag:is([data-review-kind="report_failed"], [data-review-kind="agent_failed"]) {
   border-color: #74453e;
   background: var(--red-bg);
   color: var(--red);

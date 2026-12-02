@@ -9,14 +9,10 @@ import type {
   Tab,
 } from "../api/generated";
 import { readNotifications } from "../api/workspace";
-import { ActionMenu } from "../components/ActionMenu";
-import { Icon } from "../components/Icon";
 import { PanelBoundary } from "../components/PanelBoundary";
 import { Loading } from "../components/Loading";
 import { Notice } from "../components/Notice";
-import { Wordmark } from "../components/Wordmark";
 import { startBrowserAlerts } from "../features/notifications/browser-alerts";
-import { BrowserAlertsButton } from "../features/notifications/BrowserAlertsButton";
 import { launchTargetOf } from "../features/queue/launch-target";
 import type { LaunchMode, LaunchTarget } from "../features/queue/types";
 import { onUninstallStarted, uninstallStarted } from "../features/settings/system/uninstall-state";
@@ -24,7 +20,6 @@ import { UninstallScreen } from "../features/settings/system/UninstallScreen";
 import { DraftsContext } from "../features/settings/system/useDraftCount";
 import { useAppearance } from "../hooks/useAppearance";
 import { useResource } from "../hooks/useResource";
-import { useScrollRestore } from "../hooks/useScrollRestore";
 import { WorkspaceRecoveryContext } from "../hooks/useWorkspaceRecovery";
 import { useWorkspaceResource } from "../hooks/useWorkspaceResource";
 import { DraftStore } from "../lib/drafts";
@@ -32,21 +27,27 @@ import { savedValue, saveValue } from "../lib/view-preferences";
 import { WorkspaceWarning } from "./connection/WorkspaceWarning";
 import { useWorkspaceConnection } from "./connection/useWorkspaceConnection";
 import type { WorkspaceConnection } from "./connection/useWorkspaceConnection";
-import { DetailHeader, LoadingDetail } from "./DetailHeader";
+import { DetailHeader } from "./DetailHeader";
 import { DraftDialog } from "./DraftDialog";
+import { LoadingDetail } from "./LoadingDetail";
+import { Rail } from "./Rail";
 import {
   observeRoute,
   openNotificationRoute,
   readRoute,
   restoreSettings,
   settingsScope,
+  views,
   writeRoute,
 } from "./selection";
 import type { Route } from "./selection";
-import { clampSplit, Splitter } from "./Splitter";
+import { clampSplit, INITIAL_SPLIT } from "./split";
+import { Splitter } from "./Splitter";
+import { useScrollRestore } from "./useScrollRestore";
 import { AttentionView } from "./views/AttentionView";
 import { QueueView } from "./views/QueueView";
 import { RunsView } from "./views/RunsView";
+import { WorkspaceTitle } from "./WorkspaceTitle";
 import "../styles/tokens.css";
 import "../styles/base.css";
 import "./workspace.css";
@@ -58,12 +59,6 @@ const MonitorPane = lazy(() => import("../features/review/followups/MonitorPane"
 
 const REVIEW_LIST_PERCENT = 47;
 const DETAIL_VIEWPORT = "(max-width: 760px)";
-
-const views = [
-  { view: "queue", label: "Review queue" },
-  { view: "runs", label: "Review runs" },
-  { view: "notifications", label: "Notifications" },
-] as const;
 
 type Overlay =
   | {
@@ -127,7 +122,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
       {warning && <WorkspaceWarning connection={warning} />}
     </div>
   );
-  const title = views.find((item) => item.view === route.view)?.label ?? "Review queue";
+  const title = views.find((item) => item.view === route.view)?.label ?? views[0].label;
 
   const drawerModule = useResource(`review-drawer-module:${Boolean(reviewId)}`, async () => ({
     data: reviewId ? (await import("../features/review/ReviewDrawer")).default : null,
@@ -301,7 +296,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
     targets: readonly LaunchTarget[] = [],
     draft?: RunStartRequest,
   ) {
-    if (!paneOpen && mode !== "receipts") resize(50);
+    if (!paneOpen && mode !== "receipts") resize(INITIAL_SPLIT);
     rememberFormOpener();
     setOverlay({ kind: "launch", mode, targets, ...(draft ? { draft } : {}) });
   }
@@ -319,7 +314,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
     );
   }
   function monitor(targets: readonly LaunchTarget[], pause: boolean) {
-    if (!paneOpen) resize(50);
+    if (!paneOpen) resize(INITIAL_SPLIT);
     rememberFormOpener();
     setOverlay({ kind: "monitor", targets, pause });
   }
@@ -346,6 +341,12 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
     saveValue("rail", !railSmall);
   }
 
+  function openLaunched(id: string, run: string) {
+    setOverlay(undefined);
+    setSelecting(false);
+    openReview(id, run, "agent");
+  }
+
   function chooseReviewSelection(next: boolean) {
     // Selecting starts with nothing ticked, also after another view ended it.
     if (next) setChecked([]);
@@ -360,45 +361,15 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
 
   function renderHeader(selection?: ReactNode) {
     return (
-      <header className="workspace-title" data-view={route.view}>
-        <div className="workspace-title-context">
-          {route.view !== "notifications" && <p>Your workspace</p>}
-          {warning && !(phone && paneOpen) && <WorkspaceWarning connection={warning} />}
-        </div>
-        <h1 id="view-title" tabIndex={-1}>
-          {title}
-        </h1>
-        <div className={selection ? "actions workspace-selection" : "actions"}>
-          {route.view === "notifications" && <BrowserAlertsButton />}
-          {route.view !== "notifications" &&
-            (selection ?? (
-              <ActionMenu
-                label="New review"
-                contentClassName="workspace-action-menu"
-                trigger={
-                  <span className="button-label">
-                    New review <Icon name="chevron" size={12} />
-                  </span>
-                }
-                items={[
-                  { label: "Review MR", run: () => menuLaunch("pick") },
-                  { label: "Select MRs", run: () => chooseReviewSelection(true) },
-                  { label: "Register run", run: () => menuLaunch("register") },
-                  { label: "Pending launches", run: () => menuLaunch("receipts") },
-                ]}
-              />
-            ))}
-          {!selection && route.view === "queue" && (
-            <button
-              type="button"
-              className="workspace-drafts"
-              onClick={() => setOverlay({ kind: "drafts" })}
-            >
-              <Icon name="inbox" size={14} /> Unsent drafts
-            </button>
-          )}
-        </div>
-      </header>
+      <WorkspaceTitle
+        view={route.view}
+        title={title}
+        warning={phone && paneOpen ? undefined : warning}
+        selection={selection}
+        onLaunch={menuLaunch}
+        onSelect={() => chooseReviewSelection(true)}
+        onDrafts={() => setOverlay({ kind: "drafts" })}
+      />
     );
   }
 
@@ -447,82 +418,16 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
       <a className="skip-link" href="#view-title">
         Skip to workspace
       </a>
-      <aside className="rail" aria-label="Workspace navigation">
-        <div className="rail-heading">
-          <div className="rail-brand" aria-label="ReviewQ">
-            {railSmall ? (
-              <img className="brand-monogram" src="/icon.svg" width={32} height={32} alt="" />
-            ) : (
-              <>
-                <Wordmark />
-                <small>Agentic Code reviews</small>
-              </>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          className="rail-collapse"
-          aria-label={railSmall ? "Expand sidebar" : "Collapse sidebar"}
-          aria-expanded={!railSmall}
-          onClick={toggleRail}
-        >
-          <span aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <path d="m14 7-5 5 5 5" />
-            </svg>
-          </span>
-        </button>
-        <nav aria-label="Workspace">
-          {views.map(({ view, label }) => (
-            <button
-              type="button"
-              key={view}
-              className={`rail-item ${view === "notifications" ? "rail-notifications" : ""}`}
-              title={railSmall ? label : undefined}
-              aria-label={label}
-              aria-current={view === route.view ? "page" : undefined}
-              onClick={() => move({ view, tab: "overview" })}
-            >
-              <NavIcon view={view} />
-              <span className="rail-label">{label}</span>
-              {view === "notifications" && (
-                <span
-                  className="rail-count"
-                  aria-label={
-                    unread.data === undefined
-                      ? "Unread review count unavailable"
-                      : `${unread.data.unreadMrCount} unread reviews`
-                  }
-                >
-                  {unread.data?.unreadMrCount ?? "—"}
-                </span>
-              )}
-            </button>
-          ))}
-          <button
-            type="button"
-            className="rail-item rail-settings"
-            title={railSmall ? "Settings" : undefined}
-            aria-label="Settings"
-            onClick={() => setSettings(true)}
-          >
-            <NavIcon view="settings" />
-            <span className="rail-label">Settings</span>
-          </button>
-          {draftsFull && (
-            <button
-              type="button"
-              className="rail-item"
-              onClick={() => setOverlay({ kind: "drafts" })}
-              title="Draft storage full"
-            >
-              <Icon name="inbox" />
-              <span className="rail-label">Draft storage full</span>
-            </button>
-          )}
-        </nav>
-      </aside>
+      <Rail
+        small={railSmall}
+        view={route.view}
+        unread={unread}
+        draftsFull={draftsFull}
+        onMove={move}
+        onToggle={toggleRail}
+        onSettings={() => setSettings(true)}
+        onDrafts={() => setOverlay({ kind: "drafts" })}
+      />
       <div
         className={`workspace-panes ${paneOpen ? "has-detail" : ""} ${form ? "has-form" : ""}`}
         ref={panes}
@@ -668,11 +573,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
                     onClose={closeForm}
                     headerActions={detailWarning}
                     onEdit={editLaunch}
-                    onOpen={(id, run) => {
-                      setOverlay(undefined);
-                      setSelecting(false);
-                      openReview(id, run, "agent");
-                    }}
+                    onOpen={openLaunched}
                   />
                 ) : (
                   <MonitorPane
@@ -698,11 +599,7 @@ function Workspace({ warning }: { readonly warning: WorkspaceConnection | undefi
               onSettings={() => setSettings(true)}
               onClose={() => setOverlay(undefined)}
               onEdit={editLaunch}
-              onOpen={(id, run) => {
-                setOverlay(undefined);
-                setSelecting(false);
-                openReview(id, run, "agent");
-              }}
+              onOpen={openLaunched}
             />
           )}
           {settings && (
@@ -742,41 +639,4 @@ function watchDetailViewport(notify: () => void) {
   const query = window.matchMedia(DETAIL_VIEWPORT);
   query.addEventListener("change", notify);
   return () => query.removeEventListener("change", notify);
-}
-
-function NavIcon({ view }: { readonly view: Route["view"] | "settings" }) {
-  return (
-    <svg
-      className="rail-symbol"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      aria-hidden="true"
-    >
-      {view === "queue" ? (
-        <>
-          <rect x="4" y="4" width="6" height="6" rx="1" />
-          <rect x="14" y="4" width="6" height="6" rx="1" />
-          <rect x="4" y="14" width="6" height="6" rx="1" />
-          <rect x="14" y="14" width="6" height="6" rx="1" />
-        </>
-      ) : view === "runs" ? (
-        <>
-          <rect x="3" y="4" width="18" height="16" rx="3" />
-          <path d="m10 8 6 4-6 4Z" />
-        </>
-      ) : view === "notifications" ? (
-        <>
-          <path d="M6 9a6 6 0 0 1 12 0v5l2 3H4l2-3Z" />
-          <path d="M10 21h4" />
-        </>
-      ) : (
-        <>
-          <circle cx="12" cy="12" r="3" />
-          <path d="m9 3-1 3-3 1-2 3 2 2-1 3 3 2 3-1 2 2 3-2 1-3 3-1-1-4-3-1-1-3Z" />
-        </>
-      )}
-    </svg>
-  );
 }

@@ -1,5 +1,5 @@
-import type { SettingsView } from "../../api/generated";
-import type { QueueFilters } from "./filters";
+import type { SettingsView } from "../../../api/generated";
+import type { QueueFilters, Selection } from "./filters";
 
 export function resolveQueueScope(filters: QueueFilters, settings: SettingsView) {
   const boards = settings.boards.filter((board) => board.enabled);
@@ -34,6 +34,6 @@ export function resolveQueueScope(filters: QueueFilters, settings: SettingsView)
   };
 }
 
-function retained(selected: readonly string[] | null, available: ReadonlySet<string>) {
+function retained(selected: Selection, available: ReadonlySet<string>): Selection {
   return selected === null ? null : selected.filter((id) => available.has(id));
 }

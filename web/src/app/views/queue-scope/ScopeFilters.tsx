@@ -1,13 +1,20 @@
 import type { QueueFacets, SettingsView } from "../../../api/generated";
-import type { QueueFilters } from "../../../features/queue/filters";
-import type { resolveQueueScope } from "../../../features/queue/scope";
 import { FilterPopover } from "../FilterPopover";
+import { sprintModes } from "./filters";
+import type { Selection, SprintMode } from "./filters";
+import type { resolveQueueScope } from "./scope";
 import { SprintOptions } from "./SprintOptions";
-import { sprintModes } from "./sprint-modes";
 import "./scope.css";
 
 type Scope = ReturnType<typeof resolveQueueScope>;
 type Choice = { readonly id: string; readonly label: string };
+
+const scopeKinds = {
+  board: { label: "Board", popupLabel: "Choose team boards" },
+  repo: { label: "Repo", popupLabel: "Choose repositories" },
+} as const;
+
+type ScopeKind = keyof typeof scopeKinds;
 
 export function ScopeFilters({
   scope,
@@ -21,8 +28,8 @@ export function ScopeFilters({
   readonly settings: SettingsView | undefined;
   readonly facets: QueueFacets | undefined;
   readonly loadingSprint: boolean;
-  readonly onChange: (field: "boardIds" | "projectIds", ids: readonly string[] | null) => void;
-  readonly onSprint: (mode: QueueFilters["sprint"], pairs: readonly string[]) => void;
+  readonly onChange: (field: "boardIds" | "projectIds", ids: Selection) => void;
+  readonly onSprint: (mode: SprintMode, pairs: readonly string[]) => void;
 }) {
   const {
     boardIds = null,
@@ -41,7 +48,7 @@ export function ScopeFilters({
   return (
     <>
       <ScopeChoices
-        label="Board"
+        kind="board"
         all="All team boards"
         options={boards}
         selected={boardIds}
@@ -70,7 +77,7 @@ export function ScopeFilters({
         )}
       </FilterPopover>
       <ScopeChoices
-        label="Repo"
+        kind="repo"
         all="All repositories"
         options={repositories}
         selected={projectIds}
@@ -82,25 +89,26 @@ export function ScopeFilters({
 }
 
 function ScopeChoices({
-  label,
+  kind,
   all,
   options,
   selected,
   disabled,
   onChange,
 }: {
-  readonly label: "Board" | "Repo";
+  readonly kind: ScopeKind;
   readonly all: string;
   readonly options: readonly Choice[];
-  readonly selected: readonly string[] | null;
+  readonly selected: Selection;
   readonly disabled: boolean;
-  readonly onChange: (ids: readonly string[] | null) => void;
+  readonly onChange: (ids: Selection) => void;
 }) {
+  const { label, popupLabel } = scopeKinds[kind];
   const chosen = selected ?? options.map(({ id }) => id);
   const value =
     selected === null
       ? all
-      : label === "Board" && selected.length === 1
+      : kind === "board" && selected.length === 1
         ? (options.find(({ id }) => id === selected[0])?.label ?? "1 selected")
         : `${selected.length} selected`;
   return (
@@ -108,7 +116,7 @@ function ScopeChoices({
       label={label}
       value={value}
       triggerLabel={`${label}: ${value}`}
-      popupLabel={label === "Board" ? "Choose team boards" : "Choose repositories"}
+      popupLabel={popupLabel}
       popupClass="queue-scope-popup"
       disabled={disabled}
     >

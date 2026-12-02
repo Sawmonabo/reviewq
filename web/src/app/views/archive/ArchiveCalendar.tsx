@@ -1,6 +1,6 @@
 import { DayPicker } from "@daypicker/react";
 import { Icon } from "../../../components/Icon";
-import { localDay, parseLocal } from "../../../features/queue/archive-filters";
+import { localDay, parseLocal } from "./filters";
 import "@daypicker/react/style.css";
 import "./calendar.css";
 

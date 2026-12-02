@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { QueueFacets, QueueRow } from "../../api/generated";
 import { readSettings } from "../../api/settings";
 import { loadSprints, readQueue, readQueueSync, refreshQueue } from "../../api/workspace";
 import { FilterSelect } from "../../components/FilterSelect";
 import { Icon } from "../../components/Icon";
-import { Pagination } from "../../components/Pagination";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
-import { ReviewRow, UnmatchedReviewRow } from "../../components/ReviewRow";
+import { Pagination } from "../../components/Pagination";
+import type { Launch, LaunchTarget } from "../../features/queue/types";
+import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useWorkspaceRecovery } from "../../hooks/useWorkspaceRecovery";
 import { useWorkspaceResource } from "../../hooks/useWorkspaceResource";
 import { describeError, formatActivityTime, formatTime } from "../../lib/presentation";
 import { savedValue, saveValue } from "../../lib/view-preferences";
+import { toggleSelection } from "../selection";
+import type { OpenReview } from "../selection";
+import { SelectionActions } from "../SelectionActions";
+import { QueueExclusions } from "./QueueExclusions";
 import {
   clearedFilters,
   filtersActive,
@@ -21,14 +27,13 @@ import {
   readFilters,
   sorts,
   states,
-} from "../../features/queue/filters";
-import type { QueueFilters } from "../../features/queue/filters";
-import { resolveQueueScope } from "../../features/queue/scope";
-import type { Launch, LaunchTarget, OpenReview } from "../../features/queue/types";
-import type { QueueFacets, QueueRow } from "../../api/generated";
-import { SelectionActions } from "../SelectionActions";
-import { QueueExclusions } from "./QueueExclusions";
+} from "./queue-scope/filters";
+import type { QueueFilters } from "./queue-scope/filters";
+import { resolveQueueScope } from "./queue-scope/scope";
 import { ScopeFilters } from "./queue-scope/ScopeFilters";
+import { ReviewRow } from "./ReviewRow";
+import { SelectAllShown } from "./SelectAllShown";
+import { UnmatchedReviewRow } from "./UnmatchedReviewRow";
 
 type QueueProps = {
   readonly renderHeader: (selection?: ReactNode) => ReactNode;
@@ -65,7 +70,7 @@ export function QueueView({
   const [filters, setFilters] = useState(() => readFilters(savedValue("queue")));
   const latestFilters = useRef(filters);
   const [query, setQuery] = useState(filters.q);
-  const [trail, setTrail] = useState<readonly string[]>([]);
+  const pages = useCursorTrail();
   const [notice, setNotice] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const [loadingSprint, setLoadingSprint] = useState(false);
@@ -81,7 +86,7 @@ export function QueueView({
   const settings = settingsRead.data;
   const scope = settings ? resolveQueueScope(filters, settings) : undefined;
   const currentFilters = scope?.filters ?? filters;
-  const params = queueParams({ ...currentFilters, q: query }, trail.at(-1));
+  const params = queueParams({ ...currentFilters, q: query }, pages.cursor);
   const list = useWorkspaceResource(
     "Review queue",
     `queue:${revision}:${JSON.stringify(params)}`,
@@ -144,7 +149,7 @@ export function QueueView({
     setFilters(next);
     saveValue("queue", next);
     setChecked([]);
-    setTrail([]);
+    pages.reset();
   }
 
   async function chooseSprint(sprint: QueueFilters["sprint"], sprintPairs: readonly string[]) {
@@ -180,7 +185,7 @@ export function QueueView({
       const { data } = await refreshQueue();
       if (data.error) setNotice(data.error.message);
       sync.retry();
-      if (!keepPage && trail.length) setTrail([]);
+      if (!keepPage && pages.trail.length) pages.reset();
       list.retry();
     } catch (error) {
       setNotice(describeError(error));
@@ -326,8 +331,8 @@ export function QueueView({
       {list.error && (
         <Notice retry={list.retry}>
           {list.error}
-          {trail.length > 0 && (
-            <button type="button" onClick={() => setTrail([])}>
+          {pages.trail.length > 0 && (
+            <button type="button" onClick={() => pages.reset()}>
               Restart query
             </button>
           )}
@@ -338,29 +343,11 @@ export function QueueView({
         <section className="review-list" aria-label="Reviews">
           <div className="review-list-head">
             {selecting ? (
-              <button
-                type="button"
-                className="select-all-reviews"
-                role="checkbox"
-                aria-checked={
-                  eligible.length > 0 && captured.length === eligible.length
-                    ? true
-                    : captured.length
-                      ? "mixed"
-                      : false
-                }
-                disabled={!eligible.length}
-                onClick={() =>
-                  setChecked(
-                    captured.length === eligible.length ? [] : eligible.map((row) => row.reviewId),
-                  )
-                }
-              >
-                <span className="row-checkbox" aria-hidden="true">
-                  {captured.length ? (captured.length === eligible.length ? "✓" : "−") : ""}
-                </span>
-                Select all shown
-              </button>
+              <SelectAllShown
+                eligible={eligible.map((row) => row.reviewId)}
+                checked={captured.length}
+                onChecked={setChecked}
+              />
             ) : (
               <span>Review</span>
             )}
@@ -380,11 +367,7 @@ export function QueueView({
                           selection: {
                             checked: checked.includes(row.reviewId),
                             onToggle: () =>
-                              setChecked((existing) =>
-                                existing.includes(row.reviewId)
-                                  ? existing.filter((id) => id !== row.reviewId)
-                                  : [...existing, row.reviewId],
-                              ),
+                              setChecked((existing) => toggleSelection(existing, row.reviewId)),
                           },
                         }
                       : {})}
@@ -415,11 +398,11 @@ export function QueueView({
         </section>
       )}
       <Pagination
-        trail={trail}
+        trail={pages.trail}
         next={page?.nextCursor}
         onPage={(next) => {
           setChecked([]);
-          setTrail(next);
+          pages.set(next);
         }}
       />
       {currentSync && (currentSync.lastSuccessAt || currentSync.mode === "connected") && (

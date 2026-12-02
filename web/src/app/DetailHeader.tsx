@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Icon } from "../components/Icon";
-import { Loading } from "../components/Loading";
 
 export function DetailHeader({
   ticket,
@@ -37,20 +36,5 @@ export function DetailHeader({
         </button>
       </div>
     </header>
-  );
-}
-
-export function LoadingDetail({
-  header,
-  label,
-}: {
-  readonly header: ReactNode;
-  readonly label: string;
-}) {
-  return (
-    <>
-      {header}
-      <Loading label={label} />
-    </>
   );
 }

@@ -1,7 +1,9 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
+import { clampSplit, INITIAL_SPLIT, splitBounds } from "./split";
 
-const INITIAL = 50;
+/** The range announced before the panes are first measured. */
+const UNMEASURED = { minimum: 24, maximum: 76 };
 
 export function Splitter({
   host,
@@ -13,11 +15,20 @@ export function Splitter({
   readonly onChange: (value: number) => void;
 }) {
   const drag = useRef<{ x: number; value: number } | null>(null);
-
-  function adjust(start: number, delta: number) {
+  const [bounds, setBounds] = useState(UNMEASURED);
+  useEffect(() => {
     const panel = host.current;
     if (!panel) return;
-    const width = panel.clientWidth - Number.parseFloat(getComputedStyle(panel).paddingInlineEnd);
+    const observer = new ResizeObserver(() => {
+      const width = paneWidth(panel);
+      if (width > 0) setBounds(splitBounds(width));
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [host]);
+
+  function adjust(start: number, delta: number) {
+    const width = paneWidth(host.current);
     if (width > 0) onChange(clampSplit(start + (delta * 100) / width, width));
   }
   return (
@@ -27,11 +38,11 @@ export function Splitter({
       tabIndex={0}
       aria-label="Resize review pane"
       aria-orientation="vertical"
-      aria-valuemin={24}
-      aria-valuemax={76}
+      aria-valuemin={Math.round(bounds.minimum)}
+      aria-valuemax={Math.round(bounds.maximum)}
       aria-valuenow={Math.round(value)}
       title="Drag to resize · Arrow keys adjust · Double-click restores 50/50"
-      onDoubleClick={() => onChange(INITIAL)}
+      onDoubleClick={() => onChange(INITIAL_SPLIT)}
       onPointerDown={(event) => {
         if (event.button !== 0 || !event.isPrimary) return;
         event.preventDefault();
@@ -59,7 +70,8 @@ export function Splitter({
   );
 }
 
-export function clampSplit(value: number, width: number) {
-  const minimum = Math.max(24, Math.min(49, (265 / width) * 100));
-  return Math.max(minimum, Math.min(100 - minimum, value));
+/** The panes' width the split is a share of: without the padding at their end. */
+function paneWidth(panel: HTMLDivElement | null) {
+  if (!panel) return 0;
+  return panel.clientWidth - Number.parseFloat(getComputedStyle(panel).paddingInlineEnd);
 }

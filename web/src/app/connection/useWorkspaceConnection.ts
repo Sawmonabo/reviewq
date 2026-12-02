@@ -8,6 +8,11 @@ export type WorkspaceConnection = {
   readonly issues: readonly WorkspaceIssue[];
   readonly retry: (() => void) | undefined;
 };
+/**
+ * Whether the connection warning shows: `delayed` while a problem is younger than the delay, so a
+ * short interruption shows nothing, and `shown` after it.
+ */
+type WorkspaceWarningState = "none" | "delayed" | "shown";
 
 const READ_RETRY_MS = 750;
 const MAX_READ_RETRY_MS = 30_000;
@@ -82,7 +87,7 @@ export function useWorkspaceConnection() {
   }, [hasRetryableReads]);
 
   const warning: WorkspaceConnection | undefined =
-    hasWarning && delayedWarning
+    warningState(hasWarning, delayedWarning) === "shown"
       ? {
           status,
           issues,
@@ -95,4 +100,9 @@ export function useWorkspaceConnection() {
         }
       : undefined;
   return { recovery, warning };
+}
+
+function warningState(hasWarning: boolean, delayedWarning: boolean): WorkspaceWarningState {
+  if (!hasWarning) return "none";
+  return delayedWarning ? "shown" : "delayed";
 }

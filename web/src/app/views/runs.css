@@ -39,16 +39,12 @@
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
-.run-search-controls,
-.archive-controls {
+.run-search-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 9px;
   margin: 0 0 24px;
-}
-.archive-controls {
-  margin-bottom: 22px;
 }
 .run-search {
   display: flex;
@@ -89,16 +85,6 @@
 .run-search input::placeholder {
   color: var(--muted);
 }
-.archive-controls .run-search:focus-within {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.archive-controls .run-search input:focus-visible {
-  outline: none;
-}
-.archive-controls .run-search {
-  width: min(270px, 100%);
-}
 .filter-control.run-question-filter {
   gap: 6px;
   background: transparent;
@@ -121,34 +107,6 @@
   .filter-control.run-question-filter {
     padding-inline: 4px;
   }
-}
-.archive-match-count {
-  font-size: 11px;
-  margin-inline-start: auto;
-  color: light-dark(var(--muted), #898997);
-  font-variant-numeric: tabular-nums;
-  line-height: 15px;
-  white-space: nowrap;
-}
-@container workspace-content (max-width: 900px) {
-  .archive-match-count {
-    margin-inline-start: 0;
-  }
-}
-@container workspace-content (max-width: 700px) {
-  .archive-controls {
-    gap: 8px;
-  }
-  .archive-controls .run-search {
-    width: 100%;
-  }
-}
-.archive-controls > label:not(.run-search, .select-filter) {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 11px;
 }
 .run-items {
   display: grid;
@@ -270,39 +228,6 @@
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
-}
-.archive-reviewed {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  color: var(--run-copy);
-}
-.archive-sprint-name {
-  color: var(--dim-text);
-}
-.archive-sprint-name::before {
-  content: "·";
-  margin-inline-end: 7px;
-}
-.archive-empty {
-  display: grid;
-  justify-items: center;
-  padding: 90px 20px 110px;
-  text-align: center;
-}
-.archive-empty > svg {
-  margin-bottom: 18px;
-  color: var(--dim-text);
-}
-.archive-empty > h3 {
-  font-size: 16px;
-  font-weight: 500;
-}
-.archive-empty > p {
-  margin: 8px 0 20px;
-  color: var(--muted);
-  font-size: 12px;
 }
 @media (max-width: 700px) {
   .run-stage-tabs {

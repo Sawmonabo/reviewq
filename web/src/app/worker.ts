@@ -1,3 +1,4 @@
+// public/worker.js repeats this name: it is served as written and cannot import it.
 const STOPPED_CACHE = "reviewq-stopped";
 
 // The worker serves this cached page when a page load cannot reach ReviewQ. Each start stores a

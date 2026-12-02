@@ -1,23 +1,17 @@
 import { lazy, Suspense, useRef, useState } from "react";
-import {
-  localDateRange,
-  localDay,
-  parseLocal,
-  presets,
-} from "../../../features/queue/archive-filters";
-import type { DatePreset } from "../../../features/queue/archive-filters";
 import { Icon } from "../../../components/Icon";
 import { FilterPopover } from "../FilterPopover";
+import { archiveDayFormat, localDateRange, localDay, parseLocal, presets } from "./filters";
+import type { DatePreset } from "./filters";
 import "./archive.css";
-
-const ArchiveCalendar = lazy(() => import("./ArchiveCalendar"));
-const displayDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 type Value = {
   readonly preset: DatePreset;
   readonly start: string;
   readonly end: string;
 };
+
+const ArchiveCalendar = lazy(() => import("./ArchiveCalendar"));
 
 export function ArchiveDateFilter({
   value,
@@ -30,7 +24,7 @@ export function ArchiveDateFilter({
   const end = parseLocal(value.end);
   const label =
     value.preset === "custom" && start && end
-      ? `${displayDate.format(start)} – ${displayDate.format(end)}`
+      ? `${archiveDayFormat.format(start)} – ${archiveDayFormat.format(end)}`
       : presets[value.preset];
   return (
     <FilterPopover

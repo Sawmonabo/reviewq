@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { browseCatalog } from "../../../api/settings";
 import type { BoardScope, SettingsView, SprintFacet } from "../../../api/generated";
-import type { QueueFilters } from "../../../features/queue/filters";
 import { describeError } from "../../../lib/presentation";
-import { sprintModes } from "./sprint-modes";
+import { sprintModes, sprintPairKey } from "./filters";
+import type { SprintMode } from "./filters";
+import { SprintBoardGroup } from "./SprintBoardGroup";
 
 type SprintChoice = { readonly id: string; readonly label: string; readonly state: string | null };
 type EarlierPage = { readonly choices: readonly SprintChoice[]; readonly next: string | null };
+/** One load of earlier sprints at a time, for the whole picker; a failure shows under all boards. */
+type EarlierSprintsState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loading"; readonly boardId: string }
+  | { readonly kind: "failed"; readonly error: string };
 
 export function SprintOptions({
   mode,
@@ -17,29 +23,28 @@ export function SprintOptions({
   busy,
   onChange,
 }: {
-  readonly mode: QueueFilters["sprint"];
+  readonly mode: SprintMode;
   readonly pairs: readonly string[];
   readonly boards: readonly BoardScope[];
   readonly known: readonly SprintFacet[];
   readonly settings: SettingsView | undefined;
   readonly busy: boolean;
-  readonly onChange: (mode: QueueFilters["sprint"], pairs: readonly string[]) => void;
+  readonly onChange: (mode: SprintMode, pairs: readonly string[]) => void;
 }) {
   const [search, setSearch] = useState("");
   const [earlier, setEarlier] = useState<Readonly<Record<string, EarlierPage>>>({});
-  const [loadingBoard, setLoading] = useState<string>();
-  const [failure, setFailure] = useState<string>();
+  const [load, setLoad] = useState<EarlierSprintsState>({ kind: "idle" });
   const request = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => request.current?.abort(), []);
   const jira = settings?.connections.jira;
   const query = search.trim().toLocaleLowerCase();
 
   async function browse(boardId: string) {
-    if (!settings || !jira?.site || !jira.email || !jira.tokenType || loadingBoard) return;
+    if (!settings || !jira?.site || !jira.email || !jira.tokenType || load.kind === "loading")
+      return;
     const controller = new AbortController();
     request.current = controller;
-    setLoading(boardId);
-    setFailure(undefined);
+    setLoad({ kind: "loading", boardId });
     try {
       const page = earlier[boardId];
       const { data } = await browseCatalog(
@@ -58,7 +63,7 @@ export function SprintOptions({
       if (controller.signal.aborted) return;
       const choices = new Map(
         (page?.choices ?? [])
-          .filter(({ id }) => pairs.includes(`${boardId}:${id}`))
+          .filter(({ id }) => pairs.includes(sprintPairKey(boardId, id)))
           .map((choice) => [choice.id, choice]),
       );
       for (const { id, label, state } of data.items.filter((item) => item.boardId === boardId)) {
@@ -68,10 +73,9 @@ export function SprintOptions({
         ...earlier,
         [boardId]: { choices: [...choices.values()], next: data.nextCursor },
       });
+      setLoad({ kind: "idle" });
     } catch (error) {
-      if (!controller.signal.aborted) setFailure(describeError(error));
-    } finally {
-      if (!controller.signal.aborted) setLoading(undefined);
+      if (!controller.signal.aborted) setLoad({ kind: "failed", error: describeError(error) });
     }
   }
 
@@ -131,58 +135,52 @@ export function SprintOptions({
         for (const { id, label } of known.filter((choice) => choice.boardId === board.boardId)) {
           if (!items.has(id)) items.set(id, { id, label, state: null });
         }
-        const matching = [...items.values()]
-          .filter(({ label }) => label.toLocaleLowerCase().includes(query))
-          .sort((left, right) =>
-            left.label.localeCompare(right.label, undefined, { numeric: true }),
-          );
         return (
-          <fieldset key={board.boardId} className="queue-scope-group">
-            <legend>{board.name}</legend>
-            {matching.map((choice) => {
-              const id = `${board.boardId}:${choice.id}`;
-              const checked = mode === "selected" && pairs.includes(id);
-              return (
-                <label className="queue-scope-option" key={choice.id}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={busy || (!checked && pairs.length >= 32)}
-                    onChange={() => {
-                      const next = checked ? pairs.filter((item) => item !== id) : [...pairs, id];
-                      onChange(next.length ? "selected" : "active", next);
-                    }}
-                  />
-                  <span>
-                    {choice.label}
-                    {choice.state && <small>{choice.state}</small>}
-                  </span>
-                </label>
-              );
-            })}
-            {!matching.length && query && (
-              <p className="queue-scope-no-results">No loaded sprints match</p>
+          <SprintBoardGroup
+            key={board.boardId}
+            name={board.name}
+            className="queue-scope-group"
+            optionClassName="queue-scope-option"
+            choices={[...items.values()]}
+            query={query}
+            searchKey={({ label }) => label}
+            compare={(left, right) =>
+              left.label.localeCompare(right.label, undefined, { numeric: true })
+            }
+            selected={pairs}
+            shown={mode === "selected"}
+            keyOf={(choice) => sprintPairKey(board.boardId, choice.id)}
+            cap={32}
+            busy={busy}
+            noMatch={<p className="queue-scope-no-results">No loaded sprints match</p>}
+            render={(choice) => (
+              <span>
+                {choice.label}
+                {choice.state && <small>{choice.state}</small>}
+              </span>
             )}
+            onChange={(next) => onChange(next.length ? "selected" : "active", next)}
+          >
             {page?.next !== null && jira?.configured && (
               <button
                 className="quiet-button"
                 type="button"
-                disabled={loadingBoard !== undefined}
+                disabled={load.kind === "loading"}
                 onClick={() => void browse(board.boardId)}
               >
-                {loadingBoard === board.boardId
+                {load.kind === "loading" && load.boardId === board.boardId
                   ? "Loading…"
                   : page
                     ? "More earlier sprints"
                     : "Browse earlier sprints"}
               </button>
             )}
-          </fieldset>
+          </SprintBoardGroup>
         );
       })}
-      {failure && (
+      {load.kind === "failed" && (
         <p className="queue-scope-error" role="alert">
-          {failure}
+          {load.error}
         </p>
       )}
     </>
