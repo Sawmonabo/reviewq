@@ -1,17 +1,16 @@
-use reviewq_store::WriteTransaction;
-use reviewq_utils::clock::unix_millis;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
-use super::emit;
 use crate::Error;
 use crate::followups::ExecutingCheck;
 use crate::rows::parse;
 use crate::sqlite::queue::lead_for_run;
 
-const AWAITING_IDLE: &str = "
+/// An executing batch whose lead's idle turn lets go of its slot, over the batch `b` and its
+/// review `r`.
+pub(crate) const AWAITING_IDLE: &str = "
     b.state='executing' AND b.authority_verified=1 AND b.native_turn_id IS NOT NULL
     AND (r.state='open' AND b.holds_slot=1 AND b.hold_reason='followup_native_input_required'
-         OR r.state IN ('closed','merged') OR b.hold_reason='followup_reconciliation_pending')";
+         OR r.state IN ('closed','merged'))";
 
 pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, Error> {
     let sql = format!(
@@ -44,43 +43,4 @@ pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, Error> {
         });
     }
     Ok(output)
-}
-
-pub(super) fn observe(tx: &mut WriteTransaction<'_>, check: ExecutingCheck) -> Result<(), Error> {
-    let lead = &check.lead;
-    if lead_for_run(tx, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(Error::StaleRevision);
-    }
-    let sql = format!(
-        "UPDATE followup_batches AS x SET holds_slot=0,
-            state=CASE WHEN r.state IN ('closed','merged') THEN 'cancelled'
-                       WHEN b.hold_reason='followup_reconciliation_pending' THEN 'reconciliation' ELSE x.state END,
-            hold_reason=CASE WHEN r.state IN ('closed','merged') THEN 'merge_request_closed'
-                             WHEN b.hold_reason='followup_reconciliation_pending' THEN 'followup_candidate_retained'
-                             ELSE x.hold_reason END,
-            completed_at_ms=CASE WHEN r.state IN ('closed','merged') THEN ?5 ELSE x.completed_at_ms END
-         FROM followup_batches b JOIN reviews r USING(review_id)
-         WHERE x.batch_id=b.batch_id AND b.batch_id=?1 AND b.run_id=?2 AND b.lead_session_key=?3
-            AND coalesce(b.continuation_turn_id,b.native_turn_id)=?4 AND {AWAITING_IDLE}"
-    );
-    let updated = tx.execute(
-        &sql,
-        params![
-            check.batch_id,
-            lead.run_id().as_str(),
-            lead.session_key().as_str(),
-            check.turn.as_str(),
-            unix_millis().ok_or(Error::Internal)?
-        ],
-    )?;
-    if updated != 0 {
-        crate::sqlite::followups::observations::retry_batch(
-            tx,
-            lead.review_id(),
-            &check.batch_id,
-            unix_millis().ok_or(Error::Internal)?,
-        )?;
-        emit(tx, lead.review_id(), lead.run_id())?;
-    }
-    Ok(())
 }

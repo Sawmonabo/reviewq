@@ -18,7 +18,6 @@ use super::{
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::followups::{NextAction, ResultKind};
 use crate::ledger::publish::{settle_due, submit_review};
 use crate::ledger::{
     CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind, Composed,
@@ -31,6 +30,7 @@ use crate::reports::{
     ArtifactStats, Assessment, Collection, ContextRequest, Descriptor, DispositionEdit,
     ReportEdits, ReportMutationStore, ReportStore, RevisionEvidence,
 };
+use reviewq_protocol::api::followups::{NextAction, ResultKind};
 
 #[test]
 fn publish_is_conditional() {

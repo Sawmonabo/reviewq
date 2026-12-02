@@ -23,38 +23,6 @@ CREATE INDEX report_mutation_previous ON report_mutation_receipts(run_id, previo
 CREATE INDEX report_mutation_disposition
     ON report_mutation_receipts(run_id, disposition_version, finding_id);
 
-CREATE TABLE followup_command_receipts (
-    actor_key BLOB NOT NULL,
-    operation TEXT NOT NULL CHECK (operation IN ('followup_monitor','followup_preferences')),
-    submission_id TEXT NOT NULL,
-    review_id TEXT REFERENCES reviews(review_id),
-    generation INTEGER NOT NULL CHECK (generation > 0),
-    state TEXT CHECK (state IN ('enabled','paused','archived')),
-    batch_id TEXT,
-    automatic INTEGER CHECK (automatic IN (0, 1)),
-    active_limit INTEGER CHECK (active_limit BETWEEN 1 AND 8),
-    PRIMARY KEY (actor_key, operation, submission_id),
-    FOREIGN KEY (actor_key, operation, submission_id)
-        REFERENCES mutation_receipts(actor_key, operation, submission_id),
-    FOREIGN KEY (review_id, batch_id) REFERENCES followup_batches(review_id, batch_id),
-    CHECK ((operation='followup_monitor') = (review_id IS NOT NULL AND state IS NOT NULL)),
-    CHECK ((operation='followup_preferences') = (automatic IS NOT NULL AND active_limit IS NOT NULL))
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX followup_command_batch ON followup_command_receipts(review_id, batch_id);
-
-CREATE TABLE followup_note_baselines (
-    review_id TEXT NOT NULL,
-    generation INTEGER NOT NULL,
-    original_note_id TEXT NOT NULL,
-    note_id TEXT NOT NULL,
-    reviewer_id TEXT NOT NULL,
-    body_sha256 TEXT NOT NULL CHECK (length(body_sha256)=64),
-    PRIMARY KEY (review_id, generation, original_note_id, note_id),
-    FOREIGN KEY (review_id, generation, original_note_id)
-        REFERENCES followup_threads(review_id, generation, original_note_id)
-) STRICT, WITHOUT ROWID;
-
 CREATE TABLE workflow_dispatch (
     delivery_id TEXT PRIMARY KEY REFERENCES messages(message_id),
     review_id TEXT NOT NULL REFERENCES reviews(review_id),

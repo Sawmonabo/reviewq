@@ -12,12 +12,12 @@ use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId, Tic
 use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::{Caller, FindingRecord, NoteRecord, OpenPass, PassId, ReportLinks};
-use crate::followups::ResultKind;
 use crate::hosts::identity::LeadTarget;
 use crate::reports::{
     ArtifactStats, Assessment, FindingDisposition, ReportAuthority, ReportEdits, ReportSummary,
     RevisionEvidence,
 };
+use reviewq_protocol::api::followups::ResultKind;
 
 /// `submit_review`'s input.
 #[derive(Clone, Debug, Eq, PartialEq)]

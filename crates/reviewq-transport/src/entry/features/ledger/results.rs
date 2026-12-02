@@ -15,7 +15,6 @@ use reviewq_protocol::tools::reviewing::results::{
 };
 
 use super::{LedgerResult, cursor};
-use crate::entry::features::followups::project_result_kind;
 use crate::entry::features::reports::{project_basis, project_location};
 use reviewq_core::Core;
 
@@ -94,7 +93,7 @@ pub(super) fn submit(
     Ok(reviewq_protocol::tools::reviewing::results::SubmitReceipt {
         receipt_id: resource(receipt.receipt.as_str())?,
         sha256: receipt.sha256.clone(),
-        result: project_result_kind(summary.result),
+        result: summary.result,
         new: summary.new,
         updated: summary.updated,
         retired: summary.retired,

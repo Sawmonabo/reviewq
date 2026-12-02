@@ -1,5 +1,9 @@
+//! Threads, notes and observations: what changed in a selected discussion since the monitor
+//! last read it.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReportHash, ReviewId, RunId};
 use reviewq_utils::hash::update_framed;
@@ -7,18 +11,67 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::batches::open_batch;
+use super::{MAX_SELECTED_NOTES, MonitoredReview, Selection};
 use crate::Error;
-use crate::followups::Selection;
 use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
-use crate::sqlite::queue::lead_for_run;
 
-pub(super) struct VerifiedThread<'a> {
+/// What a follow-up observation saw on a selected thread.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum ObservationKind {
+    Reply,
+    Edit,
+    Resolved,
+    Reopened,
+    Requested,
+}
+
+impl ObservationKind {
+    /// Every kind, in declaration order.
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Reply,
+        Self::Edit,
+        Self::Resolved,
+        Self::Reopened,
+        Self::Requested,
+    ];
+
+    /// The stored text.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reply => "reply",
+            Self::Edit => "edit",
+            Self::Resolved => "resolved",
+            Self::Reopened => "reopened",
+            Self::Requested => "requested",
+        }
+    }
+
+    /// The kind a stored text names; `Internal` for any other text.
+    fn parse(text: &str) -> Result<Self, Error> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.as_str() == text)
+            .ok_or(Error::Internal)
+    }
+}
+
+/// A selected thread's stored original note, discussion version and reviewer.
+struct SelectionRow {
+    original: String,
+    version: String,
+    reviewer: String,
+}
+
+/// A selected original note, checked against the merge request's discussions.
+pub(crate) struct VerifiedThread<'a> {
     note: &'a WorkflowNote,
     discussion: &'a WorkflowDiscussion,
     finding_ids: &'a [String],
 }
 
-pub(super) fn verified_threads<'a>(
+pub(crate) fn verified_threads<'a>(
     snapshot: &'a WorkflowSnapshot,
     selections: &'a [Selection],
     reviewers: &BTreeSet<u64>,
@@ -77,7 +130,7 @@ fn reviewer_threads<'a>(
     })
 }
 
-pub(super) fn save_selection(
+pub(crate) fn save_selection(
     db: &Connection,
     review: &ReviewId,
     generation: Revision,
@@ -90,7 +143,7 @@ pub(super) fn save_selection(
 }
 
 /// Bounded auto selection never replaces an explicit choice for an original note.
-pub(super) fn add_reviewer_threads(
+pub(crate) fn add_reviewer_threads(
     db: &Connection,
     review: &ReviewId,
     generation: Revision,
@@ -116,7 +169,7 @@ pub(super) fn add_reviewer_threads(
             continue;
         }
         count += 1;
-        if count > i64::from(crate::followups::MAX_SELECTED_NOTES) {
+        if count > i64::from(MAX_SELECTED_NOTES) {
             return Err(Error::PayloadTooLarge);
         }
         save_thread(
@@ -192,10 +245,10 @@ fn save_notes(
     through_ms: Option<i64>,
 ) -> Result<(), Error> {
     let mut insert = db.prepare_cached(
-        "INSERT INTO followup_note_baselines(review_id,generation,original_note_id,note_id,reviewer_id,body_sha256)
-         VALUES(?1,?2,?3,?4,?5,?6)
+        "INSERT INTO followup_note_baselines(review_id,generation,original_note_id,note_id,body_sha256)
+         VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(review_id,generation,original_note_id,note_id)
-         DO UPDATE SET reviewer_id=excluded.reviewer_id, body_sha256=excluded.body_sha256",
+         DO UPDATE SET body_sha256=excluded.body_sha256",
     )?;
     for note in discussion
         .notes
@@ -207,7 +260,6 @@ fn save_notes(
             generation.as_sqlite_integer(),
             original,
             note.id.to_string(),
-            note.author.to_string(),
             note.body_hash.as_str(),
         ])?;
     }
@@ -226,12 +278,6 @@ fn fingerprint(discussion: &WorkflowDiscussion) -> ReportHash {
         update_framed(&mut digest, note.body_hash.as_str().as_bytes());
     }
     ReportHash::from_sha256(digest.finalize().into())
-}
-
-struct SelectionRow {
-    original: String,
-    version: String,
-    reviewer: String,
 }
 
 fn selected(
@@ -278,7 +324,7 @@ fn exact_discussion<'a>(
         .ok_or(Error::Conflict)
 }
 
-pub(super) fn require_known_threads(
+pub(crate) fn require_known_threads(
     db: &Connection,
     review: &ReviewId,
     generation: Revision,
@@ -298,7 +344,7 @@ pub(super) fn require_known_threads(
     Ok(())
 }
 
-pub(super) fn review_now(
+pub(crate) fn review_now(
     db: &Connection,
     review: &ReviewId,
     run: &RunId,
@@ -311,7 +357,7 @@ pub(super) fn review_now(
     if selection.is_empty() {
         return Err(Error::Conflict);
     }
-    let batch = batch(db, review, run, generation, time, true)?;
+    let batch = open_batch(db, review, run, generation, time, true)?;
     let mut by_discussion: HashMap<&String, String> = HashMap::new();
     for row in selection {
         let discussion = exact_discussion(&row, snapshot)?;
@@ -324,64 +370,18 @@ pub(super) fn review_now(
         db.prepare_cached(
             "INSERT INTO followup_observations(observation_id,review_id,generation,original_note_id,
                 discussion_id,discussion_version,occurrence_key,kind,actor_id,observed_at_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,'requested',?8,?9)",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         )?.execute(params![
             observation, review.as_str(), generation.as_sqlite_integer(), row.original,
             discussion.id, format!("{}:{}", row.version, fingerprint), format!("request:{submission}"),
-            snapshot.authenticated_actor.to_string(), snapshot.observed_at_ms,
+            ObservationKind::Requested.as_str(), snapshot.authenticated_actor.to_string(),
+            snapshot.observed_at_ms,
         ])?;
         attach(db, review, &batch, &observation)?;
         link_original(db, review, generation, &observation, &row.original)?;
         by_discussion.insert(&discussion.id, observation);
     }
     Ok(batch)
-}
-
-fn batch(
-    db: &Connection,
-    review: &ReviewId,
-    run: &RunId,
-    generation: Revision,
-    time: i64,
-    manual: bool,
-) -> Result<String, Error> {
-    let ready = if manual {
-        time
-    } else {
-        time.saturating_add(60_000)
-    };
-    let existing = db
-        .query_row(
-            "SELECT batch_id FROM followup_batches
-         WHERE review_id=?1 AND generation=?2 AND authority_verified=1 AND state='pending'",
-            params![review.as_str(), generation.as_sqlite_integer()],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    if let Some(existing) = existing {
-        db.execute(
-            "UPDATE followup_batches SET latest_observed_at_ms=max(latest_observed_at_ms,?2),
-                due_at_ms=CASE WHEN manual_requested=1 THEN due_at_ms
-                    ELSE min(?3,first_observed_at_ms+180000) END,
-                manual_requested=max(manual_requested,?4)
-             WHERE batch_id=?1",
-            params![existing, time, ready, manual],
-        )?;
-        return Ok(existing);
-    }
-    let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
-    if lead.review_id() != review {
-        return Err(Error::NotFound);
-    }
-    let id = Uuid::new_v4().to_string();
-    db.execute(
-        "INSERT INTO followup_batches(batch_id,review_id,run_id,lead_session_key,generation,state,
-              authority_verified,holds_slot,due_at_ms,first_observed_at_ms,latest_observed_at_ms,manual_requested)
-         VALUES(?1,?2,?3,?4,?5,'pending',1,0,?6,?7,?7,?8)",
-        params![id, review.as_str(), run.as_str(), lead.session_key().as_str(),
-            generation.as_sqlite_integer(), ready, time, manual],
-    )?;
-    Ok(id)
 }
 
 fn link_original(
@@ -398,7 +398,7 @@ fn link_original(
     Ok(())
 }
 
-pub(super) fn same_enrollment(
+pub(crate) fn same_enrollment(
     db: &Connection,
     review: &ReviewId,
     generation: Revision,
@@ -444,64 +444,10 @@ fn attach(db: &Connection, review: &ReviewId, batch: &str, observation: &str) ->
     Ok(())
 }
 
-pub(super) fn carry_pending(
-    db: &Connection,
-    review: &ReviewId,
-    from: Revision,
-    to: Revision,
-    run: &RunId,
-    time: i64,
-) -> Result<(), Error> {
-    let old = db
-        .query_row(
-            "SELECT batch_id,manual_requested FROM followup_batches
-         WHERE review_id=?1 AND generation=?2 AND authority_verified=1 AND state='pending'",
-            params![review.as_str(), from.as_sqlite_integer()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .optional()?;
-    if let Some((old, manual)) = old {
-        db.execute(
-            "UPDATE followup_batches SET state='cancelled',hold_reason='monitor_reconfigured'
-             WHERE batch_id=?1 AND state='pending'",
-            [&old],
-        )?;
-        transfer(db, review, run, &old, to, time, manual)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn retry_batch(
-    db: &Connection,
-    review: &ReviewId,
-    old: &str,
-    time: i64,
-) -> Result<(), Error> {
-    let current = db.query_row(
-        "SELECT m.run_id,m.generation,b.manual_requested FROM followup_batches b
-         JOIN followup_monitors m USING(review_id) JOIN reviews r USING(review_id)
-         WHERE b.review_id=?1 AND b.batch_id=?2 AND b.state='reconciliation' AND b.authority_verified=1
-           AND r.state='open' AND m.binding_verified=1 AND m.run_id=b.run_id AND m.reason IS NULL
-           AND (b.manual_requested=1 AND m.state IN ('enabled','paused') OR
-                m.state='enabled' AND coalesce(m.policy_override,(SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
-           AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)",
-        params![review.as_str(),old], |row| Ok((row.get::<_,String>(0)?, row.get(1)?, row.get(2)?)),
-    ).optional()?;
-    if let Some((run, generation, manual)) = current {
-        transfer(
-            db,
-            review,
-            &crate::rows::parse(&run)?,
-            old,
-            super::revision(generation)?,
-            time,
-            manual,
-        )?;
-    }
-    Ok(())
-}
-
-fn transfer(
+/// Moves the members of batch `old` to a pending batch of `generation`, opened by the first
+/// member kept: each observation whose originals the generation still selects, by the same
+/// reviewer, copied into it when it was seen under another generation.
+pub(super) fn transfer(
     db: &Connection,
     review: &ReviewId,
     run: &RunId,
@@ -547,7 +493,8 @@ fn transfer(
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
                  ON CONFLICT(review_id,generation,original_note_id,occurrence_key) DO NOTHING",
             )?.execute(params![id,review.as_str(),generation.as_sqlite_integer(),original,
-                row.get::<_,String>(2)?,row.get::<_,String>(3)?,occurrence,row.get::<_,String>(5)?,
+                row.get::<_,String>(2)?,row.get::<_,String>(3)?,occurrence,
+                ObservationKind::parse(crate::rows::text(row, 5)?)?.as_str(),
                 row.get::<_,Option<String>>(6)?,row.get::<_,Option<String>>(7)?,row.get::<_,i64>(8)?])?;
             let id: String = db.query_row(
                 "SELECT observation_id FROM followup_observations WHERE review_id=?1 AND generation=?2
@@ -562,7 +509,7 @@ fn transfer(
         };
         let next_batch = match &next {
             Some(id) => id,
-            None => next.insert(batch(db, review, run, generation, time, manual)?),
+            None => next.insert(open_batch(db, review, run, generation, time, manual)?),
         };
         attach(db, review, next_batch, &id)?;
         db.prepare_cached(
@@ -573,17 +520,16 @@ fn transfer(
     Ok(())
 }
 
-pub(super) fn adopt_remote(
+pub(crate) fn adopt_remote(
     db: &Connection,
-    target: &crate::followups::MonitoredReview,
+    target: &MonitoredReview,
     snapshot: &WorkflowSnapshot,
     reviewers: &BTreeSet<u64>,
     time: i64,
 ) -> Result<bool, Error> {
-    use reviewq_protocol::api::notifications::NotificationKind;
     let mut changed = false;
     let mut batch_id = None;
-    let mut occurrences: HashMap<(&String, &str, Option<u64>), String> = HashMap::new();
+    let mut occurrences: HashMap<(&String, ObservationKind, Option<u64>), String> = HashMap::new();
     for row in selected(db, &target.review, target.generation)? {
         let Ok(discussion) = exact_discussion(&row, snapshot) else {
             continue;
@@ -617,14 +563,14 @@ pub(super) fn adopt_remote(
         {
             observed.push(if resolved {
                 (
-                    "resolved",
+                    ObservationKind::Resolved,
                     NotificationKind::Resolved,
                     None,
                     discussion.resolved_by,
                 )
             } else {
                 (
-                    "reopened",
+                    ObservationKind::Reopened,
                     NotificationKind::Reopened,
                     None,
                     discussion.resolved_by,
@@ -653,13 +599,13 @@ pub(super) fn adopt_remote(
             match prior.as_deref() {
                 Some(before) if before == note.body_hash.as_str() => {}
                 Some(_) => observed.push((
-                    "edit",
+                    ObservationKind::Edit,
                     NotificationKind::EditedReply,
                     Some(note.id),
                     Some(note.author),
                 )),
                 None => observed.push((
-                    "reply",
+                    ObservationKind::Reply,
                     NotificationKind::Reply,
                     Some(note.id),
                     Some(note.author),
@@ -701,7 +647,7 @@ pub(super) fn adopt_remote(
                 continue;
             }
             let id = Uuid::new_v4().to_string();
-            let provenance = format!("{}:{version}:{}", kind, note.unwrap_or(0));
+            let provenance = format!("{}:{version}:{}", kind.as_str(), note.unwrap_or(0));
             let hash = note
                 .and_then(|id| discussion.notes.iter().find(|note| note.id == id))
                 .map(|note| note.body_hash.as_str());
@@ -720,13 +666,13 @@ pub(super) fn adopt_remote(
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             )?.execute(params![
                 id,target.review.as_str(),target.generation.as_sqlite_integer(),row.original,
-                discussion.id,format!("{version}:{current_hash}"),provenance,kind,
+                discussion.id,format!("{version}:{current_hash}"),provenance,kind.as_str(),
                 actor.map(|id|id.to_string()),note.map(|id|id.to_string()),snapshot.observed_at_ms,
                 notification.as_ref().map(|id|id.as_str()),
             ])?;
             let batch = match &batch_id {
                 Some(id) => id,
-                None => batch_id.insert(batch(
+                None => batch_id.insert(open_batch(
                     db,
                     &target.review,
                     &target.run,

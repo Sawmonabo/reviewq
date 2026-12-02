@@ -1,31 +1,31 @@
 use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
+use reviewq_protocol::ids::{ReviewId, RunId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use super::{preferences, revision};
 use crate::Core;
 use crate::Error;
 use crate::followups::{
     CheckMember, ExecutingCheck, FollowupWorkerStore, MAX_FROZEN_OBSERVATIONS, MonitoredReview,
-    PendingCheck, PreparedCheck,
+    PendingCheck, PreparedCheck, hold_batch, monitored_reviewers, preferences, reserve_batch,
+    settle_idle_batch,
 };
 use crate::reports::ReportReference;
-use crate::rows::{parse, text};
+use crate::rows::{parse, stored, text};
 use crate::settings;
-use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::advance_queue;
-use crate::workflow::{SelectedNote, WorkflowAdmission, WorkflowBinding};
+use crate::workflow::SelectedNote;
 
-mod idle;
+pub(crate) mod idle;
 
-const ELIGIBLE: &str = "
+/// A pending batch its monitor lets work now, over the batch `b`, its monitor `m` and its
+/// review `r`.
+pub(crate) const ELIGIBLE: &str = "
   b.state='pending' AND b.authority_verified=1 AND m.binding_verified=1
   AND m.run_id=b.run_id AND m.generation=b.generation AND r.state='open' AND m.reason IS NULL
   AND (b.manual_requested=1 AND m.state IN ('enabled','paused') OR
@@ -90,7 +90,11 @@ impl FollowupWorkerStore for Core {
     }
 
     fn observe_check_idle(&self, check: ExecutingCheck) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move { self.store().write(move |tx| idle::observe(tx, check)).await })
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| settle_idle_batch(tx, check))
+                .await
+        })
     }
 
     fn due_checks(&self, limit: u16) -> BoxFuture<'_, Result<Vec<PendingCheck>, Error>> {
@@ -108,27 +112,19 @@ impl FollowupWorkerStore for Core {
         reason: &'static str,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.store().write(move |tx| {
-                let current: Option<String> = tx.query_row(
-                    "SELECT hold_reason FROM followup_batches WHERE batch_id=?1 AND review_id=?2
-                     AND generation=?3 AND state='pending' AND authority_verified=1",
-                    params![check.batch_id,check.monitor.review.as_str(),check.monitor.generation.as_sqlite_integer()],
-                    |row| row.get(0),
-                ).optional()?.ok_or(Error::StaleRevision)?;
-                tx.execute(
-                    "UPDATE followup_batches SET hold_reason=?2,due_at_ms=?3 WHERE batch_id=?1",
-                    params![check.batch_id,reason,unix_millis().ok_or(Error::Internal)?.saturating_add(10_000)],
-                )?;
-                if current.as_deref() != Some(reason) {
-                    emit(tx, &check.monitor.review, &check.monitor.run)?;
-                }
-                Ok(())
-            }).await
+            self.store()
+                .write(move |tx| {
+                    if hold_batch(tx, &check, parse(reason)?)? {
+                        emit(tx, &check.monitor.review, &check.monitor.run)?;
+                    }
+                    Ok(())
+                })
+                .await
         })
     }
 
     fn reserve_check(&self, check: PreparedCheck) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move { self.store().write(move |tx| reserve(tx, check)).await })
+        Box::pin(async move { self.store().write(move |tx| reserve_batch(tx, check)).await })
     }
 }
 
@@ -167,15 +163,12 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
             batch_id,
             lead,
             authenticated_reviewer,
-            configured_reviewers: super::observations::monitored_reviewers(
-                db,
-                authenticated_reviewer,
-            )?,
+            configured_reviewers: monitored_reviewers(db, authenticated_reviewer)?,
             monitor: MonitoredReview {
                 identity: identity_for_review(db, &review)?,
                 review,
                 run,
-                generation: revision(row.get(3)?)?,
+                generation: stored::<_, i64>(row.get(3)?)?,
                 settings,
             },
             members,
@@ -186,7 +179,10 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
     Ok(result)
 }
 
-fn baseline(db: &Connection, run: &RunId) -> Result<(Option<ReportReference>, Revision), Error> {
+pub(crate) fn baseline(
+    db: &Connection,
+    run: &RunId,
+) -> Result<(Option<ReportReference>, Revision), Error> {
     let mut statement = db.prepare_cached(
         "SELECT h.receipt_id,a.sha256,h.disposition_version FROM report_heads h
          JOIN report_versions v USING(run_id,receipt_id) JOIN artifacts a USING(artifact_id)
@@ -199,13 +195,17 @@ fn baseline(db: &Connection, run: &RunId) -> Result<(Option<ReportReference>, Re
                 receipt_id: parse(text(row, 0)?)?,
                 hash: parse(text(row, 1)?)?,
             }),
-            revision(row.get(2)?)?,
+            stored::<_, i64>(row.get(2)?)?,
         ));
     }
-    Ok((None, revision(0)?))
+    Ok((None, stored::<_, i64>(0)?))
 }
 
-fn members(db: &Connection, review: &ReviewId, batch: &str) -> Result<Vec<CheckMember>, Error> {
+pub(crate) fn members(
+    db: &Connection,
+    review: &ReviewId,
+    batch: &str,
+) -> Result<Vec<CheckMember>, Error> {
     let mut statement = db.prepare_cached(
            "SELECT o.observation_id,o.discussion_id,o.discussion_version,o.original_note_id,
           (SELECT json_group_array(prior.predecessor_batch_id) FROM (
@@ -258,7 +258,7 @@ fn members(db: &Connection, review: &ReviewId, batch: &str) -> Result<Vec<CheckM
     Ok(output)
 }
 
-fn free_slots(db: &Connection) -> Result<u8, Error> {
+pub(crate) fn free_slots(db: &Connection) -> Result<u8, Error> {
     let count: i64 = db.query_row(
         "SELECT count(*) FROM followup_batches WHERE authority_verified=1 AND holds_slot=1",
         [],
@@ -268,159 +268,11 @@ fn free_slots(db: &Connection) -> Result<u8, Error> {
     Ok(cap.saturating_sub(u8::try_from(count).unwrap_or(u8::MAX)))
 }
 
-fn reserve(tx: &mut WriteTransaction<'_>, check: PreparedCheck) -> Result<(), Error> {
-    let db = &**tx;
-    let pending = &check.pending;
-    let target = &pending.monitor;
-    let when = unix_millis().ok_or(Error::Internal)?;
-    let sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM followup_batches b JOIN followup_monitors m USING(review_id)
-         JOIN reviews r USING(review_id) WHERE b.batch_id=?1 AND b.review_id=?2 AND b.run_id=?3
-           AND r.head_sha=?4 AND b.generation=?5 AND b.due_at_ms<=?6 AND {ELIGIBLE} AND {CODEX_CONTEXT_READY})"
-    );
-    let current: bool = db.query_row(
-        &sql,
-        params![
-            pending.batch_id,
-            target.review.as_str(),
-            target.run.as_str(),
-            check.checked_head.as_str(),
-            target.generation.as_sqlite_integer(),
-            when
-        ],
-        |row| row.get(0),
-    )?;
-    if !current
-        || settings::revision(db)? != target.settings
-        || lead_for_run(db, &target.run)?.as_ref() != Some(&pending.lead)
-    {
-        return Err(Error::StaleRevision);
-    }
-    if free_slots(db)? == 0 {
-        return Err(Error::Busy);
-    }
-    let (base, version) = baseline(db, &target.run)?;
-    let selected = members(db, &target.review, &pending.batch_id)?;
-    if base != pending.base || version != pending.disposition_version || selected != pending.members
-    {
-        return Err(Error::StaleRevision);
-    }
-    let submission: SubmissionId = parse(&Uuid::new_v4().to_string())?;
-    let manifest = FrozenManifest {
-        batch_id: pending.batch_id.clone(),
-        submission_id: submission.to_string(),
-        generation: target.generation.get(),
-        source_sha: check.checked_head.to_string(),
-        target_sha: None,
-        report_receipt_id: base.as_ref().map(|base| base.receipt_id.to_string()),
-        report_hash: base.as_ref().map(|base| base.hash.to_string()),
-        disposition_version: version.get(),
-        model: check.ready.model.clone(),
-        effort: check.ready.effort.clone(),
-        observations: selected
-            .into_iter()
-            .map(|member| FrozenMember {
-                id: member.observation_id,
-                discussion_id: member.discussion_id,
-                discussion_version: member.discussion_version,
-                originals: member
-                    .originals
-                    .into_iter()
-                    .map(|original| FrozenOriginal {
-                        note_id: original.note_id,
-                        reviewer_id: original.reviewer_id,
-                    })
-                    .collect(),
-                finding_ids: member.finding_ids,
-                prior_batches: member.prior_batches,
-            })
-            .collect(),
-    };
-    let manifest_json = serde_json::to_string(&manifest).map_err(|_| Error::Internal)?;
-    if manifest_json.len() > 128 * 1024 {
-        return Err(Error::PayloadTooLarge);
-    }
-    db.execute(
-        "UPDATE followup_batches SET state='reserved',holds_slot=1,source_sha=?2,
-             base_receipt_id=?3,base_sha256=?4,disposition_version=?5,private_manifest=?6,
-             submission_id=?7,hold_reason=NULL,lease_fence=lease_fence+1,lease_until_ms=NULL
-         WHERE batch_id=?1",
-        params![
-            pending.batch_id,
-            check.checked_head.as_str(),
-            manifest.report_receipt_id,
-            manifest.report_hash,
-            version.as_sqlite_integer(),
-            manifest_json,
-            manifest.submission_id
-        ],
-    )?;
-    split_successor(db, pending, &manifest, when)?;
-    admit_workflow(
-        tx,
-        WorkflowAdmission {
-            target: pending.lead.clone(),
-            submission,
-            body: check.prompt,
-            binding: WorkflowBinding::Followup(pending.batch_id.clone()),
-            settings: target.settings,
-            head: check.checked_head,
-            ready: check.ready,
-        },
-    )?;
-    emit(tx, &target.review, &target.run)
-}
-
-fn split_successor(
-    db: &Connection,
-    pending: &PendingCheck,
-    manifest: &FrozenManifest,
-    time: i64,
+pub(crate) fn emit(
+    tx: &mut WriteTransaction<'_>,
+    review: &ReviewId,
+    run: &RunId,
 ) -> Result<(), Error> {
-    let keep = serde_json::to_string(
-        &manifest
-            .observations
-            .iter()
-            .map(|member| member.id.as_str())
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| Error::Internal)?;
-    let interval: Option<(i64, i64)> = db
-        .query_row(
-            "SELECT min(o.observed_at_ms),max(o.observed_at_ms) FROM followup_members m
-         JOIN followup_observations o USING(review_id,observation_id)
-         WHERE m.review_id=?1 AND m.batch_id=?2
-           AND m.observation_id NOT IN (SELECT value FROM json_each(?3))
-         HAVING count(*)>0",
-            params![pending.monitor.review.as_str(), pending.batch_id, keep],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((first, last)) = interval else {
-        return Ok(());
-    };
-    let new_id = Uuid::new_v4().to_string();
-    db.execute(
-        "INSERT INTO followup_batches(batch_id,review_id,run_id,lead_session_key,generation,state,
-           authority_verified,holds_slot,manual_requested,due_at_ms,first_observed_at_ms,latest_observed_at_ms)
-         SELECT ?2,review_id,run_id,lead_session_key,generation,'pending',1,0,manual_requested,?3,?4,?5
-         FROM followup_batches WHERE batch_id=?1",
-        params![pending.batch_id,new_id,time,first,last],
-    )?;
-    db.execute(
-        "UPDATE followup_members SET batch_id=?4 WHERE review_id=?1 AND batch_id=?2
-           AND observation_id NOT IN (SELECT value FROM json_each(?3))",
-        params![
-            pending.monitor.review.as_str(),
-            pending.batch_id,
-            keep,
-            new_id
-        ],
-    )?;
-    Ok(())
-}
-
-fn emit(tx: &mut WriteTransaction<'_>, review: &ReviewId, run: &RunId) -> Result<(), Error> {
     advance_queue(tx)?;
     crate::events::record(
         tx,

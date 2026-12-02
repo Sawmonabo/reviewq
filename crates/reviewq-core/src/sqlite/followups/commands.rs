@@ -1,4 +1,5 @@
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::followups::MonitorState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
@@ -9,20 +10,22 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
-use super::{authorize, observations, preferences, revision};
 use crate::Core;
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::followups::{
-    FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
-    MonitoredReview, Preferences, UpdatePreferences,
+    FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest,
+    MonitoredReview, PendingCancel, Preferences, UpdatePreferences, add_reviewer_threads,
+    adopt_remote, authorize, cancel_pending_batch, enrol_monitor, monitored_reviewers,
+    pause_monitor, preferences, require_known_threads, resume_monitor, review_now, same_enrollment,
+    save_selection, verified_threads, withdraw_manual_request,
 };
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
 use crate::receipts::{record_receipt, verify_replay};
-use crate::rows::{parse, text};
+use crate::rows::{parse, stored, text};
 use crate::settings;
 use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, configured};
@@ -134,7 +137,7 @@ fn save_preferences(
             Preferences {
                 automatic: result.0,
                 concurrency: result.1,
-                revision: revision(result.2)?,
+                revision: stored::<Revision, i64>(result.2)?,
             },
         );
     }
@@ -221,7 +224,7 @@ fn replay(
     Ok(Some(MonitorReceipt {
         review: saved_review,
         submission: submission.clone(),
-        generation: revision(row.get(1)?)?,
+        generation: stored::<Revision, i64>(row.get(1)?)?,
         state: parse(text(row, 2)?)?,
         batch_id: row.get(3)?,
     }))
@@ -287,7 +290,7 @@ fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>,
         .map(|row| {
             Ok(CurrentMonitor {
                 run: row.get(0)?,
-                generation: revision(row.get(1)?)?,
+                generation: stored::<Revision, i64>(row.get(1)?)?,
                 state: parse(text(row, 2)?)?,
                 verified: row.get(3)?,
                 reviewer_id: row.get(4)?,
@@ -337,13 +340,13 @@ fn monitor(
                 return Err(Error::NotFound);
             }
             let observation = validated_observation(db, &input.review, observation)?;
-            let reviewers = observations::monitored_reviewers(db, observation.authenticated_actor)?;
+            let reviewers = monitored_reviewers(db, observation.authenticated_actor)?;
             if observation.reviewer_approval(&reviewers) != Some(false)
                 && *state == MonitorState::Enabled
             {
                 return Err(Error::Conflict);
             }
-            let selected = observations::verified_threads(&observation, selections, &reviewers)?;
+            let selected = verified_threads(&observation, selections, &reviewers)?;
             new_notifications = crate::sqlite::notifications::gitlab::collect(
                 db,
                 &input.review,
@@ -364,8 +367,7 @@ fn monitor(
                     identity: observation.review.identity.clone(),
                     settings,
                 };
-                observed_followups =
-                    observations::adopt_remote(db, &target, &observation, &reviewers, time)?;
+                observed_followups = adopt_remote(db, &target, &observation, &reviewers, time)?;
             }
             let same = if let Some(old) = &previous {
                 old.verified
@@ -373,7 +375,7 @@ fn monitor(
                     && old.run.as_deref() == Some(run.as_str())
                     && old.state == *state
                     && old.policy_override == Some(*state == MonitorState::Enabled)
-                    && observations::same_enrollment(db, &input.review, old.generation, &selected)?
+                    && same_enrollment(db, &input.review, old.generation, &selected)?
             } else {
                 false
             };
@@ -387,20 +389,19 @@ fn monitor(
             } else {
                 let generation = previous
                     .as_ref()
-                    .map_or(revision(0)?, |value| value.generation)
+                    .map_or(stored::<Revision, i64>(0)?, |value| value.generation)
                     .checked_add(1)
                     .ok_or(Error::Internal)?;
-                db.execute(
-                "INSERT INTO followup_monitors(review_id, run_id, generation, state, policy_override,
-                     binding_verified, updated_at_ms, reviewer_id, last_complete_observation_ms) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8)
-                 ON CONFLICT(review_id) DO UPDATE SET run_id=excluded.run_id, generation=excluded.generation,
-                     state=excluded.state, policy_override=excluded.policy_override,
-                     binding_verified=1, reason=NULL, updated_at_ms=excluded.updated_at_ms,
-                     reviewer_id=excluded.reviewer_id,last_complete_observation_ms=excluded.last_complete_observation_ms",
-                params![input.review.as_str(), run.as_str(), generation.as_sqlite_integer(),
-                    state.to_string(), *state == MonitorState::Enabled, time, observation.authenticated_actor.to_string(), observation.observed_at_ms],
-            )?;
-                observations::save_selection(db, &input.review, generation, selected)?;
+                enrol_monitor(
+                    db,
+                    &input.review,
+                    run,
+                    generation,
+                    *state,
+                    time,
+                    &observation,
+                )?;
+                save_selection(db, &input.review, generation, selected)?;
                 if let Some(old) = previous {
                     db.execute(
                         "INSERT INTO followup_threads(review_id,generation,original_note_id,discussion_id,
@@ -410,16 +411,18 @@ fn monitor(
                          WHERE review_id=?1 AND generation=?2 ON CONFLICT DO NOTHING",
                         params![input.review.as_str(),old.generation.as_sqlite_integer(),generation.as_sqlite_integer()],
                     )?;
-                    observations::carry_pending(
+                    cancel_pending_batch(
                         db,
                         &input.review,
-                        old.generation,
-                        generation,
-                        run,
-                        time,
+                        PendingCancel::Reconfigured {
+                            from: old.generation,
+                            to: generation,
+                            run,
+                            time,
+                        },
                     )?;
                 }
-                observations::add_reviewer_threads(
+                add_reviewer_threads(
                     db,
                     &input.review,
                     generation,
@@ -436,8 +439,7 @@ fn monitor(
             let pause = matches!(input.command, MonitorCommand::Pause);
             if !pause {
                 let observation = validated_observation(db, &input.review, observation)?;
-                let reviewers =
-                    observations::monitored_reviewers(db, observation.authenticated_actor)?;
+                let reviewers = monitored_reviewers(db, observation.authenticated_actor)?;
                 if observation.reviewer_approval(&reviewers) != Some(false)
                     || !previous.verified
                     || previous.reviewer_id.as_deref()
@@ -445,7 +447,7 @@ fn monitor(
                 {
                     return Err(Error::Conflict);
                 }
-                observations::require_known_threads(
+                require_known_threads(
                     db,
                     &input.review,
                     previous.generation,
@@ -453,32 +455,23 @@ fn monitor(
                     &reviewers,
                 )?;
             }
-            if pause {
-                db.execute(
-                    "UPDATE followup_batches SET manual_requested=0 WHERE review_id=?1 AND authority_verified=1
-                       AND state IN ('pending','reserved') AND manual_requested=1",
-                    [input.review.as_str()],
-                )?;
-            }
-            if pause && previous.state == MonitorState::Archived {
-                return Err(Error::Conflict);
-            }
             let next = if pause {
+                withdraw_manual_request(db, &input.review)?;
+                if previous.state == MonitorState::Archived {
+                    return Err(Error::Conflict);
+                }
+                pause_monitor(db, &input.review, time)?;
                 MonitorState::Paused
             } else {
+                resume_monitor(db, &input.review, time)?;
                 MonitorState::Enabled
             };
-            db.execute(
-                "UPDATE followup_monitors SET state=?2, policy_override=?3, reason=NULL,
-                     updated_at_ms=max(updated_at_ms,?4) WHERE review_id=?1",
-                params![input.review.as_str(), next.to_string(), !pause, time],
-            )?;
             (previous.generation, next, None)
         }
         MonitorCommand::ReviewNow => {
             let previous = previous.ok_or(Error::NotFound)?;
             let live = validated_observation(db, &input.review, observation)?;
-            let reviewers = observations::monitored_reviewers(db, live.authenticated_actor)?;
+            let reviewers = monitored_reviewers(db, live.authenticated_actor)?;
             if previous.state == MonitorState::Archived
                 || !previous.verified
                 || live.reviewer_approval(&reviewers) != Some(false)
@@ -493,14 +486,8 @@ fn monitor(
                 .map(parse)
                 .transpose()?
                 .ok_or(Error::NotFound)?;
-            observations::require_known_threads(
-                db,
-                &input.review,
-                previous.generation,
-                &live,
-                &reviewers,
-            )?;
-            let batch = observations::review_now(
+            require_known_threads(db, &input.review, previous.generation, &live, &reviewers)?;
+            let batch = review_now(
                 db,
                 &input.review,
                 &run,

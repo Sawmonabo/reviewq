@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use super::rows::{finding_id, from_json, note_key, note_title};
 use crate::Error;
-use crate::followups::NextAction;
 use crate::ledger::{Caller, ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt};
 use crate::reports::Assessment;
 use crate::rows::{parse, stored};
+use reviewq_protocol::api::followups::NextAction;
 
 /// The result stored for `caller`'s call, or `None` for a new call. `IdempotencyConflict`
 /// when the same call made another kind of call or named another record.

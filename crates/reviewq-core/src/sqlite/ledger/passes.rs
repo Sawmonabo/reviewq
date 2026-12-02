@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::rows::LINE_COLUMNS;
 use super::{active_findings, caller, calls, rows, sequence, unpublished};
 use crate::Error;
+use crate::followups::frozen;
 use crate::ledger::rules::{GateDecision, GateFacts, gate, may_call};
 use crate::ledger::{
     CallBinding, FindingLine, FrozenBatch, GateAnswer, GateRequest, HoldReceipt, HookSession,
@@ -22,7 +23,6 @@ use crate::ledger::{
 };
 use crate::notifications::Observation;
 use crate::rows::{parse, text};
-use crate::sqlite::followups::completion;
 use crate::sqlite::notifications::{insert_notification, publish};
 use crate::sqlite::workspace::advance_queue;
 
@@ -113,7 +113,7 @@ pub(super) fn open_pass(db: &Connection, run: &str) -> Result<Option<OpenPass>, 
 pub(super) fn describe(db: &Connection, row: &PassRow) -> Result<OpenPass, Error> {
     let batch = match &row.batch {
         Some(batch) => {
-            let manifest = completion::frozen(db, batch)?;
+            let manifest = frozen(db, batch)?;
             let mut discussion_ids: Vec<String> = Vec::new();
             for member in manifest.observations {
                 if !discussion_ids.contains(&member.discussion_id) {

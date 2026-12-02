@@ -427,7 +427,7 @@ pub(crate) fn capture_frontier(
     }
     let mut followups = db.prepare_cached(
         "SELECT ordinal, run_id, batch_id, receipt_id, completed_at_ms
-         FROM review_pending_followup_results WHERE review_id=?1 ORDER BY ordinal LIMIT 20",
+         FROM pending_followup_results WHERE review_id=?1 ORDER BY ordinal LIMIT 20",
     )?;
     let mut rows = followups.query([review.as_str()])?;
     while let Some(row) = rows.next()? {

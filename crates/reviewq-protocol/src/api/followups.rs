@@ -30,6 +30,18 @@ labelled!(
     }
 );
 
+labelled!(
+    /// Why an automatic monitor stopped watching; the API carries it as the monitor's `reason`.
+    MonitorReason {
+        SourceUnavailable => "followup_source_unavailable",
+        ReviewerChanged => "monitored_reviewer_changed",
+        MergeRequestClosed => "merge_request_closed",
+        ApprovalConfirmed => "reviewer_approval_confirmed",
+        ApprovalUnknown => "reviewer_approval_unknown",
+        DiscussionUnavailable => "monitored_discussion_unavailable",
+    }
+);
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
@@ -65,6 +77,40 @@ labelled!(
         Completed => "completed",
         Cancelled => "cancelled",
         Reconciliation => "reconciliation",
+    }
+);
+
+impl BatchState {
+    /// The states that hold the review's one active batch.
+    pub const ACTIVE: &'static [Self] = &[Self::Reserved, Self::Executing];
+}
+
+labelled!(
+    /// Why a batch waits or ended; the API carries it as the batch's `hold_reason`. The last
+    /// three are sentences an earlier ReviewQ stored on cancelled batches, read and never written.
+    HoldReason {
+        SourceUnavailable => "followup_source_unavailable",
+        MergeRequestUnavailable => "followup_merge_request_unavailable",
+        ReviewerChanged => "monitored_reviewer_changed",
+        ApprovalConfirmed => "reviewer_approval_confirmed",
+        ApprovalUnknown => "reviewer_approval_unknown",
+        SelectedDiscussionUnavailable => "followup_selected_discussion_unavailable",
+        PromptTooLarge => "followup_prompt_too_large",
+        AgentUnavailable => "native_provider_unavailable",
+        SessionNotLoaded => "native_session_not_loaded",
+        WorkActive => "native_work_active",
+        InputRequired => "native_input_required",
+        SettingsUnproved => "native_settings_unproved",
+        PresenceUnavailable => "native_companion_unavailable",
+        IdleOnlyDeliveryUnavailable => "native_idle_only_delivery_unavailable",
+        FollowupInputRequired => "followup_native_input_required",
+        DeliveryUncertain => "followup_delivery_uncertain",
+        DeliveryRejected => "followup_native_delivery_rejected",
+        MergeRequestClosed => "merge_request_closed",
+        MonitorReconfigured => "monitor_reconfigured",
+        RetainedResultRequiresReconciliation => "Retained result requires reconciliation",
+        EndedFollowupRetained => "Ended follow-up retained; automatic monitoring is no longer eligible",
+        MrClosed => "MR closed",
     }
 );
 

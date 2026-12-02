@@ -1,19 +1,18 @@
-//! Completes the executing follow-up batch a published version closes, after checking that
-//! its assessments cover the frozen batch.
+//! The frozen manifest of an executing follow-up batch, and the checks a published version's
+//! assessments pass before the batch completes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use reviewq_protocol::api::reports::FindingConclusion;
-use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::tools::field_errors::FieldError;
-use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, params};
 
-use super::work::FrozenManifest;
 use crate::Error;
-use crate::followups::ResultKind;
-use crate::hosts::identity::LeadTarget;
 use crate::reports::{Assessment, FindingEdit, ReportEdits};
+use crate::sqlite::followups::work::FrozenManifest;
+
+/// The finding IDs one "Include" error names before counting the rest.
+const MAX_NAMED_IDS: usize = 20;
 
 /// The private manifest frozen when the batch started.
 pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, Error> {
@@ -24,9 +23,6 @@ pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, Err
     )?;
     serde_json::from_str(&source).map_err(|_| Error::Internal)
 }
-
-/// The finding IDs one "Include" error names before counting the rest.
-const MAX_NAMED_IDS: usize = 20;
 
 /// The finding IDs each batch discussion tracks, across its observations.
 fn tracked(manifest: &FrozenManifest) -> BTreeMap<&str, BTreeSet<&str>> {
@@ -92,51 +88,6 @@ pub(crate) fn assessment_errors(
         }
     }
     errors
-}
-
-/// Records the batch's result and assessments, moves it from executing to completed and
-/// reconciles the earlier observations it covers. `Conflict` when the batch is no longer
-/// executing; nothing is written then.
-pub(crate) fn complete(
-    tx: &mut WriteTransaction<'_>,
-    lead: &LeadTarget,
-    kind: ResultKind,
-    assessments: &[Assessment],
-    manifest: &FrozenManifest,
-    receipt: &str,
-    time: i64,
-) -> Result<(), Error> {
-    let db = &**tx;
-    let review = lead.review_id().as_str();
-    let run = lead.run_id().as_str();
-    db.execute(
-        "INSERT INTO followup_results(review_id,batch_id,run_id,receipt_id,kind,checked_sha,completed_at_ms)
-         VALUES(?1,?2,?3,?4,?5,?6,?7)",
-         params![review,manifest.batch_id,run,receipt,kind.to_string(),manifest.source_sha,time],
-    )?;
-    for assessment in assessments {
-        db.prepare_cached(
-            "INSERT INTO followup_assessments(review_id,batch_id,discussion_id,conclusion,reason,next_action)
-             VALUES(?1,?2,?3,?4,?5,?6)",
-        )?.execute(params![review,manifest.batch_id,assessment.discussion_id,assessment.conclusion.to_string(),
-             assessment.reason,assessment.next_action.to_string()])?;
-        for finding in &assessment.finding_ids {
-            db.prepare_cached(
-                "INSERT INTO followup_assessment_findings(review_id,batch_id,discussion_id,finding_id)
-                 VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-            )?.execute(params![review,manifest.batch_id,assessment.discussion_id,finding])?;
-        }
-    }
-    let changed=db.execute(
-        "UPDATE followup_batches SET state='completed',completed_at_ms=?2,holds_slot=0,hold_reason=NULL
-         WHERE batch_id=?1 AND authority_verified=1 AND state='executing'",
-        params![manifest.batch_id,time],
-    )?;
-    if changed != 1 {
-        return Err(Error::Conflict);
-    }
-    crate::events::record(tx, &[ResourceKey::Followup(Some(lead.review_id().clone()))])?;
-    Ok(())
 }
 
 /// Each outcome's discussion links name batch discussions that track its finding, and each
@@ -271,9 +222,10 @@ fn conclusion_errors(
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::followups::NextAction;
-    use crate::reports::{Assessment, FindingEdit, ReportEdits};
+    use reviewq_protocol::api::followups::NextAction;
     use reviewq_protocol::api::reports::FindingConclusion;
+
+    use crate::reports::{Assessment, FindingEdit, ReportEdits};
 
     use super::conclusion_errors;
 

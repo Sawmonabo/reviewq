@@ -3,7 +3,6 @@
 //! `InvalidRequest` only if the two ever disagree.
 
 use reviewq_core::Error;
-use reviewq_core::followups::NextAction;
 use reviewq_core::ledger::record::FindingInput;
 use reviewq_core::ledger::{
     FindingAssessment, FindingFields, FindingOutcome, FindingPatch, LedgerRead, LedgerSelection,
@@ -12,8 +11,8 @@ use reviewq_core::ledger::{
 use reviewq_core::reports::{
     Assessment, FindingBasis, FindingDetails, FindingLocation, RevisionEvidence,
 };
+use reviewq_protocol::api::reports as report_dto;
 use reviewq_protocol::api::reports::{NoteSection, Verdict};
-use reviewq_protocol::api::{followups as followup_dto, reports as report_dto};
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::tools::reviewing::{ReadDraft, SaveFinding, SaveSection, SetFindingOutcome};
@@ -145,10 +144,7 @@ pub(super) fn submit(
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
-                next_action: match assessment.next_action {
-                    followup_dto::NextAction::Review => NextAction::Review,
-                    followup_dto::NextAction::WaitingAuthor => NextAction::WaitingAuthor,
-                },
+                next_action: assessment.next_action,
             })
             .collect(),
     })

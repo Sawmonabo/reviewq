@@ -1,4 +1,5 @@
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::followups::MonitorReason;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ReviewId;
@@ -8,18 +9,22 @@ use reviewq_store::events::head;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{observations, revision};
 use crate::Core;
 use crate::Error;
-use crate::followups::{FollowupObservationStore, MonitoredReview, TrackedReview};
+use crate::followups::{
+    FollowupObservationStore, MonitoredReview, TrackedReview, active, add_reviewer_threads,
+    adopt_remote, archive_monitor, monitored_reviewers, pause_on_approval, require_known_threads,
+    set_monitor_reason, start_monitor,
+};
 use crate::providers::git_hosting::provider::{DiscoveryEvidence, WorkflowSnapshot};
-use crate::rows::{parse, text};
+use crate::rows::{parse, stored, text};
 use crate::settings;
 use crate::sqlite::notifications::{gitlab, publish};
 use crate::sqlite::queue::{identity_for_review, save_observations};
 use crate::sqlite::workspace::{advance_queue, configured};
 
-const ACTIVE: &str = "
+/// An active automatic monitor, over the monitor `m` and the review `r`.
+pub(crate) const ACTIVE: &str = "
    m.binding_verified=1 AND m.state='enabled' AND m.run_id IS NOT NULL
        AND coalesce(m.policy_override, (SELECT automatic FROM followup_preferences WHERE singleton=1), 0)=1
        AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)";
@@ -59,11 +64,11 @@ impl FollowupObservationStore for Core {
             self.store()
                 .write(move |tx| {
                     active(tx, &target)?;
-                    hold(
+                    set_monitor_reason(
                         tx,
                         &target.review,
                         unix_millis().ok_or(Error::Internal)?,
-                        "followup_source_unavailable",
+                        MonitorReason::SourceUnavailable,
                     )
                 })
                 .await
@@ -110,7 +115,7 @@ fn list(db: &Connection, after: Option<ReviewId>, limit: u16) -> Result<Vec<Trac
            AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)
            AND ({OWNED}
                 OR (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
-                  AND NOT EXISTS(SELECT 1 FROM review_discovery_due s WHERE s.review_id=r.review_id
+                  AND NOT EXISTS(SELECT 1 FROM followup_discovery_due s WHERE s.review_id=r.review_id
                     AND s.settings_revision=?3 AND s.source_sha=r.head_sha AND s.next_due_at_ms>?4)))
          ORDER BY r.review_id LIMIT ?2"
     );
@@ -131,7 +136,7 @@ fn list(db: &Connection, after: Option<ReviewId>, limit: u16) -> Result<Vec<Trac
                 identity: identity.clone(),
                 review: review.clone(),
                 run: parse(&run)?,
-                generation: revision(row.get(2)?)?,
+                generation: stored::<_, i64>(row.get(2)?)?,
                 settings,
             }),
             None => None,
@@ -186,7 +191,7 @@ fn record_discovery(
             return Err(Error::StaleRevision);
         }
         crate::sqlite::queue::check_observation(db, target.observed_before, &value.review)?;
-        let reviewers = observations::monitored_reviewers(db, value.authenticated_actor)?;
+        let reviewers = monitored_reviewers(db, value.authenticated_actor)?;
         let approval = value
             .approved_reviewers
             .map(|actors| actors.into_iter().any(|actor| reviewers.contains(&actor)));
@@ -219,7 +224,7 @@ fn record_discovery(
         }
     }
     tx.execute(
-        "INSERT INTO review_discovery_due VALUES(?1,?2,?3,?4)
+        "INSERT INTO followup_discovery_due VALUES(?1,?2,?3,?4)
          ON CONFLICT(review_id) DO UPDATE SET settings_revision=excluded.settings_revision,
             source_sha=excluded.source_sha,next_due_at_ms=excluded.next_due_at_ms",
         params![
@@ -254,7 +259,7 @@ fn record(
     if local_updated > observation.review.updated_at_ms {
         return Err(Error::StaleRevision);
     }
-    let reviewers = observations::monitored_reviewers(db, observation.authenticated_actor)?;
+    let reviewers = monitored_reviewers(db, observation.authenticated_actor)?;
     let owned = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM retained_reviews WHERE review_id=?1)
                 OR EXISTS(SELECT 1 FROM followup_monitors WHERE review_id=?1)",
@@ -317,13 +322,9 @@ fn record(
         if assigned.as_deref() != Some(target.run.as_str()) {
             return Ok(());
         }
-        target.generation = revision(1)?;
-        db.execute(
-            "INSERT INTO followup_monitors(review_id,run_id,generation,state,reviewer_id,binding_verified,updated_at_ms,last_complete_observation_ms)
-             VALUES(?1,?2,1,'enabled',?3,1,?4,?5)",
-            params![review.as_str(),target.run.as_str(),observation.authenticated_actor.to_string(),now,observation.observed_at_ms],
-        )?;
-        observations::add_reviewer_threads(
+        target.generation = stored::<_, i64>(1)?;
+        start_monitor(db, review, &target.run, now, &observation)?;
+        add_reviewer_threads(
             db,
             review,
             target.generation,
@@ -345,40 +346,23 @@ fn record(
         return Err(Error::StaleRevision);
     }
     if reviewer.as_deref() != Some(observation.authenticated_actor.to_string().as_str()) {
-        return hold(tx, review, now, "monitored_reviewer_changed");
+        return set_monitor_reason(tx, review, now, MonitorReason::ReviewerChanged);
     }
-    let stopped = match (&observation.review.state, approval) {
-        (MergeRequestState::Closed | MergeRequestState::Merged, _) => {
-            Some(("archived", "merge_request_closed"))
-        }
-        (_, Some(true)) => Some(("paused", "reviewer_approval_confirmed")),
-        _ => None,
-    };
-    if let Some((state, reason)) = stopped {
-        db.execute(
-            "UPDATE followup_monitors SET state=?2,reason=?3,updated_at_ms=max(updated_at_ms,?4)
-             WHERE review_id=?1",
-            params![review.as_str(), state, reason, now],
-        )?;
-        if state == "archived" {
-            db.execute(
-                "UPDATE followup_batches SET state='cancelled',hold_reason=?2
-                 WHERE review_id=?1 AND authority_verified=1 AND state='pending'",
-                params![review.as_str(), reason],
-            )?;
-        }
+    if matches!(
+        observation.review.state,
+        MergeRequestState::Closed | MergeRequestState::Merged
+    ) {
+        archive_monitor(db, review, now)?;
+    } else if approval == Some(true) {
+        pause_on_approval(db, review, now)?;
     } else if approval.is_none() {
-        return hold(tx, review, now, "reviewer_approval_unknown");
+        return set_monitor_reason(tx, review, now, MonitorReason::ApprovalUnknown);
     } else {
-        if let Err(error) = observations::require_known_threads(
-            db,
-            review,
-            target.generation,
-            &observation,
-            &reviewers,
-        ) {
+        if let Err(error) =
+            require_known_threads(db, review, target.generation, &observation, &reviewers)
+        {
             if error == Error::Conflict {
-                return hold(tx, review, now, "monitored_discussion_unavailable");
+                return set_monitor_reason(tx, review, now, MonitorReason::DiscussionUnavailable);
             }
             return Err(Error::Internal);
         }
@@ -387,7 +371,7 @@ fn record(
              WHERE review_id=?1 AND reason IS NOT NULL",
             params![review.as_str(), now],
         )?;
-        let selected = observations::add_reviewer_threads(
+        let selected = add_reviewer_threads(
             db,
             review,
             target.generation,
@@ -396,7 +380,7 @@ fn record(
             previous_complete_at,
             true,
         )?;
-        let evidence = observations::adopt_remote(db, &target, &observation, &reviewers, now)?;
+        let evidence = adopt_remote(db, &target, &observation, &reviewers, now)?;
         db.execute(
             "UPDATE followup_monitors SET last_complete_observation_ms=?2 WHERE review_id=?1",
             params![review.as_str(), observation.observed_at_ms],
@@ -407,50 +391,5 @@ fn record(
     }
     advance_queue(tx)?;
     crate::events::record(tx, &keys)?;
-    Ok(())
-}
-
-fn active(db: &Connection, target: &MonitoredReview) -> Result<(), Error> {
-    let sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM followup_monitors m JOIN reviews r USING(review_id)
-           WHERE m.review_id=?1 AND m.run_id=?2 AND m.generation=?3 AND {ACTIVE})"
-    );
-    let unchanged: bool = db.query_row(
-        &sql,
-        params![
-            target.review.as_str(),
-            target.run.as_str(),
-            target.generation.as_sqlite_integer()
-        ],
-        |row| row.get(0),
-    )?;
-    if !unchanged || target.settings != settings::revision(db)? {
-        return Err(Error::StaleRevision);
-    }
-    Ok(())
-}
-
-fn hold(
-    tx: &mut WriteTransaction<'_>,
-    review: &ReviewId,
-    now: i64,
-    reason: &str,
-) -> Result<(), Error> {
-    let changed = tx.execute(
-        "UPDATE followup_monitors SET reason=?2,updated_at_ms=max(updated_at_ms,?3)
-         WHERE review_id=?1 AND reason IS NOT ?2",
-        params![review.as_str(), reason, now],
-    )?;
-    if changed != 0 {
-        advance_queue(tx)?;
-        crate::events::record(
-            tx,
-            &[
-                ResourceKey::Followup(Some(review.clone())),
-                ResourceKey::Review(Some(review.clone())),
-                ResourceKey::Queue,
-            ],
-        )?;
-    }
     Ok(())
 }

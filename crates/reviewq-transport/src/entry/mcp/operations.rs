@@ -11,7 +11,7 @@ use reviewq_protocol::tools::managing::{
 };
 use serde_json::{Value, json};
 
-use crate::entry::features::{followups, recovery, reports};
+use crate::entry::features::{recovery, reports};
 use crate::entry::history::{ContentQuery, HistoryQuery, read, read_content};
 use crate::entry::pages::{PageQuery, parse, project_review, queue_sync, read_run};
 use crate::entry::{Entry, launch, messages, questions};
@@ -193,13 +193,12 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
         }
         (Value::Null, None, None, None, None, Value::Null)
     };
-    let followups = followups::project_enrollment(
-        entry
-            .store
-            .read_followups(actor.clone(), review.clone())
-            .await?
-            .value,
-    )?;
+    let followups = entry
+        .core
+        .followups()
+        .enrollment(actor.clone(), review.clone())
+        .await?
+        .value;
     let page = entry
         .store
         .management_runs(actor, review.clone(), offset, limit)

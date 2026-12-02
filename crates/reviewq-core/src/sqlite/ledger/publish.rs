@@ -2,6 +2,7 @@
 //! stores a composed version or a closing call answered with the current version; and the
 //! display index after it.
 
+use reviewq_protocol::api::followups::ResultKind;
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{ReceiptId, ReportHash, RunId};
@@ -17,7 +18,7 @@ use super::passes::{self, RUN_TARGET};
 use super::sequence;
 use crate::Core;
 use crate::Error;
-use crate::followups::ResultKind;
+use crate::followups::{assessment_errors, complete_batch, edit_errors, frozen};
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::{
     ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, SnapshotGuard,
@@ -26,7 +27,6 @@ use crate::ledger::{
 use crate::notifications::Observation;
 use crate::reports::RevisionEvidence;
 use crate::rows::parse;
-use crate::sqlite::followups::completion;
 use crate::sqlite::followups::work::FrozenManifest;
 use crate::sqlite::hosts::recovery::complete_turn;
 use crate::sqlite::notifications::{insert_notification, publish, withdraw};
@@ -86,12 +86,12 @@ pub(super) fn commit(
     let manifest = guard
         .batch
         .as_deref()
-        .map(|batch| completion::frozen(db, batch))
+        .map(|batch| frozen(db, batch))
         .transpose()?;
     if let Some(manifest) = &manifest {
-        let mut errors = completion::assessment_errors(manifest, &closing.assessments);
+        let mut errors = assessment_errors(manifest, &closing.assessments);
         if let Some(version) = &closing.version {
-            errors.extend(completion::edit_errors(
+            errors.extend(edit_errors(
                 db,
                 run,
                 manifest,
@@ -187,7 +187,7 @@ fn close(
         } else {
             ResultKind::Unchanged
         };
-        completion::complete(
+        complete_batch(
             tx,
             &guard.lead,
             kind,

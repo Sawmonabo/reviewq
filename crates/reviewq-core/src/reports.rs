@@ -44,7 +44,7 @@ pub struct Assessment {
     pub conclusion: FindingConclusion,
     pub reason: String,
     pub finding_ids: Vec<String>,
-    pub next_action: crate::followups::NextAction,
+    pub next_action: reviewq_protocol::api::followups::NextAction,
 }
 
 /// Identifies the configured project, GitLab principal and checkout used by a report.

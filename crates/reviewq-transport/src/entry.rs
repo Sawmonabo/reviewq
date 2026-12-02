@@ -12,7 +12,7 @@ use reviewq_core::actor::Actor;
 use reviewq_core::changes::DiscussionEpochStore;
 use reviewq_core::decisions::{Checkpoints, DecisionStore};
 use reviewq_core::events::EventLog;
-use reviewq_core::followups::{FollowupCommands, FollowupStore};
+use reviewq_core::followups::FollowupCommands;
 use reviewq_core::history::{HistoryStore, NativeHistoryReader};
 use reviewq_core::hosts::{
     ClaudeCompanion, ClaudeStore, ClaudeWorkflowStore, LeadStore, MessageHistoryStore, NativeHost,
@@ -92,7 +92,6 @@ pub trait Store:
     + MessageHistoryStore
     + InboxStore
     + DecisionStore
-    + FollowupStore
     + FollowupCommands
     + SettingsStore
     + LaunchStore
@@ -121,7 +120,6 @@ impl<
         + MessageHistoryStore
         + InboxStore
         + DecisionStore
-        + FollowupStore
         + FollowupCommands
         + SettingsStore
         + LaunchStore

@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::followups::MonitorState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
 
-use super::{MAX_SELECTED_NOTES, MonitorState, Preferences};
+use super::{MAX_SELECTED_NOTES, Preferences};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;

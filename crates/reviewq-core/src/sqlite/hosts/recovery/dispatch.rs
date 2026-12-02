@@ -1,4 +1,3 @@
-use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use reviewq_protocol::tools::Tool;
 use reviewq_store::WriteTransaction;
@@ -8,6 +7,7 @@ use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
 use crate::Error;
+use crate::followups::adopt_resumed_turn;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
@@ -239,20 +239,14 @@ pub(crate) fn advance(
         params![auth.episode,submission.as_str(),state,reason,turn,at],
     )?;
     if let Some(turn) = turn {
-        let adopted=tx.execute(
-            "UPDATE followup_batches AS b SET continuation_turn_id=?4,holds_slot=1,hold_reason=NULL
-             WHERE review_id=?1 AND run_id=?2 AND lead_session_key=?3 AND state='executing'
-               AND authority_verified=1 AND coalesce(continuation_turn_id,native_turn_id)=?5
-               AND EXISTS(SELECT 1 FROM recovery_episodes e WHERE e.episode_id=?6 AND e.state='started'
-                 AND e.submission_id=?7 AND e.resumed_turn_id=?4)
-               AND EXISTS(SELECT 1 FROM followup_monitors m WHERE m.review_id=b.review_id AND m.run_id=b.run_id
-                 AND m.generation=b.generation AND m.state='enabled' AND m.binding_verified=1
-                 AND coalesce(m.policy_override,(SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)",
-            params![lead.review_id().as_str(),lead.run_id().as_str(),lead.session_key().as_str(),turn,auth.failed_turn.as_str(),
-                auth.episode,submission.as_str()],
+        let resumed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM recovery_episodes e WHERE e.episode_id=?1 AND e.state='started'
+               AND e.submission_id=?2 AND e.resumed_turn_id=?3)",
+            params![auth.episode, submission.as_str(), turn],
+            |row| row.get(0),
         )?;
-        if adopted != 0 {
-            crate::events::record(tx, &[ResourceKey::Followup(Some(lead.review_id().clone()))])?;
+        if resumed {
+            adopt_resumed_turn(tx, lead, turn, auth.failed_turn.as_str())?;
         }
     }
     if changed != 0 {

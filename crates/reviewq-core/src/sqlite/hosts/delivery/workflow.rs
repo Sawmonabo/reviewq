@@ -10,6 +10,7 @@ use super::{emit_delivery, find_receipt, insert_intent, request_digest, validate
 use crate::Error;
 use crate::actions::apply_retry_delivery;
 use crate::actor::Actor;
+use crate::followups::apply_batch_delivery;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
 use crate::rows::{parse, text};
@@ -342,8 +343,7 @@ pub(super) fn requirements(
                 return Err(Error::Conflict);
             }
             let reviewer_id = reviewer.parse().map_err(|_| Error::Internal)?;
-            let configured_reviewers =
-                crate::sqlite::followups::observations::monitored_reviewers(db, reviewer_id)?;
+            let configured_reviewers = crate::followups::monitored_reviewers(db, reviewer_id)?;
             Ok(WorkflowRequirements {
                 identity,
                 reviewer_id,
@@ -367,11 +367,12 @@ pub(super) fn advance(
     if matches!(outcome, DeliveryOutcome::Uncertain) {
         return uncertain(tx, target, submission, guard, timestamp);
     }
-    let (turn, rejected) = match outcome {
-        DeliveryOutcome::Started(input) => (Some(input.turn_id.as_str()), false),
-        DeliveryOutcome::Rejected => (None, true),
-        _ => return Ok(()),
-    };
+    if !matches!(
+        outcome,
+        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected
+    ) {
+        return Ok(());
+    }
     let resource = match &guard.binding {
         WorkflowBinding::Recovery(auth) => {
             return crate::sqlite::hosts::recovery::advance(
@@ -379,36 +380,8 @@ pub(super) fn advance(
             );
         }
         WorkflowBinding::Followup(batch) => {
-            let changed = if rejected {
-                tx.execute(
-                    "UPDATE followup_batches SET state='reconciliation',holds_slot=0,
-                      hold_reason='followup_native_delivery_rejected'
-                     WHERE batch_id=?1 AND state='reserved' AND submission_id=?2 AND authority_verified=1",
-                    params![batch,submission.as_str()],
-                )?
-            } else {
-                tx.execute(
-                    "UPDATE followup_batches SET state='executing',native_turn_id=?3,hold_reason=NULL
-                     WHERE batch_id=?1 AND state='reserved' AND submission_id=?2 AND authority_verified=1",
-                    params![batch,submission.as_str(),turn],
-                )?
-            };
-            if rejected && changed != 0 {
-                crate::sqlite::followups::observations::retry_batch(
-                    tx,
-                    target.review_id(),
-                    batch,
-                    timestamp,
-                )?;
-            } else if changed != 0 {
-                crate::sqlite::ledger::passes::open_for_batch(
-                    tx,
-                    target.review_id(),
-                    batch,
-                    timestamp,
-                )?;
-            }
-            (changed != 0).then_some(ResourceKey::Followup(Some(target.review_id().clone())))
+            apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
+                .then_some(ResourceKey::Followup(Some(target.review_id().clone())))
         }
         WorkflowBinding::Action(action) => {
             apply_retry_delivery(tx, action, submission, outcome, timestamp)?
@@ -451,15 +424,15 @@ fn uncertain(
             apply_retry_delivery(tx, action, submission, &DeliveryOutcome::Uncertain, time)?
                 .then_some(ResourceKey::Action(Some(target.run_id().clone())))
         }
-        WorkflowBinding::Followup(batch) => {
-            let changed=tx.execute(
-                "UPDATE followup_batches SET hold_reason='followup_delivery_uncertain'
-                 WHERE batch_id=?1 AND submission_id=?2 AND state='reserved' AND authority_verified=1
-                   AND hold_reason IS NOT 'followup_delivery_uncertain'",
-                params![batch,submission.as_str()],
-            )?;
-            (changed != 0).then_some(ResourceKey::Followup(Some(target.review_id().clone())))
-        }
+        WorkflowBinding::Followup(batch) => apply_batch_delivery(
+            tx,
+            target,
+            batch,
+            submission,
+            &DeliveryOutcome::Uncertain,
+            time,
+        )?
+        .then_some(ResourceKey::Followup(Some(target.review_id().clone()))),
     };
     if let Some(resource) = resource {
         advance_queue(tx)?;

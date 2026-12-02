@@ -29,6 +29,7 @@ pub mod launch;
 pub mod ledger;
 pub mod markdown;
 pub mod notifications;
+mod page_fit;
 pub mod providers;
 pub mod queue;
 mod receipts;
@@ -155,8 +156,9 @@ pub struct Options {
 }
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
-/// carry their SQL functions; a connection that only inspects a file needs none. `settings` and
-/// `actions` run before `sqlite`: no index or trigger of either is made on the other's tables.
+/// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
+/// `followups` and `actions` run before `sqlite`: none of them makes an index or trigger on
+/// another's tables.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
     let sqlite = match companions {
@@ -169,7 +171,7 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
         }
         None => sqlite,
     };
-    vec![settings::SCHEMA, actions::SCHEMA, sqlite]
+    vec![settings::SCHEMA, followups::SCHEMA, actions::SCHEMA, sqlite]
 }
 
 #[cfg(test)]
@@ -177,9 +179,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use reviewq_protocol::api::actions::{ActionState, Approval, Evidence, Intent};
+    use reviewq_protocol::api::followups::{BatchState, MonitorState, NextAction, ResultKind};
     use reviewq_utils::fs::AbsolutePath;
 
     use super::{Core, Error, Options};
+    use crate::followups::ObservationKind;
 
     /// A schema step's text is fixed, so each value list it repeats in a check or a partial index
     /// is compared with the one list the code reads and writes: the object, its column, and the
@@ -207,6 +211,41 @@ mod tests {
                 "action_targets",
                 "evidence_state",
                 texts(Evidence::ALL, Evidence::as_str),
+            ),
+            (
+                "followup_monitors",
+                "state",
+                texts(MonitorState::ALL, MonitorState::as_str),
+            ),
+            (
+                "followup_observations",
+                "kind",
+                texts(ObservationKind::ALL, ObservationKind::as_str),
+            ),
+            (
+                "followup_batches",
+                "state",
+                texts(BatchState::ALL, BatchState::as_str),
+            ),
+            (
+                "followup_one_active",
+                "state",
+                texts(BatchState::ACTIVE, BatchState::as_str),
+            ),
+            (
+                "followup_results",
+                "kind",
+                texts(ResultKind::ALL, ResultKind::as_str),
+            ),
+            (
+                "followup_assessments",
+                "next_action",
+                texts(NextAction::ALL, NextAction::as_str),
+            ),
+            (
+                "followup_command_receipts",
+                "state",
+                texts(MonitorState::ALL, MonitorState::as_str),
             ),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()

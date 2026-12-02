@@ -1,168 +1,116 @@
-//! Monitor ownership, frozen work and scoped result projections.
+//! Watching posted threads for replies and handing them back to the agent: the user's monitor of
+//! a review, the batches of replies it collects, the private re-check the lead runs, and the
+//! pages the screen reads.
 
-mod commands;
-mod work;
+use futures_util::future::BoxFuture;
+use reviewq_protocol::api::followups::{Enrollment, FollowupPreferences, ResultSummary};
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::{GitSha, ResourceId, ReviewId, RunId};
+use reviewq_protocol::reply::Page;
+use reviewq_store::Schema;
+
+pub(crate) use batches::{
+    PendingCancel, adopt_resumed_turn, apply_batch_delivery, cancel_pending_batch, complete_batch,
+    hold_batch, reserve_batch, settle_idle_batch, withdraw_manual_request,
+};
 pub use commands::{
     FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest,
     OriginalMonitorRequest, Selection, UpdatePreferences, execute_monitor_command,
 };
-use futures_util::future::BoxFuture;
+pub(crate) use completion::{assessment_errors, edit_errors, frozen};
+pub(crate) use monitors::{
+    active, archive_monitor, enrol_monitor, pause_monitor, pause_on_approval, resume_monitor,
+    set_monitor_reason, start_monitor,
+};
+#[cfg(test)]
+pub(crate) use observations::ObservationKind;
+pub(crate) use observations::{
+    add_reviewer_threads, adopt_remote, monitored_reviewers, require_known_threads, review_now,
+    same_enrollment, save_selection, verified_threads,
+};
+pub use views::{MAX_SELECTED_NOTES, Preferences, project_preferences};
+pub(crate) use views::{authorize, preferences};
 pub use work::{
     CheckMember, ExecutingCheck, FollowupWorkerStore, MAX_FROZEN_OBSERVATIONS, PendingCheck,
     PreparedCheck, run_due_followups,
 };
 
-use reviewq_protocol::api::reports::FindingConclusion;
-use reviewq_protocol::ids::numbers::{EventCursor, Revision};
-use reviewq_protocol::ids::{GitSha, ReceiptId, ReviewId, RunId, SubmissionId};
-use reviewq_protocol::labelled;
-
-use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::{Core, Error};
 
-labelled!(MonitorState { Enabled => "enabled", Paused => "paused", Archived => "archived" });
-labelled!(BatchState {
-    Pending => "pending", Reserved => "reserved", Executing => "executing",
-    Completed => "completed", Cancelled => "cancelled", Reconciliation => "reconciliation",
-});
-labelled!(ResultKind { Final => "final", Unchanged => "unchanged" });
-labelled!(NextAction { Review => "review", WaitingAuthor => "waiting_author" });
+mod batches;
+mod commands;
+mod completion;
+mod monitors;
+mod observations;
+mod views;
+mod work;
 
-pub const MAX_SELECTED_NOTES: u16 = 500;
-pub const MAX_RESULTS: u16 = 20;
-pub const MAX_ASSESSMENTS: u16 = 500;
+/// The follow-up tables: the monitors, their threads and observations, the batches and their
+/// results, the command receipts and the discovery schedule.
+pub(crate) const SCHEMA: Schema = Schema::new("followups", &[include_str!("followups/tables.sql")]);
 
-pub struct Preferences {
-    pub automatic: bool,
-    pub concurrency: u8,
-    pub revision: Revision,
+/// What follow-ups does for a caller: reads the preferences and a review's monitor, results and
+/// assessments, as the API carries them.
+pub struct Followups<'a> {
+    pub(crate) core: &'a Core,
 }
 
-pub struct Monitor {
-    pub run: Option<RunId>,
-    pub generation: Revision,
-    pub state: MonitorState,
-    pub policy_override: Option<bool>,
-    pub binding_verified: bool,
-    pub reason: Option<String>,
-    pub updated_at_ms: i64,
-    pub selections: Vec<SelectedThread>,
-}
+impl Followups<'_> {
+    /// The automatic follow-up setting.
+    pub async fn preferences(&self, actor: Actor) -> Result<Snapshot<FollowupPreferences>, Error> {
+        views::read_preferences(self.core, actor).await
+    }
 
-pub struct SelectedThread {
-    pub original_note_id: String,
-    pub discussion_id: Option<String>,
-    pub reviewer_id: Option<String>,
-    pub selected: bool,
-    pub version: Option<String>,
-    pub resolved: Option<bool>,
-    pub finding_ids: Vec<String>,
-}
-
-pub struct Batch {
-    pub id: String,
-    pub run: Option<RunId>,
-    pub generation: Revision,
-    pub state: BatchState,
-    pub member_count: u64,
-    pub verified: bool,
-    pub source_sha: Option<GitSha>,
-    pub target_sha: Option<GitSha>,
-    pub submission: Option<SubmissionId>,
-    pub hold_reason: Option<String>,
-    pub due_at_ms: Option<i64>,
-    pub first_at_ms: i64,
-    pub latest_at_ms: i64,
-    pub completed_at_ms: Option<i64>,
-}
-
-pub struct ResultSummary {
-    pub batch_id: String,
-    pub run: RunId,
-    pub report: Option<ReceiptId>,
-    pub kind: ResultKind,
-    pub checked_sha: Option<GitSha>,
-    pub completed_at_ms: i64,
-    pub concern_count: u64,
-    pub finding_ids: Vec<String>,
-    pub more_finding_ids: bool,
-    pub reason_preview: Option<String>,
-}
-
-pub struct Enrollment {
-    pub preferences: Preferences,
-    pub monitor: Option<Monitor>,
-    pub batches: Vec<Batch>,
-    pub latest: Option<ResultSummary>,
-    pub unviewed_batches: u64,
-}
-
-#[derive(Clone)]
-pub struct ResultPosition {
-    pub completed_at_ms: i64,
-    pub batch_id: String,
-}
-
-pub struct ResultPage {
-    pub items: Vec<ResultSummary>,
-    pub has_more: bool,
-}
-
-pub struct Assessment {
-    pub batch_id: String,
-    pub receipt_id: Option<ReceiptId>,
-    pub discussion_id: String,
-    pub conclusion: FindingConclusion,
-    pub reason: String,
-    pub next_action: NextAction,
-    pub finding_ids: Vec<String>,
-    pub ordinal: i64,
-}
-
-#[derive(Clone)]
-pub struct AssessmentPosition {
-    pub through_batch_id: String,
-    pub ordinal: i64,
-    pub discussion_id: String,
-}
-
-pub enum AssessmentSelection {
-    Unviewed { through: Option<String> },
-    Batch(String),
-}
-
-pub struct AssessmentPage {
-    pub items: Vec<Assessment>,
-    pub through_batch_id: Option<String>,
-    pub has_more: bool,
-}
-
-pub trait FollowupStore: Send + Sync {
-    fn read_followup_preferences(
-        &self,
-        actor: Actor,
-    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
-    fn read_followups(
+    /// The review's monitor, its latest batches and results.
+    pub async fn enrollment(
         &self,
         actor: Actor,
         review: ReviewId,
-    ) -> BoxFuture<'_, Result<Snapshot<Enrollment>, Error>>;
-    fn read_followup_results(
+    ) -> Result<Snapshot<Enrollment>, Error> {
+        views::read_enrollment(self.core, actor, review).await
+    }
+
+    /// One page of the review's results, from the route's path text and query.
+    pub async fn results(
         &self,
         actor: Actor,
-        review: ReviewId,
-        after: Option<ResultPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<ResultPage>, Error>>;
-    fn read_followup_assessments(
+        review: &str,
+        limit: Option<u16>,
+        cursor: Option<String>,
+    ) -> Result<Snapshot<Page<ResultSummary>>, Error> {
+        views::read_results(self.core, actor, review, limit, cursor).await
+    }
+
+    /// One page of the review's assessments as the reply's JSON bytes, from the route's path
+    /// text and query.
+    pub async fn assessments(
         &self,
         actor: Actor,
-        review: ReviewId,
-        selection: AssessmentSelection,
-        after: Option<AssessmentPosition>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Snapshot<AssessmentPage>, Error>>;
+        review: &str,
+        limit: Option<u16>,
+        cursor: Option<String>,
+        through_batch_id: Option<ResourceId>,
+        batch_id: Option<ResourceId>,
+    ) -> Result<Vec<u8>, Error> {
+        views::read_assessments(
+            self.core,
+            actor,
+            review,
+            limit,
+            cursor,
+            through_batch_id,
+            batch_id,
+        )
+        .await
+    }
+}
+
+impl Core {
+    pub fn followups(&self) -> Followups<'_> {
+        Followups { core: self }
+    }
 }
 
 /// One monitored review and its exact current registration/configuration proof.
@@ -182,7 +130,7 @@ pub struct TrackedReview {
     pub settings: Revision,
     pub observed_before: EventCursor,
     pub monitor: Option<MonitoredReview>,
-    pub discovery_head: Option<reviewq_protocol::ids::GitSha>,
+    pub discovery_head: Option<GitSha>,
 }
 
 pub trait FollowupObservationStore: Send + Sync {

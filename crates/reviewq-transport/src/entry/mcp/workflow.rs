@@ -3,12 +3,12 @@ use std::time::Duration;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::followups::{
-    MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
-    OriginalMonitorRequest,
+    MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
 };
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{Cause, LaunchDoor, LaunchStage};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
+use reviewq_protocol::api::followups::MonitorState;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{

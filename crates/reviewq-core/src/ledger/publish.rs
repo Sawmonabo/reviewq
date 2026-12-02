@@ -23,11 +23,11 @@ use super::{
     required,
 };
 use crate::Error;
-use crate::followups::ResultKind;
 use crate::ledger::rules::{
     ClosingError, ClosingFacts, Settlement, closing_kind, settle as settlement,
 };
 use crate::reports::{Assessment, FindingEdit, ReportEdits, ReportSummary, RevisionEvidence};
+use reviewq_protocol::api::followups::ResultKind;
 
 /// Recomposes after a stale snapshot before a publish gives up.
 const MAX_RECOMPOSES: usize = 3;

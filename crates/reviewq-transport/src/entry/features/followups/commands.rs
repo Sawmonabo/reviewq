@@ -7,15 +7,15 @@ use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::followups::{
-    MonitorCommand, MonitorReceipt, MonitorRequest, MonitorState, Selection, UpdatePreferences,
-    execute_monitor_command,
+    MonitorCommand, MonitorReceipt, MonitorRequest, Selection, UpdatePreferences,
+    execute_monitor_command, project_preferences,
 };
-use reviewq_protocol::api::followups as dto;
+use reviewq_protocol::api::followups::{self as dto, MonitorState};
 use reviewq_protocol::ids::SubmissionId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::reply::Success;
 
-use super::{project_preferences, resource};
+use super::resource;
 use crate::entry::error::{ApiBytes, ApiPath as Path};
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
@@ -188,11 +188,7 @@ pub(in crate::entry) fn project_receipt(
         review_id: saved.review.clone(),
         submission_id: saved.submission.clone(),
         generation: saved.generation,
-        state: match saved.state {
-            MonitorState::Enabled => dto::MonitorState::Enabled,
-            MonitorState::Paused => dto::MonitorState::Paused,
-            MonitorState::Archived => dto::MonitorState::Archived,
-        },
+        state: saved.state,
         batch_id: saved.batch_id.map(resource).transpose()?,
     })
 }

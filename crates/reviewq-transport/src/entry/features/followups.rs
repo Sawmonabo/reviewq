@@ -1,8 +1,3 @@
-mod commands;
-pub(in crate::entry) use commands::{execute, project_receipt, selection};
-
-pub(super) use commands::{configure, pause, resume, review_now, save_preferences};
-
 use std::sync::Arc;
 
 use axum::Json;
@@ -11,19 +6,19 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use reviewq_core::Error;
-use reviewq_core::followups::{
-    self as app, AssessmentPosition, AssessmentSelection, MAX_ASSESSMENTS, MAX_RESULTS,
-    ResultPosition,
-};
 use reviewq_protocol::api::followups as dto;
-use reviewq_protocol::ids::{PageCursor, ResourceId};
-use reviewq_protocol::reply::{Page, Success};
-use reviewq_protocol::timestamp::Timestamp;
-use serde::{Deserialize, Serialize};
+use reviewq_protocol::ids::ResourceId;
+use reviewq_protocol::reply::Success;
+use serde::Deserialize;
 
 use crate::entry::error::{ApiPath as Path, ApiQuery as Query};
-use crate::entry::pages::{count, parse, success};
+use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
+
+pub(super) use commands::{configure, pause, resume, review_now, save_preferences};
+pub(in crate::entry) use commands::{execute, project_receipt, selection};
+
+mod commands;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,22 +36,13 @@ pub(super) struct AssessmentQuery {
     batch_id: Option<ResourceId>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct ResultCursor(i64, String);
-
-#[derive(Deserialize, Serialize)]
-struct AssessmentCursor(String, i64, String);
-
 pub(super) async fn preferences(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
 ) -> Result<Json<Success<dto::FollowupPreferences>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let value = entry.store.read_followup_preferences(actor).await?;
-    Ok(Json(success(
-        project_preferences(value.value)?,
-        value.cursor,
-    )?))
+    let value = entry.core.followups().preferences(actor).await?;
+    Ok(Json(success(value.value, value.cursor)?))
 }
 
 pub(super) async fn enrollment(
@@ -65,27 +51,12 @@ pub(super) async fn enrollment(
     Path(review): Path<String>,
 ) -> Result<Json<Success<dto::Enrollment>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let stored = entry.store.read_followups(actor, parse(&review)?).await?;
-    Ok(Json(success(
-        project_enrollment(stored.value)?,
-        stored.cursor,
-    )?))
-}
-
-pub(in crate::entry) fn project_enrollment(
-    value: app::Enrollment,
-) -> Result<dto::Enrollment, Error> {
-    Ok(dto::Enrollment {
-        preferences: project_preferences(value.preferences)?,
-        monitor: value.monitor.map(monitor).transpose()?,
-        batches: value
-            .batches
-            .into_iter()
-            .map(batch)
-            .collect::<Result<_, _>>()?,
-        latest_completed_result: value.latest.map(result).transpose()?,
-        unviewed_batch_count: count(value.unviewed_batches)?,
-    })
+    let stored = entry
+        .core
+        .followups()
+        .enrollment(actor, parse(&review)?)
+        .await?;
+    Ok(Json(success(stored.value, stored.cursor)?))
 }
 
 pub(super) async fn results(
@@ -95,44 +66,12 @@ pub(super) async fn results(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<dto::ResultsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let limit = query.limit.unwrap_or(MAX_RESULTS);
-    let scope = format!("browser-followup-results:{limit}:{review}");
-    let core = &entry.core;
-    let after = query
-        .cursor
-        .as_deref()
-        .map(|token| {
-            let ResultCursor(time, batch_id) = core.decode_cursor(scope.as_bytes(), token)?;
-            Ok::<_, Error>(ResultPosition {
-                completed_at_ms: time,
-                batch_id,
-            })
-        })
-        .transpose()?;
     let stored = entry
-        .store
-        .read_followup_results(actor, parse(&review)?, after, limit)
+        .core
+        .followups()
+        .results(actor, &review, query.limit, query.cursor)
         .await?;
-    let next = stored
-        .value
-        .has_more
-        .then(|| {
-            let item = stored.value.items.last().ok_or(Error::Internal)?;
-            let token = core.encode_cursor(
-                scope.as_bytes(),
-                &ResultCursor(item.completed_at_ms, item.batch_id.clone()),
-            )?;
-            cursor(token)
-        })
-        .transpose()?;
-    let items = stored
-        .value
-        .items
-        .into_iter()
-        .map(result)
-        .collect::<Result<_, _>>()?;
-    let page = Page::new(items, next).ok_or(Error::Internal)?;
-    Ok(Json(success(page, stored.cursor)?))
+    Ok(Json(success(stored.value, stored.cursor)?))
 }
 
 pub(super) async fn assessments(
@@ -141,223 +80,25 @@ pub(super) async fn assessments(
     Path(review): Path<String>,
     Query(query): Query<AssessmentQuery>,
 ) -> Result<Response, ApiError> {
-    const MAX_PAGE_BYTES: usize = 512 * 1024;
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let limit = query.limit.unwrap_or(50);
-    if !(1..=MAX_ASSESSMENTS).contains(&limit) {
-        return Err(Error::InvalidRequest.into());
-    }
-    let (selection, scope) = match (query.batch_id, query.through_batch_id) {
-        (Some(_), Some(_)) => return Err(Error::InvalidRequest.into()),
-        (Some(batch), None) => (
-            AssessmentSelection::Batch(batch.as_str().to_owned()),
-            format!(
-                "browser-followup-assessments-batch:{limit}:{review}:{batch}",
-                batch = batch.as_str()
-            ),
-        ),
-        (None, through) => (
-            AssessmentSelection::Unviewed {
-                through: through.map(|id| id.as_str().to_owned()),
-            },
-            format!("browser-followup-assessments:{limit}:{review}"),
-        ),
-    };
-    let core = &entry.core;
-    let after = query
-        .cursor
-        .as_deref()
-        .map(|token| {
-            let AssessmentCursor(through_batch_id, ordinal, discussion_id) =
-                core.decode_cursor(scope.as_bytes(), token)?;
-            Ok::<_, Error>(AssessmentPosition {
-                through_batch_id,
-                ordinal,
-                discussion_id,
-            })
-        })
-        .transpose()?;
-    let stored = entry
-        .store
-        .read_followup_assessments(actor, parse(&review)?, selection, after, limit)
+    let bytes = entry
+        .core
+        .followups()
+        .assessments(
+            actor,
+            &review,
+            query.limit,
+            query.cursor,
+            query.through_batch_id,
+            query.batch_id,
+        )
         .await?;
-    let through = stored.value.through_batch_id.map(resource).transpose()?;
-    let items = stored
-        .value
-        .items
-        .into_iter()
-        .map(|item| {
-            let ordinal = item.ordinal;
-            Ok::<_, Error>((assessment(item)?, ordinal))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut len = items.len();
-    loop {
-        let prefix = &items[..len];
-        let next_cursor = if stored.value.has_more || len < items.len() {
-            let (last, ordinal) = prefix.last().ok_or(Error::PayloadTooLarge)?;
-            let id = through.as_ref().ok_or(Error::Internal)?;
-            let token = core.encode_cursor(
-                scope.as_bytes(),
-                &AssessmentCursor(
-                    id.as_str().to_owned(),
-                    *ordinal,
-                    last.discussion_id.as_str().to_owned(),
-                ),
-            )?;
-            Some(cursor(token)?)
-        } else {
-            None
-        };
-        let value: dto::AssessmentsResponse<&dto::FollowupAssessment> = success(
-            dto::AssessmentPage {
-                items: prefix.iter().map(|(item, _)| item).collect(),
-                next_cursor,
-                through_batch_id: through.clone(),
-            },
-            stored.cursor,
-        )?;
-        let bytes = serde_json::to_vec(&value).map_err(|_| Error::Internal)?;
-        if bytes.len() <= MAX_PAGE_BYTES {
-            return Response::builder()
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(bytes))
-                .map_err(|_| Error::Internal.into());
-        }
-        if len <= 1 {
-            return Err(Error::PayloadTooLarge.into());
-        }
-        len /= 2;
-    }
-}
-
-fn project_preferences(value: app::Preferences) -> Result<dto::FollowupPreferences, Error> {
-    Ok(dto::FollowupPreferences {
-        automatic: value.automatic,
-        auto_review_concurrency: value.concurrency,
-        revision: value.revision,
-    })
-}
-
-fn monitor(value: app::Monitor) -> Result<dto::Monitor, Error> {
-    let selections = value
-        .selections
-        .into_iter()
-        .map(|item| {
-            Ok::<_, Error>(dto::SelectedThread {
-                original_note_id: resource(item.original_note_id)?,
-                discussion_id: item.discussion_id.map(resource).transpose()?,
-                reviewer_id: item.reviewer_id.map(resource).transpose()?,
-                selected: item.selected,
-                version: item.version.map(resource).transpose()?,
-                resolved: item.resolved,
-                finding_ids: item
-                    .finding_ids
-                    .into_iter()
-                    .map(resource)
-                    .collect::<Result<_, _>>()?,
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(dto::Monitor {
-        run_id: value.run,
-        generation: value.generation,
-        state: match value.state {
-            app::MonitorState::Enabled => dto::MonitorState::Enabled,
-            app::MonitorState::Paused => dto::MonitorState::Paused,
-            app::MonitorState::Archived => dto::MonitorState::Archived,
-        },
-        policy_override: value.policy_override,
-        binding_verified: value.binding_verified,
-        reason: value.reason,
-        updated_at: time(value.updated_at_ms)?,
-        selections,
-    })
-}
-
-fn batch(value: app::Batch) -> Result<dto::Batch, Error> {
-    Ok(dto::Batch {
-        batch_id: resource(value.id)?,
-        run_id: value.run,
-        generation: value.generation,
-        state: match value.state {
-            app::BatchState::Pending => dto::BatchState::Pending,
-            app::BatchState::Reserved => dto::BatchState::Reserved,
-            app::BatchState::Executing => dto::BatchState::Executing,
-            app::BatchState::Completed => dto::BatchState::Completed,
-            app::BatchState::Cancelled => dto::BatchState::Cancelled,
-            app::BatchState::Reconciliation => dto::BatchState::Reconciliation,
-        },
-        member_count: count(value.member_count)?,
-        authority_verified: value.verified,
-        checked_sha: value.source_sha,
-        target_sha: value.target_sha,
-        submission_id: value.submission,
-        hold_reason: value.hold_reason,
-        due_at: value.due_at_ms.map(time).transpose()?,
-        first_observed_at: time(value.first_at_ms)?,
-        latest_observed_at: time(value.latest_at_ms)?,
-        completed_at: value.completed_at_ms.map(time).transpose()?,
-    })
-}
-
-fn result(value: app::ResultSummary) -> Result<dto::ResultSummary, Error> {
-    Ok(dto::ResultSummary {
-        batch_id: resource(value.batch_id)?,
-        run_id: value.run,
-        receipt_id: value
-            .report
-            .map(|receipt| resource(receipt.as_str()))
-            .transpose()?,
-        kind: project_result_kind(value.kind),
-        checked_sha: value.checked_sha,
-        completed_at: time(value.completed_at_ms)?,
-        concern_count: count(value.concern_count)?,
-        finding_ids: value
-            .finding_ids
-            .into_iter()
-            .map(resource)
-            .collect::<Result<_, _>>()?,
-        more_finding_ids: value.more_finding_ids,
-        reason_preview: value.reason_preview,
-    })
-}
-
-fn assessment(value: app::Assessment) -> Result<dto::FollowupAssessment, Error> {
-    Ok(dto::FollowupAssessment {
-        batch_id: resource(value.batch_id)?,
-        receipt_id: value
-            .receipt_id
-            .map(|id| resource(id.as_str()))
-            .transpose()?,
-        discussion_id: resource(value.discussion_id)?,
-        conclusion: value.conclusion,
-        reason: value.reason,
-        next_action: match value.next_action {
-            app::NextAction::Review => dto::NextAction::Review,
-            app::NextAction::WaitingAuthor => dto::NextAction::WaitingAuthor,
-        },
-        finding_ids: value
-            .finding_ids
-            .into_iter()
-            .map(resource)
-            .collect::<Result<_, _>>()?,
-    })
-}
-
-pub(super) fn project_result_kind(value: app::ResultKind) -> dto::ResultKind {
-    match value {
-        app::ResultKind::Final => dto::ResultKind::Final,
-        app::ResultKind::Unchanged => dto::ResultKind::Unchanged,
-    }
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .map_err(|_| Error::Internal.into())
 }
 
 fn resource(value: impl AsRef<str>) -> Result<ResourceId, Error> {
     ResourceId::new(value.as_ref()).map_err(|_| Error::Internal)
-}
-fn cursor(value: String) -> Result<PageCursor, Error> {
-    PageCursor::new(&value).map_err(|_| Error::Internal)
-}
-fn time(value: i64) -> Result<Timestamp, Error> {
-    Timestamp::from_unix_milliseconds(value).ok_or(Error::Internal)
 }
