@@ -64,20 +64,3 @@ CREATE TABLE action_targets (
 
 CREATE UNIQUE INDEX action_target_identity ON action_targets(action_id, body_sha256, coalesce(discussion_id, ''));
 CREATE UNIQUE INDEX action_target_note ON action_targets(action_id, note_id) WHERE note_id IS NOT NULL;
-
-CREATE TABLE action_evidence (
-    action_id TEXT NOT NULL REFERENCES actions(action_id),
-    check_revision INTEGER NOT NULL CHECK (check_revision > 0),
-    target_ordinal INTEGER,
-    state TEXT NOT NULL CHECK (state IN ('unknown', 'absent', 'confirmed')),
-    note_id TEXT,
-    actor_id TEXT,
-    head_sha TEXT CHECK (length(head_sha) IN (40, 64)),
-    observed_at_ms INTEGER NOT NULL,
-    FOREIGN KEY (action_id, target_ordinal) REFERENCES action_targets(action_id, ordinal),
-    UNIQUE (action_id, check_revision, target_ordinal)
-) STRICT;
-
-CREATE UNIQUE INDEX action_approval_evidence ON action_evidence(action_id, check_revision)
-    WHERE target_ordinal IS NULL;
-CREATE INDEX action_evidence_target ON action_evidence(action_id, target_ordinal);

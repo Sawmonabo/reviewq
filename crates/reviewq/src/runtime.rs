@@ -45,6 +45,8 @@ mod workflow;
 
 const RUNTIME: &str = "service.json";
 const MAX_DESCRIPTOR: u64 = 8192;
+/// The store format number that the release record and `reviewq status` carry.
+const STORE_FORMAT: i64 = 2;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 pub(crate) fn has_descriptor(profile: &Path) -> Result<bool, std::io::Error> {
@@ -126,7 +128,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let identity = store.identity();
     let store_id = identity.store_id.to_string();
     if let Some(managed) = &managed {
-        managed.check_store(&store_id, identity.format)?;
+        managed.check_store(&store_id, STORE_FORMAT)?;
     }
     let endpoint = ServiceEndpoint::new(
         browser,
@@ -137,7 +139,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             profile_id: profile_id(&profile),
             store_id: store_id.clone(),
             store_application_id: identity.application_id,
-            store_schema: identity.format,
+            store_schema: STORE_FORMAT,
         },
     )?;
     let network = Arc::new(SourceNetwork::new()?);

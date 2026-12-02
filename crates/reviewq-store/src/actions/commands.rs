@@ -388,26 +388,8 @@ pub(super) fn record_evidence(
                 observed.note_id,
                 checked
             ])?;
-            record_check(
-                db,
-                id,
-                revision,
-                Some(ordinal),
-                &observed.state.to_string(),
-                observed.note_id.as_deref(),
-                &evidence,
-            )?;
         }
         if evidence.approval != Approval::NotRequested {
-            record_check(
-                db,
-                id,
-                revision,
-                None,
-                &evidence.approval.to_string(),
-                None,
-                &evidence,
-            )?;
             db.execute(
                 "UPDATE actions SET approval_state=?2,approval_observed_at_ms=?3
                  WHERE action_id=?1 AND (approval_state<>'confirmed' OR ?2<>'unknown')",
@@ -495,32 +477,6 @@ pub(super) fn record_evidence(
     emit(tx, &work.target, notify.then_some(id))?;
     let result = by_id(&tx.sql, work.target.run_id(), id)?.ok_or(AppError::Internal)?;
     snapshot(&tx.sql, result)
-}
-
-fn record_check(
-    db: &Connection,
-    id: &str,
-    revision: i64,
-    target: Option<i64>,
-    state: &str,
-    note: Option<&str>,
-    evidence: &PublicationEvidence,
-) -> Result<(), StoreError> {
-    db.prepare_cached(
-        "INSERT INTO action_evidence(action_id,check_revision,target_ordinal,state,note_id,
-            actor_id,head_sha,observed_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-    )?
-    .execute(params![
-        id,
-        revision,
-        target,
-        state,
-        note,
-        evidence.actor.to_string(),
-        evidence.auth_head.as_str(),
-        evidence.checked_at_ms
-    ])?;
-    Ok(())
 }
 
 fn emit(tx: &mut WriteTx<'_>, target: &LeadTarget, notify: Option<&str>) -> Result<(), StoreError> {

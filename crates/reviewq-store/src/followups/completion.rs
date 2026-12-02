@@ -11,7 +11,6 @@ use reviewq_protocol::api::reports::FindingConclusion;
 use reviewq_protocol::events::ResourceKey;
 use rusqlite::{Connection, params};
 
-use super::reconciliation;
 use super::work::FrozenManifest;
 use crate::StoreError;
 use crate::connection::WriteTx;
@@ -136,7 +135,6 @@ pub(crate) fn complete(
     if changed != 1 {
         return Err(AppError::Conflict.into());
     }
-    reconciliation::accept(db, review, &manifest.batch_id)?;
     tx.emit(&[ResourceKey::Followup(Some(lead.review_id().clone()))])?;
     Ok(())
 }

@@ -41,7 +41,7 @@ impl TrackingStore for SqliteStore {
                 for ticket in input.tickets {
                     let affected = tx.sql.prepare_cached(
                         "INSERT INTO retained_review_tickets VALUES (?1,?2,?3,
-                           (SELECT event_head+1 FROM service_state WHERE singleton=1))
+                           (SELECT event_head+1 FROM store_meta WHERE singleton=1))
                          ON CONFLICT(review_id,ticket_key) DO UPDATE SET title=excluded.title,verified_cursor=excluded.verified_cursor
                          WHERE title<>excluded.title AND verified_cursor<=?4",
                     )?.execute(params![id.as_str(),ticket.key.as_str(),ticket.title,input.before.as_sqlite_integer()])? != 0;

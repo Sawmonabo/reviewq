@@ -7,7 +7,7 @@ pub(super) use window::Builds;
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
@@ -20,11 +20,12 @@ use uuid::Uuid;
 use super::profile::Profile;
 use super::staging::{self, Stage};
 use crate::reports::{read_markdown, version};
+use crate::schema::{self, Schema};
 use crate::{SqliteStore, StoreError};
 
+/// The sibling file's name after the database's, and the owner its steps are recorded under.
 const SUFFIX: &str = ".findings-display";
 const APPLICATION_ID: i64 = 0x5256_4644;
-const SCHEMA_VERSION: i64 = 3;
 /// What SQLite may leave beside the cache file.
 const LEFTOVERS: [&str; 3] = ["-journal", "-wal", "-shm"];
 const HEAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -36,12 +37,14 @@ const MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const WRITE_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
-const SCHEMA: &str = "
-CREATE TABLE cache_owner (
-    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+/// The store whose cache this is, created with the file beside the record of steps.
+const CACHE_META: &str = "CREATE TABLE cache_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     store_id TEXT NOT NULL
 ) STRICT;
-
+";
+/// The display index's tables, one step.
+const STEPS: &[&str] = &["
 CREATE TABLE display_entries (
     id INTEGER PRIMARY KEY,
     artifact_id TEXT NOT NULL,
@@ -71,7 +74,7 @@ CREATE TABLE display_spans (
     CHECK ((kind='heading')=(heading_level IS NOT NULL)),
     PRIMARY KEY (entry_id, byte_start)
 ) STRICT, WITHOUT ROWID;
-";
+"];
 
 impl SqliteStore {
     /// Builds the display index of a published version from its stored text, under the
@@ -254,11 +257,12 @@ fn create(path: &Path, store_id: Uuid) -> Result<(), StoreError> {
     let mut connection = Connection::open_with_flags(path, WRITE_FLAGS)?;
     connection.pragma_update(None, "page_size", PAGE_BYTES)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(schema::RECORD)?;
+    tx.execute_batch(CACHE_META)?;
+    schema::run_missing(&tx, &[Schema::new(SUFFIX, STEPS)])?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.execute(
-        "INSERT INTO cache_owner(singleton, store_id) VALUES(1, ?1)",
+        "INSERT INTO cache_meta(singleton, store_id) VALUES(1, ?1)",
         [store_id.to_string()],
     )?;
     tx.commit()?;
@@ -297,47 +301,25 @@ fn matches_build(connection: &Connection, store_id: Uuid) -> rusqlite::Result<bo
     connection.busy_timeout(Duration::from_millis(150))?;
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
     let pragma = |name: &str| connection.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+    let steps = (1..=STEPS.len() as i64)
+        .map(|step| (SUFFIX.to_owned(), step))
+        .collect::<Vec<_>>();
     if pragma("application_id")? != APPLICATION_ID
-        || pragma("user_version")? != SCHEMA_VERSION
         || pragma("page_size")? != PAGE_BYTES
         || connection.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?
             != "delete"
-        || schema_rows(connection)? != *expected_schema()?
+        || schema::recorded(connection)? != Some(steps)
     {
         return Ok(false);
     }
     let owner = connection
         .query_row(
-            "SELECT store_id FROM cache_owner WHERE singleton=1",
+            "SELECT store_id FROM cache_meta WHERE singleton=1",
             [],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
     Ok(owner == Some(store_id.to_string()))
-}
-
-type SchemaRow = (String, String, String, Option<String>);
-
-fn schema_rows(connection: &Connection) -> rusqlite::Result<Vec<SchemaRow>> {
-    let mut statement = connection
-        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?;
-    statement
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect()
-}
-
-/// The tables `SCHEMA` creates, read back once from a scratch database in memory.
-fn expected_schema() -> rusqlite::Result<&'static Vec<SchemaRow>> {
-    static EXPECTED: OnceLock<Vec<SchemaRow>> = OnceLock::new();
-    if let Some(rows) = EXPECTED.get() {
-        return Ok(rows);
-    }
-    let connection = Connection::open_in_memory()?;
-    connection.execute_batch(SCHEMA)?;
-    let rows = schema_rows(&connection)?;
-    Ok(EXPECTED.get_or_init(|| rows))
 }
 
 fn publish(
@@ -414,11 +396,12 @@ mod tests {
     use rusqlite::Connection;
     use uuid::Uuid;
 
-    use super::{Heal, Profile, WRITE_FLAGS, open, publish, staging};
+    use super::{CACHE_META, Heal, Profile, STEPS, SUFFIX, WRITE_FLAGS, open, publish, staging};
+    use crate::schema::RECORD;
 
-    /// A cache file with this build's version but another table layout, or one SQLite cannot
-    /// read, is replaced by a working cache once; a second unusable file inside the interval is left alone; and a
-    /// file this build made is kept as it is.
+    /// A cache file for this store that records a step this build does not have, or one SQLite
+    /// cannot read, is replaced by a working cache once; a second unusable file inside the
+    /// interval is left alone; and a file this build made is kept as it is.
     #[test]
     fn an_unusable_cache_file_is_replaced_once_and_a_current_one_is_kept() {
         let temp = tempfile::tempdir().unwrap();
@@ -428,14 +411,14 @@ mod tests {
             Profile::resolve(&AbsolutePath::from_canonical(database.clone()).unwrap()).unwrap();
         let cache = temp.path().join("cache.sqlite3.findings-display");
         let store_id = Uuid::new_v4();
-        let current = super::SCHEMA.replace("lead_markdown", "heading_markdown");
         staging::create_private(&cache).unwrap();
         let old = Connection::open_with_flags(&cache, WRITE_FLAGS).unwrap();
         old.execute_batch(&format!(
-            "PRAGMA page_size=4096; {current} PRAGMA application_id=1381385796;
-             PRAGMA user_version={};
-             INSERT INTO cache_owner(singleton, store_id) VALUES(1, '{store_id}');",
-            super::SCHEMA_VERSION
+            "PRAGMA page_size=4096; {RECORD} {CACHE_META} {}
+             INSERT INTO schema_steps(owner, step) VALUES('{SUFFIX}', 1), ('{SUFFIX}', 2);
+             PRAGMA application_id=1381385796;
+             INSERT INTO cache_meta(singleton, store_id) VALUES(1, '{store_id}');",
+            STEPS[0]
         ))
         .unwrap();
         drop(old);

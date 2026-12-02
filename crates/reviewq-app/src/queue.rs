@@ -350,13 +350,6 @@ pub struct RunDetail {
 
 pub trait QueueStore: Send + Sync {
     fn queue_readiness(&self, actor: Actor) -> AppFuture<'_, Snapshot<QueueReadiness>>;
-    /// Persists verified provider observations after provider I/O has completed.
-    fn observe_reviews(
-        &self,
-        actor: Actor,
-        source: Vec<ReviewSource>,
-    ) -> AppFuture<'_, Snapshot<Vec<ReviewId>>>;
-
     fn read_queue(
         &self,
         actor: Actor,

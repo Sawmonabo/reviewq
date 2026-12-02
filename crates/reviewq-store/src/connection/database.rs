@@ -1,4 +1,4 @@
-//! SQLite initialization, non-mutating verification, and online backup.
+//! SQLite initialization and non-mutating verification.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -6,11 +6,11 @@ use std::io::{self, Read, Seek};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reviewq_app::access::AppError;
 use reviewq_utils::fs::AbsolutePath;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, backup};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 use super::profile::Profile;
@@ -18,9 +18,12 @@ use super::staging::{self, Stage};
 use super::wal;
 use crate::StoreError;
 use crate::hosts::claude::watch::{self, CompanionWatch};
+use crate::schema::{self, Schema};
 
-const SCHEMA: &str = concat!(
-    include_str!("../schema.sql"),
+/// The one step of the interim owner `sqlite`: every feature's tables, in today's order, and
+/// the feature counters' one row.
+const SQLITE_STEPS: &[&str] = &[concat!(
+    include_str!("../schema/reviews.sql"),
     "\n",
     include_str!("../schema/reports.sql"),
     "\n",
@@ -54,21 +57,19 @@ const SCHEMA: &str = concat!(
     include_str!("../schema/queue.sql"),
     "\n",
     include_str!("../schema/questions.sql"),
-);
+    "\nINSERT INTO service_state(singleton) VALUES (1);\n",
+)];
 pub(super) const APPLICATION_ID: i64 = 0x5256_5132;
-pub(super) const FORMAT_ID: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
-const BACKUP_DEADLINE: Duration = Duration::from_secs(30);
 const READ_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 const WRITE_FLAGS: OpenFlags =
     OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
-/// Private installation store identity obtained from the exact supported schema.
+/// Private installation store identity read from a database this build opens.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreIdentity {
     pub application_id: i64,
-    pub format: i64,
     pub store_id: Uuid,
 }
 
@@ -78,20 +79,21 @@ pub(super) fn open_profile(
     path: &AbsolutePath,
     companions: &Arc<CompanionWatch>,
 ) -> Result<(Profile, StoreIdentity, Connection, Connection), StoreError> {
+    let schemas = schemas(Some(companions));
     let profile = Profile::resolve(path)?;
     profile.try_lock()?;
     let identity = match profile.file("")? {
         Some(database) => {
-            let identity = inspect_existing(&profile, database, Depth::Supported)?;
+            let identity = inspect_existing(&profile, database, Depth::Supported, &schemas)?;
             staging::reclaim(&profile)?;
             identity
         }
-        None => initialize(&profile)?,
+        None => initialize(&profile, &schemas)?,
     };
 
-    let writer = Connection::open_with_flags(profile.path(), WRITE_FLAGS)?;
+    let mut writer = Connection::open_with_flags(profile.path(), WRITE_FLAGS)?;
+    register(&writer, &schemas)?;
     configure(&writer, false)?;
-    watch::register(&writer, companions)?;
     let mode = writer.query_row("PRAGMA journal_mode = WAL", [], |row| {
         row.get::<_, String>(0)
     })?;
@@ -102,9 +104,10 @@ pub(super) fn open_profile(
         ));
     }
     writer.pragma_update(None, "synchronous", "FULL")?;
+    schema::run_pending(&mut writer, &schemas, profile.path())?;
     let reader = Connection::open_with_flags(profile.path(), READ_FLAGS)?;
+    register(&reader, &schemas)?;
     configure(&reader, true)?;
-    watch::register(&reader, companions)?;
     Ok((profile, identity, reader, writer))
 }
 
@@ -121,7 +124,12 @@ pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, 
         return Ok(None);
     }
     let identity = match profile.file("")? {
-        Some(database) => Some(inspect_existing(&profile, database, Depth::Supported)?),
+        Some(database) => Some(inspect_existing(
+            &profile,
+            database,
+            Depth::Supported,
+            &schemas(None),
+        )?),
         None => None,
     };
     Ok(Some(StoppedStore {
@@ -133,10 +141,10 @@ pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, 
 /// How much of an existing profile an inspection requires.
 #[derive(Clone, Copy)]
 pub(super) enum Depth {
-    /// The store this build opens: its format, its exact schema and a sound file.
+    /// The store this build opens: no owner or step it does not know, and a sound file.
     Supported,
-    /// Only whose store it is. Another build may have made it, with a schema this build cannot
-    /// check, and that build verifies its own store when it opens it.
+    /// Only whose store it is. Another build may have made it, with steps this build does not
+    /// know, and that build verifies its own store when it opens it.
     Identity,
 }
 
@@ -146,11 +154,38 @@ pub(super) fn probe(path: &AbsolutePath, depth: Depth) -> Result<StoreIdentity, 
     let database = profile
         .file("")?
         .ok_or_else(|| StoreError::path(profile.path(), "database file does not exist"))?;
-    inspect_existing(&profile, database, depth)
+    inspect_existing(&profile, database, depth, &schemas(None))
+}
+
+/// Every owner's steps after the store's own, in run order. With `companions`, the owners
+/// carry their SQL functions; a connection that only inspects a file needs none.
+fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
+    let sqlite = Schema::new("sqlite", SQLITE_STEPS);
+    let sqlite = match companions {
+        Some(companions) => {
+            let companions = Arc::clone(companions);
+            sqlite.with_functions(Arc::new(move |connection| {
+                crate::queue::stage::register(connection)?;
+                watch::register(connection, &companions)
+            }))
+        }
+        None => sqlite,
+    };
+    vec![sqlite]
+}
+
+/// Registers every owner's SQL functions on a connection that runs statements.
+fn register(connection: &Connection, schemas: &[Schema]) -> Result<(), StoreError> {
+    for functions in schemas
+        .iter()
+        .filter_map(|schema| schema.functions.as_ref())
+    {
+        functions(connection)?;
+    }
+    Ok(())
 }
 
 fn configure(connection: &Connection, read_only: bool) -> Result<(), StoreError> {
-    crate::queue::stage::register(connection)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     // SQLite creates WAL/SHM using the already-owner-only database mode.
     // Memory-backed temp storage keeps independent scratch files off disk.
@@ -167,7 +202,7 @@ fn configure(connection: &Connection, read_only: bool) -> Result<(), StoreError>
     Ok(())
 }
 
-fn initialize(profile: &Profile) -> Result<StoreIdentity, StoreError> {
+fn initialize(profile: &Profile, schemas: &[Schema]) -> Result<StoreIdentity, StoreError> {
     for suffix in ["-wal", "-shm", "-journal"] {
         if profile.file(suffix)?.is_some() {
             return Err(StoreError::path(
@@ -184,15 +219,13 @@ fn initialize(profile: &Profile) -> Result<StoreIdentity, StoreError> {
     connection.pragma_update(None, "synchronous", "FULL")?;
     let identity = StoreIdentity {
         application_id: APPLICATION_ID,
-        format: FORMAT_ID,
         store_id: Uuid::new_v4(),
     };
+    schema::create(&mut connection, schemas)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(SCHEMA)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-    tx.pragma_update(None, "user_version", FORMAT_ID)?;
     tx.execute(
-        "INSERT INTO service_state(singleton, store_id) VALUES(1, ?1)",
+        "INSERT INTO store_meta(singleton, store_id) VALUES(1, ?1)",
         [identity.store_id.to_string()],
     )?;
     tx.commit()?;
@@ -206,6 +239,7 @@ fn inspect_existing(
     profile: &Profile,
     mut database: File,
     depth: Depth,
+    schemas: &[Schema],
 ) -> Result<StoreIdentity, StoreError> {
     let original = profile.path();
     let mut wal = profile.file("-wal")?;
@@ -254,11 +288,14 @@ fn inspect_existing(
             READ_FLAGS | OpenFlags::SQLITE_OPEN_URI,
         )?;
         if !wal_is_retained {
-            return verify(&base, original, depth);
+            return verify(&base, original, depth, schemas);
         }
         let mut retained = wal.take().expect("retained WAL");
         wal::verify_header(&mut retained, &header, original)?;
         configure(&base, true)?;
+        if matches!(depth, Depth::Supported) {
+            schema::check(&base, schemas, original)?;
+        }
         let base_id = read_store_id(&base, original)?;
         // An immutable SQLite handle skips committed WAL frames. A normal mode=ro
         // handle can create or modify the WAL index. Let SQLite recover the copy.
@@ -267,7 +304,7 @@ fn inspect_existing(
         copy_stable(database, &stage.database)?;
         copy_stable(retained, &stage.wal())?;
         let connection = Connection::open_with_flags(&stage.database, READ_FLAGS)?;
-        let recovered = verify(&connection, original, depth)?;
+        let recovered = verify(&connection, original, depth, schemas)?;
         if recovered.store_id != base_id {
             return Err(StoreError::path(
                 original,
@@ -312,39 +349,24 @@ fn copy_stable(mut source: File, destination: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-type SchemaEntry = (String, String, String, Option<String>);
-
-fn table_definitions(connection: &Connection) -> Result<Vec<SchemaEntry>, StoreError> {
-    let mut statement = connection
-        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-fn verify(connection: &Connection, path: &Path, depth: Depth) -> Result<StoreIdentity, StoreError> {
+fn verify(
+    connection: &Connection,
+    path: &Path,
+    depth: Depth,
+    schemas: &[Schema],
+) -> Result<StoreIdentity, StoreError> {
     configure(connection, true)?;
     let application_id = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
     if application_id != APPLICATION_ID {
         return Err(StoreError::path(path, "unsupported SQLite application ID"));
     }
-    let format = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if matches!(depth, Depth::Identity) {
         return Ok(StoreIdentity {
             application_id,
-            format,
             store_id: read_store_id(connection, path)?,
         });
     }
-    if format != FORMAT_ID {
-        return Err(StoreError::path(path, "unsupported SQLite format version"));
-    }
-    let expected = Connection::open_in_memory()?;
-    expected.execute_batch(SCHEMA)?;
-    if table_definitions(connection)? != table_definitions(&expected)? {
-        return Err(StoreError::other_build(path));
-    }
+    schema::check(connection, schemas, path)?;
     let result = connection.query_row("PRAGMA integrity_check(1)", [], |row| {
         row.get::<_, String>(0)
     })?;
@@ -361,61 +383,15 @@ fn verify(connection: &Connection, path: &Path, depth: Depth) -> Result<StoreIde
     }
     Ok(StoreIdentity {
         application_id,
-        format,
         store_id: read_store_id(connection, path)?,
     })
 }
 
 fn read_store_id(connection: &Connection, path: &Path) -> Result<Uuid, StoreError> {
     let id = connection.query_row(
-        "SELECT store_id FROM service_state WHERE singleton = 1",
+        "SELECT store_id FROM store_meta WHERE singleton = 1",
         [],
         |row| row.get::<_, String>(0),
     )?;
     Uuid::parse_str(&id).map_err(|_| StoreError::path(path, "invalid store identity"))
-}
-
-pub(super) fn backup_database(
-    source: &Connection,
-    source_profile: &Profile,
-    destination: &AbsolutePath,
-) -> Result<StoreIdentity, StoreError> {
-    let profile = Profile::resolve(destination)?;
-    if !profile.shares_directory(source_profile)? {
-        profile.try_lock()?;
-    }
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        if profile.file(suffix)?.is_some() {
-            return Err(StoreError::path(
-                profile.path(),
-                "backup destination is already occupied",
-            ));
-        }
-    }
-    staging::reclaim(&profile)?;
-    let stage = Stage::new(&profile)?;
-    let staged_file = staging::create_private(&stage.database)?;
-    let mut target = Connection::open_with_flags(&stage.database, WRITE_FLAGS)?;
-    configure(&target, false)?;
-    target.pragma_update(None, "synchronous", "FULL")?;
-    {
-        let backup = backup::Backup::new(source, &mut target)?;
-        let deadline = Instant::now() + BACKUP_DEADLINE;
-        loop {
-            if deadline <= Instant::now() {
-                return Err(AppError::Busy.into());
-            }
-            match backup.step(128)? {
-                backup::StepResult::Done => break,
-                backup::StepResult::More => {}
-                _ => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    }
-    target.pragma_update(None, "journal_mode", "DELETE")?;
-    let identity = verify(&target, profile.path(), Depth::Supported)?;
-    drop(target);
-    staged_file.sync_all()?;
-    profile.publish(&stage.database)?;
-    Ok(identity)
 }

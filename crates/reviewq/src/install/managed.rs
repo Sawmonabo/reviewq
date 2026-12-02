@@ -51,8 +51,7 @@ impl Managed {
                 })
             })
             .or(inventory.store_id);
-        if (pending.is_none() || expected_store.is_some())
-            && probe(&paths, release.store).await? != expected_store
+        if (pending.is_none() || expected_store.is_some()) && probe(&paths).await? != expected_store
         {
             return Err("The retained store does not match the installed ReviewQ profile.".into());
         }

@@ -1,4 +1,4 @@
-//! Owner-marked staging for setup, verification copies and online backups.
+//! Owner-marked staging for setup and verification copies.
 
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{Read, Write};

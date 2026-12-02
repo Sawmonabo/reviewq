@@ -144,14 +144,6 @@ impl SqliteStore {
         self.desktop_wakeup.subscribe()
     }
 
-    /// Creates a verified recovery copy at a new private destination.
-    pub async fn backup(&self, path: AbsolutePath) -> Result<StoreIdentity, StoreError> {
-        self.submit(false, move |connection, source_profile| {
-            database::backup_database(connection, source_profile, &path)
-        })
-        .await
-    }
-
     /// Refuses new work, sends away calls waiting for room, then drains accepted work and joins
     /// both workers to a deadline.
     pub async fn close(&self, timeout: Duration) -> Result<(), StoreError> {
@@ -356,7 +348,7 @@ impl Worker {
 
 pub(crate) fn read_head(connection: &Connection) -> Result<EventCursor, StoreError> {
     let value = connection.query_row(
-        "SELECT event_head FROM service_state WHERE singleton=1",
+        "SELECT event_head FROM store_meta WHERE singleton=1",
         [],
         |row| row.get::<_, i64>(0),
     )?;

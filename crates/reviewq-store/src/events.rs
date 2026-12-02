@@ -4,7 +4,6 @@ use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::events::{EventLog, MAX_REPLAY_LIMIT, Replay, Snapshot};
 use reviewq_protocol::events::{Invalidation, ResetReason, ResourceKey};
 use reviewq_protocol::ids::numbers::EventCursor;
-use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -127,13 +126,13 @@ impl WriteTx<'_> {
         let head = cursor.as_sqlite_integer();
         let floor = (head - RETAINED_EVENTS).max(0);
         self.sql.execute(
-            "INSERT INTO events(cursor, resources, committed_at_ms) VALUES(?1, ?2, ?3)",
-            params![head, resources, unix_millis().ok_or(AppError::Internal)?],
+            "INSERT INTO events(cursor, resources) VALUES(?1, ?2)",
+            params![head, resources],
         )?;
         self.sql
             .execute("DELETE FROM events WHERE cursor <= ?1", [floor])?;
         self.sql.execute(
-            "UPDATE service_state SET event_head = ?1, event_floor = ?2 WHERE singleton = 1",
+            "UPDATE store_meta SET event_head = ?1, event_floor = ?2 WHERE singleton = 1",
             params![head, floor],
         )?;
         self.wakeup = Some(cursor);
@@ -159,7 +158,7 @@ impl EventLog for SqliteStore {
 
 fn replay(connection: &Connection, after: EventCursor, limit: u16) -> Result<Replay, StoreError> {
     let (floor, head) = connection.query_row(
-        "SELECT event_floor, event_head FROM service_state WHERE singleton = 1",
+        "SELECT event_floor, event_head FROM store_meta WHERE singleton = 1",
         [],
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )?;

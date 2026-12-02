@@ -14,6 +14,7 @@ mod notifications;
 mod queue;
 mod refresh;
 mod reports;
+mod schema;
 mod settings;
 mod workspace;
 

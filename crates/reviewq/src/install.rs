@@ -297,7 +297,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                     .store_id,
                 )
             } else {
-                probe(&paths, next.store).await?
+                probe(&paths).await?
             };
             if inventory.store_id.is_some() && inventory.store_id != store_id {
                 // An installed release must keep the store it has been using. After an
@@ -583,7 +583,7 @@ async fn activate(
     if service::state().await?.1 {
         service::switch("stop").await?;
     }
-    let stopped_store = probe(paths, next.store).await?;
+    let stopped_store = probe(paths).await?;
     if store_id.is_some_and(|id| stopped_store.as_deref() != Some(id)) {
         return Err("The retained data changed during activation.".into());
     }
@@ -646,7 +646,7 @@ async fn rollback(
     // Only whose store it is: the new release may be the reason this one is coming back, as
     // when it cannot read data the previous release made, and the previous release verifies
     // its own store when it starts.
-    if stored(paths, previous.store, false).await?.as_deref() != Some(expected_store) {
+    if stored(paths, false).await?.as_deref() != Some(expected_store) {
         return Err("The previous installation's retained store is missing or changed.".into());
     }
     files::set(paths, Some(&pending.next), previous, &unit)?;
@@ -727,13 +727,13 @@ fn verified_unit(paths: &Paths, release: &Release, bundle: &Bundle) -> Result<Ve
 
 /// The identity of the stopped profile's store, which must be one this build opens. `None`
 /// when the profile has no store.
-async fn probe(paths: &Paths, expected: i64) -> Result<Option<String>, Failure> {
-    stored(paths, expected, true).await
+async fn probe(paths: &Paths) -> Result<Option<String>, Failure> {
+    stored(paths, true).await
 }
 
 /// The identity of the stopped profile's store. `supported` also requires it to be one this
 /// build opens; without it the store may be another build's, known only by its identity.
-async fn stored(paths: &Paths, expected: i64, supported: bool) -> Result<Option<String>, Failure> {
+async fn stored(paths: &Paths, supported: bool) -> Result<Option<String>, Failure> {
     let database = paths.profile.join("reviewq.sqlite3");
     match database.symlink_metadata() {
         Ok(_) => {
@@ -753,9 +753,6 @@ async fn stored(paths: &Paths, expected: i64, supported: bool) -> Result<Option<
                     format!("Cannot verify {file} ({error}).")
                 }
             })?;
-            if identity.format != expected {
-                return Err(format!("Unsupported store format at {}.", database.display()).into());
-            }
             Ok(Some(identity.store_id.to_string()))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {

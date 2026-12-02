@@ -236,7 +236,7 @@ async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failu
         .store_id
         .clone()
         .ok_or("Missing installed store identity.")?;
-    if probe(paths, active.store).await?.as_deref() != Some(expected.as_str()) {
+    if probe(paths).await?.as_deref() != Some(expected.as_str()) {
         return Err("The installed profile's retained store is missing or changed.".into());
     }
     let kept_hooks = retire_codex_hooks(paths).await?;

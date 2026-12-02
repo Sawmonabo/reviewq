@@ -151,20 +151,6 @@ CREATE TABLE followup_results (
     FOREIGN KEY (run_id, receipt_id) REFERENCES report_versions(run_id, receipt_id)
 ) STRICT;
 
-CREATE TABLE followup_reconciled_observations (
-    review_id TEXT NOT NULL,
-    batch_id TEXT NOT NULL,
-    observation_id TEXT NOT NULL,
-    assessment_batch_id TEXT NOT NULL,
-    PRIMARY KEY (review_id,batch_id,observation_id),
-    FOREIGN KEY (review_id,batch_id,observation_id)
-        REFERENCES followup_members(review_id,batch_id,observation_id),
-    FOREIGN KEY (review_id,assessment_batch_id)
-        REFERENCES followup_results(review_id,batch_id)
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX followup_reconciled_result ON followup_reconciled_observations(review_id,assessment_batch_id,batch_id);
-
 CREATE INDEX followup_result_history ON followup_results(review_id, completed_at_ms DESC, batch_id DESC);
 CREATE INDEX followup_result_receipt ON followup_results(run_id, receipt_id);
 

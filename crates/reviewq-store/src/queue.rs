@@ -109,29 +109,6 @@ impl QueueStore for SqliteStore {
             }).await.map_err(StoreError::app)
         })
     }
-    fn observe_reviews(
-        &self,
-        actor: Actor,
-        source: Vec<ReviewSource>,
-    ) -> AppFuture<'_, Snapshot<Vec<ReviewId>>> {
-        Box::pin(async move {
-            self.write(move |tx| {
-                operator(&actor)?;
-                if source.is_empty() || source.len() > usize::from(MAX_QUEUE_PAGE) {
-                    return Err(AppError::InvalidRequest.into());
-                }
-                let results = save_observations(tx, &source)?;
-                if mark_discovered(&tx.sql, &results)? {
-                    advance_queue(&tx.sql)?;
-                    tx.emit(&[ResourceKey::Queue])?;
-                }
-                snapshot(&tx.sql, results)
-            })
-            .await
-            .map_err(StoreError::app)
-        })
-    }
-
     fn read_queue(
         &self,
         actor: Actor,
@@ -176,20 +153,6 @@ impl QueueStore for SqliteStore {
                 .map_err(StoreError::app)
         })
     }
-}
-
-pub(crate) fn mark_discovered(
-    connection: &Connection,
-    reviews: &[ReviewId],
-) -> Result<bool, StoreError> {
-    let mut insert = connection.prepare_cached(
-        "INSERT INTO review_discoveries(review_id) VALUES(?1) ON CONFLICT DO NOTHING",
-    )?;
-    let mut changed = false;
-    for review in reviews {
-        changed |= insert.execute([review.as_str()])? != 0;
-    }
-    Ok(changed)
 }
 
 pub(crate) fn save_observations(
@@ -521,7 +484,7 @@ pub(crate) fn save_review(
         let changed = refresh
             && connection.execute(
                 "UPDATE reviews SET project_path=?2, title=?3, head_sha=?4, state=?5, updated_at_ms=?6,
-                 author_id=?7,author_username=?8,draft=?9,observation_cursor=(SELECT event_head+1 FROM service_state WHERE singleton=1)
+                 author_id=?7,author_username=?8,draft=?9,observation_cursor=(SELECT event_head+1 FROM store_meta WHERE singleton=1)
                  WHERE review_id=?1 AND updated_at_ms<=?6
                    AND (project_path,title,head_sha,state,updated_at_ms,author_id,author_username,draft)
                         IS DISTINCT FROM (?2,?3,?4,?5,?6,?7,?8,?9)",
@@ -535,7 +498,7 @@ pub(crate) fn save_review(
         "INSERT INTO reviews(review_id, origin, project_id, iid, project_path, title, head_sha, state,
           updated_at_ms, author_id,author_username,draft,observation_cursor)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,?10,?11,?12,
-           (SELECT event_head+1 FROM service_state WHERE singleton=1))",
+           (SELECT event_head+1 FROM store_meta WHERE singleton=1))",
         params![review_id.as_str(), source.identity.origin().as_str(), source.identity.project_id().as_sqlite_integer(),
                 source.identity.iid().as_sqlite_integer(), source.project_path, source.title, source.head_sha.as_str(),
                 state_label(source.state), source.updated_at_ms,author_id,author_name,source.draft],
