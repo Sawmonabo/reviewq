@@ -22,6 +22,7 @@ use reviewq_core::providers::git_hosting::provider::{
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistration;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::{check_account, origin};
+use reviewq_core::reports::web_link;
 use reviewq_core::settings::workspace::{
     CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
@@ -36,7 +37,6 @@ mod change_reads;
 mod client;
 mod diffs;
 mod discussions;
-mod links;
 mod lookup;
 mod merge_requests;
 mod paths;
@@ -277,7 +277,7 @@ impl GitHostingProvider for GitLabProvider {
     }
 
     fn link(&self, origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<String, Error> {
-        links::link(origin, target)
+        web_link(origin, target).map(String::from)
     }
 }
 

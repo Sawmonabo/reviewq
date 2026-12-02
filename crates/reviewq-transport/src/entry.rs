@@ -24,7 +24,7 @@ use reviewq_core::queue::SourceRefreshStore;
 use reviewq_core::queue::{
     ArchiveStore, QueueStore, ReviewLookup, SprintStore, TrackingStore, WorkspaceQueue,
 };
-use reviewq_core::reports::{DrawingRenderer, ReportMutationStore, ReportStore};
+use reviewq_core::reports::{ReportMutationStore, ReportStore};
 use reviewq_core::settings::{NativeSkills, RuntimeSources};
 use reviewq_core::system::SystemControl;
 use reviewq_core::workflow::NativeWorkflowProof;
@@ -35,6 +35,8 @@ use reviewq_protocol::reply::Success;
 use serde::Serialize;
 use tokio::sync::{Notify, Semaphore, watch};
 use tower_http::services::{ServeDir, ServeFile};
+
+pub use diagrams::DrawingRenderer;
 
 mod auth;
 mod browser_desktop;

@@ -2,9 +2,7 @@
 
 use satteri_pulldown_cmark::{Event, Tag, TagEnd};
 
-/// What the page shows for an image, with no alt text: `imageLabel` in
-/// `web/src/components/markdown/parse-markdown.ts`.
-const UNNAMED_IMAGE: &str = "Attachment";
+use crate::markdown::IMAGE_FALLBACK;
 
 /// The text of a run of inline events as the page reads it with `reportText` in
 /// `web/src/features/review/report/report-structure.ts`, after `parseMarkdown` in literal mode
@@ -39,7 +37,7 @@ impl ShownText {
                 if self.images == 0 {
                     let alt = std::mem::take(&mut self.alt);
                     self.text
-                        .push_str(if alt.is_empty() { UNNAMED_IMAGE } else { &alt });
+                        .push_str(if alt.is_empty() { IMAGE_FALLBACK } else { &alt });
                 }
             }
             Event::Text(value) | Event::Code(value) if in_image => self.alt.push_str(value),

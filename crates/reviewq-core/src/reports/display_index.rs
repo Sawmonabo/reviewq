@@ -6,7 +6,7 @@ use reviewq_protocol::ids::{ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, TransactionBehavior, params};
 
-pub(crate) use window::Builds;
+pub(super) use window::Builds;
 
 use super::ReportSummary;
 use super::versions::{read_markdown, version};
@@ -137,7 +137,7 @@ fn publish(
             let span_count = layout.blocks.len() as u32;
             (Some(layout), span_count, None)
         }
-        DisplayIndex::Fallback(reason) => (None, 0, Some(fallback_label(reason))),
+        DisplayIndex::Fallback(reason) => (None, 0, Some(reason.as_str())),
     };
     let (bytes, scalars, utf16) = layout.as_ref().map_or((0, 0, 0), |layout| {
         (
@@ -171,19 +171,7 @@ fn publish(
     Ok(())
 }
 
-fn fallback_label(reason: DisplayFallback) -> &'static str {
-    match reason {
-        DisplayFallback::DocumentBudget => "document_budget",
-        DisplayFallback::ParserBudget => "parser_budget",
-        DisplayFallback::DocumentContext => "document_context",
-        DisplayFallback::LayoutBudget => "layout_budget",
-        DisplayFallback::UnsupportedSource => "unsupported_source",
-        DisplayFallback::InvalidBoundary => "invalid_boundary",
-        DisplayFallback::ParserFailed => "parser_failed",
-        DisplayFallback::CacheUnavailable => "cache_unavailable",
-    }
-}
-
+/// Index a published report version's text, whose reader shows raw HTML as text, so HTML
 /// keeps the windowed reader. Each finding card's card line and Location field also carry
 /// their leading Markdown for the findings list. Otherwise as `build_display_index`.
 pub fn build_report_display_index(source: &str) -> DisplayIndex {

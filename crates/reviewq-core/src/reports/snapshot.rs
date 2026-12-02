@@ -18,7 +18,7 @@ use super::record_rows::{
 use super::tool_calls::{self, submit_from};
 use super::{
     Assessment, CallBinding, Caller, FindingDisposition, FindingRecord, MAX_TICKET_LINKS,
-    NoteRecord, OpenPass, PassId, ReportAuthority, ReportLinks, ReportSummary, SubmitReceipt,
+    NoteRecord, OpenPass, PassId, ReportLinks, ReportSummary, SubmitReceipt,
 };
 use crate::Error;
 use crate::hosts::identity::LeadTarget;
@@ -105,6 +105,28 @@ pub struct SnapshotGuard {
     /// call answered without a new version moves only this, and it moves where a full review
     /// starts, so a commit after it is stale.
     pub closing: i64,
+}
+
+/// Identifies the configured project, the Git hosting account and the checkout a report
+/// binds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportAuthority(pub ReportHash);
+
+/// The reviewed revision a version or a closing call names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RevisionEvidence {
+    Exact(GitSha),
+    Unknown(String),
+}
+
+impl RevisionEvidence {
+    /// The exact reviewed SHA, or `None` when the revision is unknown.
+    pub fn exact(&self) -> Option<&GitSha> {
+        match self {
+            Self::Exact(sha) => Some(sha),
+            Self::Unknown(_) => None,
+        }
+    }
 }
 
 /// ReviewQ's own facts for the first line, the cover lines and the report's links.

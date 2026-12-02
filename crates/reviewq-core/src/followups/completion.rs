@@ -9,6 +9,7 @@ use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::{Connection, params};
 
 use crate::Error;
+use crate::reports::findings::retires_finding;
 use crate::reports::{Assessment, FindingEdit, ReportEdits};
 use crate::sqlite::followups::work::FrozenManifest;
 
@@ -204,7 +205,7 @@ fn conclusion_errors(
         .findings
         .iter()
         .filter(|edit| {
-            edit.conclusion.retires_finding() && findings.contains(edit.finding_id.as_str())
+            retires_finding(edit.conclusion) && findings.contains(edit.finding_id.as_str())
         })
         .map(|edit| edit.finding_id.as_str())
         .collect();
@@ -219,14 +220,14 @@ fn conclusion_errors(
         }
         let conclusion = assessment.conclusion;
         let message = if ids.is_subset(&retired) {
-            if conclusion.retires_finding() {
+            if retires_finding(conclusion) {
                 continue;
             }
             format!(
                 "This version retires every finding discussion {discussion} tracks, so use fixed, clarified_withdrawn or superseded."
             )
         } else {
-            if conclusion.retires_finding() || conclusion == FindingConclusion::PartlyAddressed {
+            if retires_finding(conclusion) || conclusion == FindingConclusion::PartlyAddressed {
                 continue;
             }
             format!(

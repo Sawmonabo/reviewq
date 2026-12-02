@@ -5,6 +5,8 @@
 //! Markdown rules (`field_checks`), the per-run limits, caller binding, revisions, duplicates
 //! and replay. Composing happens outside every transaction.
 
+use std::sync::Arc;
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::{
     Coverage, FindingBasisKind, FindingConclusion, FindingKind, Publication, ReportDeliveryState,
@@ -12,19 +14,18 @@ use reviewq_protocol::api::reports::{
 };
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
-use reviewq_store::{CacheSpec, Schema};
+use reviewq_store::{Cache, CacheSpec, Schema};
 
 pub use closing::{ClosingSummary, SubmitReceipt, SubmitReview, submit_review};
-pub use compose::links::{MAX_TICKET_LINKS, ReportLinks};
+pub use compose::links::{MAX_TICKET_LINKS, ReportLinks, web_link};
 pub use compose::{CardSpan, Composed, SectionSpan, Span};
 pub(crate) use delivery_failures::unresolved_alerts;
 pub use delivery_failures::{FailureRecord, ReportFailureState};
-pub(crate) use display_index::Builds;
 pub use display_index::{
     DISPLAY_INDEX_FORMAT, DisplayWindow, DisplayWindowPosition, DisplayWindowState,
     build_report_display_index,
 };
-pub use drawings::{DrawingOutput, DrawingRenderer, MAX_DRAWING_BYTES};
+pub use drawings::{DrawingOutput, MAX_DRAWING_BYTES};
 pub use findings::{
     DraftFindingState, FindingAssessment, FindingFields, FindingInput, FindingOutcome,
     FindingPatch, FindingRecord, MAX_ACTIVE_FINDINGS, default_category, save_finding,
@@ -48,7 +49,8 @@ pub use sections::{MAX_EXTRA_NOTES, NoteKey, NoteRecord, NoteWrite, save_section
 pub use settling::{SettleCandidate, settle_due};
 pub use snapshot::{
     ClosingRead, ClosingSnapshot, CoverFacts, DraftSnapshot, LastClosing, ParentFinding,
-    ParentVersion, RefusedClosing, SnapshotFinding, SnapshotGuard,
+    ParentVersion, RefusedClosing, ReportAuthority, RevisionEvidence, SnapshotFinding,
+    SnapshotGuard,
 };
 pub(crate) use versions::{authorize_feedback, authorize_run};
 
@@ -56,6 +58,7 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
 use crate::{Core, Error};
+use display_index::Builds;
 
 mod artifacts;
 mod closing;
@@ -117,11 +120,18 @@ impl Core {
     }
 }
 
-/// The reviewed revision a version or a closing call names.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RevisionEvidence {
-    Exact(GitSha),
-    Unknown(String),
+/// Kept for the life of `Core`: the display index's two build slots, which hold its one
+/// side database.
+pub(crate) struct State {
+    builds: Arc<Builds>,
+}
+
+impl State {
+    pub(crate) fn new(cache: Cache) -> Self {
+        Self {
+            builds: Arc::new(Builds::new(cache)),
+        }
+    }
 }
 
 /// The lead's conclusion on one selected discussion of a follow-up batch.
@@ -133,10 +143,6 @@ pub struct Assessment {
     pub finding_ids: Vec<String>,
     pub next_action: reviewq_protocol::api::followups::NextAction,
 }
-
-/// Identifies the configured project, GitLab principal and checkout used by a report.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReportAuthority(pub ReportHash);
 
 /// Counts lines and the longest line, in bytes without a line's trailing CR, as text is
 /// appended.

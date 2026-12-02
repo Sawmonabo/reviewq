@@ -131,10 +131,7 @@ pub(super) fn checked_revision<'a>(
     outcome: &'a FindingOutcome,
     reviewed: &'a RevisionEvidence,
 ) -> Option<&'a GitSha> {
-    outcome.checked_sha.as_ref().or(match reviewed {
-        RevisionEvidence::Exact(sha) => Some(sha),
-        RevisionEvidence::Unknown(_) => None,
-    })
+    outcome.checked_sha.as_ref().or(reviewed.exact())
 }
 
 /// The effective blocking value at publish: the user's disposition when it sets one,
@@ -209,7 +206,10 @@ impl Report<'_> {
         let tickets: usize = cover
             .tickets
             .iter()
-            .map(|key| key.as_str().len() + cover.links.jira_len() + LINK_BYTES)
+            .map(|key| {
+                let built = cover.links.ticket(key).map_or(0, |url| url.as_str().len());
+                key.as_str().len() + built + LINK_BYTES
+            })
             .sum();
         FRAME_BYTES
             + cover.project_path.len()
@@ -277,7 +277,7 @@ impl Report<'_> {
     }
 
     /// `[{project}]({project URL}) · [MR !{iid}]({MR URL})`, then one part per linked ticket:
-    /// a link to it on the Jira site, or its key as text without one.
+    /// a link to it on the issue tracker's site, or its key as text without one.
     fn identity(&self, out: &mut Output) -> fmt::Result {
         let cover = self.cover;
         let links = &cover.links;
@@ -299,7 +299,7 @@ impl Report<'_> {
         Ok(())
     }
 
-    /// The link to the GitLab note `discussion` resolves to, if ReviewQ tracks one.
+    /// The link to the Git hosting note `discussion` resolves to, if ReviewQ tracks one.
     fn thread(&self, discussion: &str) -> Option<Url> {
         self.cover
             .thread_notes
@@ -525,7 +525,7 @@ impl Report<'_> {
     /// A location as a link to its file at the version's reviewed source, named by the file
     /// and line. With the source unknown, its full path and line as code.
     fn location(&self, out: &mut Output, location: &FindingLocation) -> fmt::Result {
-        let RevisionEvidence::Exact(sha) = &self.facts.reviewed else {
+        let Some(sha) = self.facts.reviewed.exact() else {
             return write_code(out, &location.path, location.line);
         };
         let url = self.cover.links.blob(sha, &location.path, location.line);

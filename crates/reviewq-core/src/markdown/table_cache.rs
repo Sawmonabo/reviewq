@@ -10,11 +10,10 @@ use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
 
-use super::display::{DisplayBlockKind, DisplayIndex, HtmlRendering};
+use super::display::{DisplayBlockKind, DisplayIndex, HtmlRendering, display_index};
 use super::paged_table::{self, Builder, Index};
 use super::table::{self, Column, Inline, MIN_TABLE_BYTES};
 use crate::Error;
-use crate::reports::build_report_display_index;
 
 const MAX_ENTRIES: usize = 4;
 const RETENTION: Duration = Duration::from_secs(30);
@@ -208,9 +207,9 @@ fn lookup(entries: &Mutex<Entries>, key: &Key) -> Option<Option<Arc<PreparedTabl
 }
 
 /// The first table of a report version that the table reader can show, at its place in the
-/// whole text. Report text shows raw HTML as text, so the report index is used.
+/// whole text. Report text shows raw HTML as text, so its blocks are cut that way.
 fn prepare_document(source: &str) -> Option<PreparedTable> {
-    let DisplayIndex::Indexed(layout) = build_report_display_index(source) else {
+    let DisplayIndex::Indexed(layout) = display_index(source, HtmlRendering::Text) else {
         return None;
     };
     for block in layout.blocks {

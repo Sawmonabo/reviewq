@@ -58,17 +58,6 @@ labelled!(FindingConclusion {
     Unverified => "unverified",
 });
 
-impl FindingConclusion {
-    /// Whether this conclusion takes the finding off the active set: fixed, withdrawn or
-    /// superseded.
-    pub fn retires_finding(self) -> bool {
-        matches!(
-            self,
-            Self::Fixed | Self::ClarifiedWithdrawn | Self::Superseded
-        )
-    }
-}
-
 labelled!(OffsetUnit {
     UnicodeCodepoints => "unicode_codepoints",
 });

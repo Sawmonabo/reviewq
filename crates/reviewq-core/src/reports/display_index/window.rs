@@ -113,7 +113,7 @@ impl Core {
         let budget = Budget::new(LONG);
         let slot = budget
             .spend_async(|deadline| {
-                wait::owned_until(self.0.display_builds.reads.clone(), deadline)
+                wait::owned_until(self.0.reports.builds.reads.clone(), deadline)
             })
             .await?;
         let slot = Arc::new(slot);
@@ -133,7 +133,7 @@ impl Core {
             hash: reference.hash.clone(),
         };
         let cache_read = CacheRead {
-            builds: self.0.display_builds.clone(),
+            builds: self.0.reports.builds.clone(),
             slot: slot.clone(),
         };
         let window = if require_markdown_budget(&version.summary.stats).is_err() {
@@ -177,10 +177,10 @@ impl Core {
         source: String,
     ) -> Result<(), Error> {
         let key = IndexKey { artifact, hash };
-        let mut released = self.0.display_builds.released.subscribe();
+        let mut released = self.0.reports.builds.released.subscribe();
         let build = loop {
             released.borrow_and_update();
-            match self.0.display_builds.claim(&key, Lane::Publish)? {
+            match self.0.reports.builds.claim(&key, Lane::Publish)? {
                 Claim::Started(build) => break build,
                 // Keep the source until a concurrent cold build has published
                 // or released its slot after a canceled request.
@@ -207,7 +207,7 @@ impl Core {
         ),
         budget: &Budget,
     ) -> Result<CacheWindow, Error> {
-        let build = match self.0.display_builds.claim(&key, Lane::Cold)? {
+        let build = match self.0.reports.builds.claim(&key, Lane::Cold)? {
             Claim::Started(build) => build,
             // While the one cold build is another report's, the reader gets "building" at
             // once, as for its own build, and uses the whole-document reader meanwhile;
@@ -452,7 +452,8 @@ fn cache_window(
         return Ok(CacheWindow::Missing);
     };
     if let Some(reason) = &entry.fallback {
-        return Ok(CacheWindow::Fallback(parse_fallback(reason)?));
+        let reason = reason.parse().map_err(|_| Failure::from(Error::Internal))?;
+        return Ok(CacheWindow::Fallback(reason));
     }
     if entry.span_count == 0 || entry.span_count as usize > MAX_DISPLAY_BLOCKS {
         return Err(Error::Internal.into());
@@ -706,19 +707,5 @@ fn prepare_blocks(
         previous: spans.previous,
         next: spans.next,
         layout: spans.layout,
-    })
-}
-
-fn parse_fallback(reason: &str) -> Result<DisplayFallback, Failure> {
-    Ok(match reason {
-        "document_budget" => DisplayFallback::DocumentBudget,
-        "parser_budget" => DisplayFallback::ParserBudget,
-        "document_context" => DisplayFallback::DocumentContext,
-        "layout_budget" => DisplayFallback::LayoutBudget,
-        "unsupported_source" => DisplayFallback::UnsupportedSource,
-        "invalid_boundary" => DisplayFallback::InvalidBoundary,
-        "parser_failed" => DisplayFallback::ParserFailed,
-        "cache_unavailable" => DisplayFallback::CacheUnavailable,
-        _ => return Err(Error::Internal.into()),
     })
 }

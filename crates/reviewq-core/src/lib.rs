@@ -11,7 +11,7 @@ use reviewq_utils::fs::AbsolutePath;
 pub use error::{Error, Result};
 pub use sqlite::WATCH_TICK;
 
-use crate::reports::{Builds, DISPLAY_CACHE};
+use crate::reports::DISPLAY_CACHE;
 use crate::sqlite::hosts::claude::watch::{self, CompanionWatch};
 
 pub mod access;
@@ -76,12 +76,12 @@ impl Core {
     pub async fn open(options: Options) -> Result<Self, reviewq_store::Error> {
         let companions = Arc::new(CompanionWatch::start());
         let store = Store::open(options.database, schemas(Some(&companions)), LONG).await?;
-        let display_builds = Arc::new(Builds::new(store.cache(DISPLAY_CACHE)));
+        let reports = reports::State::new(store.cache(DISPLAY_CACHE));
         Ok(Self(Arc::new(Inner {
             store,
             cursor_key: options.cursor_key,
             companions,
-            display_builds,
+            reports,
             markdown: markdown::State::new(),
             decisions: decisions::State::default(),
             queue: queue::State::default(),
@@ -129,7 +129,7 @@ struct Inner {
     /// The Claude companion watch behind `reviewq_companion_live` and `reviewq_companion_gone`.
     companions: Arc<CompanionWatch>,
     /// The report display index's build slots and its one side database.
-    display_builds: Arc<Builds>,
+    reports: reports::State,
     /// The prepared tables and the indexed long table.
     markdown: markdown::State,
     /// The checkpoints the review page handed out.

@@ -8,12 +8,13 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
+use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 /// The key of a drawing made ahead, owned with the diagram source it digests.
 pub(super) use reviewq_core::markdown::drawing_digest as digest;
 use reviewq_core::markdown::{DRAWING_RECIPE, mermaid_sources};
-use reviewq_core::reports::{DrawingRenderer, ReportReference};
+use reviewq_core::reports::{DrawingOutput, ReportReference};
 use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
 use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,20 @@ const BACKOFF: Duration = Duration::from_secs(15);
 const BACKOFF_RECORDS: usize = 32;
 const PENDING: usize = 4;
 const COLLECT: Duration = Duration::from_secs(60);
+
+/// The service that draws official Mermaid drawings and keeps them on disk.
+pub trait DrawingRenderer: Send + Sync {
+    fn can_draw(&self, font: Option<&ReportHash>) -> bool;
+    fn draw(&self, source: String) -> BoxFuture<'_, Result<DrawingOutput, Error>>;
+    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, Error>;
+    fn publish(
+        &self,
+        source: ReportHash,
+        drawing: DrawingOutput,
+    ) -> BoxFuture<'_, Result<(), Error>>;
+    fn read(&self, source: ReportHash, font: ReportHash) -> BoxFuture<'_, Result<String, Error>>;
+    fn expire(&self) -> BoxFuture<'_, Result<(), Error>>;
+}
 
 pub(super) struct Cache {
     renderer: Option<Arc<dyn DrawingRenderer>>,

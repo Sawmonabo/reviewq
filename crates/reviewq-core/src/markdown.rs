@@ -48,8 +48,9 @@ const MAX_MARKDOWN_BYTES: u64 = 1024 * 1024;
 const MAX_MARKDOWN_LINES: u64 = 10_000;
 /// Most nodes a parsed Markdown text may make, in this service and in the browser.
 const MAX_PARSE_NODES: usize = 60_000;
-/// What the page shows for an image with no alt text.
-const IMAGE_FALLBACK: &str = "Attachment";
+/// What the page shows for an image with no alt text: `imageLabel` in
+/// `web/src/components/markdown/parse-markdown.ts`.
+pub(crate) const IMAGE_FALLBACK: &str = "Attachment";
 
 /// Markdown reads that keep memory between calls: the prepared tables and the indexed long
 /// table.

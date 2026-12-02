@@ -104,7 +104,7 @@ impl FindingFields {
 }
 
 /// What became of a finding, as `set_finding_outcome` recorded it. A retiring conclusion
-/// (`FindingConclusion::retires_finding`) removes the finding from the active set.
+/// (`retires_finding`) removes the finding from the active set.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FindingOutcome {
     pub conclusion: FindingConclusion,
@@ -143,7 +143,7 @@ impl FindingRecord {
     pub fn is_active(&self) -> bool {
         self.outcome
             .as_ref()
-            .is_none_or(|outcome| !outcome.conclusion.retires_finding())
+            .is_none_or(|outcome| !retires_finding(outcome.conclusion))
     }
 }
 
@@ -353,7 +353,7 @@ pub(crate) fn assess(
     if let Some(refusal) = stale_finding(db, run, &record, assessment.expected_revision)? {
         return Ok(Err(refusal));
     }
-    let reopens = !active && !assessment.outcome.conclusion.retires_finding();
+    let reopens = !active && !retires_finding(assessment.outcome.conclusion);
     if reopens && active_findings(db, run)? >= MAX_ACTIVE_FINDINGS {
         return Ok(Err(WriteRefusal::TooManyFindings));
     }
@@ -644,4 +644,14 @@ fn apply(fields: &mut FindingFields, patch: FindingPatch) {
     if let Some(value) = details {
         body.details = value;
     }
+}
+
+/// Whether `conclusion` takes the finding off the active set: fixed, withdrawn or superseded.
+pub(crate) fn retires_finding(conclusion: FindingConclusion) -> bool {
+    matches!(
+        conclusion,
+        FindingConclusion::Fixed
+            | FindingConclusion::ClarifiedWithdrawn
+            | FindingConclusion::Superseded
+    )
 }

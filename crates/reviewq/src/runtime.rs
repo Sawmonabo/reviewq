@@ -19,7 +19,6 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::queue::SourceRefreshStore;
-use reviewq_core::reports::DrawingRenderer;
 use reviewq_core::settings::{NativeSkills, RuntimeSources};
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
@@ -30,7 +29,8 @@ use reviewq_providers::{
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
-    BrowserDesktop, ServiceEndpoint, ServiceIdentity, StartupState, WorkflowIntegration,
+    BrowserDesktop, DrawingRenderer, ServiceEndpoint, ServiceIdentity, StartupState,
+    WorkflowIntegration,
 };
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::hash::sha256;

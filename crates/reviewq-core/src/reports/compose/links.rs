@@ -1,43 +1,46 @@
-//! The web addresses a composed report links to. Each is built with the `url` crate from the
-//! GitLab and Jira origins ReviewQ stores, so every path segment is percent-encoded.
+//! The web addresses a composed report links to, and the one copy of the Git hosting link
+//! rules the provider's `link` also uses. Each is built with the `url` crate from the origins
+//! ReviewQ stores, so every path segment is percent-encoded.
 
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{GitSha, TicketKey};
 use url::Url;
 
 use crate::Error;
+use crate::providers::git_hosting::GitHostingOrigin;
+use crate::providers::git_hosting::links::LinkTarget;
 
 /// Most ticket links the report's first line holds.
 pub const MAX_TICKET_LINKS: usize = 3;
 
-/// The GitLab project, merge request and Jira site that a version's links point into.
+/// The project, merge request and issue tracker site that a version's links point into.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReportLinks {
     /// `{origin}/{project path}`.
     project: Url,
     /// `{project}/-/merge_requests/{iid}`.
     merge_request: Url,
-    /// The Jira site, when one is configured.
-    jira: Option<Url>,
+    /// The issue tracker's site, when one is configured.
+    ticket_site: Option<Url>,
 }
 
 impl ReportLinks {
-    /// The links of merge request `iid` in `project_path` on the GitLab `origin`, and of
-    /// tickets on `jira_origin` when one is stored. Fails with `Internal` when an origin is
+    /// The links of merge request `iid` in `project_path` on the Git hosting `origin`, and of
+    /// tickets on `ticket_site` when one is stored. Fails with `Internal` when an origin is
     /// not a URL that can hold a path.
     pub fn new(
         origin: &str,
         project_path: &str,
         iid: MergeRequestIid,
-        jira_origin: Option<&str>,
+        ticket_site: Option<&str>,
     ) -> Result<Self, Error> {
-        let project = appended(&base(origin)?, project_path.split('/'));
-        let merge_request = appended(&project, ["-", "merge_requests", &iid.to_string()]);
-        let jira = jira_origin.map(base).transpose()?;
+        let project = project(&base(origin)?, project_path);
+        let merge_request = merge_request(&project, iid);
+        let ticket_site = ticket_site.map(base).transpose()?;
         Ok(Self {
             project,
             merge_request,
-            jira,
+            ticket_site,
         })
     }
 
@@ -49,45 +52,46 @@ impl ReportLinks {
         &self.merge_request
     }
 
-    /// The Jira site's length, or 0 without one.
-    pub(super) fn jira_len(&self) -> usize {
-        self.jira.as_ref().map_or(0, |site| site.as_str().len())
-    }
-
-    /// `{jira origin}/browse/{key}`, or `None` when no Jira origin is stored.
+    /// `{site}/browse/{key}`, or `None` when no issue tracker site is stored.
     pub(super) fn ticket(&self, key: &TicketKey) -> Option<Url> {
-        self.jira
+        self.ticket_site
             .as_ref()
             .map(|site| appended(site, ["browse", key.as_str()]))
     }
 
-    /// The file at `path` in commit `sha`, at `line` when given:
-    /// `{project}/-/blob/{sha}/{path}#L{line}`.
+    /// The file at `path` in commit `sha`, at `line` when given.
     pub(super) fn blob(&self, sha: &GitSha, path: &str, line: Option<u32>) -> Url {
-        let mut url = appended(
-            &self.project,
-            ["-", "blob", sha.as_str()]
-                .into_iter()
-                .chain(path.split('/')),
-        );
-        if let Some(line) = line {
-            url.set_fragment(Some(&format!("L{line}")));
-        }
-        url
+        file(&self.project, sha, path, line)
     }
 
-    /// `{project}/-/commit/{sha}`.
     pub(super) fn commit(&self, sha: &GitSha) -> Url {
-        appended(&self.project, ["-", "commit", sha.as_str()])
+        commit(&self.project, sha)
     }
 
-    /// The merge request's note `note`, a GitLab note ID of ASCII digits:
-    /// `{merge request}#note_{note}`.
+    /// The merge request's note `note`, a note ID of ASCII digits.
     pub(super) fn note(&self, note: &str) -> Url {
-        let mut url = self.merge_request.clone();
-        url.set_fragment(Some(&format!("note_{note}")));
-        url
+        note_in(&self.merge_request, note)
     }
+}
+
+/// The web address of `target` on `origin`, by the same rules as a report's links. Fails with
+/// `Internal` when `origin` is not a URL that can hold a path.
+pub fn web_link(origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<Url, Error> {
+    let base = base(origin.as_str())?;
+    Ok(match target {
+        LinkTarget::Project { path } => project(&base, path),
+        LinkTarget::MergeRequest { path, iid } => merge_request(&project(&base, path), iid),
+        LinkTarget::Note { path, iid, note } => {
+            note_in(&merge_request(&project(&base, path), iid), note)
+        }
+        LinkTarget::Commit { path, sha } => commit(&project(&base, path), sha),
+        LinkTarget::File {
+            path,
+            sha,
+            file: name,
+            line,
+        } => file(&project(&base, path), sha, name, line),
+    })
 }
 
 /// `origin` parsed, or `Internal` when it is not a URL that can hold a path.
@@ -96,6 +100,42 @@ fn base(origin: &str) -> Result<Url, Error> {
         .ok()
         .filter(|url| !url.cannot_be_a_base())
         .ok_or(Error::Internal)
+}
+
+/// `{origin}/{project path}`.
+fn project(base: &Url, path: &str) -> Url {
+    appended(base, path.split('/'))
+}
+
+/// `{project}/-/merge_requests/{iid}`.
+fn merge_request(project: &Url, iid: MergeRequestIid) -> Url {
+    appended(project, ["-", "merge_requests", &iid.to_string()])
+}
+
+/// `{merge request}#note_{note}`.
+fn note_in(merge_request: &Url, note: &str) -> Url {
+    let mut url = merge_request.clone();
+    url.set_fragment(Some(&format!("note_{note}")));
+    url
+}
+
+/// `{project}/-/commit/{sha}`.
+fn commit(project: &Url, sha: &GitSha) -> Url {
+    appended(project, ["-", "commit", sha.as_str()])
+}
+
+/// `{project}/-/blob/{sha}/{path}#L{line}`, without the fragment when no line is given.
+fn file(project: &Url, sha: &GitSha, path: &str, line: Option<u32>) -> Url {
+    let mut url = appended(
+        project,
+        ["-", "blob", sha.as_str()]
+            .into_iter()
+            .chain(path.split('/')),
+    );
+    if let Some(line) = line {
+        url.set_fragment(Some(&format!("L{line}")));
+    }
+    url
 }
 
 /// `url` with `segments` appended after its path, each percent-encoded, and no empty segment
