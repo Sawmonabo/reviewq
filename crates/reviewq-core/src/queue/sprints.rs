@@ -3,20 +3,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::reply::Success;
+use reviewq_utils::wait;
 use rusqlite::{Connection, params};
 
 use super::list::SprintPair;
+use super::{LOCK_WAIT, Queue};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::issue_trackers::provider::{IssueTrackerConnection, ScopedSprint};
-use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
+use crate::settings::{self, RuntimeSources};
 
 pub struct LoadedSprint {
     pub sprint: ScopedSprint,
@@ -85,7 +90,73 @@ impl SprintStore for Core {
     }
 }
 
-pub async fn collect_sprint_pairs(
+impl Queue<'_> {
+    /// Loads the chosen sprints not loaded yet, one load at a time, and answers every loaded
+    /// sprint.
+    pub async fn load_sprints(
+        &self,
+        sources: &RuntimeSources,
+        actor: Actor,
+        query: dto::sprints::LoadSprintsRequest,
+    ) -> Result<dto::sprints::LoadSprintsResponse, Error> {
+        if query.pairs.is_empty() || query.pairs.len() > 32 {
+            return Err(Error::InvalidRequest);
+        }
+        let expected = query.expected_revision;
+        let _permit = wait::until(
+            tokio::time::Instant::now() + LOCK_WAIT,
+            self.core.0.queue.sprint_load.lock(),
+        )
+        .await
+        .map_err(|_| Error::Busy)?;
+        let active = sources.current().await?;
+        if active.revision != expected {
+            return Err(Error::StaleRevision);
+        }
+        let pairs = query
+            .pairs
+            .into_iter()
+            .map(|pair| SprintPair {
+                board: pair.board_id.get(),
+                sprint: pair.sprint_id.get(),
+            })
+            .collect();
+        let missing = self
+            .core
+            .unloaded_sprints(actor.clone(), expected, pairs)
+            .await?
+            .value;
+        let loaded = if missing.is_empty() {
+            Vec::new()
+        } else {
+            let source = active.tickets.ok_or(Error::Unavailable)?;
+            collect_sprint_pairs(source.as_ref(), &active.scope, missing).await?
+        };
+        let saved = self.core.publish_sprints(actor, expected, loaded).await?;
+        let loaded_pairs = saved
+            .value
+            .into_iter()
+            .map(project)
+            .collect::<Result<_, _>>()?;
+        Ok(Success {
+            data: dto::sprints::LoadedSprints {
+                settings_revision: expected,
+                loaded_pairs,
+            },
+            cursor: saved.cursor,
+        })
+    }
+}
+
+/// A sprint pair as the API names it.
+pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, Error> {
+    Ok(dto::sprints::SprintPair {
+        board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| Error::Internal)?,
+        sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| Error::Internal)?,
+    })
+}
+
+async fn collect_sprint_pairs(
     source: &dyn IssueTrackerConnection,
     scope: &WorkspaceScope,
     pairs: Vec<SprintPair>,

@@ -3,7 +3,7 @@ use reviewq_core::actor::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
-use reviewq_core::queue::{ManagementFilter, RunSummary};
+use reviewq_core::queue::{ManagementFilter, RunSummary, project_review};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
     GetReview, ReadAgentTranscript, ReportRead, ReviewFilter, SearchReviews, SendAgentMessage,
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::entry::features::{recovery, reports};
 use crate::entry::history::{ContentQuery, HistoryQuery, read, read_content};
-use crate::entry::pages::{PageQuery, parse, project_review, read_run};
+use crate::entry::pages::{PageQuery, parse, read_run};
 use crate::entry::{Entry, launch, messages, questions};
 
 pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {

@@ -7,19 +7,16 @@ use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::decisions::{project, project_attention};
 use reviewq_core::events::Snapshot;
-use reviewq_core::hosts::HostPhase;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::queue::{MAX_QUEUE_PAGE, PageContext, QueueItem, RunPosition, SessionPosition};
+use reviewq_core::queue::{
+    Context, MAX_QUEUE_PAGE, RunPosition, SessionPosition, project_review, provider,
+};
 use reviewq_protocol::api::queue::{
-    CompactTicket, FocusedLaunch, MergeRequestRow, QueueStatus, ReviewOverview,
-    ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse, RunStage, RunSummary,
-    StageReason,
+    ReviewOverview, ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse, RunSummary,
 };
 use reviewq_protocol::api::sessions::{
-    HostProviderDto, RunDetail, RunDetailResponse, SessionMetadata, SessionSummary,
+    RunDetail, RunDetailResponse, SessionMetadata, SessionSummary,
 };
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
-use reviewq_protocol::ids::provider::UpstreamIdDto;
 use reviewq_protocol::ids::{PageCursor, ResourceId, ReviewId, RunId};
 use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
@@ -56,14 +53,6 @@ enum PagePosition {
         run_id: String,
         session_key: String,
     },
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct Context {
-    generation: u64,
-    authority: [u8; 32],
-    limit: u16,
-    projection: Option<i64>,
 }
 
 pub(super) async fn overview(
@@ -273,128 +262,8 @@ pub(super) fn success<T>(data: T, cursor: EventCursor) -> Result<Success<T>, Err
     Ok(Success { data, cursor })
 }
 
-pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, Error> {
-    let source = &item.source;
-    let mr_state = source.state;
-    let signals = &item.signals;
-    let (run_stage, reason_kind) = match signals
-        .stage_reason
-        .as_deref()
-        .and_then(|value| value.split_once('/'))
-    {
-        Some((stage, reason)) => {
-            let stage = match stage {
-                "archived" => RunStage::Archived,
-                "working" => RunStage::Working,
-                "waiting" => RunStage::Waiting,
-                "needs_input" => RunStage::NeedsInput,
-                _ => return Err(Error::Internal),
-            };
-            let reason = reason.parse::<StageReason>().map_err(|_| Error::Internal)?;
-            (Some(stage), Some(reason))
-        }
-        None => (None, None),
-    };
-    Ok(MergeRequestRow {
-        review_id: item.review_id.clone(),
-        project_id: source.identity.project_id(),
-        project_path: source.project_path.clone(),
-        iid: source.identity.iid(),
-        title: source.title.clone(),
-        tickets: item
-            .tickets
-            .iter()
-            .map(|ticket| {
-                Ok(CompactTicket {
-                    key: ticket.key.clone(),
-                    title: ticket.title.clone(),
-                })
-            })
-            .collect::<Result<_, Error>>()?,
-        author: source
-            .author
-            .as_ref()
-            .map(|author| {
-                Ok::<_, Error>(reviewq_protocol::api::queue::NamedUpstreamId {
-                    id: UpstreamIdDto::try_from(author.id).map_err(|_| Error::Internal)?,
-                    label: author.username.clone(),
-                })
-            })
-            .transpose()?,
-        source_sha: source.head_sha.clone(),
-        mr_state,
-        queue_state: match signals.queue_state.as_str() {
-            "archive" => QueueStatus::Archive,
-            "needs_review" => QueueStatus::NeedsReview,
-            "followup" => QueueStatus::Followup,
-            "reviewed" => QueueStatus::Reviewed,
-            "waiting_author" => QueueStatus::WaitingAuthor,
-            _ => return Err(Error::Internal),
-        },
-        updated_at: Timestamp::from_unix_milliseconds(source.updated_at_ms)
-            .ok_or(Error::Internal)?,
-        draft: source.draft,
-        own: signals.own,
-        our_comments: count(signals.our_comments)?,
-        unread_replies: count(signals.unread_replies)?,
-        personal_approval: signals.personal_approval,
-        registered_lead_count: count(item.registered_lead_count)?,
-        run_stage,
-        reason_kind,
-        has_agent_questions: signals.has_questions,
-        focused_run_id: signals.run.clone(),
-        focus_session_key: signals.focus.clone(),
-        focused_provider: signals.focused_provider.map(provider),
-        focused_activity: signals.focused_activity.map(|phase| match phase {
-            HostPhase::Idle => reviewq_protocol::api::queue::FocusedActivity::Idle,
-            HostPhase::Working => reviewq_protocol::api::queue::FocusedActivity::Working,
-            HostPhase::Blocked => reviewq_protocol::api::queue::FocusedActivity::Blocked,
-            HostPhase::Failed => reviewq_protocol::api::queue::FocusedActivity::Failed,
-        }),
-        registered_providers: signals
-            .registered_providers
-            .iter()
-            .copied()
-            .map(provider)
-            .collect(),
-        unread_non_reply_count: count(signals.unread_non_reply_count)?,
-        current_disposition: item
-            .decision
-            .disposition
-            .filter(|_| item.decision.reviewed_sha.as_ref() == Some(&source.head_sha)),
-        focused_lead_name: signals.focused_lead_name.clone(),
-        focused_launch: signals.focused_launch.as_ref().map(|launch| FocusedLaunch {
-            observed_model: launch.observed_model.clone(),
-            observed_effort: launch.observed_effort.clone(),
-            requested_model: launch.requested_model.clone(),
-            requested_effort: launch.requested_effort.clone(),
-        }),
-        focused_report_reviewed_sha: signals.focused_report_reviewed_sha.clone(),
-        full_mr_reviewed_sha: signals.full_mr_reviewed_sha.clone(),
-        coverage: match signals.coverage.as_deref() {
-            Some("full_mr") => Some(reviewq_protocol::api::reports::Coverage::FullMr),
-            Some("selected_threads") => {
-                Some(reviewq_protocol::api::reports::Coverage::SelectedThreads)
-            }
-            None => None,
-            _ => return Err(Error::Internal),
-        },
-        last_activity_at: signals
-            .run
-            .as_ref()
-            .and_then(|_| Timestamp::from_unix_milliseconds(signals.last_activity_ms)),
-    })
-}
-
 pub(super) fn parse<T: std::str::FromStr>(value: &str) -> Result<T, Error> {
     value.parse().map_err(|_| Error::InvalidRequest)
-}
-
-fn provider(value: HostProvider) -> HostProviderDto {
-    match value {
-        HostProvider::Codex => HostProviderDto::Codex,
-        HostProvider::Claude => HostProviderDto::Claude,
-    }
 }
 
 pub(super) fn count(value: u64) -> Result<SafeCount, Error> {
@@ -415,33 +284,6 @@ impl PageQuery {
             .as_deref()
             .map(|value| decode_page(core, value))
             .transpose()
-    }
-}
-
-impl From<PageContext> for Context {
-    fn from(context: PageContext) -> Self {
-        Self {
-            generation: context.generation.get(),
-            authority: context.authority,
-            limit: context.limit,
-            projection: context.projection,
-        }
-    }
-}
-
-impl TryFrom<Context> for PageContext {
-    type Error = Error;
-
-    fn try_from(context: Context) -> Result<Self, Error> {
-        Ok(Self {
-            generation: context
-                .generation
-                .try_into()
-                .map_err(|_| Error::CursorExpired)?,
-            authority: context.authority,
-            limit: context.limit,
-            projection: context.projection,
-        })
     }
 }
 

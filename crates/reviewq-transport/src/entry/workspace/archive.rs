@@ -1,50 +1,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
-use reviewq_core::queue::{
-    ArchiveDate, ArchiveFilter, ArchiveMetadata, ArchivePosition, ArchiveScope, MAX_QUEUE_PAGE,
-    read_archive_metadata,
-};
+use reviewq_core::queue::{ArchiveFilter, MAX_QUEUE_PAGE};
 use reviewq_protocol::api::queue as dto;
-use reviewq_protocol::ids::PageCursor;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
-use reviewq_protocol::reply::Page;
-use reviewq_protocol::timestamp::Timestamp;
-use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
 
-use super::{queue, signature, sprints};
-use crate::entry::pages::{Context, count, parse, project_review, success};
+use super::queue;
 use crate::entry::{ApiError, Entry};
-
-const CURSOR: &[u8] = b"reviewq-archived-reviews-v1";
-
-#[derive(Default)]
-pub(in crate::entry) struct ArchiveCache {
-    current: Mutex<Option<CachedMetadata>>,
-}
-
-struct CachedMetadata {
-    coverage: Arc<ArchiveScope>,
-    membership: Arc<ArchiveMetadata>,
-    generation: [u8; 16],
-    expires: Instant,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Cursor {
-    context: Context,
-    fingerprint: [u8; 32],
-    metadata: [u8; 16],
-    latest: Option<i64>,
-    review: String,
-}
 
 pub(in crate::entry) async fn list(
     State(entry): State<Arc<Entry>>,
@@ -53,165 +18,13 @@ pub(in crate::entry) async fn list(
 ) -> Result<Json<dto::archive::ArchivePageResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let (query, limit, cursor) = parse_query(uri.query().unwrap_or_default())?;
-    let fingerprint = signature(&(
-        &query.search,
-        query.from,
-        query.until,
-        query
-            .pairs
-            .iter()
-            .map(|pair| (pair.board, pair.sprint))
-            .collect::<Vec<_>>(),
-    ))?;
-    let (scope, metadata, generation) = metadata(&entry, &actor).await?;
-    let generation = if query.pairs.is_empty() {
-        [0; 16]
-    } else {
-        generation
-    };
-    let core = &entry.core;
-    let after = cursor
-        .as_deref()
-        .map(|token| {
-            let cursor: Cursor = core.decode_cursor(CURSOR, token)?;
-            if cursor.fingerprint != fingerprint || cursor.metadata != generation {
-                return Err(Error::CursorExpired);
-            }
-            Ok(ArchivePosition {
-                context: cursor.context.try_into()?,
-                latest: cursor.latest,
-                review: parse(&cursor.review)?,
-            })
-        })
-        .transpose()?;
-    let limited = scope.limited;
-    let page = entry
-        .store
-        .read_archive(actor, scope, query, metadata.clone(), after, limit)
-        .await?;
-    let next = page
-        .value
-        .next
-        .map(|position| {
-            let token = core.encode_cursor(
-                CURSOR,
-                &Cursor {
-                    context: position.context.into(),
-                    fingerprint,
-                    metadata: generation,
-                    latest: position.latest,
-                    review: position.review.to_string(),
-                },
-            )?;
-            PageCursor::new(&token).map_err(|_| Error::Internal)
-        })
-        .transpose()?;
-    let items = page
-        .value
-        .items
-        .into_iter()
-        .map(|item| {
-            let membership = if item.membership.complete {
-                dto::ArchiveMembership::Verified
-            } else if !item.membership.pairs.is_empty() {
-                dto::ArchiveMembership::Partial
-            } else {
-                dto::ArchiveMembership::Unknown
-            };
-            Ok(dto::archive::ArchiveItem {
-                card: dto::runs::RunCard {
-                    review: project_review(&item.card.review)?,
-                    run_ids: item.card.runs.into_iter().collect(),
-                },
-                latest_matching_review_at: item.latest.and_then(Timestamp::from_unix_milliseconds),
-                date_source: item.date.map(|source| match source {
-                    ArchiveDate::Decision => dto::ArchiveDate::Decision,
-                    ArchiveDate::Report => dto::ArchiveDate::Report,
-                    ArchiveDate::Followup => dto::ArchiveDate::Followup,
-                }),
-                sprint_pairs: item
-                    .membership
-                    .pairs
-                    .into_iter()
-                    .map(sprints::project)
-                    .collect::<Result<_, _>>()?,
-                membership,
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    let boards = metadata
-        .boards
-        .iter()
-        .map(|board| {
-            Ok(dto::archive::ArchiveBoard {
-                id: UpstreamIdDto::try_from(board.id).map_err(|_| Error::Internal)?,
-                label: board.label.clone(),
-                available: board.available && !limited,
-            })
-        })
-        .collect::<Result<_, Error>>()?;
-    Ok(Json(success(
-        dto::archive::ArchivePage {
-            page: Page::new(items, next).ok_or(Error::Internal)?,
-            total_archived: count(page.value.total)?,
-            total_matching: count(page.value.matching)?,
-            boards,
-        },
-        page.cursor,
-    )?))
-}
-
-async fn metadata(
-    entry: &Entry,
-    actor: &Actor,
-) -> Result<(Arc<ArchiveScope>, Arc<ArchiveMetadata>, [u8; 16]), Error> {
-    let mut cache = tokio::time::timeout(
-        Duration::from_secs(30),
-        entry.archive_metadata.current.lock(),
-    )
-    .await
-    .map_err(|_| Error::Busy)?;
-    let scope = entry.store.archive_scope(actor.clone()).await?.value;
-    let active = entry.source.current().await?;
-    if scope.settings != active.revision {
-        return Err(Error::StaleRevision);
-    }
-    if let Some(cached) = cache
-        .as_ref()
-        .filter(|cached| cached.coverage.as_ref() == &scope && cached.expires > Instant::now())
-    {
-        return Ok((
-            cached.coverage.clone(),
-            cached.membership.clone(),
-            cached.generation,
-        ));
-    }
-    let membership =
-        read_archive_metadata(&active.scope, active.tickets.as_deref(), &scope.targets).await?;
-    let ttl = if membership.boards.iter().all(|board| board.available) {
-        300
-    } else {
-        30
-    };
-    let generation = if let Some(previous) = cache.as_ref().filter(|previous| {
-        previous.coverage.as_ref() == &scope
-            && previous.membership.membership == membership.membership
-    }) {
-        previous.generation
-    } else {
-        let mut next = [0; 16];
-        getrandom::fill(&mut next).map_err(|_| Error::Internal)?;
-        next
-    };
-    let scope = Arc::new(scope);
-    let membership = Arc::new(membership);
-    *cache = Some(CachedMetadata {
-        coverage: scope.clone(),
-        membership: membership.clone(),
-        generation,
-        expires: Instant::now() + Duration::from_secs(ttl),
-    });
-    Ok((scope, membership, generation))
+    Ok(Json(
+        entry
+            .core
+            .queue()
+            .archive(&entry.source, actor, query, limit, cursor.as_deref())
+            .await?,
+    ))
 }
 
 fn parse_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), Error> {

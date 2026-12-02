@@ -3,27 +3,19 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::Error;
-use reviewq_core::queue::{MAX_QUEUE_PAGE, RunCardsFilter, RunCardsPosition};
+use reviewq_core::queue::RunCardsFilter;
 use reviewq_protocol::api::queue as dto;
-use reviewq_protocol::api::queue::RunStage;
-use reviewq_protocol::ids::PageCursor;
-use reviewq_protocol::reply::Page;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::Deserialize;
 
 use super::error::ApiQuery as Query;
-use super::pages::{Context, count, parse, project_review, success};
 use super::{ApiError, Entry};
+pub(super) use archive::list as archive;
+pub(super) use queue::list as queue;
+pub(super) use sprints::load as load_sprints;
 
 mod archive;
 mod queue;
 mod sprints;
-pub(super) use archive::{ArchiveCache, list as archive};
-pub(super) use queue::list as queue;
-pub(super) use sprints::load as load_sprints;
-
-const RUNS: &[u8] = b"reviewq-run-cards-v1";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,109 +28,28 @@ pub(super) struct RunQuery {
     cursor: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct RunPosition {
-    context: Context,
-    filter: [u8; 32],
-    activity: i64,
-    review: String,
-}
-
 pub(super) async fn runs(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
     Query(query): Query<RunQuery>,
 ) -> Result<Json<dto::runs::RunCardsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let stage = query.stage;
-    let search = query.q.unwrap_or_default();
-    if search.chars().count() > 200 {
-        return Err(Error::InvalidRequest.into());
-    }
-    let limit = query.limit.unwrap_or(50);
-    if !(1..=MAX_QUEUE_PAGE).contains(&limit) {
-        return Err(Error::InvalidRequest.into());
-    }
-    let filter = signature(&(
-        stage.map(RunStage::as_str),
-        query.reason_kind.as_deref(),
-        query.has_agent_questions,
-        &search,
-    ))?;
-    let core = &entry.core;
-    let after = query
-        .cursor
-        .as_deref()
-        .map(|token| {
-            let position: RunPosition = core.decode_cursor(RUNS, token)?;
-            if position.filter != filter {
-                return Err(Error::CursorExpired);
-            }
-            Ok(RunCardsPosition {
-                context: position.context.try_into()?,
-                activity: position.activity,
-                review: parse(&position.review)?,
-            })
-        })
-        .transpose()?;
-    let page = entry
-        .store
-        .run_cards(
-            actor,
-            RunCardsFilter {
-                stage,
-                reason: query.reason_kind,
-                has_questions: query.has_agent_questions,
-                search,
-            },
-            after,
-            limit,
-        )
-        .await?;
-    let next = page
-        .value
-        .next
-        .map(|position| {
-            let token = core.encode_cursor(
-                RUNS,
-                &RunPosition {
-                    context: position.context.into(),
-                    filter,
-                    activity: position.activity,
-                    review: position.review.to_string(),
-                },
-            )?;
-            PageCursor::new(&token).map_err(|_| Error::Internal)
-        })
-        .transpose()?;
-    let items = page
-        .value
-        .items
-        .into_iter()
-        .map(|item| {
-            Ok(dto::runs::RunCard {
-                review: project_review(&item.review)?,
-                run_ids: item.runs.into_iter().collect(),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    let counts = page.value.counts;
-    Ok(Json(success(
-        dto::runs::RunCards {
-            page: Page::new(items, next).ok_or(Error::Internal)?,
-            stage_counts: dto::runs::StageCounts {
-                needs_input: count(counts.needs_input)?,
-                working: count(counts.working)?,
-                waiting: count(counts.waiting)?,
-                archived: count(counts.archived)?,
-            },
-            total_matching: count(page.value.total)?,
-        },
-        page.cursor,
-    )?))
-}
-
-fn signature(value: &impl Serialize) -> Result<[u8; 32], Error> {
-    let bytes = serde_json::to_vec(value).map_err(|_| Error::Internal)?;
-    Ok(Sha256::digest(bytes).into())
+    let filter = RunCardsFilter {
+        stage: query.stage,
+        reason: query.reason_kind,
+        has_questions: query.has_agent_questions,
+        search: query.q.unwrap_or_default(),
+    };
+    Ok(Json(
+        entry
+            .core
+            .queue()
+            .runs(
+                actor,
+                filter,
+                query.limit.unwrap_or(50),
+                query.cursor.as_deref(),
+            )
+            .await?,
+    ))
 }

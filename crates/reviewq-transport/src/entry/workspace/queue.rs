@@ -6,28 +6,12 @@ use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::queue::{
-    MAX_QUEUE_PAGE, QueueFacet, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePhase,
-    QueuePosition, QueueSortKey, SprintFilter, SprintPair,
+    MAX_QUEUE_PAGE, QueueFilter, QueueOrder, QueueOwnership, QueuePhase, SprintFilter, SprintPair,
 };
 use reviewq_core::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
 use reviewq_protocol::api::queue as dto;
-use reviewq_protocol::ids::PageCursor;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
-use reviewq_protocol::reply::Page;
-use serde::{Deserialize, Serialize};
 
-use super::signature;
-use crate::entry::pages::{Context, count, project_review, success};
 use crate::entry::{ApiError, Entry};
-
-const CURSOR: &[u8] = b"reviewq-queue-filter-v1";
-
-#[derive(Deserialize, Serialize)]
-struct Position {
-    context: Context,
-    filter: [u8; 32],
-    key: (i64, i64, String, i64, String, String),
-}
 
 pub(in crate::entry) async fn list(
     State(entry): State<Arc<Entry>>,
@@ -36,134 +20,13 @@ pub(in crate::entry) async fn list(
 ) -> Result<Json<dto::QueuePageResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let (query, limit, cursor) = parse_query(uri.query().unwrap_or_default())?;
-    let filter = signature(&(
-        query.empty_scope,
-        &query.boards,
-        &query.projects,
-        query.sprint as u8,
-        query
-            .pairs
-            .iter()
-            .map(|pair| (pair.board, pair.sprint))
-            .collect::<Vec<_>>(),
-        query.ownership as u8,
-        query.author,
-        query.phase as u8,
-        query.hide_reviewed,
-        query.hide_in_progress,
-        &query.search,
-        query.order as u8,
-    ))?;
-    let core = &entry.core;
-    let after = cursor
-        .as_deref()
-        .map(|cursor| {
-            let pos: Position = core.decode_cursor(CURSOR, cursor)?;
-            if pos.filter != filter {
-                return Err(Error::CursorExpired);
-            }
-            let (group, time, label, digits, number, id) = pos.key;
-            Ok(QueuePosition {
-                context: pos.context.try_into()?,
-                key: QueueSortKey {
-                    group,
-                    time,
-                    label,
-                    digits,
-                    number,
-                    id,
-                },
-            })
-        })
-        .transpose()?;
-    let page = entry.store.read_queue(actor, query, after, limit).await?;
-    let active = entry.source.current().await?;
-    if active.revision != page.value.settings_revision {
-        return Err(Error::StaleRevision.into());
-    }
-    let next = page
-        .value
-        .next
-        .map(|pos| {
-            let key = pos.key;
-            let token = core.encode_cursor(
-                CURSOR,
-                &Position {
-                    context: pos.context.into(),
-                    filter,
-                    key: (
-                        key.group, key.time, key.label, key.digits, key.number, key.id,
-                    ),
-                },
-            )?;
-            PageCursor::new(&token).map_err(|_| Error::Internal)
-        })
-        .transpose()?;
-    let items = page
-        .value
-        .items
-        .into_iter()
-        .map(|item| match item {
-            QueueListItem::Review(item) => {
-                project_review(&item).map(|row| dto::QueueRow::Mr(Box::new(row)))
-            }
-            QueueListItem::Unmatched(item) => {
-                Ok(dto::QueueRow::UnmatchedTicket(dto::UnmatchedTicket {
-                    key: item.ticket.key.clone(),
-                    title: item.ticket.title,
-                    status: item.status,
-                    priority: item.priority,
-                    assignee: item.assignee,
-                }))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let facets = page.value.facets;
-    let sprints = facets
-        .sprints
-        .into_iter()
-        .map(|(pair, label)| {
-            Ok(dto::SprintFacet {
-                board_id: upstream(pair.board)?,
-                id: upstream(pair.sprint)?,
-                label,
-            })
-        })
-        .collect::<Result<_, Error>>()?;
-    Ok(Json(success(
-        dto::QueuePage {
-            page: Page::new(items, next).ok_or(Error::Internal)?,
-            total_rows: count(page.value.total)?,
-            total_mrs: count(page.value.total_mrs)?,
-            facets: dto::QueueFacets {
-                boards: labels(facets.boards)?,
-                projects: labels(facets.projects)?,
-                authors: labels(facets.authors)?,
-                sprints,
-                hide_reviewed: count(facets.hide_reviewed)?,
-                hide_in_progress: count(facets.hide_in_progress)?,
-            },
-            sync: reviewq_core::queue::queue_sync(&active, page.value.sync),
-            settings_revision: page.value.settings_revision,
-        },
-        page.cursor,
-    )?))
-}
-
-fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, Error> {
-    values
-        .into_iter()
-        .map(|item| {
-            Ok(dto::NamedUpstreamId {
-                id: upstream(item.id)?,
-                label: item.label,
-            })
-        })
-        .collect()
-}
-
-fn upstream(value: u64) -> Result<UpstreamIdDto, Error> {
-    UpstreamIdDto::try_from(value).map_err(|_| Error::Internal)
+    Ok(Json(
+        entry
+            .core
+            .queue()
+            .list(&entry.source, actor, query, limit, cursor.as_deref())
+            .await?,
+    ))
 }
 
 fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), Error> {

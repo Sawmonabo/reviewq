@@ -152,8 +152,6 @@ pub(super) struct Entry {
     /// The first "never started" read of each uncertain launch, for the two-read rule.
     never_started: reviewq_core::launch::NeverStartedReads,
     refresh_wakeup: Notify,
-    sprint_load: tokio::sync::Mutex<()>,
-    archive_metadata: workspace::ArchiveCache,
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
     claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
@@ -258,8 +256,6 @@ pub fn router(
         ),
         never_started: reviewq_core::launch::NeverStartedReads::default(),
         refresh_wakeup: Notify::new(),
-        sprint_load: tokio::sync::Mutex::new(()),
-        archive_metadata: workspace::ArchiveCache::default(),
         host,
         claude: runtime.claude,
         claude_interrupt: runtime.claude_interrupt,

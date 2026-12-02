@@ -4,12 +4,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::queue::{SprintPair, collect_sprint_pairs};
 use reviewq_protocol::api::queue as dto;
-use reviewq_protocol::ids::provider::UpstreamIdDto;
 
 use crate::entry::error::ApiBytes;
-use crate::entry::pages::success;
 use crate::entry::{ApiError, Entry};
 
 pub(in crate::entry) async fn load(
@@ -20,55 +17,11 @@ pub(in crate::entry) async fn load(
     let actor = entry.auth.browser_actor(&headers, true)?;
     let query: dto::sprints::LoadSprintsRequest =
         serde_json::from_slice(&body).map_err(|_| Error::InvalidRequest)?;
-    if query.pairs.is_empty() || query.pairs.len() > 32 {
-        return Err(Error::InvalidRequest.into());
-    }
-    let expected = query.expected_revision;
-    let _permit =
-        tokio::time::timeout(std::time::Duration::from_secs(30), entry.sprint_load.lock())
-            .await
-            .map_err(|_| Error::Busy)?;
-    let active = entry.source.current().await?;
-    if active.revision != expected {
-        return Err(Error::StaleRevision.into());
-    }
-    let pairs = query
-        .pairs
-        .into_iter()
-        .map(|pair| SprintPair {
-            board: pair.board_id.get(),
-            sprint: pair.sprint_id.get(),
-        })
-        .collect();
-    let missing = entry
-        .store
-        .unloaded_sprints(actor.clone(), expected, pairs)
-        .await?
-        .value;
-    let loaded = if missing.is_empty() {
-        Vec::new()
-    } else {
-        let source = active.tickets.ok_or(Error::Unavailable)?;
-        collect_sprint_pairs(source.as_ref(), &active.scope, missing).await?
-    };
-    let saved = entry.store.publish_sprints(actor, expected, loaded).await?;
-    let loaded_pairs = saved
-        .value
-        .into_iter()
-        .map(project)
-        .collect::<Result<_, _>>()?;
-    Ok(Json(success(
-        dto::sprints::LoadedSprints {
-            settings_revision: expected,
-            loaded_pairs,
-        },
-        saved.cursor,
-    )?))
-}
-
-pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, Error> {
-    Ok(dto::sprints::SprintPair {
-        board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| Error::Internal)?,
-        sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| Error::Internal)?,
-    })
+    Ok(Json(
+        entry
+            .core
+            .queue()
+            .load_sprints(&entry.source, actor, query)
+            .await?,
+    ))
 }

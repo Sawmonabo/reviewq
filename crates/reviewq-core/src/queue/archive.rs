@@ -3,25 +3,61 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::ProjectId;
-use reviewq_protocol::ids::{ReviewId, TicketKey};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::ids::numbers::{Revision, SafeCount};
+use reviewq_protocol::ids::provider::{ProjectId, UpstreamIdDto};
+use reviewq_protocol::ids::{PageCursor, ReviewId, TicketKey};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
+use reviewq_utils::wait;
 use rusqlite::{Connection, named_params};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
-use super::list::{CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, SprintPair, queue_item};
+use super::list::{
+    CACHED_ITEM_FROM, Context, ITEM_COLUMNS, SCOPE_PREDICATE, SprintPair, project_review,
+    queue_item,
+};
 use super::reviews::scope;
-use super::runs::{MR_SEARCH, RUN_IDS, RunCard, read_scope, run_ids};
-use super::{PageContext, check_limit, make_context, projection};
+use super::runs::{MR_SEARCH, RUN_IDS, RunCard, read_scope, run_ids, signature};
+use super::{LOCK_WAIT, PageContext, Queue, check_limit, make_context, projection, sprints};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::rows::{parse, text};
-use crate::settings;
 use crate::settings::workspace::WorkspaceScope;
+use crate::settings::{self, RuntimeSources};
+
+const CURSOR: &[u8] = b"reviewq-archived-reviews-v1";
+
+/// The boards' membership of the archived reviews, kept for 300 seconds when every board
+/// answered and for 30 when one did not. One entry, for the scope it was read under.
+#[derive(Default)]
+pub(super) struct ArchiveCache {
+    current: Mutex<Option<CachedMetadata>>,
+}
+
+struct CachedMetadata {
+    coverage: Arc<ArchiveScope>,
+    membership: Arc<ArchiveMetadata>,
+    generation: [u8; 16],
+    expires: Instant,
+}
+
+/// The archive page's cursor: where the page ended, under which filter and membership.
+#[derive(Deserialize, Serialize)]
+struct Cursor {
+    context: Context,
+    fingerprint: [u8; 32],
+    metadata: [u8; 16],
+    latest: Option<i64>,
+    review: String,
+}
 
 #[derive(Eq, PartialEq)]
 pub struct ArchiveScope {
@@ -132,7 +168,182 @@ impl ArchiveStore for Core {
     }
 }
 
-pub async fn read_archive_metadata(
+impl Queue<'_> {
+    /// The archive page under `query`, after the position `cursor` holds.
+    pub async fn archive(
+        &self,
+        sources: &RuntimeSources,
+        actor: Actor,
+        query: ArchiveFilter,
+        limit: u16,
+        cursor: Option<&str>,
+    ) -> Result<dto::archive::ArchivePageResponse, Error> {
+        let fingerprint = signature(&(
+            &query.search,
+            query.from,
+            query.until,
+            query
+                .pairs
+                .iter()
+                .map(|pair| (pair.board, pair.sprint))
+                .collect::<Vec<_>>(),
+        ))?;
+        let (scope, metadata, generation) = self.metadata(sources, &actor).await?;
+        let generation = if query.pairs.is_empty() {
+            [0; 16]
+        } else {
+            generation
+        };
+        let core = self.core;
+        let after = cursor
+            .map(|token| {
+                let cursor: Cursor = core.decode_cursor(CURSOR, token)?;
+                if cursor.fingerprint != fingerprint || cursor.metadata != generation {
+                    return Err(Error::CursorExpired);
+                }
+                Ok(ArchivePosition {
+                    context: cursor.context.try_into()?,
+                    latest: cursor.latest,
+                    review: cursor.review.parse().map_err(|_| Error::InvalidRequest)?,
+                })
+            })
+            .transpose()?;
+        let limited = scope.limited;
+        let page = core
+            .read_archive(actor, scope, query, metadata.clone(), after, limit)
+            .await?;
+        let next = page
+            .value
+            .next
+            .map(|position| {
+                let token = core.encode_cursor(
+                    CURSOR,
+                    &Cursor {
+                        context: position.context.into(),
+                        fingerprint,
+                        metadata: generation,
+                        latest: position.latest,
+                        review: position.review.to_string(),
+                    },
+                )?;
+                PageCursor::new(&token).map_err(|_| Error::Internal)
+            })
+            .transpose()?;
+        let items = page
+            .value
+            .items
+            .into_iter()
+            .map(|item| {
+                let membership = if item.membership.complete {
+                    dto::ArchiveMembership::Verified
+                } else if !item.membership.pairs.is_empty() {
+                    dto::ArchiveMembership::Partial
+                } else {
+                    dto::ArchiveMembership::Unknown
+                };
+                Ok(dto::archive::ArchiveItem {
+                    card: dto::runs::RunCard {
+                        review: project_review(&item.card.review)?,
+                        run_ids: item.card.runs.into_iter().collect(),
+                    },
+                    latest_matching_review_at: item
+                        .latest
+                        .and_then(Timestamp::from_unix_milliseconds),
+                    date_source: item.date.map(|source| match source {
+                        ArchiveDate::Decision => dto::ArchiveDate::Decision,
+                        ArchiveDate::Report => dto::ArchiveDate::Report,
+                        ArchiveDate::Followup => dto::ArchiveDate::Followup,
+                    }),
+                    sprint_pairs: item
+                        .membership
+                        .pairs
+                        .into_iter()
+                        .map(sprints::project)
+                        .collect::<Result<_, _>>()?,
+                    membership,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let boards = metadata
+            .boards
+            .iter()
+            .map(|board| {
+                Ok(dto::archive::ArchiveBoard {
+                    id: UpstreamIdDto::try_from(board.id).map_err(|_| Error::Internal)?,
+                    label: board.label.clone(),
+                    available: board.available && !limited,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Success {
+            data: dto::archive::ArchivePage {
+                page: Page::new(items, next).ok_or(Error::Internal)?,
+                total_archived: SafeCount::new(page.value.total).ok_or(Error::Internal)?,
+                total_matching: SafeCount::new(page.value.matching).ok_or(Error::Internal)?,
+                boards,
+            },
+            cursor: page.cursor,
+        })
+    }
+
+    /// The archive's scope and the boards' membership of it, from the cache while it holds
+    /// for the same scope. The cache's lock is held until both are read.
+    async fn metadata(
+        &self,
+        sources: &RuntimeSources,
+        actor: &Actor,
+    ) -> Result<(Arc<ArchiveScope>, Arc<ArchiveMetadata>, [u8; 16]), Error> {
+        let mut cache = wait::until(
+            tokio::time::Instant::now() + LOCK_WAIT,
+            self.core.0.queue.archive.current.lock(),
+        )
+        .await
+        .map_err(|_| Error::Busy)?;
+        let scope = self.core.archive_scope(actor.clone()).await?.value;
+        let active = sources.current().await?;
+        if scope.settings != active.revision {
+            return Err(Error::StaleRevision);
+        }
+        if let Some(cached) = cache
+            .as_ref()
+            .filter(|cached| cached.coverage.as_ref() == &scope && cached.expires > Instant::now())
+        {
+            return Ok((
+                cached.coverage.clone(),
+                cached.membership.clone(),
+                cached.generation,
+            ));
+        }
+        let membership =
+            read_archive_metadata(&active.scope, active.tickets.as_deref(), &scope.targets).await?;
+        let ttl = if membership.boards.iter().all(|board| board.available) {
+            300
+        } else {
+            30
+        };
+        let generation = if let Some(previous) = cache.as_ref().filter(|previous| {
+            previous.coverage.as_ref() == &scope
+                && previous.membership.membership == membership.membership
+        }) {
+            previous.generation
+        } else {
+            let mut next = [0; 16];
+            getrandom::fill(&mut next).map_err(|_| Error::Internal)?;
+            next
+        };
+        let scope = Arc::new(scope);
+        let membership = Arc::new(membership);
+        *cache = Some(CachedMetadata {
+            coverage: scope.clone(),
+            membership: membership.clone(),
+            generation,
+            expires: Instant::now() + Duration::from_secs(ttl),
+        });
+        Ok((scope, membership, generation))
+    }
+}
+
+async fn read_archive_metadata(
     scope: &WorkspaceScope,
     source: Option<&dyn IssueTrackerConnection>,
     targets: &[ArchiveTarget],

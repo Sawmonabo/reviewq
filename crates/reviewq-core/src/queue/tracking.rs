@@ -1,19 +1,25 @@
 //! Tracking a merge request by hand, and the tickets a retained review keeps.
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::queue::tracking as dto;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_protocol::ids::{ReviewId, TicketKey};
+use reviewq_protocol::reply::Success;
 use rusqlite::{Connection, params};
 
+use super::Queue;
 use super::reviews::{check_observation, configured, save_observations, source};
 use crate::Core;
 use crate::Error;
+use crate::access::JIRA;
 use crate::actor::Actor;
+use crate::error::ProblemKind;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::issue_trackers::provider::TicketIdentity;
-use crate::settings;
+use crate::settings::{self, RuntimeSources};
+use crate::workspace::WorkspaceStore;
 
 pub struct TrackReview {
     pub settings: Revision,
@@ -136,6 +142,63 @@ impl TrackingStore for Core {
                     .collect::<Result<Vec<String>,_>>()?;
                 snapshot(db, TicketAuthority { settings:settings::revision(db)?, estimate_fields })
             }).await
+        })
+    }
+}
+
+impl Queue<'_> {
+    /// Tracks the merge request at the request's address, with the tickets it names that the
+    /// issue tracker knows.
+    pub async fn track(
+        &self,
+        sources: &RuntimeSources,
+        actor: Actor,
+        request: dto::TrackReviewRequest,
+    ) -> Result<dto::TrackReviewResponse, Error> {
+        let expected = request.expected_revision;
+        let active = sources.current().await?;
+        let scope = self.core.workspace_context(actor.clone()).await?;
+        if expected != active.revision || expected != scope.value.revision {
+            return Err(Error::StaleRevision);
+        }
+        let source = active.reader.ok_or(Error::Unavailable)?.reviews;
+        let prospective = source
+            .trackable_review(scope.value.projects, request.url)
+            .await?;
+        let mut tickets = Vec::new();
+        if !prospective.candidate_tickets.is_empty() {
+            let tracker = active.tickets.ok_or_else(|| {
+                Error::Provider(JIRA.problem(ProblemKind::TicketUnverified, None))
+            })?;
+            for key in prospective.candidate_tickets {
+                // Text such as `UTF-8` or `SHA-256` reads like a key. A candidate the issue
+                // tracker answers no issue for, because none has that key or the saved account
+                // may not see it, is not linked; one it could not check still stops the track.
+                if let Some(ticket) = tracker.issue_identity(key).await? {
+                    tickets.push(ticket);
+                }
+            }
+        }
+        let committed = TrackingStore::track(
+            self.core,
+            actor,
+            TrackReview {
+                settings: expected,
+                before: scope.cursor,
+                review: prospective.review,
+                tickets,
+            },
+        )
+        .await?;
+        let id = committed.value.review.identity;
+        Ok(Success {
+            data: dto::TrackedReview {
+                review_id: committed.value.id.clone(),
+                project_id: id.project_id(),
+                iid: id.iid(),
+                source_sha: committed.value.review.head_sha.clone(),
+            },
+            cursor: committed.cursor,
         })
     }
 }

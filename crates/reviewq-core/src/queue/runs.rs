@@ -1,18 +1,26 @@
 //! The run cards page: the reviews with a run, by stage.
 
 use futures_util::future::BoxFuture;
-use reviewq_protocol::api::queue::RunStage;
-use reviewq_protocol::ids::{ReviewId, RunId};
+use reviewq_protocol::api::queue::{self as dto, RunStage};
+use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::{PageCursor, ReviewId, RunId};
+use reviewq_protocol::reply::{Page, Success};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use super::list::{CACHED_ITEM_FROM, ITEM_COLUMNS, QueueItem, SCOPE_PREDICATE, queue_item};
+use super::list::{
+    CACHED_ITEM_FROM, Context, ITEM_COLUMNS, QueueItem, SCOPE_PREDICATE, project_review, queue_item,
+};
 use super::reviews::{ReadScope, scope};
-use super::{PageContext, check_limit, make_context, projection};
+use super::{PageContext, Queue, check_limit, make_context, projection};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::rows::{parse, text};
+
+const RUNS: &[u8] = b"reviewq-run-cards-v1";
 
 pub(super) const MR_SEARCH: &str = "(:search='' OR instr(reviewq_fold(r.title),:search)>0
       OR instr(reviewq_fold(r.project_path),:search)>0
@@ -57,6 +65,15 @@ pub struct StageCounts {
     pub archived: u64,
 }
 
+/// The run cards page's cursor: where the page ended, under which filter.
+#[derive(Deserialize, Serialize)]
+struct RunPosition {
+    context: Context,
+    filter: [u8; 32],
+    activity: i64,
+    review: String,
+}
+
 pub trait WorkspaceQueue: Send + Sync {
     fn run_cards(
         &self,
@@ -82,6 +99,94 @@ impl WorkspaceQueue for Core {
                 .await
         })
     }
+}
+
+impl Queue<'_> {
+    /// The run cards page under `filter`, after the position `cursor` holds.
+    pub async fn runs(
+        &self,
+        actor: Actor,
+        filter: RunCardsFilter,
+        limit: u16,
+        cursor: Option<&str>,
+    ) -> Result<dto::runs::RunCardsResponse, Error> {
+        if filter.search.chars().count() > 200 {
+            return Err(Error::InvalidRequest);
+        }
+        if !(1..=super::MAX_QUEUE_PAGE).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let stage = filter.stage;
+        let signed = signature(&(
+            stage.map(RunStage::as_str),
+            filter.reason.as_deref(),
+            filter.has_questions,
+            &filter.search,
+        ))?;
+        let core = self.core;
+        let after = cursor
+            .map(|token| {
+                let position: RunPosition = core.decode_cursor(RUNS, token)?;
+                if position.filter != signed {
+                    return Err(Error::CursorExpired);
+                }
+                Ok(RunCardsPosition {
+                    context: position.context.try_into()?,
+                    activity: position.activity,
+                    review: position.review.parse().map_err(|_| Error::InvalidRequest)?,
+                })
+            })
+            .transpose()?;
+        let page = core.run_cards(actor, filter, after, limit).await?;
+        let next = page
+            .value
+            .next
+            .map(|position| {
+                let token = core.encode_cursor(
+                    RUNS,
+                    &RunPosition {
+                        context: position.context.into(),
+                        filter: signed,
+                        activity: position.activity,
+                        review: position.review.to_string(),
+                    },
+                )?;
+                PageCursor::new(&token).map_err(|_| Error::Internal)
+            })
+            .transpose()?;
+        let items = page
+            .value
+            .items
+            .into_iter()
+            .map(|item| {
+                Ok(dto::runs::RunCard {
+                    review: project_review(&item.review)?,
+                    run_ids: item.runs.into_iter().collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let counts = page.value.counts;
+        Ok(Success {
+            data: dto::runs::RunCards {
+                page: Page::new(items, next).ok_or(Error::Internal)?,
+                stage_counts: dto::runs::StageCounts {
+                    needs_input: SafeCount::new(counts.needs_input).ok_or(Error::Internal)?,
+                    working: SafeCount::new(counts.working).ok_or(Error::Internal)?,
+                    waiting: SafeCount::new(counts.waiting).ok_or(Error::Internal)?,
+                    archived: SafeCount::new(counts.archived).ok_or(Error::Internal)?,
+                },
+                total_matching: SafeCount::new(page.value.total).ok_or(Error::Internal)?,
+            },
+            cursor: page.cursor,
+        })
+    }
+}
+
+/// The SHA-256 of a page filter's JSON, which its cursor carries so a cursor is refused under
+/// another filter.
+pub(super) fn signature(value: &impl Serialize) -> Result<[u8; 32], Error> {
+    let bytes = serde_json::to_vec(value).map_err(|_| Error::Internal)?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, Error> {

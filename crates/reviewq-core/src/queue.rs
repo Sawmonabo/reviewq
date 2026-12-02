@@ -1,6 +1,8 @@
 //! The review queue: the merge requests a refresh found or the reviewer tracks, what each
 //! needs, and the pages that list them.
 
+use std::time::Duration;
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId};
@@ -14,13 +16,13 @@ use crate::{Core, Error};
 
 pub use archive::{
     ArchiveBoard, ArchiveDate, ArchiveFilter, ArchiveItem, ArchiveMembership, ArchiveMetadata,
-    ArchivePage, ArchivePosition, ArchiveScope, ArchiveStore, ArchiveTarget, read_archive_metadata,
+    ArchivePage, ArchivePosition, ArchiveScope, ArchiveStore, ArchiveTarget,
 };
 pub use history::{HistoryPage, HistoryStart, ProjectHistoryStore};
 pub use list::{
-    CompactTicket, FocusedLaunch, QueueFacet, QueueFacets, QueueFilter, QueueItem, QueueListItem,
-    QueueOrder, QueueOwnership, QueuePage, QueuePhase, QueuePosition, QueueSortKey, ReviewSignals,
-    SprintFilter, SprintPair, UnmatchedTicket,
+    CompactTicket, Context, FocusedLaunch, QueueFacet, QueueFacets, QueueFilter, QueueItem,
+    QueueListItem, QueueOrder, QueueOwnership, QueuePage, QueuePhase, QueuePosition, QueueSortKey,
+    ReviewSignals, SprintFilter, SprintPair, UnmatchedTicket, project_review, provider,
 };
 pub use lookup::{ReviewLookup, SelectedLead};
 pub use management::{FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns};
@@ -34,7 +36,8 @@ pub use refresh::{
     queue_sync, refresh_queue,
 };
 pub use runs::{RunCard, RunCards, RunCardsFilter, RunCardsPosition, StageCounts, WorkspaceQueue};
-pub use sprints::{LoadedSprint, SprintStore, collect_sprint_pairs};
+pub use sprints::{LoadedSprint, SprintStore};
+pub use tickets::{TicketQuery, TicketReply};
 pub use tracking::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
 
 pub(crate) use discussions::record_discussions;
@@ -61,6 +64,7 @@ mod runs;
 mod signals;
 mod sprints;
 mod stage;
+mod tickets;
 mod tracking;
 
 /// The queue's tables, the views of what each review needs, and its refresh attempts. Read by
@@ -69,6 +73,8 @@ pub(crate) const SCHEMA: Schema = Schema::new("queue", &[include_str!("queue/tab
 
 /// Maximum rows in one compact queue, overview, or run-detail read.
 pub const MAX_QUEUE_PAGE: u16 = 100;
+/// How long a read waits for the archive's cache or a sprint load before answering busy.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PageContext {
@@ -94,6 +100,14 @@ impl Core {
     pub fn queue(&self) -> Queue<'_> {
         Queue { core: self }
     }
+}
+
+/// The memory the queue keeps between calls: the archive's membership cache and the lock that
+/// lets one sprint load run at a time.
+#[derive(Default)]
+pub(crate) struct State {
+    archive: archive::ArchiveCache,
+    sprint_load: tokio::sync::Mutex<()>,
 }
 
 pub trait QueueStore: Send + Sync {

@@ -1,13 +1,20 @@
 //! The queue page: its filter, order and facets, and the columns of each listed review.
 
-use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{GitSha, ReviewId, RunId, SessionKey, TicketKey};
+use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::api::reports::Coverage;
+use reviewq_protocol::api::sessions::HostProviderDto;
+use reviewq_protocol::ids::numbers::{Revision, SafeCount};
+use reviewq_protocol::ids::provider::UpstreamIdDto;
+use reviewq_protocol::ids::{GitSha, PageCursor, ReviewId, RunId, SessionKey, TicketKey};
+use reviewq_protocol::reply::{Page, Success};
+use reviewq_protocol::timestamp::Timestamp;
 use rusqlite::{Connection, Row, ToSql, named_params};
+use serde::{Deserialize, Serialize};
 
-use super::refresh::{SourceSync, read_sync};
+use super::refresh::{SourceSync, queue_sync, read_sync};
 use super::reviews::{row_identity, scope};
-use super::runs::{MR_SEARCH, read_scope};
-use super::{PageContext, make_context, projection};
+use super::runs::{MR_SEARCH, read_scope, signature};
+use super::{PageContext, Queue, QueueStore, make_context, projection};
 use crate::Error;
 use crate::actor::Actor;
 use crate::decisions::{self, Decision};
@@ -15,8 +22,10 @@ use crate::hosts::HostPhase;
 use crate::hosts::identity::HostProvider;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, parsed, parsed_optional, text};
-use crate::settings;
 use crate::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
+use crate::settings::{self, RuntimeSources};
+
+const CURSOR: &[u8] = b"reviewq-queue-filter-v1";
 
 pub(super) const ITEM_COLUMNS: &str =
     "r.review_id, r.origin, r.project_id, r.iid, r.project_path, r.title, r.head_sha, r.state, r.updated_at_ms,
@@ -218,6 +227,301 @@ pub struct QueueFacets {
 pub struct QueueFacet {
     pub id: u64,
     pub label: String,
+}
+
+/// The queue page's cursor: where the page ended, under which filter.
+#[derive(Deserialize, Serialize)]
+struct Position {
+    context: Context,
+    filter: [u8; 32],
+    key: (i64, i64, String, i64, String, String),
+}
+
+/// A page's context as a page cursor carries it.
+#[derive(Serialize, Deserialize)]
+pub struct Context {
+    generation: u64,
+    authority: [u8; 32],
+    limit: u16,
+    projection: Option<i64>,
+}
+
+impl From<PageContext> for Context {
+    fn from(context: PageContext) -> Self {
+        Self {
+            generation: context.generation.get(),
+            authority: context.authority,
+            limit: context.limit,
+            projection: context.projection,
+        }
+    }
+}
+
+impl TryFrom<Context> for PageContext {
+    type Error = Error;
+
+    fn try_from(context: Context) -> Result<Self, Error> {
+        Ok(Self {
+            generation: context
+                .generation
+                .try_into()
+                .map_err(|_| Error::CursorExpired)?,
+            authority: context.authority,
+            limit: context.limit,
+            projection: context.projection,
+        })
+    }
+}
+
+impl Queue<'_> {
+    /// The queue page under `query`, after the position `cursor` holds.
+    pub async fn list(
+        &self,
+        sources: &RuntimeSources,
+        actor: Actor,
+        query: QueueFilter,
+        limit: u16,
+        cursor: Option<&str>,
+    ) -> Result<dto::QueuePageResponse, Error> {
+        let filter = signature(&(
+            query.empty_scope,
+            &query.boards,
+            &query.projects,
+            query.sprint as u8,
+            query
+                .pairs
+                .iter()
+                .map(|pair| (pair.board, pair.sprint))
+                .collect::<Vec<_>>(),
+            query.ownership as u8,
+            query.author,
+            query.phase as u8,
+            query.hide_reviewed,
+            query.hide_in_progress,
+            &query.search,
+            query.order as u8,
+        ))?;
+        let core = self.core;
+        let after = cursor
+            .map(|cursor| {
+                let pos: Position = core.decode_cursor(CURSOR, cursor)?;
+                if pos.filter != filter {
+                    return Err(Error::CursorExpired);
+                }
+                let (group, time, label, digits, number, id) = pos.key;
+                Ok(QueuePosition {
+                    context: pos.context.try_into()?,
+                    key: QueueSortKey {
+                        group,
+                        time,
+                        label,
+                        digits,
+                        number,
+                        id,
+                    },
+                })
+            })
+            .transpose()?;
+        let page = core.read_queue(actor, query, after, limit).await?;
+        let active = sources.current().await?;
+        if active.revision != page.value.settings_revision {
+            return Err(Error::StaleRevision);
+        }
+        let next = page
+            .value
+            .next
+            .map(|pos| {
+                let key = pos.key;
+                let token = core.encode_cursor(
+                    CURSOR,
+                    &Position {
+                        context: pos.context.into(),
+                        filter,
+                        key: (
+                            key.group, key.time, key.label, key.digits, key.number, key.id,
+                        ),
+                    },
+                )?;
+                PageCursor::new(&token).map_err(|_| Error::Internal)
+            })
+            .transpose()?;
+        let items = page
+            .value
+            .items
+            .into_iter()
+            .map(|item| match item {
+                QueueListItem::Review(item) => {
+                    project_review(&item).map(|row| dto::QueueRow::Mr(Box::new(row)))
+                }
+                QueueListItem::Unmatched(item) => {
+                    Ok(dto::QueueRow::UnmatchedTicket(dto::UnmatchedTicket {
+                        key: item.ticket.key.clone(),
+                        title: item.ticket.title,
+                        status: item.status,
+                        priority: item.priority,
+                        assignee: item.assignee,
+                    }))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let facets = page.value.facets;
+        let sprints = facets
+            .sprints
+            .into_iter()
+            .map(|(pair, label)| {
+                Ok(dto::SprintFacet {
+                    board_id: upstream(pair.board)?,
+                    id: upstream(pair.sprint)?,
+                    label,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Success {
+            data: dto::QueuePage {
+                page: Page::new(items, next).ok_or(Error::Internal)?,
+                total_rows: SafeCount::new(page.value.total).ok_or(Error::Internal)?,
+                total_mrs: SafeCount::new(page.value.total_mrs).ok_or(Error::Internal)?,
+                facets: dto::QueueFacets {
+                    boards: labels(facets.boards)?,
+                    projects: labels(facets.projects)?,
+                    authors: labels(facets.authors)?,
+                    sprints,
+                    hide_reviewed: SafeCount::new(facets.hide_reviewed).ok_or(Error::Internal)?,
+                    hide_in_progress: SafeCount::new(facets.hide_in_progress)
+                        .ok_or(Error::Internal)?,
+                },
+                sync: queue_sync(&active, page.value.sync),
+                settings_revision: page.value.settings_revision,
+            },
+            cursor: page.cursor,
+        })
+    }
+}
+
+/// One listed review as the queue, run and archive pages and the agent tools reply with it.
+pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
+    let source = &item.source;
+    let mr_state = source.state;
+    let signals = &item.signals;
+    let (run_stage, reason_kind) = match signals
+        .stage_reason
+        .as_deref()
+        .and_then(|value| value.split_once('/'))
+    {
+        Some((stage, reason)) => {
+            let stage = match stage {
+                "archived" => dto::RunStage::Archived,
+                "working" => dto::RunStage::Working,
+                "waiting" => dto::RunStage::Waiting,
+                "needs_input" => dto::RunStage::NeedsInput,
+                _ => return Err(Error::Internal),
+            };
+            let reason = reason
+                .parse::<dto::StageReason>()
+                .map_err(|_| Error::Internal)?;
+            (Some(stage), Some(reason))
+        }
+        None => (None, None),
+    };
+    Ok(dto::MergeRequestRow {
+        review_id: item.review_id.clone(),
+        project_id: source.identity.project_id(),
+        project_path: source.project_path.clone(),
+        iid: source.identity.iid(),
+        title: source.title.clone(),
+        tickets: item
+            .tickets
+            .iter()
+            .map(|ticket| {
+                Ok(dto::CompactTicket {
+                    key: ticket.key.clone(),
+                    title: ticket.title.clone(),
+                })
+            })
+            .collect::<Result<_, Error>>()?,
+        author: source
+            .author
+            .as_ref()
+            .map(|author| {
+                Ok::<_, Error>(dto::NamedUpstreamId {
+                    id: UpstreamIdDto::try_from(author.id).map_err(|_| Error::Internal)?,
+                    label: author.username.clone(),
+                })
+            })
+            .transpose()?,
+        source_sha: source.head_sha.clone(),
+        mr_state,
+        queue_state: match signals.queue_state.as_str() {
+            "archive" => dto::QueueStatus::Archive,
+            "needs_review" => dto::QueueStatus::NeedsReview,
+            "followup" => dto::QueueStatus::Followup,
+            "reviewed" => dto::QueueStatus::Reviewed,
+            "waiting_author" => dto::QueueStatus::WaitingAuthor,
+            _ => return Err(Error::Internal),
+        },
+        updated_at: Timestamp::from_unix_milliseconds(source.updated_at_ms)
+            .ok_or(Error::Internal)?,
+        draft: source.draft,
+        own: signals.own,
+        our_comments: SafeCount::new(signals.our_comments).ok_or(Error::Internal)?,
+        unread_replies: SafeCount::new(signals.unread_replies).ok_or(Error::Internal)?,
+        personal_approval: signals.personal_approval,
+        registered_lead_count: SafeCount::new(item.registered_lead_count).ok_or(Error::Internal)?,
+        run_stage,
+        reason_kind,
+        has_agent_questions: signals.has_questions,
+        focused_run_id: signals.run.clone(),
+        focus_session_key: signals.focus.clone(),
+        focused_provider: signals.focused_provider.map(provider),
+        focused_activity: signals.focused_activity.map(|phase| match phase {
+            HostPhase::Idle => dto::FocusedActivity::Idle,
+            HostPhase::Working => dto::FocusedActivity::Working,
+            HostPhase::Blocked => dto::FocusedActivity::Blocked,
+            HostPhase::Failed => dto::FocusedActivity::Failed,
+        }),
+        registered_providers: signals
+            .registered_providers
+            .iter()
+            .copied()
+            .map(provider)
+            .collect(),
+        unread_non_reply_count: SafeCount::new(signals.unread_non_reply_count)
+            .ok_or(Error::Internal)?,
+        current_disposition: item
+            .decision
+            .disposition
+            .filter(|_| item.decision.reviewed_sha.as_ref() == Some(&source.head_sha)),
+        focused_lead_name: signals.focused_lead_name.clone(),
+        focused_launch: signals
+            .focused_launch
+            .as_ref()
+            .map(|launch| dto::FocusedLaunch {
+                observed_model: launch.observed_model.clone(),
+                observed_effort: launch.observed_effort.clone(),
+                requested_model: launch.requested_model.clone(),
+                requested_effort: launch.requested_effort.clone(),
+            }),
+        focused_report_reviewed_sha: signals.focused_report_reviewed_sha.clone(),
+        full_mr_reviewed_sha: signals.full_mr_reviewed_sha.clone(),
+        coverage: match signals.coverage.as_deref() {
+            Some("full_mr") => Some(Coverage::FullMr),
+            Some("selected_threads") => Some(Coverage::SelectedThreads),
+            None => None,
+            _ => return Err(Error::Internal),
+        },
+        last_activity_at: signals
+            .run
+            .as_ref()
+            .and_then(|_| Timestamp::from_unix_milliseconds(signals.last_activity_ms)),
+    })
+}
+
+/// The wire form of an agent's kind.
+pub fn provider(value: HostProvider) -> HostProviderDto {
+    match value {
+        HostProvider::Codex => HostProviderDto::Codex,
+        HostProvider::Claude => HostProviderDto::Claude,
+    }
 }
 
 pub(super) fn queue(
@@ -515,6 +819,22 @@ fn facets(
         });
     }
     Ok(values)
+}
+
+fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, Error> {
+    values
+        .into_iter()
+        .map(|item| {
+            Ok(dto::NamedUpstreamId {
+                id: upstream(item.id)?,
+                label: item.label,
+            })
+        })
+        .collect()
+}
+
+fn upstream(value: u64) -> Result<UpstreamIdDto, Error> {
+    UpstreamIdDto::try_from(value).map_err(|_| Error::Internal)
 }
 
 fn positive(value: i64) -> Result<u64, Error> {

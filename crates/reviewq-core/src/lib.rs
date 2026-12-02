@@ -90,6 +90,7 @@ impl Core {
             display_builds,
             markdown: markdown::State::new(),
             decisions: decisions::State::default(),
+            queue: queue::State::default(),
         })))
     }
 
@@ -139,6 +140,8 @@ struct Inner {
     markdown: markdown::State,
     /// The checkpoints the review page handed out.
     decisions: decisions::State,
+    /// The archive's membership cache and the sprint-load lock.
+    queue: queue::State,
 }
 
 /// What the program passes in: what is not in the database.
