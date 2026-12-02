@@ -6,7 +6,7 @@ import { Icon } from "../../components/Icon";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
 import { Pagination } from "../../components/Pagination";
-import type { Launch, LaunchTarget } from "../../features/queue/types";
+import type { Launch, LaunchTarget } from "../../features/launch/launch-target";
 import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useWorkspaceResource } from "../../hooks/useWorkspaceResource";
 import { formatActivityTime, reviewReasonLabel } from "../../lib/presentation";

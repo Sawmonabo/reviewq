@@ -90,6 +90,15 @@
   border-radius: 5px;
   background: var(--surface);
 }
+.launch-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow: auto;
+  padding: 10px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+}
 .picked-mr {
   padding: 12px;
   border-inline-start: 2px solid var(--focus);

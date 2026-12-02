@@ -1,5 +1,11 @@
 import { ApiResponseError } from "../../api/client";
-import type { Preview, Receipt, RunStartRequest } from "../../api/generated";
+import type {
+  LaunchWaitMs,
+  LongDeadlineMs,
+  Preview,
+  Receipt,
+  RunStartRequest,
+} from "../../api/generated";
 import { cancelRun, prepareRun, startRun } from "../../api/launch";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 
@@ -44,12 +50,19 @@ export type PendingLaunch = {
 };
 
 /**
+ * Where this tab's delivery of a saved launch stands, read from its stored fields: refused for
+ * good, delivered to the service, waiting to be prepared again and sent, waiting to be sent, or
+ * with nothing to send and no receipt to read. Being cancelled is a flag on top of it.
+ */
+type PendingLaunchState = "refused" | "delivered" | "to_prepare" | "to_send" | "empty";
+
+/**
  * How long after the first uncertain receipt check a second one can settle the launch. It is the
  * service's wait between its two reads of a turnless conversation, `deadlines::LONG` in
- * `crates/reviewq-protocol/src/tools/deadlines.rs`; no shared constant reaches the browser, so
- * change both.
+ * `crates/reviewq-protocol/src/tools/deadlines.rs`; its type comes from the schema, so a change
+ * there fails the type check here.
  */
-const SECOND_CHECK_MS = 55_000;
+const SECOND_CHECK_MS: LongDeadlineMs = 55_000;
 
 /** The tab's monotonic clock, which a host waking from sleep or a clock change never steps. */
 const now = () => performance.now();
@@ -65,26 +78,33 @@ const FIRST_RESEND_MS = 1000;
 const LAST_RESEND_MS = 30_000;
 /**
  * How long after it was first sent an undelivered start ends, refused as not started within a
- * day: the day the service keeps a launch waiting in its line.
+ * day: the day the service keeps a launch waiting in its line, `LAUNCH_WAIT` in
+ * `crates/reviewq-protocol/src/api/launch.rs`, whose type comes from the schema.
  */
-const LONGEST_UNDELIVERED_MS = 24 * 60 * 60 * 1000;
+const LONGEST_UNDELIVERED_MS: LaunchWaitMs = 86_400_000;
 /** How long a refused launch stays listed after it was refused. */
 const REFUSAL_KEPT_MS = 24 * 60 * 60 * 1000;
-/** The refusal an undelivered start ends with after a day, as the service words its own. */
+/** The refusal an undelivered start ends with after a day, in the service's own words. */
 const EXPIRED = {
   code: "expired",
-  message: "The launch did not start within a day, so it left the line. Start it again.",
+  message:
+    "The launch did not start within a day of entering ReviewQ's line, so it left the line. Start it again.",
 };
 /** The refusal kept for a launch whose saved attempt was rejected. */
 const REJECTED = { code: "rejected", message: "The launch was rejected." };
-/**
- * Whether the service refused a launch for good: any error it answered as not retryable, as its
- * line ends a launch for no other. A receipt read's `not_found` means no record instead, which
- * its row handles first.
- */
-function finalRefusal(error: unknown): error is ApiResponseError {
-  return error instanceof ApiResponseError && !error.retryable;
-}
+/** The keys a start request may hold; the service refuses any other. */
+const REQUEST_KEYS = new Set([
+  "reviewId",
+  "provider",
+  "expectedSettingsRevision",
+  "sourceSha",
+  "submissionId",
+  "invocation",
+  "context",
+  "model",
+  "effort",
+]);
+
 const [pending, restoredAll] = restoreLocators();
 const listeners = new Set<() => void>();
 let snapshot: readonly PendingLaunch[] = [...pending.values()];
@@ -116,11 +136,12 @@ export function watchPendingLaunches(listener: () => void) {
 
 export function rememberPendingLaunch(value: PendingLaunch): boolean {
   const existing = pending.get(value.reviewId);
+  const state = existing && pendingLaunchState(existing);
   if (
     existing &&
     !existing.released &&
-    !existing.refusal &&
-    (existing.submissionId !== value.submissionId || !existing.delivered)
+    state !== "refused" &&
+    (existing.submissionId !== value.submissionId || state !== "delivered")
   )
     return false;
   if (existing && existing.submissionId !== value.submissionId)
@@ -136,12 +157,19 @@ export function rememberPendingLaunch(value: PendingLaunch): boolean {
  * two receipt checks the service's wait apart found it still uncertain.
  */
 export function holdsNewLaunch(item: PendingLaunch, noReceipt: ReadonlySet<string>) {
-  return !item.released && !item.refusal && (!item.delivered || !noReceipt.has(item.submissionId));
+  const state = pendingLaunchState(item);
+  return (
+    !item.released &&
+    state !== "refused" &&
+    (state !== "delivered" || !noReceipt.has(item.submissionId))
+  );
 }
 
 /** The submission a new launch of `previous`'s review reuses: its own, unless it no longer holds. */
 export function resumedSubmission(previous: PendingLaunch | undefined) {
-  return previous && !previous.released && !previous.refusal ? previous.submissionId : undefined;
+  return previous && !previous.released && pendingLaunchState(previous) !== "refused"
+    ? previous.submissionId
+    : undefined;
 }
 
 /** The start request for `preview` under `submissionId`. */
@@ -277,16 +305,6 @@ export function deliveryOf(submissionId: string) {
   return item && undelivered(item) ? "undelivered" : undefined;
 }
 
-/** Whether the service may not have `item`'s start yet. */
-function undelivered(item: PendingLaunch) {
-  return !item.delivered && !item.refusal && item.request !== undefined;
-}
-
-/** Whether this tab still sends `item`'s start. */
-function sending(item: PendingLaunch) {
-  return undelivered(item) && !item.cancelling;
-}
-
 /** Drops a launch the service has no record of and this tab cannot send, with no notice. */
 export function dropLaunch(item: PendingLaunch) {
   forget(item.reviewId, item.submissionId);
@@ -340,6 +358,17 @@ async function cancelUntilAnswered(item: PendingLaunch): Promise<"gone" | "start
   }
   forget(item.reviewId, item.submissionId);
   return "gone";
+}
+
+/** Whether the service may not have `item`'s start yet. */
+function undelivered(item: PendingLaunch) {
+  const state = pendingLaunchState(item);
+  return state === "to_prepare" || state === "to_send";
+}
+
+/** Whether this tab still sends `item`'s start. */
+function sending(item: PendingLaunch) {
+  return undelivered(item) && !item.cancelling;
 }
 
 /** Marks `item` as being cancelled, or no longer. */
@@ -398,7 +427,7 @@ async function resend(submissionId: string) {
   state.sending = new Promise<void>((resolve) => (finish = resolve));
   try {
     let request = item.request;
-    if (item.reprepare) {
+    if (pendingLaunchState(item) === "to_prepare") {
       request = await prepared(request);
       // Saved as prepared, unless it left the list or is being cancelled meanwhile.
       const current = pending.get(item.reviewId);
@@ -557,7 +586,24 @@ function restoreLocator(item: unknown): PendingLaunch | undefined {
     ...(saved && typeof refusedAt === "number" ? { refusal: saved, refusedAt } : {}),
   };
   // One with nothing to send and no receipt to read is of no use.
-  return restored.delivered || restored.refusal || restored.request ? restored : undefined;
+  return pendingLaunchState(restored) === "empty" ? undefined : restored;
+}
+
+/**
+ * Whether the service refused a launch for good: any error it answered as not retryable, as its
+ * line ends a launch for no other. A receipt read's `not_found` means no record instead, which
+ * its row handles first.
+ */
+function finalRefusal(error: unknown): error is ApiResponseError {
+  return error instanceof ApiResponseError && !error.retryable;
+}
+
+/** Where the delivery of `launch` stands, from its stored fields, tested in this order. */
+function pendingLaunchState(launch: PendingLaunch): PendingLaunchState {
+  if (launch.refusal) return "refused";
+  if (launch.delivered) return "delivered";
+  if (launch.request === undefined) return "empty";
+  return launch.reprepare ? "to_prepare" : "to_send";
 }
 
 /** `value` without the fields `keys`. */
@@ -573,19 +619,6 @@ function savedText(value: unknown, limit: number) {
     ? value
     : undefined;
 }
-
-/** The keys a start request may hold; the service refuses any other. */
-const REQUEST_KEYS = new Set([
-  "reviewId",
-  "provider",
-  "expectedSettingsRevision",
-  "sourceSha",
-  "submissionId",
-  "invocation",
-  "context",
-  "model",
-  "effort",
-]);
 
 /** A saved start request, when it still has the shape the service accepts. */
 function savedRequest(value: unknown): RunStartRequest | undefined {
@@ -640,11 +673,9 @@ function plainObject(value: unknown): value is Record<string, unknown> {
 // Undelivered starts are sent when the app loads and again whenever the tab is shown, cancels
 // still unanswered are sent again, and the launches dropped as the app loaded leave the tab's
 // storage then.
-if (typeof document !== "undefined") {
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) resendUndelivered();
-  });
-  if (!restoredAll) publish();
-  resendUndelivered();
-  for (const item of snapshot) if (item.cancelling) void cancelLaunch(item).catch(() => {});
-}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) resendUndelivered();
+});
+if (!restoredAll) publish();
+resendUndelivered();
+for (const item of snapshot) if (item.cancelling) void cancelLaunch(item).catch(() => {});

@@ -1,174 +1,28 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../api/client";
-import type { Receipt, RunStartRequest } from "../../api/generated";
+import type { Receipt } from "../../api/generated";
 import { launchReceipt } from "../../api/launch";
-import { Modal } from "../../components/Modal";
-import { Empty } from "../../components/Empty";
-import { Notice } from "../../components/Notice";
-import type { Attempt } from "./launch-actions";
-import { retryLaunch, useKeptLaunches } from "./launch-actions";
-import type { LaunchStatus, RowAction } from "./LaunchRows";
-import {
-  launchReason,
-  LaunchRefusalRow,
-  LaunchRow,
-  LaunchRows,
-  refusalStatus,
-  useLaunchStatuses,
-  waitingReason,
-} from "./LaunchRows";
+import type { Edit, Open, Retriable, RowAction } from "./launch-actions";
+import { refusedActions } from "./launch-actions";
+import type { LaunchRowState } from "./launch-row-state";
+import { launchReason, launchRowState, waitingReason } from "./launch-row-state";
+import { LaunchRow } from "./LaunchRow";
 import type { PendingLaunch } from "./pending-launches";
 import {
   cancelLaunch,
   deliveryOf,
-  draftOf,
   dropLaunch,
-  pendingLaunches,
   settleLaunchRefusal,
   startReceiptCheck,
   watchPendingLaunches,
 } from "./pending-launches";
-import type { LaunchTarget } from "./types";
+import {
+  FOLLOW_MS,
+  UNCERTAIN_FIRST_MS,
+  UNCERTAIN_LAST_MS,
+  useReceiptPolling,
+} from "./useReceiptPolling";
 import { useSecondReceiptCheck } from "./useSecondReceiptCheck";
-
-type Open = (review: string, run: string) => void;
-
-/** How often a card reads the receipt of a launch still in line or starting. */
-const FOLLOW_MS = 2000;
-
-/**
- * How often a card reads again the receipt of an uncertain launch while the tab is shown, which
- * the service settles against the host's own record: 5 s, doubling to 60 s.
- */
-const UNCERTAIN_FIRST_MS = 5000;
-const UNCERTAIN_LAST_MS = 60_000;
-
-export function LaunchReceipts({
-  onOpen,
-  onEdit,
-  onClose,
-}: {
-  readonly onOpen: Open;
-  readonly onEdit: Edit;
-  readonly onClose: () => void;
-}) {
-  const pending = useSyncExternalStore(watchPendingLaunches, pendingLaunches);
-  const { rows, drop, replace } = useKeptLaunches(pending);
-  const [statuses, report] = useLaunchStatuses();
-  const [notice, setNotice] = useState<string>();
-  function retry(item: Retriable) {
-    const attempt = retryLaunch(item);
-    if (attempt) replace(item.submissionId, attempt.item);
-    else setNotice("A launch for this review still needs to be reconciled.");
-  }
-  return (
-    <Modal title="Pending launches" onClose={onClose}>
-      {notice && <Notice>{notice}</Notice>}
-      {rows.length === 0 ? (
-        <Empty title="No pending launches" />
-      ) : (
-        <LaunchRows statuses={rows.flatMap((item) => statuses.get(item.submissionId) ?? [])}>
-          {rows.map((item) => (
-            <LaunchReceiptCard
-              key={item.submissionId}
-              item={item}
-              onOpen={onOpen}
-              onStatus={report}
-              onGone={() => drop(item.submissionId)}
-              onRetry={retry}
-              onEdit={onEdit}
-            />
-          ))}
-        </LaunchRows>
-      )}
-    </Modal>
-  );
-}
-
-/** A launch with the options it was started with, which Retry and Edit start again from. */
-type Retriable = PendingLaunch & { readonly request: RunStartRequest };
-
-/**
- * Opens the launch form for one MR, filled in with a refused start's options, `target` when the
- * caller knows it.
- */
-export type Edit = (request: RunStartRequest, target?: LaunchTarget) => void;
-
-/**
- * What a refused row offers: start again as the MR is now, or change the options first, with
- * the skill arguments as typed. Either one takes the refused launch out of the list.
- */
-function refusedActions(
-  item: PendingLaunch,
-  onRetry: ((item: Retriable) => void) | undefined,
-  onEdit: Edit | undefined,
-): RowAction[] {
-  const { request } = item;
-  if (!request) return [];
-  const edit = (handle: Edit) => {
-    dropLaunch(item);
-    handle(draftOf({ ...item, request }));
-  };
-  return [
-    ...(onRetry ? [{ label: "Retry", run: () => onRetry({ ...item, request }) }] : []),
-    ...(onEdit ? [{ label: "Edit", run: () => edit(onEdit) }] : []),
-  ];
-}
-
-/** The launches the panel started, in the order of `targets`, under their count. */
-export function StartedLaunches({
-  attempts,
-  targets,
-  onOpen,
-  onRetry,
-  onEdit,
-  onGone,
-}: {
-  readonly attempts: readonly Attempt[];
-  readonly targets: readonly LaunchTarget[];
-  readonly onOpen: Open;
-  readonly onRetry: (item: Retriable) => void;
-  readonly onEdit: Edit;
-  readonly onGone: (submissionId: string) => void;
-}) {
-  const [statuses, report] = useLaunchStatuses();
-  // Starts answer in any order; their rows keep the order of the targets.
-  const place = (attempt: Attempt) =>
-    targets.findIndex((target) => target.reviewId === attempt.item.reviewId);
-  return (
-    <LaunchRows
-      statuses={attempts.flatMap((attempt) =>
-        attempt.refused
-          ? [refusalStatus(attempt.error)]
-          : (statuses.get(attempt.item.submissionId) ?? []),
-      )}
-    >
-      {[...attempts]
-        .sort((first, second) => place(first) - place(second))
-        .map(({ item, refused, error, receipt }) =>
-          refused ? (
-            <LaunchRefusalRow
-              key={item.submissionId}
-              item={item}
-              error={error}
-              actions={refusedActions(item, onRetry, onEdit)}
-            />
-          ) : (
-            <LaunchReceiptCard
-              key={item.submissionId}
-              item={item}
-              onOpen={onOpen}
-              initialReceipt={receipt}
-              onStatus={report}
-              onGone={() => onGone(item.submissionId)}
-              onRetry={onRetry}
-              onEdit={onEdit}
-            />
-          ),
-        )}
-    </LaunchRows>
-  );
-}
 
 /**
  * One launch's row, which follows its receipt until the outcome is known. A start the service
@@ -188,8 +42,8 @@ export function LaunchReceiptCard({
 }: {
   readonly item: PendingLaunch;
   readonly onOpen: Open;
-  /** Hears each status this row shows, for the count above the rows. */
-  readonly onStatus?: ((submissionId: string, status: LaunchStatus) => void) | undefined;
+  /** Hears each state this row shows, for the count above the rows. */
+  readonly onStatus?: ((submissionId: string, status: LaunchRowState) => void) | undefined;
   readonly onReceipt?: (receipt: Receipt) => void;
   readonly onNoReceipt?: () => void;
   readonly initialReceipt?: Receipt | undefined;
@@ -225,37 +79,12 @@ export function LaunchReceiptCard({
     !undelivered &&
     (unread || result.state === "queued" || result.state === "pending");
   const uncertain = !refusal && result?.state === "uncertain";
-  const followNow = useEffectEvent(follow);
-  useEffect(() => {
-    if (!following) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
-      if (!document.hidden) await followNow();
-      if (!stopped) timer = setTimeout(() => void tick(), FOLLOW_MS);
-    };
-    timer = setTimeout(() => void tick(), unread ? 0 : FOLLOW_MS);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [following, unread]);
-  useEffect(() => {
-    if (!uncertain) return;
-    let stopped = false;
-    let delay = UNCERTAIN_FIRST_MS;
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
-      if (!document.hidden) await followNow();
-      delay = Math.min(delay * 2, UNCERTAIN_LAST_MS);
-      if (!stopped) timer = setTimeout(() => void tick(), delay);
-    };
-    timer = setTimeout(() => void tick(), delay);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [uncertain]);
+  useReceiptPolling(following ? (unread ? 0 : FOLLOW_MS) : undefined, () => FOLLOW_MS, follow);
+  useReceiptPolling(
+    uncertain ? UNCERTAIN_FIRST_MS : undefined,
+    (previous) => Math.min(previous * 2, UNCERTAIN_LAST_MS),
+    follow,
+  );
 
   function resolved(receipt: Receipt, settle: (receipt: Receipt) => void) {
     onReceipt?.(receipt);
@@ -320,21 +149,7 @@ export function LaunchReceiptCard({
   }
 
   const run = result?.state === "confirmed" ? result.runId : null;
-  const status: LaunchStatus = run
-    ? "running"
-    : refusal
-      ? refusalStatus(refusal.error)
-      : result?.state === "rejected"
-        ? "rejected"
-        : result === undefined
-          ? undelivered
-            ? "queued"
-            : "checking"
-          : result.state === "pending"
-            ? "starting"
-            : result.state === "queued"
-              ? "queued"
-              : "unconfirmed";
+  const status = launchRowState(result, refusal, undelivered);
   const report = useEffectEvent(() => onStatus?.(item.submissionId, status));
   useEffect(() => report(), [status]);
 

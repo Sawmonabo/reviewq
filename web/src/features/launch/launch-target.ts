@@ -1,4 +1,5 @@
 import type { CompactTicket } from "../../api/generated";
+import { readOverview } from "../../api/review";
 
 export type LaunchTarget = {
   readonly reviewId: string;
@@ -13,3 +14,9 @@ export type LaunchTarget = {
 export type LaunchMode = "prepare" | "pick" | "register" | "receipts";
 
 export type Launch = (mode: LaunchMode, targets?: readonly LaunchTarget[]) => void;
+
+/** The launch target of the review `reviewId` as it is now, as the launch form opens it. */
+export async function launchTargetOf(reviewId: string): Promise<LaunchTarget> {
+  const { data } = await readOverview(reviewId, new AbortController().signal);
+  return { ...data.review, webUrl: data.webUrl };
+}

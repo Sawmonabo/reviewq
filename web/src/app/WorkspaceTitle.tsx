@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { ActionMenu } from "../components/ActionMenu";
 import { Icon } from "../components/Icon";
 import { BrowserAlertsButton } from "../features/notifications/BrowserAlertsButton";
-import type { LaunchMode } from "../features/queue/types";
+import type { LaunchMode } from "../features/launch/launch-target";
 import { WorkspaceWarning } from "./connection/WorkspaceWarning";
 import type { WorkspaceConnection } from "./connection/useWorkspaceConnection";
 import type { Route } from "./selection";

@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
-import type { LaunchTarget } from "./types";
+import type { LaunchTarget } from "./launch-target";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
+import { isMergeRequestUrl } from "./merge-request-link";
 
 export function LaunchTargetPicker({
   choices,
@@ -139,18 +140,4 @@ export function LaunchTargetPicker({
       </details>
     </div>
   );
-}
-
-export function isMergeRequestUrl(value: string) {
-  try {
-    const url = new URL(value.trim());
-    return (
-      (url.protocol === "https:" || url.protocol === "http:") &&
-      !url.username &&
-      !url.password &&
-      /^\/[^/]+(?:\/[^/]+)+\/-\/merge_requests\/[1-9]\d*$/.test(url.pathname)
-    );
-  } catch {
-    return false;
-  }
 }

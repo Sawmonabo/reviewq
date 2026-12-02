@@ -1,42 +1,29 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
 import type { KeyboardEvent } from "react";
 import { readOverview } from "../../api/review";
-import type {
-  HostProviderDto,
-  Preview,
-  Receipt,
-  ReviewOverview,
-  RunPrepareRequest,
-  RunStartRequest,
-} from "../../api/generated";
-import { prepareRun, registerRun, runCatalog } from "../../api/launch";
-import { readQueue, trackReview } from "../../api/workspace";
+import type { HostProviderDto, ReviewOverview, RunStartRequest } from "../../api/generated";
+import { runCatalog } from "../../api/launch";
+import { readQueue } from "../../api/workspace";
 import { Modal } from "../../components/Modal";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
-import { describeError, readable } from "../../lib/presentation";
 import { submits } from "../../lib/submit-key";
-import type { Attempt } from "./launch-actions";
-import { retryLaunch, sendStart, useKeptLaunches } from "./launch-actions";
+import type { Edit } from "./launch-actions";
 import { LaunchInstructions } from "./LaunchInstructions";
-import type { Edit } from "./LaunchReceipts";
-import { LaunchReceiptCard, LaunchReceipts, StartedLaunches } from "./LaunchReceipts";
-import { LaunchRows, targetLabel } from "./LaunchRows";
-import { isMergeRequestUrl, LaunchTargetPicker } from "./LaunchTargetPicker";
+import { LaunchPreview } from "./LaunchPreview";
+import { LaunchReceiptCard } from "./LaunchReceiptCard";
+import { LaunchReceipts } from "./LaunchReceipts";
+import { targetLabel } from "./launch-row-state";
+import { LaunchRows } from "./LaunchRows";
+import { LaunchTargetPicker } from "./LaunchTargetPicker";
 import { defaultLaunchSkill, launchSkills } from "./launch-skills";
+import type { LaunchMode, LaunchTarget } from "./launch-target";
 import { RegistrationGuide } from "./RegistrationGuide";
-import type { PendingLaunch } from "./pending-launches";
-import {
-  holdsNewLaunch,
-  pendingLaunches,
-  resumedSubmission,
-  startRequest,
-  watchPendingLaunches,
-} from "./pending-launches";
-import type { LaunchMode, LaunchTarget } from "./types";
+import { StartedLaunches } from "./StartedLaunches";
 import { useLaunchForm } from "./useLaunchForm";
+import { useLaunchSubmit } from "./useLaunchSubmit";
 import "./launch.css";
 
 type Props = {
@@ -92,42 +79,11 @@ function LaunchEditor({
   const { model, setModel, effort, setEffort } = form;
   const [search, setSearch] = useState("");
   const [url, setUrl] = useState("");
-  const [choosing, setChoosing] = useState(mode === "pick" && initialTargets.length === 0);
   const [advanced, setAdvanced] = useState(false);
-  const [nativeId, setNativeId] = useState("");
-  const registering = useRef(false);
-  const [preview, setPreview] = useState<{ revision: number; items: readonly Preview[] }>();
-  const [attempts, setAttempts] = useState<readonly Attempt[]>([]);
-  // Submissions sent and not answered yet: their rows come with their answers.
-  const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
-  const pending = useSyncExternalStore(watchPendingLaunches, pendingLaunches);
-  const [noReceipt, setNoReceipt] = useState<ReadonlySet<string>>(() => new Set());
-  const [earlierResults, setEarlierResults] = useState<
-    ReadonlyArray<{ item: PendingLaunch; receipt: Receipt }>
-  >([]);
-  const targetIds = new Set(targets.map((target) => target.reviewId));
-  const earlier = pending.filter(
-    (item) =>
-      targetIds.has(item.reviewId) &&
-      !sending.has(item.submissionId) &&
-      !attempts.some((attempt) => attempt.item.submissionId === item.submissionId),
-  );
-  const confirmedEarlier = earlierResults.some(
-    ({ item, receipt }) =>
-      targetIds.has(item.reviewId) && receipt.state === "confirmed" && receipt.runId,
-  );
-  // Earlier launches of these MRs keep their rows, refused ones included, until they leave.
-  const kept = useKeptLaunches(earlier);
-  const earlierRows = kept.rows.filter(
-    (item) =>
-      targetIds.has(item.reviewId) &&
-      !attempts.some((attempt) => attempt.item.submissionId === item.submissionId),
-  );
-  const blocked = confirmedEarlier || earlier.some((item) => holdsNewLaunch(item, noReceipt));
-
-  const request = useRef<AbortController | undefined>(undefined);
+  const [agentSessionId, setAgentSessionId] = useState("");
+  const submit = useLaunchSubmit({ mode, targets, settingsRevision, onOpen });
+  const { step, attempts, preview, currentPreview, busy, notice, earlier, blocked } = submit;
+  const choosing = step.kind === "choosing";
   const register = mode === "register";
   const pickMode = choosing || register;
   const pick = useResource(
@@ -183,7 +139,6 @@ function LaunchEditor({
     },
     [{ kind: "settings" }],
   );
-  useEffect(() => () => request.current?.abort(), []);
   const skills = launchSkills(catalogs.data ?? []);
   const defaultSkill = defaultLaunchSkill(skills, catalogs.data ?? []);
   const invocation = preferredInvocation ?? (defaultSkill ? "skill" : "custom");
@@ -198,159 +153,37 @@ function LaunchEditor({
       catalog.models.find((entry) => entry.id === model)?.efforts.includes(value),
     ),
   );
-  const currentPreview = preview?.revision === settingsRevision ? preview.items : undefined;
+  const options = {
+    provider,
+    catalogs: catalogs.data,
+    invocation,
+    selectedSkill,
+    prompt,
+    context,
+    args,
+    model,
+    effort,
+  };
 
   function submitFromField(event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) {
     if (event.defaultPrevented || !submits(event.nativeEvent)) return;
     event.preventDefault();
-    if (currentPreview) void start();
-    else void prepare();
+    if (currentPreview) void submit.start(args);
+    else void submit.prepare(options);
   }
 
-  function clearPreview() {
-    setPreview(undefined);
-    setNotice(undefined);
+  /** The chosen skill, model and effort and the preview go, as when the MR or agent changes. */
+  function resetOptions() {
+    setSkill(undefined);
+    setModel("");
+    setEffort("");
+    submit.clearPreview();
   }
 
   function selectTarget(target: LaunchTarget) {
     setTargets([target]);
-    if (target.reviewId !== active?.reviewId) setNativeId("");
-    setSkill(undefined);
-    setModel("");
-    setEffort("");
-    clearPreview();
-  }
-
-  async function track() {
-    if (!pick.data || !isMergeRequestUrl(url) || busy) return;
-    setBusy(true);
-    setNotice(undefined);
-    const controller = new AbortController();
-    request.current = controller;
-    try {
-      const tracked = await trackReview({
-        expectedRevision: pick.data.settingsRevision,
-        url: url.trim(),
-      });
-      const overview = await readOverview(tracked.data.reviewId, controller.signal);
-      if (controller.signal.aborted) return;
-      selectTarget({ ...overview.data.review, webUrl: overview.data.webUrl });
-      setUrl("");
-      pick.retry();
-    } catch (error) {
-      if (!controller.signal.aborted) setNotice(describeError(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function prepare() {
-    if (
-      busy ||
-      blocked ||
-      !catalogs.data?.length ||
-      !targets.length ||
-      (invocation === "skill" ? !selectedSkill : !prompt.trim())
-    )
-      return;
-    setBusy(true);
-    setNotice(undefined);
-    const controller = new AbortController();
-    request.current = controller;
-    try {
-      const source = await Promise.all(
-        targets.map((target) => {
-          const skillChoice = selectedSkill?.sources.get(target.reviewId);
-          const reference = `${target.projectPath}!${target.iid}`;
-          const resolvedPrompt = expandTicket(prompt, target, reference);
-          const resolvedContext = expandTicket(context, target, reference);
-          const selectedInvocation: RunPrepareRequest["invocation"] =
-            invocation === "custom"
-              ? { kind: "custom", prompt: resolvedPrompt }
-              : skillChoice && {
-                  kind: "skill",
-                  name: skillChoice.name,
-                  path: skillChoice.path,
-                  args: expandTicket(args, target, "").trim() || null,
-                };
-          if (!selectedInvocation) {
-            throw new Error("The selected skill is unavailable in a target checkout.");
-          }
-          const body: RunPrepareRequest = {
-            reviewId: target.reviewId,
-            provider,
-            context: resolvedContext || null,
-            model: model || null,
-            effort: effort || null,
-            invocation: selectedInvocation,
-          };
-          return prepareRun(body, controller.signal);
-        }),
-      );
-      if (!controller.signal.aborted) setPreview({ revision: settingsRevision, items: source });
-    } catch (error) {
-      if (!controller.signal.aborted) setNotice(describeError(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function start() {
-    if (busy || blocked || !currentPreview || attempts.length) return;
-    setBusy(true);
-    setNotice(undefined);
-    try {
-      // Every start is sent at once: the service puts the launches in line and paces them.
-      // A launch is remembered before its start is sent, and its row comes with the answer,
-      // so no row reads a receipt before its start answered.
-      const sent = currentPreview.flatMap((preview) => {
-        const previous = earlier.find((item) => item.reviewId === preview.reviewId);
-        if (previous && holdsNewLaunch(previous, noReceipt)) return [];
-        const submissionId = resumedSubmission(previous) ?? crypto.randomUUID();
-        const request = startRequest(preview, submissionId);
-        const target = targets.find((entry) => entry.reviewId === request.reviewId);
-        return [
-          {
-            reviewId: request.reviewId,
-            submissionId,
-            request,
-            title: target?.title ?? request.reviewId,
-            label: target && targetLabel(target),
-            // Kept as typed, with `{ticket}`, for Edit.
-            ...(preview.invocation.kind === "skill" ? { args } : {}),
-            sentAt: Date.now(),
-          },
-        ];
-      });
-      setSending(new Set(sent.map((item) => item.submissionId)));
-      await Promise.all(
-        sent.map(async (item) => {
-          const attempt = await sendStart(item);
-          if (attempt) setAttempts((known) => [...known, attempt]);
-          else setNotice("A launch for this review still needs to be reconciled.");
-        }),
-      );
-    } finally {
-      setSending(new Set());
-      setBusy(false);
-    }
-  }
-
-  /**
-   * Retry from a refused row: the new start's row takes its place, among the panel's starts
-   * when `started`, or else among the earlier launches.
-   */
-  function retry(item: PendingLaunch & { readonly request: RunStartRequest }, started: boolean) {
-    const attempt = retryLaunch(item);
-    if (!attempt) {
-      setNotice("A launch for this review still needs to be reconciled.");
-      return;
-    }
-    if (!started) kept.replace(item.submissionId, attempt.item);
-    else
-      setAttempts((known) =>
-        known.map((value) => (value.item.submissionId === item.submissionId ? attempt : value)),
-      );
+    if (target.reviewId !== active?.reviewId) setAgentSessionId("");
+    resetOptions();
   }
 
   /** Edit from a refused row: back to the form for that MR, filled in with the start's options. */
@@ -360,40 +193,12 @@ function LaunchEditor({
     if (target) setTargets([target]);
     setProvider(request.provider);
     form.fill(request);
-    setAttempts([]);
-    setChoosing(false);
-    clearPreview();
+    submit.setStep({ kind: "editing" });
+    submit.clearPreview();
   };
 
-  async function registerSelected() {
-    if (!advanced || !active || !nativeId.trim() || busy || registering.current) return;
-    registering.current = true;
-    const controller = new AbortController();
-    request.current = controller;
-    const field =
-      document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
-    setBusy(true);
-    setNotice(undefined);
-    try {
-      const result = await registerRun({
-        reviewId: active.reviewId,
-        provider,
-        nativeId: nativeId.trim(),
-      });
-      if (!controller.signal.aborted) onOpen(result.reviewId, result.runId);
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      setNotice(describeError(error));
-      if (field)
-        requestAnimationFrame(() => {
-          if (field.isConnected && document.activeElement === document.body) {
-            field.focus({ preventScroll: true });
-          }
-        });
-    } finally {
-      registering.current = false;
-      setBusy(false);
-    }
+  function registerSelected() {
+    void submit.registerSelected(advanced, active, agentSessionId, provider);
   }
 
   return (
@@ -420,12 +225,12 @@ function LaunchEditor({
             </button>
             {register
               ? advanced &&
-                nativeId.trim() && (
+                agentSessionId.trim() && (
                   <button
                     type="button"
                     className="primary"
-                    disabled={busy || !active || !nativeId.trim() || !advanced}
-                    onClick={() => void registerSelected()}
+                    disabled={busy || !active || !agentSessionId.trim() || !advanced}
+                    onClick={registerSelected}
                   >
                     {busy ? "Registering…" : "Register session"}
                   </button>
@@ -436,7 +241,7 @@ function LaunchEditor({
                     type="button"
                     className="primary"
                     disabled={busy || blocked}
-                    onClick={() => void start()}
+                    onClick={() => void submit.start(args)}
                   >
                     {earlier.length > 0
                       ? "Retry the prepared submission"
@@ -453,7 +258,7 @@ function LaunchEditor({
                       !catalogs.data?.length ||
                       (invocation === "skill" ? !selectedSkill : !prompt.trim())
                     }
-                    onClick={() => void prepare()}
+                    onClick={() => void submit.prepare(options)}
                   >
                     Preview {targets.length === 1 ? "review" : "reviews"}
                   </button>
@@ -488,31 +293,22 @@ function LaunchEditor({
             attempts={attempts}
             targets={targets}
             onOpen={onOpen}
-            onRetry={(item) => retry(item, true)}
+            onRetry={(item) => submit.retry(item, true)}
             onEdit={edit}
-            onGone={(id) =>
-              setAttempts((known) => known.filter((value) => value.item.submissionId !== id))
-            }
+            onGone={submit.gone}
           />
         )}
-        {!register && earlierRows.length > 0 && (
+        {!register && submit.earlierRows.length > 0 && (
           <LaunchRows>
-            {earlierRows.map((item) => (
+            {submit.earlierRows.map((item) => (
               <LaunchReceiptCard
                 key={item.submissionId}
                 item={item}
                 onOpen={onOpen}
-                onNoReceipt={() => setNoReceipt((known) => new Set([...known, item.submissionId]))}
-                onReceipt={(receipt) => {
-                  setNoReceipt(
-                    (values) => new Set([...values].filter((id) => id !== item.submissionId)),
-                  );
-                  if (receipt.state === "confirmed" && receipt.runId) {
-                    setEarlierResults((known) => [...known, { item, receipt }]);
-                  }
-                }}
-                onGone={() => kept.drop(item.submissionId)}
-                onRetry={(value) => retry(value, false)}
+                onNoReceipt={() => submit.heardNoReceipt(item.submissionId)}
+                onReceipt={(receipt) => submit.heardReceipt(item, receipt)}
+                onGone={() => submit.dropEarlier(item.submissionId)}
+                onRetry={(value) => submit.retry(value, false)}
                 onEdit={edit}
               />
             ))}
@@ -532,9 +328,9 @@ function LaunchEditor({
               setSearch(value);
               if (value) {
                 setTargets([]);
-                setNativeId("");
+                setAgentSessionId("");
               }
-              clearPreview();
+              submit.clearPreview();
             }}
             onSelect={selectTarget}
             {...(choosing
@@ -542,12 +338,18 @@ function LaunchEditor({
                   onPrepare: () => {
                     if (!active) return;
                     setTargets([active]);
-                    setChoosing(false);
+                    submit.setStep({ kind: "editing" });
                   },
                 }
               : {})}
             onUrl={setUrl}
-            onTrack={() => void track()}
+            onTrack={() =>
+              void submit.track(url, pick.data?.settingsRevision, (target) => {
+                selectTarget(target);
+                setUrl("");
+                pick.retry();
+              })
+            }
           />
         )}
         {!choosing && (register || active) && (
@@ -558,11 +360,8 @@ function LaunchEditor({
               disabled={busy || attempts.length > 0}
               onChange={(event) => {
                 setProvider(event.currentTarget.value === "claude" ? "claude" : "codex");
-                setNativeId("");
-                setSkill(undefined);
-                setModel("");
-                setEffort("");
-                clearPreview();
+                setAgentSessionId("");
+                resetOptions();
               }}
             >
               <option value="codex">Codex</option>
@@ -580,13 +379,13 @@ function LaunchEditor({
             target={uniqueTicket ?? knownUrl ?? registrationUrl.data}
             selected={Boolean(active)}
             advanced={advanced}
-            nativeId={nativeId}
+            agentSessionId={agentSessionId}
             onAdvanced={setAdvanced}
-            onNativeId={(value) => {
+            onAgentSessionId={(value) => {
               if (!targets.length && active) setTargets([active]);
-              setNativeId(value);
+              setAgentSessionId(value);
             }}
-            onRegister={() => void registerSelected()}
+            onRegister={registerSelected}
             disabled={busy}
           />
         )}
@@ -610,8 +409,8 @@ function LaunchEditor({
                   className="quiet-button"
                   disabled={busy}
                   onClick={() => {
-                    setChoosing(true);
-                    clearPreview();
+                    submit.setStep({ kind: "choosing" });
+                    submit.clearPreview();
                   }}
                 >
                   Choose another MR
@@ -644,7 +443,7 @@ function LaunchEditor({
                 args={args}
                 models={models}
                 efforts={efforts}
-                onChange={clearPreview}
+                onChange={submit.clearPreview}
                 onSubmitKey={submitFromField}
               />
             )}
@@ -654,30 +453,14 @@ function LaunchEditor({
           <Notice>Settings changed. Prepare a new preview before starting.</Notice>
         )}
         {currentPreview?.map((item) => (
-          <details className="launch-preview-panel" open={!attempts.length} key={item.reviewId}>
-            <summary>
-              <strong>{targets.find((target) => target.reviewId === item.reviewId)?.title}</strong>{" "}
-              · <code>{item.sourceSha}</code>
-            </summary>
-            <div className="stack">
-              <p className="meta">
-                <code>{item.checkout}</code> · {readable(item.provider)}
-                {item.model && ` · ${item.model}`}
-                {item.effort && ` · ${item.effort}`}
-              </p>
-              <pre className="launch-preview">{item.prompt}</pre>
-            </div>
-          </details>
+          <LaunchPreview
+            key={item.reviewId}
+            item={item}
+            title={targets.find((target) => target.reviewId === item.reviewId)?.title}
+            open={!attempts.length}
+          />
         ))}
       </div>
     </Modal>
   );
-}
-
-/**
- * `text` with `{ticket}` replaced by the target's first ticket key, or by `fallback` for an MR
- * with no ticket, so no prompt carries the placeholder itself.
- */
-function expandTicket(text: string, target: LaunchTarget, fallback: string) {
-  return text.replaceAll("{ticket}", target.tickets[0]?.key ?? fallback);
 }

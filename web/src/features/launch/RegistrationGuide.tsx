@@ -7,9 +7,9 @@ export function RegistrationGuide({
   target,
   selected,
   advanced,
-  nativeId,
+  agentSessionId,
   onAdvanced,
-  onNativeId,
+  onAgentSessionId,
   onRegister,
   disabled,
 }: {
@@ -17,9 +17,9 @@ export function RegistrationGuide({
   readonly target: string | undefined;
   readonly selected: boolean;
   readonly advanced: boolean;
-  readonly nativeId: string;
+  readonly agentSessionId: string;
   readonly onAdvanced: (open: boolean) => void;
-  readonly onNativeId: (next: string) => void;
+  readonly onAgentSessionId: (next: string) => void;
   readonly onRegister: () => void;
   readonly disabled: boolean;
 }) {
@@ -71,7 +71,7 @@ export function RegistrationGuide({
           Exact conversation or thread ID
           <input
             aria-label="Session ID"
-            value={nativeId}
+            value={agentSessionId}
             onKeyDown={(event) => {
               if (!event.defaultPrevented && submits(event.nativeEvent)) {
                 event.preventDefault();
@@ -79,7 +79,7 @@ export function RegistrationGuide({
               }
             }}
             maxLength={200}
-            onChange={(event) => onNativeId(event.currentTarget.value)}
+            onChange={(event) => onAgentSessionId(event.currentTarget.value)}
             placeholder="Paste the session ID"
             disabled={disabled || !selected}
           />

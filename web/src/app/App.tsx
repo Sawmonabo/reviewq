@@ -13,8 +13,8 @@ import { PanelBoundary } from "../components/PanelBoundary";
 import { Loading } from "../components/Loading";
 import { Notice } from "../components/Notice";
 import { startBrowserAlerts } from "../features/notifications/browser-alerts";
-import { launchTargetOf } from "../features/queue/launch-target";
-import type { LaunchMode, LaunchTarget } from "../features/queue/types";
+import { launchTargetOf } from "../features/launch/launch-target";
+import type { LaunchMode, LaunchTarget } from "../features/launch/launch-target";
 import { onUninstallStarted, uninstallStarted } from "../features/settings/system/uninstall-state";
 import { UninstallScreen } from "../features/settings/system/UninstallScreen";
 import { DraftsContext } from "../features/settings/system/useDraftCount";
@@ -54,7 +54,7 @@ import "./workspace.css";
 import "./views/lists.css";
 
 const SettingsPane = lazy(() => import("../features/settings/SettingsPane"));
-const BulkLaunch = lazy(() => import("../features/queue/BulkLaunch"));
+const BulkLaunch = lazy(() => import("../features/launch/BulkLaunch"));
 const MonitorPane = lazy(() => import("../features/review/followups/MonitorPane"));
 
 const REVIEW_LIST_PERCENT = 47;

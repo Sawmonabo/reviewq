@@ -20,7 +20,7 @@ export function launchSkills(catalogs: readonly Catalog[]): Choice[] {
   });
   const choices = new Map<string, Choice>();
   for (const skill of first.skills) {
-    const id = JSON.stringify([skill.name, skill.path]);
+    const id = skillId(skill.name, skill.path);
     if (choices.has(id)) continue;
     const matches = byCatalog.map(({ reviewId, byName }) => ({
       reviewId,
@@ -54,4 +54,9 @@ export function defaultLaunchSkill(choices: readonly Choice[], catalogs: readonl
       );
     }),
   );
+}
+
+/** The ID the skill choices give the skill `name` at `path`. */
+export function skillId(name: string, path: string | null | undefined) {
+  return JSON.stringify([name, path]);
 }

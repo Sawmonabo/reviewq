@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { RunStartRequest } from "../../api/generated";
+import { skillId } from "./launch-skills";
 
 /**
  * The launch form's instructions, filled in from `draft`, a start to change, when there is one.
@@ -47,9 +48,4 @@ export function useLaunchForm(draft?: RunStartRequest) {
       setEffort(request.effort ?? "");
     },
   };
-}
-
-/** The ID the skill choices give the skill `name` at `path`. */
-function skillId(name: string, path: string | null | undefined) {
-  return JSON.stringify([name, path]);
 }

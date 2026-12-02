@@ -1,4 +1,4 @@
-import type { Launch, LaunchTarget } from "../features/queue/types";
+import type { Launch, LaunchTarget } from "../features/launch/launch-target";
 
 export function SelectionActions({
   targets,

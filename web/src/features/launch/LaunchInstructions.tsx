@@ -2,7 +2,7 @@ import type { Catalog } from "../../api/generated";
 import type { KeyboardEvent } from "react";
 import { Empty } from "../../components/Empty";
 import type { launchSkills } from "./launch-skills";
-import type { LaunchTarget } from "./types";
+import type { LaunchTarget } from "./launch-target";
 import type { useLaunchForm } from "./useLaunchForm";
 
 type Skill = ReturnType<typeof launchSkills>[number];
@@ -198,7 +198,7 @@ export function LaunchInstructions({
             ))}
           </select>
         </label>
-      </div>{" "}
+      </div>
     </fieldset>
   );
 }
