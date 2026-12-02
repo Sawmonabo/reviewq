@@ -3,8 +3,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use reviewq_app::access::{AppError, Part};
-use reviewq_domain::session::AbsolutePath;
 use reviewq_domain::settings::CheckoutBinding;
+use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 

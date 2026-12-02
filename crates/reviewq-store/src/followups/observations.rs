@@ -4,13 +4,13 @@ use reviewq_app::access::AppError;
 use reviewq_app::followups::Selection;
 use reviewq_app::sources::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
 use reviewq_domain::identity::{ReportHash, ReviewId, Revision, RunId};
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::StoreError;
 use crate::queue::lead_for_run;
-use crate::workspace::hash_field;
 
 pub(super) struct VerifiedThread<'a> {
     note: &'a WorkflowNote,
@@ -218,12 +218,12 @@ fn fingerprint(discussion: &WorkflowDiscussion) -> ReportHash {
     let mut notes: Vec<_> = discussion.notes.iter().collect();
     notes.sort_unstable_by_key(|note| note.id);
     let mut digest = Sha256::new();
-    hash_field(&mut digest, discussion.id.as_bytes());
+    update_framed(&mut digest, discussion.id.as_bytes());
     digest.update([discussion.resolution.resolved().map_or(2, u8::from)]);
     for note in notes {
         digest.update(note.id.to_be_bytes());
         digest.update(note.author.to_be_bytes());
-        hash_field(&mut digest, note.body_hash.as_str().as_bytes());
+        update_framed(&mut digest, note.body_hash.as_str().as_bytes());
     }
     ReportHash::from_sha256(digest.finalize().into())
 }

@@ -8,12 +8,13 @@ use reviewq_app::notifications::{
 };
 use reviewq_domain::identity::{NotificationId, ReportHash, SessionKey};
 use reviewq_domain::session::{HostProvider, SessionTarget};
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::{insert_notification, publish};
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::history::history_session;
 use crate::queue::parse;
 use crate::workspace::advance_queue;
@@ -236,7 +237,7 @@ pub(crate) fn insert(
         _ => (target.session_key().as_str(), event.native_ref.as_str()),
     };
     for part in [scope, kind.as_str(), occurrence] {
-        crate::workspace::hash_field(&mut identity, part.as_bytes());
+        update_framed(&mut identity, part.as_bytes());
     }
     insert_notification(
         db,
@@ -249,7 +250,9 @@ pub(crate) fn insert(
             session: Some(target.session_key().clone()),
             event_ref: Some(event.native_ref),
             label: label.to_owned(),
-            occurred_at_ms: event.at_ms.unwrap_or(now_ms()?),
+            occurred_at_ms: event
+                .at_ms
+                .unwrap_or(unix_millis().ok_or(AppError::Internal)?),
             desktop_episode: event.desktop_episode,
         },
     )

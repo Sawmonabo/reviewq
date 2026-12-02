@@ -7,17 +7,17 @@ use reviewq_app::followups::{
 use reviewq_app::queue::MergeRequestState;
 use reviewq_app::sources::WorkflowSnapshot;
 use reviewq_domain::identity::{MrIdentity, ReviewId, Revision, SubmissionId};
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::{authorize, observations, preferences, revision};
 use crate::connection::WriteTx;
 use crate::decisions::{record_receipt, verify_replay};
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{identity_for_review, lead_for_run, parse, text};
-use crate::workspace::{
-    actor_key, advance_queue, configured, hash_field, operator, settings_revision,
-};
+use crate::workspace::{actor_key, advance_queue, configured, operator, settings_revision};
 use crate::{SqliteStore, StoreError};
 
 const SET_PREFERENCES: &str = "followup_preferences";
@@ -223,7 +223,7 @@ fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
         return original.digest;
     }
     let mut digest = Sha256::new();
-    hash_field(&mut digest, input.review.as_str().as_bytes());
+    update_framed(&mut digest, input.review.as_str().as_bytes());
     let generation = input.expected_generation.map(Revision::get);
     digest.update(generation.unwrap_or_default().to_be_bytes());
     // A zero value alone represents first enrollment. Distinguish an explicitly
@@ -237,25 +237,25 @@ fn monitor_digest(input: &MonitorRequest) -> [u8; 32] {
             state,
             selections,
         } => {
-            hash_field(&mut digest, b"configure");
-            hash_field(&mut digest, run.as_str().as_bytes());
-            hash_field(&mut digest, state.to_string().as_bytes());
+            update_framed(&mut digest, b"configure");
+            update_framed(&mut digest, run.as_str().as_bytes());
+            update_framed(&mut digest, state.to_string().as_bytes());
             digest.update((selections.len() as u64).to_be_bytes());
             for selection in selections {
-                hash_field(&mut digest, selection.discussion_id.as_bytes());
+                update_framed(&mut digest, selection.discussion_id.as_bytes());
                 digest.update((selection.original_note_ids.len() as u64).to_be_bytes());
                 for id in &selection.original_note_ids {
                     digest.update(id.to_be_bytes());
                 }
                 digest.update((selection.finding_ids.len() as u64).to_be_bytes());
                 for finding in &selection.finding_ids {
-                    hash_field(&mut digest, finding.as_bytes());
+                    update_framed(&mut digest, finding.as_bytes());
                 }
             }
         }
-        MonitorCommand::Pause => hash_field(&mut digest, b"pause"),
-        MonitorCommand::Resume => hash_field(&mut digest, b"resume"),
-        MonitorCommand::ReviewNow => hash_field(&mut digest, b"review_now"),
+        MonitorCommand::Pause => update_framed(&mut digest, b"pause"),
+        MonitorCommand::Resume => update_framed(&mut digest, b"resume"),
+        MonitorCommand::ReviewNow => update_framed(&mut digest, b"review_now"),
     }
     digest.finalize().into()
 }
@@ -314,7 +314,7 @@ fn monitor(
     {
         return Err(AppError::StaleRevision.into());
     }
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let mut new_notifications = Vec::new();
     let mut changed = true;
     let (generation, state, batch_id) = match &input.command {

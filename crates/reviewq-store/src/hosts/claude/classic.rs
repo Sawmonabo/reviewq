@@ -3,12 +3,12 @@ use reviewq_app::events::ResourceKey;
 use reviewq_app::hosts::ClaudeClassicEvent;
 use reviewq_domain::identity::{NotificationId, RunId, SessionKey};
 use reviewq_domain::session::LeadTarget;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::workflow::ensure_lead;
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::workspace::advance_queue;
 
 pub(super) fn record(
@@ -92,7 +92,7 @@ pub(super) fn permission_alert(
     let occurrence = reviewq_app::notifications::NativeOccurrence {
         kind: reviewq_app::notifications::Kind::AgentPermission,
         native_ref: turn,
-        at_ms: Some(now_ms()?),
+        at_ms: Some(unix_millis().ok_or(AppError::Internal)?),
         desktop_episode: None,
     };
     crate::notifications::native::insert(

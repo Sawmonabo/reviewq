@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 use reviewq_domain::identity::{
     DeliveryFence, DeliveryId, NativeInputId, NativeSessionId, NativeTurnId, ReportHash, SessionKey,
 };
-use reviewq_domain::session::{AbsolutePath, LeadTarget, NativeBinding, SessionTarget};
+use reviewq_domain::session::{LeadTarget, NativeBinding, SessionTarget};
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;

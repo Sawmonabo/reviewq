@@ -6,6 +6,7 @@ use reviewq_app::changes::{
     PatchSourceRequest, PatchSourceTarget, PatchSourceWindow,
 };
 use reviewq_domain::identity::MrIdentity;
+use reviewq_protocol::deadlines::LONG;
 use tokio::sync::Mutex;
 
 use super::lease::{Body, Key, Storage};
@@ -36,7 +37,11 @@ impl GitLab {
         source: MrIdentity,
         request: PatchSourceRequest,
     ) -> Result<PatchSourcePage, AppError> {
-        let _permit = reviewq_app::wait::permit(&self.patches.source_reads).await?;
+        let _permit = reviewq_utils::wait::permit_until(
+            &self.patches.source_reads,
+            tokio::time::Instant::now() + LONG,
+        )
+        .await?;
         let key = Key {
             source: source.clone(),
             revision: request.revision.clone(),

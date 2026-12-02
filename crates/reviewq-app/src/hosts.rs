@@ -4,9 +4,8 @@ use reviewq_domain::identity::{
     DeliveryFence, DeliveryId, NativeInputId, NativeSessionId, NativeTurnId, ReceiptId, ReportHash,
     ReviewId, Revision, RunId, SessionKey, SubmissionId,
 };
-use reviewq_domain::session::{
-    AbsolutePath, HostProvider, LeadTarget, NativeBinding, SessionTarget,
-};
+use reviewq_domain::session::{HostProvider, LeadTarget, NativeBinding, SessionTarget};
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;

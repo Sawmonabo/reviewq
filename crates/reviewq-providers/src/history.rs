@@ -13,6 +13,7 @@ use reviewq_app::history::{
 };
 use reviewq_app::hosts::{ObservedAsyncQuestion, QuestionForm};
 use reviewq_domain::identity::NativeInputId;
+use reviewq_protocol::deadlines::LONG;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 mod claude;
@@ -116,7 +117,11 @@ impl FileHistory {
         inspect: impl FnOnce(locator::Source, &AtomicBool) -> Result<T, AppError> + Send + 'static,
     ) -> AppFuture<'_, Option<T>> {
         Box::pin(async move {
-            let permit = reviewq_app::wait::owned(self.reads.clone()).await?;
+            let permit = reviewq_utils::wait::owned_until(
+                self.reads.clone(),
+                tokio::time::Instant::now() + LONG,
+            )
+            .await?;
             self.inspect_in(permit, session, inspect).await
         })
     }
@@ -278,7 +283,11 @@ impl NativeHistoryReader for FileHistory {
             if !(1..=100).contains(&limit) {
                 return Err(AppError::InvalidRequest);
             }
-            let permit = reviewq_app::wait::owned(self.reads.clone()).await?;
+            let permit = reviewq_utils::wait::owned_until(
+                self.reads.clone(),
+                tokio::time::Instant::now() + LONG,
+            )
+            .await?;
             let cancel = Cancel(Arc::new(AtomicBool::new(false)));
             let stopped = cancel.0.clone();
             tokio::task::spawn_blocking(move || {
@@ -341,19 +350,19 @@ impl NativeHistoryReader for FileHistory {
     ) -> AppFuture<'_, reviewq_app::history::document::Window> {
         Box::pin(async move {
             // One deadline for the place, the lock and the read slot, so together they wait
-            // at most `LONGEST`.
-            let deadline = reviewq_app::wait::deadline();
+            // at most `LONG`.
+            let deadline = tokio::time::Instant::now() + LONG;
             let claim = self
                 .documents
                 .claim(session.target.clone(), reference.clone(), deadline)
                 .await?;
             let mut slot =
-                reviewq_app::wait::until(deadline, claim.handle.clone().lock_owned()).await?;
+                reviewq_utils::wait::until(deadline, claim.handle.clone().lock_owned()).await?;
             // The read may outlive this call when it is cancelled, so it keeps the place
             // with the handle and gives both up together. Only a search waits for a place or
             // a document's lock while it holds a read slot, and one search runs at a time, so
             // waiting here for a read slot while holding both cannot close a cycle.
-            let permit = reviewq_app::wait::owned_until(self.reads.clone(), deadline).await?;
+            let permit = reviewq_utils::wait::owned_until(self.reads.clone(), deadline).await?;
             self.inspect_in(permit, session, move |source, cancel| {
                 let read = documents::read(&mut slot, &source, &reference, query, cancel);
                 drop(slot);
@@ -375,14 +384,16 @@ impl NativeHistoryReader for FileHistory {
             // here, and for a document's place and lock when its scan reaches one. It counts
             // only waiting, so the scan itself runs under its read budget and its stop flag,
             // which is set when the caller leaves.
-            let budget = reviewq_app::wait::Budget::default();
+            let budget = reviewq_utils::wait::Budget::new(LONG);
             let _slot = budget
-                .spend_async(|deadline| reviewq_app::wait::until(deadline, self.searches.acquire()))
+                .spend_async(|deadline| {
+                    reviewq_utils::wait::until(deadline, self.searches.acquire())
+                })
                 .await?
                 .map_err(|_| AppError::Unavailable)?;
             let permit = budget
                 .spend_async(|deadline| {
-                    reviewq_app::wait::owned_until(self.reads.clone(), deadline)
+                    reviewq_utils::wait::owned_until(self.reads.clone(), deadline)
                 })
                 .await?;
             let request = search::Request {
@@ -481,8 +492,8 @@ pub(crate) async fn verify_pending_async_question(
     }
     let stopped = Cancel(Arc::new(AtomicBool::new(false)));
     let cancel = stopped.0.clone();
-    let source = reviewq_domain::session::AbsolutePath::from_canonical(path)
-        .map_err(|_| AppError::Conflict)?;
+    let source =
+        reviewq_utils::fs::AbsolutePath::from_canonical(path).map_err(|_| AppError::Conflict)?;
     if session.source.as_ref().is_some_and(|path| path != &source) {
         return Err(AppError::Conflict);
     }

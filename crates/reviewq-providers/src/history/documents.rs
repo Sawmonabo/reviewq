@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use reviewq_app::access::AppError;
 use reviewq_app::history::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, Window};
 use reviewq_app::history::{FileContentRef, search::SourceObservation};
-use reviewq_app::wait::{self, Place, Places, Turn};
 use reviewq_domain::identity::ReportHash;
 use reviewq_domain::session::SessionTarget;
+use reviewq_protocol::deadlines::LONG;
+use reviewq_utils::wait::{Place, Places, Turn};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit};
 use tokio::time::Instant as Deadline;
@@ -102,8 +103,11 @@ impl Documents {
         target: SessionTarget,
         reference: FileContentRef,
     ) -> Result<Claim, AppError> {
-        self.slot(&(target, reference), &mut self.uses.turn(wait::deadline()))?
-            .ok_or(AppError::Busy)
+        self.slot(
+            &(target, reference),
+            &mut self.uses.turn(tokio::time::Instant::now() + LONG),
+        )?
+        .ok_or(AppError::Busy)
     }
 
     /// The document's claim, or `None` when it needs a place `turn` does not have.

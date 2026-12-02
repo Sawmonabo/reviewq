@@ -8,6 +8,7 @@ use reviewq_app::changes::{
 };
 use reviewq_domain::identity::MrIdentity;
 use reviewq_domain::settings::Identity;
+use reviewq_protocol::deadlines::LONG;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,7 +39,7 @@ impl GitLab {
         let id = valid_id(mr_id).ok_or(AppError::Unavailable)?;
         let (_place, observation) = self
             .discussions
-            .observe(&source, mr_id, &scope, reviewq_app::wait::deadline())
+            .observe(&source, mr_id, &scope, tokio::time::Instant::now() + LONG)
             .await?;
         if let Some(cached) = observation.drafts.get() {
             if let Some(witness) = cached.items.first() {
@@ -121,7 +122,7 @@ impl GitLab {
         let (revision, mr_id) = self.discussion_context(&source, &scope.revision).await?;
         let (_place, observation) = self
             .discussions
-            .observe(&source, mr_id, &scope, reviewq_app::wait::deadline())
+            .observe(&source, mr_id, &scope, tokio::time::Instant::now() + LONG)
             .await?;
         let result = match address {
             NoteAddress::Published(id) => {

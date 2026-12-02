@@ -9,8 +9,9 @@ use reviewq_app::changes::{
     PatchBytes, PatchContent, PatchFile, PatchFileSelection, PatchPagePreview, PatchSourceTarget,
     PatchSourceWindow, SourcePage,
 };
-use reviewq_app::wait::{self, Place, Places, Turn};
 use reviewq_domain::identity::MrIdentity;
+use reviewq_protocol::deadlines::LONG;
+use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{Mutex, OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use super::source::{SourceIndex, SourceRead};
@@ -235,7 +236,7 @@ impl Leases {
         &self,
         key: IndexKey,
     ) -> Result<(Option<Place>, Arc<IndexSlot>), AppError> {
-        let mut turn = self.scan_uses.turn(wait::deadline());
+        let mut turn = self.scan_uses.turn(tokio::time::Instant::now() + LONG);
         loop {
             if let Some(found) = self.index_slot(&key, &mut turn).await? {
                 return Ok(found);

@@ -7,7 +7,7 @@ use reviewq_app::access::{Actor, AppError};
 use reviewq_app::events::Snapshot;
 use reviewq_app::launch as app;
 use reviewq_domain::identity::{GitSha, ReviewId, Revision, SubmissionId};
-use reviewq_domain::session::{AbsolutePath, HostProvider};
+use reviewq_domain::session::HostProvider;
 use reviewq_domain::settings::NativeSkill;
 use reviewq_protocol::launch as dto;
 use reviewq_protocol::settings::Skill;
@@ -29,6 +29,7 @@ pub(super) mod queue;
 
 pub(super) use cancel::cancel;
 use prepare::{Preparer, load};
+use reviewq_utils::fs::AbsolutePath;
 
 pub(super) async fn catalog(
     State(entry): State<Arc<Entry>>,
@@ -484,7 +485,7 @@ async fn prove(
         .await
     {
         Ok(app::LaunchReadback::Started(input)) => input,
-        // Two reads `wait::LONGEST` apart showed the review never started, so the attempt ends
+        // Two reads `LONG` apart showed the review never started, so the attempt ends
         // rejected and the review can be launched again. After the first, it stays uncertain.
         Ok(app::LaunchReadback::NeverStarted) => {
             return entry

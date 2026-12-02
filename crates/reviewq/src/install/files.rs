@@ -3,6 +3,8 @@ use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use data_encoding::HEXLOWER;
+use reviewq_utils::fs::{open_regular, write_atomic};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -29,7 +31,7 @@ fn launcher_target(paths: &Paths) -> PathBuf {
 }
 
 pub(super) fn unit_digest(path: &Path) -> Result<Option<String>, Failure> {
-    Ok(read_unit(path)?.map(|bytes| bundle::hex(&Sha256::digest(bytes))))
+    Ok(read_unit(path)?.map(|bytes| HEXLOWER.encode(&Sha256::digest(bytes))))
 }
 
 pub(super) fn read_unit(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
@@ -37,7 +39,7 @@ pub(super) fn read_unit(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     if !paths::exists(path)? {
         return Ok(None);
     }
-    let file = bundle::regular(path).map_err(|_| paths::conflict(path))?;
+    let (file, _) = open_regular(path, &bundle::REGULAR).map_err(|_| paths::conflict(path))?;
     paths::private(&file, path)?;
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -124,7 +126,7 @@ pub(super) fn reserve_removal(paths: &Paths) -> Result<String, Failure> {
 pub(super) fn reserve_operation(paths: &Paths, prefix: &str) -> Result<String, Failure> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| "Could not reserve release staging.")?;
-    let id = bundle::hex(&random);
+    let id = HEXLOWER.encode(&random);
     let path = operation_path(paths, prefix, &id)?;
     if paths::exists(&path)? {
         return Err(paths::conflict(&path));
@@ -191,7 +193,8 @@ pub(super) fn stage(
 }
 
 pub(super) fn copy(from: &Path, to: &Path, mode: u32) -> Result<(), Failure> {
-    let mut source = bundle::regular(from)?;
+    let (mut source, _) =
+        open_regular(from, &bundle::REGULAR).map_err(bundle::refused_file(from))?;
     let mut destination = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -223,10 +226,10 @@ pub(super) fn set(
         paths::write_json(&config, &body)?;
     }
     if unit_digest(&paths.unit)?.as_deref() != Some(&next.unit) {
-        if bundle::hex(&Sha256::digest(unit)) != next.unit {
+        if HEXLOWER.encode(&Sha256::digest(unit)) != next.unit {
             return Err("Service unit changed after planning.".into());
         }
-        paths::atomic_file(&paths.unit, unit, paths::exists(&paths.unit)?)?;
+        write_atomic(&paths.unit, unit, paths::exists(&paths.unit)?)?;
     }
     ensure_link(&current(paths), &release_target(next))?;
     if let Some(previous) = old.and_then(|release| release.skill.as_deref())

@@ -11,8 +11,10 @@ use reviewq_app::reports::{
     MAX_DISPLAY_BLOCKS, MAX_DISPLAY_CARD_LEADS_BYTES, MAX_DISPLAY_HEADINGS_BYTES, ReportReference,
     build_report_display_index, json_text_bytes,
 };
-use reviewq_app::wait::{self, Budget};
 use reviewq_domain::identity::{ReportHash, RunId};
+use reviewq_protocol::deadlines::LONG;
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::wait::{self, Budget};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
@@ -22,7 +24,7 @@ use uuid::Uuid;
 use super::layout::{self, SPAN_COLUMNS, WINDOW_BYTES};
 use super::{Heal, MAX_AGE_MS, open, publish};
 use crate::connection::profile::Profile;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::reports::{Version, authorized_version, read_artifact_bytes, read_markdown};
 use crate::{SqliteStore, StoreError};
 
@@ -106,7 +108,7 @@ struct Spans {
 
 impl SqliteStore {
     /// One window of a report. Its waits, for a window read slot and for each turn on the
-    /// store's queue, spend one budget, so together they wait at most `LONGEST`; the reads
+    /// store's queue, spend one budget, so together they wait at most `LONG`; the reads
     /// between them are work and use none of it.
     pub(crate) async fn report_display_window(
         &self,
@@ -115,7 +117,7 @@ impl SqliteStore {
         reference: ReportReference,
         position: DisplayWindowPosition,
     ) -> Result<Snapshot<DisplayWindow>, StoreError> {
-        let budget = Budget::default();
+        let budget = Budget::new(LONG);
         let slot = budget
             .spend_async(|deadline| wait::owned_until(self.display_builds.reads.clone(), deadline))
             .await?;
@@ -433,7 +435,9 @@ fn cache_entry(connection: &Connection, key: &IndexKey) -> Result<Option<CacheEn
                 key.artifact,
                 key.hash.as_str(),
                 DISPLAY_INDEX_FORMAT,
-                now_ms()?.saturating_sub(MAX_AGE_MS)
+                unix_millis()
+                    .ok_or(AppError::Internal)?
+                    .saturating_sub(MAX_AGE_MS)
             ],
             |row| {
                 Ok((

@@ -2,11 +2,11 @@ use reviewq_app::access::{Actor, AppError};
 use reviewq_app::hosts::recovery::{InterruptClaim, InterruptState, ManagedInterruptTarget};
 use reviewq_domain::identity::{NativeTurnId, RunId, SessionKey};
 use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::StoreError;
 use crate::connection::{WriteTx, read_head};
-use crate::events::now_ms;
 use crate::queue::{lead_for_run, parse};
 
 use super::{cancel_interrupted, emit};
@@ -61,7 +61,7 @@ pub(super) fn claim(
              VALUES(?1,?2,?3,?4,'reserved',?5)
              ON CONFLICT(run_id,lead_session_key,native_turn_id)
                DO UPDATE SET state='reserved',updated_at_ms=excluded.updated_at_ms",
-            params![run.as_str(), session.as_str(), turn.as_str(), job, now_ms()?],
+            params![run.as_str(), session.as_str(), turn.as_str(), job, unix_millis().ok_or(AppError::Internal)?],
         )?;
         InterruptState::Reserved
     } else {

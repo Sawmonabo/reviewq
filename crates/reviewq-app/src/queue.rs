@@ -331,7 +331,7 @@ pub struct SessionSummary {
     pub parent: Option<SessionKey>,
     pub provider: HostProvider,
     pub native_id: reviewq_domain::identity::NativeSessionId,
-    pub cwd: reviewq_domain::session::AbsolutePath,
+    pub cwd: reviewq_utils::fs::AbsolutePath,
     pub metadata: crate::hosts::NativeSessionMetadata,
 }
 

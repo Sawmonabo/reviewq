@@ -1,11 +1,11 @@
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::events::ResourceKey;
 use reviewq_app::notifications::{DesktopClaim, DesktopOutcome, DesktopStore};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::queue::{parse, text};
 use crate::{SqliteStore, StoreError};
 
@@ -18,7 +18,7 @@ impl DesktopStore for SqliteStore {
                 let count = tx.sql.execute(
                     "UPDATE desktop_receipts SET state='uncertain', finished_at_ms=?1,
                        reason='service_interrupted' WHERE state='claimed'",
-                    [now_ms()?],
+                    [unix_millis().ok_or(AppError::Internal)?],
                 )?;
                 if count != 0 {
                     tx.emit(&[ResourceKey::Notification(None)])?;
@@ -95,7 +95,7 @@ fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopC
 
 fn claim(tx: &mut WriteTx<'_>) -> Result<Option<DesktopClaim>, StoreError> {
     let db = &tx.sql;
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let retry_sql = format!(
         "SELECT d.receipt_id FROM desktop_receipts d
          WHERE d.state='failed' AND d.due_at_ms<=?1 AND d.attempts<3
@@ -187,7 +187,7 @@ fn finish(
         "SELECT attempts FROM desktop_receipts WHERE receipt_id=?1 AND state='claimed' AND fence=?2",
         params![claim.id,fence], |row| row.get(0),
     ).optional()?.ok_or(AppError::Conflict)?;
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let (state, reason, due) = match result {
         DesktopOutcome::Delivered => ("delivered", None, None),
         DesktopOutcome::NotStarted(reason) => (

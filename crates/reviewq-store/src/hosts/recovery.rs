@@ -8,11 +8,12 @@ use reviewq_app::hosts::recovery::{
 use reviewq_domain::identity::{NativeTurnId, Revision, RunId, SessionKey};
 use reviewq_domain::ledger::Tool;
 use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{identity_for_review, lead_for_run, parse};
 use crate::workspace::{advance_queue, settings_revision};
 use crate::{SqliteStore, StoreError};
@@ -126,7 +127,7 @@ impl RecoveryStore for SqliteStore {
                         revision=revision+(reason IS NOT ?4 OR ?3)
                      WHERE episode_id=?1 AND revision=?2 AND state='waiting'",
                      params![candidate.episode.id,candidate.episode.revision.as_sqlite_integer(),
-                        cancelled,reason,now_ms()?.saturating_add(30_000)],
+                        cancelled,reason,unix_millis().ok_or(AppError::Internal)?.saturating_add(30_000)],
                 )?;
                 if changed != 0 {
                     if cancelled || candidate.episode.reason.as_deref() != Some(reason) {
@@ -204,7 +205,7 @@ impl RecoveryStore for SqliteStore {
                         claim.target.session_key().as_str(),
                         claim.turn.as_str(),
                         state.to_string(),
-                        now_ms()?,
+                        unix_millis().ok_or(AppError::Internal)?,
                         claim.claude_job,
                     ],
                 )?;
@@ -289,7 +290,7 @@ fn set_preferences(
     if old.automatic == automatic {
         return snapshot(db, old);
     }
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let next = expected.checked_add(1).ok_or(AppError::Internal)?;
     db.execute(
         "INSERT INTO recovery_preferences VALUES(1,?1,?2)
@@ -343,7 +344,7 @@ pub(crate) fn observe_failure(
     if existing {
         return Ok(());
     }
-    let observed = now_ms()?;
+    let observed = unix_millis().ok_or(AppError::Internal)?;
     let Some(timing) = failure.at_ms else {
         return Ok(());
     };
@@ -501,7 +502,7 @@ fn due(db: &Connection) -> Result<Vec<Candidate>, StoreError> {
          ORDER BY e.due_at_ms,e.episode_id LIMIT 2"
     );
     let mut statement = db.prepare_cached(&sql)?;
-    let mut rows = statement.query([now_ms()?])?;
+    let mut rows = statement.query([unix_millis().ok_or(AppError::Internal)?])?;
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run: RunId = parse(&row.get::<_, String>(6)?)?;

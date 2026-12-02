@@ -7,9 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use reviewq_app::history::HistorySession;
 use reviewq_app::hosts::HostPhase;
 use reviewq_app::notifications::TrackedNative;
-use reviewq_domain::session::{
-    AbsolutePath, HostProvider, NativeBinding, NativeIdentity, SessionTarget,
-};
+use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};

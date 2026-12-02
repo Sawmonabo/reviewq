@@ -19,8 +19,9 @@ use reviewq_domain::identity::{
     DeliveryId, EventCursor, GitLabOrigin, MergeRequestIid, MrIdentity, ProjectId, ReviewId,
     Revision, SubmissionId,
 };
-use reviewq_domain::session::{AbsolutePath, HostProvider, LeadTarget};
+use reviewq_domain::session::{HostProvider, LeadTarget};
 use reviewq_domain::settings::CheckoutBinding;
+use reviewq_utils::fs::AbsolutePath;
 
 /// A store that admits every launch, records how each ended, and keeps its saved line.
 #[derive(Default)]

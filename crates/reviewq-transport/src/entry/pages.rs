@@ -391,7 +391,7 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
             .author
             .as_ref()
             .map(|author| {
-                Ok(reviewq_protocol::queue::NamedUpstreamId {
+                Ok::<_, AppError>(reviewq_protocol::queue::NamedUpstreamId {
                     id: UpstreamIdDto::new(author.id).ok_or(AppError::Internal)?,
                     label: author.username.clone(),
                 })

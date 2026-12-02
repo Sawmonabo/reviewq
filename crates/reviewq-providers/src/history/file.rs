@@ -384,7 +384,7 @@ pub(super) fn document_source(
             .native_value
             .filter(|value| value.string)
             .ok_or(AppError::NotFound)?;
-        Ok((part.body.bytes, native))
+        Ok::<_, AppError>((part.body.bytes, native))
     };
     let (bytes, fields) = if let Some(index) = reference.part {
         let part = record

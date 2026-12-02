@@ -2,7 +2,6 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use reviewq_app::hosts::HookApproval;
-use reviewq_domain::session::AbsolutePath;
 use reviewq_store::SqliteStore;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -22,9 +21,11 @@ pub(crate) mod uninstall;
 mod windows;
 use crate::{native_client, runtime_settings, service};
 use bundle::Bundle;
+use data_encoding::HEXLOWER;
 pub(crate) use managed::{Managed, StartupPermission};
 use paths::Paths;
 pub(crate) use retention::PREVIOUS_ASSETS;
+use reviewq_utils::fs::AbsolutePath;
 use service::StartupCheck;
 
 pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -237,7 +238,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             .sha256
             .clone(),
         store: bundle.manifest.store,
-        unit: bundle::hex(&sha2::Sha256::digest(&unit)),
+        unit: HEXLOWER.encode(&sha2::Sha256::digest(&unit)),
         skill,
         claude,
         windows: windows::Registration::plan(
@@ -342,7 +343,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
     files::preflight(&paths, old, Some(&next))?;
     let previous_unit = if let Some(previous) = old {
         files::read_unit(&paths.unit)?
-            .filter(|unit| bundle::hex(&sha2::Sha256::digest(unit)) == previous.unit)
+            .filter(|unit| HEXLOWER.encode(&sha2::Sha256::digest(unit)) == previous.unit)
     } else {
         None
     };
@@ -716,7 +717,7 @@ fn verified_unit(paths: &Paths, release: &Release, bundle: &Bundle) -> Result<Ve
     // Earlier releases rendered the default Claude directory as an override.
     for config_dir in [Some(claude_home), None] {
         let unit = service::unit(paths, &template, config_dir)?;
-        if bundle::hex(&sha2::Sha256::digest(&unit)) == release.unit {
+        if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) == release.unit {
             return Ok(unit);
         }
     }

@@ -158,7 +158,7 @@ impl SourceAccounts {
 pub(super) async fn checked_checkout(
     source: &crate::GitLab,
     project: reviewq_domain::identity::ProjectId,
-    path: &reviewq_domain::session::AbsolutePath,
+    path: &reviewq_utils::fs::AbsolutePath,
 ) -> Result<reviewq_domain::settings::CheckoutBinding, AppError> {
     let (checked, remote) = checkout::verify_checkout(path).await?;
     source

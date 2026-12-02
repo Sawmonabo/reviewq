@@ -6,7 +6,7 @@ use reviewq_app::reports::{
     FindingBasis, FindingBasisKind, FindingDetails, FindingKind, FindingLocation, Severity,
 };
 use reviewq_domain::ledger::Tool;
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::SqliteStore;
 

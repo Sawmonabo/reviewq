@@ -12,6 +12,7 @@ use reviewq_app::sources::{
     WorkflowSnapshot,
 };
 use reviewq_domain::identity::{MrIdentity, ReportHash};
+use reviewq_protocol::deadlines::LONG;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -142,10 +143,10 @@ impl GitLab {
             return Err(AppError::InvalidRequest);
         }
         let (current, mr_id) = self.discussion_context(&source, &scope.revision).await?;
-        // One deadline for both waits for a place, so together they wait at most `LONGEST`.
+        // One deadline for both waits for a place, so together they wait at most `LONG`.
         // It starts after the GitLab call above, and nothing between the two waits awaits
         // GitLab, so it bounds only waiting.
-        let deadline = reviewq_app::wait::deadline();
+        let deadline = tokio::time::Instant::now() + LONG;
         let (_place, observation) = self
             .discussions
             .observe(&source, mr_id, &scope, deadline)

@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 reviewq-app = { path = "../reviewq-app" }
 reviewq-domain = { path = "../reviewq-domain" }
+reviewq-protocol = { path = "../reviewq-protocol" }
+reviewq-utils.workspace = true
 rusqlite = { version = "0.43", features = ["backup", "bundled", "functions"] }
 rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }

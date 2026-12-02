@@ -12,9 +12,10 @@ use reviewq_app::notifications::{
     MAX_INBOX_SELECTION, Notification, NotificationAction, ReviewContext, UnreadCounts,
 };
 use reviewq_domain::identity::{NotificationId, Revision};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{parse, text};
 use crate::workspace::{ReadScope, actor_key, scope, settings_revision};
 use crate::{SqliteStore, StoreError};
@@ -180,7 +181,7 @@ fn assign(
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = match action {
         NotificationAction::Unread => statement.query([selection])?,
-        _ => statement.query(params![selection, now_ms()?])?,
+        _ => statement.query(params![selection, unix_millis().ok_or(AppError::Internal)?])?,
     };
     let mut updates = HashSet::<NotificationId>::new();
     let mut stage_changed = false;

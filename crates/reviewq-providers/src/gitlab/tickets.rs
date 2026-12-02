@@ -201,7 +201,7 @@ impl GitLab {
             .rows
             .into_iter()
             .map(|row| {
-                Ok(ProjectHistoryRow {
+                Ok::<_, AppError>(ProjectHistoryRow {
                     iid: row.iid.try_into().map_err(|_| AppError::Unavailable)?,
                     closed: merge_request_state(&row.state)? != MergeRequestState::Open,
                     updated_at_ms: row.updated_at_ms()?,

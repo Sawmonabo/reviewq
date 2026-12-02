@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use reviewq_domain::identity::{ReviewId, Revision};
-use reviewq_domain::session::{AbsolutePath, HostProvider};
+use reviewq_domain::session::HostProvider;
 use reviewq_domain::settings::{CheckoutBinding, NativeSkill};
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::settings::NativeSkillOption;
 

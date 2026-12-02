@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use reviewq_app::access::AppError;
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 
 mod attention;
 mod catalog;

@@ -6,15 +6,17 @@ use reviewq_app::reports::{
 };
 use reviewq_domain::identity::{ReceiptId, Revision, RunId};
 use reviewq_domain::ledger::FindingId;
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
 use super::{authorize_run, optional};
 use crate::connection::WriteTx;
 use crate::decisions::{record_receipt, verify_replay};
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{parse, text};
-use crate::workspace::{actor_key, hash_field};
+use crate::workspace::actor_key;
 use crate::{SqliteStore, StoreError};
 
 const DISPOSITION: &str = "report_disposition";
@@ -147,7 +149,7 @@ fn disposition_digest(edit: &DispositionEdit) -> [u8; 32] {
         &edit.finding_id,
         &edit.reason,
     ] {
-        hash_field(&mut digest, field.as_bytes());
+        update_framed(&mut digest, field.as_bytes());
     }
     digest.update(edit.expected_revision.get().to_be_bytes());
     digest.update([match edit.blocking {
@@ -156,7 +158,7 @@ fn disposition_digest(edit: &DispositionEdit) -> [u8; 32] {
         Some(true) => 2,
     }]);
     if let Some(publication) = edit.publication {
-        hash_field(&mut digest, publication.to_string().as_bytes());
+        update_framed(&mut digest, publication.to_string().as_bytes());
     }
     digest.finalize().into()
 }
@@ -202,7 +204,7 @@ fn viewed(
         view.receipt.as_str(),
         view.rendered_batch_id.as_deref().unwrap_or(""),
     ] {
-        hash_field(&mut hash, field.as_bytes());
+        update_framed(&mut hash, field.as_bytes());
     }
     let digest = hash.finalize().into();
     let key = actor_key(&actor);
@@ -215,7 +217,7 @@ fn viewed(
          WHERE m.viewer_key=?1 AND m.run_id=?2 ORDER BY v.published_at_ms DESC, v.receipt_id DESC LIMIT 1",
         params![key.as_slice(), view.run.as_str()], |row| row.get::<_, String>(0),
     ).optional()?;
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let mut keys = Vec::new();
     if let Some(batch) = &view.rendered_batch_id {
         let review = db.query_row(

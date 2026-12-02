@@ -14,13 +14,13 @@ use reviewq_domain::identity::{NativeTurnId, ReviewId, RunId};
 use reviewq_domain::ledger::{
     CallerRole, GateDecision, GateFacts, PassKind, PassState, Tool, gate, may_call,
 };
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::rows::LINE_COLUMNS;
 use super::{active_findings, caller, calls, rows, sequence, unpublished};
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::followups::completion;
 use crate::notifications::{insert_notification, publish};
 use crate::queue::{parse, text};
@@ -334,7 +334,7 @@ pub(super) fn hold(
     }
     let lead = &caller.lead;
     let run = lead.run_id().as_str();
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     lead_seen(db, run, caller.turn.as_ref(), time)?;
     let working = lead_working(db, run)?;
     let receipt = match current(db, run)? {
@@ -487,7 +487,7 @@ pub(super) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswe
     let Some((run, session, true)) = caller::hook(db, &request.session)? else {
         return Ok(RELEASE);
     };
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let run = run.as_str();
     lead_seen(db, run, request.turn.as_ref(), time)?;
     let row = current(db, run)?;

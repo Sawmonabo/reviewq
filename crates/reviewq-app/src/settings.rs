@@ -124,7 +124,7 @@ pub trait ConnectionSources: Send + Sync {
         &'a self,
         gitlab: &'a SavedConnection,
         project: reviewq_domain::identity::ProjectId,
-        checkout: reviewq_domain::session::AbsolutePath,
+        checkout: reviewq_utils::fs::AbsolutePath,
     ) -> AppFuture<'a, reviewq_domain::settings::CheckoutBinding>;
 
     fn catalog(

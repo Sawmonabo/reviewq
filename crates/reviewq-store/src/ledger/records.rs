@@ -12,6 +12,7 @@ use reviewq_app::ledger::{
 };
 use reviewq_domain::identity::Revision;
 use reviewq_domain::ledger::{CallerRole, FindingId, RecordRevision, may_call, record_opens_pass};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::calls::{self, NEW_FINDING, finding_target, note_target};
@@ -21,7 +22,6 @@ use super::rows::{
 use super::{active_findings, caller, passes, unpublished};
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::workspace::{advance_queue, provider_label};
 
 /// A write that passed every rule: the record to store, or the stored one when the write
@@ -77,7 +77,7 @@ pub(super) fn write(
         Ok(planned) => planned,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let mut activity_changed = false;
     if caller.role() == CallerRole::Lead {
         passes::lead_seen(db, run.as_str(), caller.turn.as_ref(), time)?;

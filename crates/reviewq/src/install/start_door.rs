@@ -7,6 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_utils::fs::write_atomic;
+
 use super::{
     Failure, files,
     paths::{self, Paths},
@@ -76,7 +78,7 @@ pub(super) fn write(paths: &Paths) -> Result<bool, Failure> {
             continue;
         }
         paths::ensure_dir(paths::parent(path)?, false)?;
-        paths::atomic_file(path, &wanted, existing.is_some())?;
+        write_atomic(path, &wanted, existing.is_some())?;
         written = true;
     }
     Ok(written)

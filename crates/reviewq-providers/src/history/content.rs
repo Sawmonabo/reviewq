@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
 use reviewq_app::history::{FileContentRef, NativeContent};
-use reviewq_app::wait;
 use reviewq_domain::identity::SessionKey;
+use reviewq_protocol::deadlines::LONG;
+use reviewq_utils::wait;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 
@@ -49,7 +50,8 @@ impl Streams {
         offset: u64,
         limit: usize,
     ) -> Result<NativeContent, AppError> {
-        let _reader = wait::owned(self.readers.clone()).await?;
+        let _reader =
+            wait::owned_until(self.readers.clone(), tokio::time::Instant::now() + LONG).await?;
         let key = (session, reference.clone());
         let slot = self.slot(key)?;
         let mut current = slot.lock().await;

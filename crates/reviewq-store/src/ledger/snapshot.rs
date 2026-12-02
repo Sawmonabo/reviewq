@@ -13,6 +13,7 @@ use reviewq_app::reports::FindingDisposition;
 use reviewq_domain::identity::{MergeRequestIid, Revision, RunId};
 use reviewq_domain::ledger::{CallerRole, FindingId, Tool};
 use reviewq_domain::session::LeadTarget;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::calls::{self, submit_from};
@@ -20,7 +21,6 @@ use super::passes::{self, PassRow, RUN_TARGET};
 use super::rows::{self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, section_order};
 use super::{caller, sequence};
 use crate::StoreError;
-use crate::events::now_ms;
 use crate::queue::{identity_for_review, lead_for_run, parse, text};
 use crate::reports::authority::for_project;
 
@@ -207,7 +207,7 @@ fn cover(
         thread_notes: thread_notes(db, review, findings)?,
         mr_title,
         target_sha: batch.and_then(|batch| batch.target_sha.clone()),
-        read_at_ms: now_ms()?,
+        read_at_ms: unix_millis().ok_or(AppError::Internal)?,
     })
 }
 

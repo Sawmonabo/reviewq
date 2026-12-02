@@ -13,7 +13,6 @@ use reviewq_app::history::search::{
     HistorySearch, MAX_SEARCH_HITS, SearchPage, SearchPoint, SourceObservation,
 };
 use reviewq_app::history::{FileContentRef, FilePosition, VisiblePartKind};
-use reviewq_app::wait::Budget;
 use reviewq_domain::identity::NativeInputId;
 use reviewq_domain::session::SessionTarget;
 use sha2::{Digest, Sha256};
@@ -32,6 +31,7 @@ use super::native_string;
 pub(super) use index::Acceleration;
 pub(super) use large::LargeRecords;
 use matches::Matches;
+use reviewq_utils::wait::Budget;
 
 const RECORDS_PER_PAGE: usize = 64;
 const PARTS_PER_PAGE: usize = 64;

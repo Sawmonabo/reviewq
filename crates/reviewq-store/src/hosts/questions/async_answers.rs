@@ -7,6 +7,7 @@ use reviewq_app::hosts::{
 };
 use reviewq_domain::identity::{DeliveryId, SubmissionId};
 use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
@@ -16,7 +17,7 @@ use crate::connection::WriteTx;
 use crate::history::history_session;
 use crate::hosts::delivery::{find_receipt, insert_intent};
 use crate::queue::{parse, text};
-use crate::workspace::{actor_key, advance_queue, hash_field};
+use crate::workspace::{actor_key, advance_queue};
 
 pub(in crate::hosts) const OPERATION: &str = "async_question_answer";
 const FIELDS: &str =
@@ -171,7 +172,7 @@ pub(super) fn request_digest(target: &SessionTarget, request: &str, answer: [u8;
         target.session_key().as_str(),
         request,
     ] {
-        hash_field(&mut digest, field.as_bytes());
+        update_framed(&mut digest, field.as_bytes());
     }
     digest.update(answer);
     digest.finalize().into()

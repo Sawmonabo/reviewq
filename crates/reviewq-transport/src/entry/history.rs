@@ -390,7 +390,7 @@ async fn around_page(
     }
     let file = anchor
         .map(|(generation, bookmark)| {
-            Ok(SourceAnchor {
+            Ok::<_, AppError>(SourceAnchor {
                 generation,
                 file: bookmark.into_file()?,
             })
@@ -612,7 +612,7 @@ fn encode_entry(
                     if let Some(display) = &projection.display {
                         display.entry(&mut projected, entry, generation, Some(part));
                     }
-                    Ok(projected)
+                    Ok::<_, AppError>(projected)
                 })
                 .collect::<Result<_, _>>()?
         },
@@ -770,7 +770,7 @@ impl Cursor {
                 .within
                 .as_ref()
                 .map(|w| {
-                    Ok(TurnWindow {
+                    Ok::<_, AppError>(TurnWindow {
                         turn: parse(&w.turn)?,
                         forward: w.forward,
                         item_cursor: w.item_cursor.clone(),

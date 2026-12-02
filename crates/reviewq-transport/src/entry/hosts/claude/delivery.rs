@@ -10,9 +10,9 @@ use reviewq_app::hosts::{
     DeliveryWork, ObservedInput,
 };
 use reviewq_app::ledger::{GateRequest, HookSession};
-use reviewq_domain::session::AbsolutePath;
 use reviewq_protocol::Success;
 use reviewq_protocol::ledger::GateReply;
+use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
 
 use super::{ClaudeCommand, ClaudeOffer, registered_lead, require_companion, verified_context};

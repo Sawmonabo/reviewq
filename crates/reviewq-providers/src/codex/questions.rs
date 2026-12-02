@@ -12,6 +12,7 @@ use reviewq_app::hosts::{
 use reviewq_app::record::until_recorded;
 use reviewq_domain::identity::NativeSessionId;
 use reviewq_domain::session::HostProvider;
+use reviewq_protocol::deadlines::LONG;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -149,7 +150,7 @@ impl QuestionsPort for Codex {
     fn answer_question(&self, answer: QuestionAnswer) -> AppFuture<'_, QuestionForm> {
         // One deadline for the whole answer: the answer must be written by then, the waits for
         // a place, for the reservation and for its check included.
-        let write_by = tokio::time::Instant::now() + reviewq_app::wait::LONGEST;
+        let write_by = tokio::time::Instant::now() + LONG;
         Box::pin(async move {
             if answer.identity().profile() != &self.profile
                 || answer.identity().provider() != HostProvider::Codex
@@ -180,7 +181,11 @@ impl QuestionsPort for Codex {
                 return Ok(form);
             }
             let secret = answer.validate(&form)?;
-            let _permit = reviewq_app::wait::permit(&self.question_proofs).await?;
+            let _permit = reviewq_utils::wait::permit_until(
+                &self.question_proofs,
+                tokio::time::Instant::now() + LONG,
+            )
+            .await?;
             let session = answer.session();
             let thread = self.question_thread(session, true).await?;
             if form.blocking {

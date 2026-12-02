@@ -2,11 +2,11 @@ use std::os::unix::ffi::OsStrExt;
 
 use reviewq_app::access::AppError;
 use reviewq_domain::identity::ProjectId;
-use reviewq_domain::session::AbsolutePath;
 use reviewq_domain::settings::{
     BoardScope, BoardSelection, BoardSelectionDraft, BoardType, CheckoutBinding, DefaultSkills,
     NativeSkill, RepositoryBinding, WorkspaceScope,
 };
+use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;

@@ -11,7 +11,7 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 mod buffer;
 mod limits;
 mod stream;
-pub(crate) use buffer::{ResponseReader, private_file};
+pub(crate) use buffer::ResponseReader;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const MAX_RETRIES: u8 = 2;

@@ -1,9 +1,9 @@
 use reviewq_app::access::AppError;
 use reviewq_domain::identity::ProjectId;
-use reviewq_domain::session::AbsolutePath;
 use reviewq_domain::settings as domain;
 use reviewq_protocol::settings as dto;
 use reviewq_protocol::{ProjectIdDto, ResourceIdDto};
+use reviewq_utils::fs::AbsolutePath;
 
 use super::{parse, resource};
 

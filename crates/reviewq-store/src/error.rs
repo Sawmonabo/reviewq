@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use reviewq_app::access::AppError;
+use reviewq_utils::WaitError;
 
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -88,5 +89,11 @@ impl From<rusqlite::Error> for StoreError {
 impl From<AppError> for StoreError {
     fn from(error: AppError) -> Self {
         Problem::from(error).into()
+    }
+}
+
+impl From<WaitError> for StoreError {
+    fn from(error: WaitError) -> Self {
+        AppError::from(error).into()
     }
 }

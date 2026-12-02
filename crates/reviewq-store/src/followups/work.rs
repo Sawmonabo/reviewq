@@ -7,13 +7,13 @@ use reviewq_app::followups::{
 use reviewq_app::reports::ReportReference;
 use reviewq_app::workflow::{SelectedNote, WorkflowAdmission, WorkflowBinding};
 use reviewq_domain::identity::{ReviewId, RunId, SubmissionId};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{preferences, revision};
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::hosts::admit_workflow;
 use crate::queue::{identity_for_review, lead_for_run, parse, text};
 use crate::workspace::{advance_queue, settings_revision};
@@ -119,7 +119,7 @@ impl FollowupWorkerStore for SqliteStore {
                 ).optional()?.ok_or(AppError::StaleRevision)?;
                 tx.sql.execute(
                     "UPDATE followup_batches SET hold_reason=?2,due_at_ms=?3 WHERE batch_id=?1",
-                    params![check.batch_id,reason,now_ms()?.saturating_add(10_000)],
+                    params![check.batch_id,reason,unix_millis().ok_or(AppError::Internal)?.saturating_add(10_000)],
                 )?;
                 if current.as_deref() != Some(reason) {
                     emit(tx, &check.monitor.review, &check.monitor.run)?;
@@ -149,7 +149,10 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, StoreError> {
          WHERE b.due_at_ms<=?1 AND {ELIGIBLE} AND {CODEX_CONTEXT_READY}
          ORDER BY b.due_at_ms,b.batch_id LIMIT ?2");
     let mut statement = db.prepare_cached(&sql)?;
-    let mut rows = statement.query(params![now_ms()?, u16::from(slots).min(limit)])?;
+    let mut rows = statement.query(params![
+        unix_millis().ok_or(AppError::Internal)?,
+        u16::from(slots).min(limit)
+    ])?;
     let settings = settings_revision(db)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
@@ -282,7 +285,7 @@ fn reserve(tx: &mut WriteTx<'_>, check: PreparedCheck) -> Result<(), StoreError>
     let db = &tx.sql;
     let pending = &check.pending;
     let target = &pending.monitor;
-    let when = now_ms()?;
+    let when = unix_millis().ok_or(AppError::Internal)?;
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM followup_batches b JOIN followup_monitors m USING(review_id)
          JOIN reviews r USING(review_id) WHERE b.batch_id=?1 AND b.review_id=?2 AND b.run_id=?3

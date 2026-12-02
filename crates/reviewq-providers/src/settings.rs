@@ -47,7 +47,7 @@ impl ConnectionSources for SourceAccounts {
         &'a self,
         gitlab: &'a reviewq_app::settings::SavedConnection,
         project: reviewq_domain::identity::ProjectId,
-        checkout: reviewq_domain::session::AbsolutePath,
+        checkout: reviewq_utils::fs::AbsolutePath,
     ) -> AppFuture<'a, reviewq_domain::settings::CheckoutBinding> {
         Box::pin(async move {
             let Connection::GitLab { origin } = &gitlab.account.connection else {

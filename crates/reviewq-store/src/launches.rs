@@ -12,13 +12,15 @@ use reviewq_app::queue::MergeRequestState;
 use reviewq_domain::identity::{
     DeliveryId, NativeSessionId, ReviewId, Revision, RunId, SubmissionId,
 };
-use reviewq_domain::session::{AbsolutePath, HostProvider, LeadTarget};
+use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{
     identity_for_review, lead_for_run, parse, path, save_observations, source_for_review, text,
 };
@@ -119,7 +121,7 @@ impl LaunchStore for SqliteStore {
                 save_observations(tx, std::slice::from_ref(&input.source))?;
                 let db = &tx.sql;
                 let id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
-                let created_at_ms = now_ms()?;
+                let created_at_ms = unix_millis().ok_or(AppError::Internal)?;
                 db.execute(
                     "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
                         settings_revision,source_sha,provider,checkout,common_dir,requested_model,
@@ -234,7 +236,7 @@ impl LaunchStore for SqliteStore {
                     params![
                         id.as_str(), bytes(native.profile()), native.native_id().as_str(),
                         settings.as_ref().map(|settings| &settings.model),
-                        settings.as_ref().and_then(|settings| settings.effort.as_deref()), now_ms()?,
+                        settings.as_ref().and_then(|settings| settings.effort.as_deref()), unix_millis().ok_or(AppError::Internal)?,
                         issuer.as_slice(), provider_label(native.provider()), bytes(binding.cwd()),
                         job,
                     ],
@@ -259,7 +261,7 @@ impl LaunchStore for SqliteStore {
                      WHERE id=?1 AND provider='codex' AND run_id IS NOT NULL
                        AND state IN ('pending','uncertain') AND (native_turn_id IS NULL OR
                          (native_turn_id=?2 AND native_entry_id=?3))",
-                    params![id.to_string(),input.turn_id.as_str(),input.entry_id.as_str(),now_ms()?],
+                    params![id.to_string(),input.turn_id.as_str(),input.entry_id.as_str(),unix_millis().ok_or(AppError::Internal)?],
                 )?;
                 if affected != 1 { return Err(AppError::Conflict.into()); }
                 Ok(())
@@ -325,7 +327,7 @@ impl LaunchStore for SqliteStore {
                 // if its original MR head or settings changed after launch.
                 let settings = settings_revision(&tx.sql)?;
                 register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof)?;
-                let time = now_ms()?;
+                let time = unix_millis().ok_or(AppError::Internal)?;
                 tx.sql.execute(
                     "UPDATE launch_attempts SET state='confirmed',profile=?2,native_id=?3,native_job_id=?4,
                       updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
@@ -353,7 +355,7 @@ impl LaunchStore for SqliteStore {
                     // `withdraw_launch` takes an attempt that was never started.
                     NativeLaunchResult::NotStarted => return Err(AppError::InvalidRequest.into()),
                 };
-                let time = now_ms()?;
+                let time = unix_millis().ok_or(AppError::Internal)?;
                 let changed = tx.sql.execute(
                     "UPDATE launch_attempts SET state=CASE ?2
                         WHEN 'confirmed' THEN CASE WHEN run_id IS NULL OR (provider='codex' AND native_turn_id IS NULL)
@@ -410,7 +412,7 @@ impl LaunchStore for SqliteStore {
         Box::pin(async move {
             let actors = queue::ACTORS.map(|actor| actor_key(&actor()));
             self.write(move |tx| {
-                let time = now_ms()?;
+                let time = unix_millis().ok_or(AppError::Internal)?;
                 // No launch outlives the process. One that never reached the host is rejected,
                 // so its review can be launched again: a Codex review's first turn is sent only
                 // once its run is registered, and a Claude job starts only once its locator is
@@ -544,7 +546,7 @@ fn register_bound(
             id.as_str(),
             registered.run_id().as_str(),
             registered.session_key().as_str(),
-            now_ms()?
+            unix_millis().ok_or(AppError::Internal)?
         ],
     )?;
     if changed != 1 {

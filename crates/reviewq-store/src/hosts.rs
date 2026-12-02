@@ -13,11 +13,12 @@ use reviewq_domain::identity::{DeliveryId, NativeSessionId, RunId, SessionKey, S
 use reviewq_domain::session::{
     HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
 };
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{identity_for_review, lead_for_run, parse, save_review};
 use crate::workspace::{advance_queue, allow_review, configured, provider_label, scope};
 use crate::{SqliteStore, StoreError};
@@ -43,12 +44,12 @@ impl SqliteStore {
             tx.sql.execute(
                 "UPDATE question_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
                  WHERE state='submitting'",
-                [now_ms()?],
+                [unix_millis().ok_or(AppError::Internal)?],
             )?;
             let recovered = tx.sql.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
                  WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM claude_deliveries WHERE finished_kind IS NULL)",
-                [now_ms()?],
+                [unix_millis().ok_or(AppError::Internal)?],
             )?;
             tx.delivery_changed = recovered > 0;
             Ok(())
@@ -321,7 +322,7 @@ pub(crate) fn register(
     let run_id: RunId = parse(&Uuid::new_v4().to_string())?;
     tx.sql.execute(
         "INSERT INTO runs(run_id, review_id, lead_session_key, started_at_ms) VALUES (?1, ?2, ?3, ?4)",
-        params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), now_ms()?],
+        params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), unix_millis().ok_or(AppError::Internal)?],
     )?;
     let (phase, questions) = activity_columns(input.activity);
     tx.sql.execute(
@@ -376,7 +377,7 @@ fn native_lead(
     Ok(Some(target))
 }
 
-fn bytes(path: &reviewq_domain::session::AbsolutePath) -> &[u8] {
+fn bytes(path: &reviewq_utils::fs::AbsolutePath) -> &[u8] {
     path.as_path().as_os_str().as_bytes()
 }
 
@@ -435,9 +436,17 @@ pub(crate) fn record_activity(
     if lead {
         let in_turn = |phase: Option<&str>| matches!(phase, Some("working" | "blocked"));
         if in_turn(phase) && !in_turn(previous.as_deref()) {
-            crate::ledger::passes::lead_started(db, &run, now_ms()?)?;
+            crate::ledger::passes::lead_started(
+                db,
+                &run,
+                unix_millis().ok_or(AppError::Internal)?,
+            )?;
         } else if phase == Some("failed") {
-            crate::ledger::passes::mark_started(db, &run, now_ms()?)?;
+            crate::ledger::passes::mark_started(
+                db,
+                &run,
+                unix_millis().ok_or(AppError::Internal)?,
+            )?;
         }
     }
     Ok(true)

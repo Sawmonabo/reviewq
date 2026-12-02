@@ -7,6 +7,7 @@ use reviewq_app::workflow::{
 };
 use reviewq_domain::identity::{DeliveryId, NativeSessionId, Revision, SubmissionId};
 use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -16,7 +17,7 @@ use crate::connection::WriteTx;
 use crate::followups::work::CODEX_CONTEXT_READY;
 use crate::hosts::bytes;
 use crate::queue::{identity_for_review, parse, text};
-use crate::workspace::{actor_key, advance_queue, hash_field, settings_revision};
+use crate::workspace::{actor_key, advance_queue, settings_revision};
 
 pub(crate) fn admit_workflow(
     tx: &mut WriteTx<'_>,
@@ -134,7 +135,7 @@ fn workflow_digest(guard: &WorkflowGuard, input: &SubmitMessage) -> [u8; 32] {
             .as_ref()
             .map_or("", |id| id.as_str()),
     ] {
-        hash_field(&mut digest, field.as_bytes());
+        update_framed(&mut digest, field.as_bytes());
     }
     digest.update(guard.settings.get().to_be_bytes());
     digest.finalize().into()

@@ -8,9 +8,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
-use reviewq_app::wait;
 use reviewq_domain::identity::EventCursor;
-use reviewq_domain::session::AbsolutePath;
+use reviewq_protocol::deadlines::LONG;
+use reviewq_utils::fs::AbsolutePath;
+use reviewq_utils::{WaitError, wait};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -187,7 +188,7 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
     {
-        self.read_spending(&wait::Budget::default(), f).await
+        self.read_spending(&wait::Budget::new(LONG), f).await
     }
 
     /// `read` for a call that waits more than once: its wait for room spends `budget`.
@@ -255,7 +256,7 @@ impl SqliteStore {
             + Send
             + 'static,
     {
-        self.submit_spending(write, &wait::Budget::default(), f)
+        self.submit_spending(write, &wait::Budget::new(LONG), f)
             .await
     }
 
@@ -300,7 +301,7 @@ impl SqliteStore {
                 let mut send = pin!(wait::until(deadline, waiting.send(job)));
                 poll_fn(|context| {
                     if closed.as_mut().poll(context).is_ready() {
-                        return Poll::Ready(Err(AppError::Unavailable));
+                        return Poll::Ready(Err(WaitError::Closed));
                     }
                     send.as_mut().poll(context)
                 })
@@ -369,7 +370,7 @@ mod tests {
     use std::time::Duration;
 
     use reviewq_app::access::AppError;
-    use reviewq_domain::session::AbsolutePath;
+    use reviewq_utils::fs::AbsolutePath;
     use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
 

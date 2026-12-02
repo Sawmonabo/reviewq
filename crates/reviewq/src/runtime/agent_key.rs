@@ -7,10 +7,10 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use reviewq_utils::fs::write_atomic;
 use sha2::{Digest, Sha256};
 
 use super::{Failure, private_file};
-use crate::install::paths::atomic_file;
 
 /// The key's file in the profile.
 pub(crate) const FILE: &str = "agent-key";
@@ -40,7 +40,13 @@ pub(super) fn verifier(profile: &Path) -> Result<[u8; 32], Failure> {
     let mut key = [0; 32];
     let created = getrandom::fill(&mut key)
         .map_err(|error| Failure::from(error.to_string()))
-        .and_then(|()| atomic_file(&path, URL_SAFE_NO_PAD.encode(key).as_bytes(), false));
+        .and_then(|()| {
+            Ok(write_atomic(
+                &path,
+                URL_SAFE_NO_PAD.encode(key).as_bytes(),
+                false,
+            )?)
+        });
     created.map_err(|error| {
         format!(
             "ReviewQ could not create its agent key at {}: {error}",

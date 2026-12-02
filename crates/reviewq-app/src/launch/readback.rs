@@ -5,17 +5,17 @@ use std::sync::Mutex;
 
 use reviewq_domain::identity::DeliveryId;
 use reviewq_domain::session::LeadTarget;
+use reviewq_protocol::deadlines::LONG;
 use tokio::time::Instant;
 
 use crate::access::AppError;
 use crate::hosts::ObservedInput;
-use crate::wait;
 
 use super::{LaunchReadback, NativeLauncher};
 
 /// When each uncertain attempt's conversation was first read as never started, on the
 /// process's monotonic clock. A first turn written just before the attempt became uncertain
-/// may not show yet, so one such read proves nothing: only a second one, `wait::LONGEST` or
+/// may not show yet, so one such read proves nothing: only a second one, `LONG` or
 /// more after the first, does. The wall clock is never used, as a step of it (a host waking
 /// from sleep) would make the wait pass at once. The memory is bounded and lost on restart;
 /// losing a note only costs another pair of reads.
@@ -26,7 +26,7 @@ impl NeverStartedReads {
     const LIMIT: usize = 1024;
 
     /// What the conversation `target` proves of the uncertain attempt `id`, read by `host`:
-    /// `NeverStarted` only for a read made `wait::LONGEST` or more after an earlier read that
+    /// `NeverStarted` only for a read made `LONG` or more after an earlier read that
     /// also showed it; until then `Unknown`. A read that shows the turn forgets the earlier
     /// note, so a turn seen in between always confirms the launch.
     pub async fn read(
@@ -46,7 +46,7 @@ impl NeverStartedReads {
                     first.clear();
                 }
                 let since = *first.entry(id.clone()).or_insert_with(Instant::now);
-                if started.duration_since(since) >= wait::LONGEST {
+                if started.duration_since(since) >= LONG {
                     first.remove(&id);
                     LaunchReadback::NeverStarted
                 } else {
@@ -69,8 +69,9 @@ mod tests {
 
     use reviewq_domain::identity::DeliveryId;
     use reviewq_domain::session::{
-        AbsolutePath, HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
+        HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
     };
+    use reviewq_utils::fs::AbsolutePath;
 
     use super::NeverStartedReads;
     use crate::access::AppFuture;
@@ -121,7 +122,7 @@ mod tests {
 
     /// A first turn written just before the launch became uncertain may not show yet, so a
     /// turnless conversation proves the launch never started only on a second read a full
-    /// `wait::LONGEST` later, timed by the process's own clock; a turn seen in between starts
+    /// `LONG` later, timed by the process's own clock; a turn seen in between starts
     /// the count over.
     #[tokio::test(start_paused = true)]
     async fn never_started_needs_two_turnless_reads_the_longest_wait_apart() {

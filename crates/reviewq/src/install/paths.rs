@@ -1,10 +1,11 @@
 use std::env;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use reviewq_utils::fs::{open_regular, write_atomic};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{Failure, bundle};
@@ -256,7 +257,7 @@ pub(super) fn read_json_with_limit<T: DeserializeOwned>(
     if !exists(path)? {
         return Ok(None);
     }
-    let file = bundle::regular(path)?;
+    let (file, _) = open_regular(path, &bundle::REGULAR).map_err(bundle::refused_file(path))?;
     private(&file, path)?;
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
@@ -269,7 +270,7 @@ pub(super) fn read_json_with_limit<T: DeserializeOwned>(
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Failure> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
-    atomic_file(path, &bytes, exists(path)?)
+    Ok(write_atomic(path, &bytes, exists(path)?)?)
 }
 
 pub(super) fn private(file: &File, path: &Path) -> Result<(), Failure> {
@@ -290,22 +291,6 @@ pub(crate) fn exists(path: &Path) -> Result<bool, Failure> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
     }
-}
-
-pub(crate) fn atomic_file(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Failure> {
-    let directory = parent(path)?;
-    let mut stage = tempfile::Builder::new()
-        .prefix(".reviewq-write.")
-        .permissions(Permissions::from_mode(0o600))
-        .tempfile_in(directory)?;
-    stage.write_all(bytes)?;
-    stage.as_file().sync_all()?;
-    if replace {
-        stage.persist(path)?;
-    } else {
-        stage.persist_noclobber(path)?;
-    }
-    sync(directory)
 }
 
 pub(super) fn link(path: &Path, target: &Path, replace: bool) -> Result<(), Failure> {

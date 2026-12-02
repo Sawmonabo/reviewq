@@ -1,7 +1,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use reviewq_app::access::AppError;
+use reviewq_utils::clock::unix_millis;
+
 use crate::StoreError;
-use crate::events::now_ms;
 use crate::hosts::claude::watch::SILENCE;
 use crate::workspace::queue_revision;
 const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_approval,our_comments,
@@ -11,7 +13,7 @@ const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_app
 /// TEMP storage belongs to the reader connection. Its main database handle is read-only.
 pub(super) fn projection(db: &Connection) -> Result<i64, StoreError> {
     let revision = queue_revision(db)?.as_sqlite_integer();
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='queue_projection_stamp')",
         [],

@@ -6,12 +6,12 @@ use reviewq_app::events::ResourceKey;
 use reviewq_app::ledger::{FailureRecord, PassId, SettleCandidate};
 use reviewq_domain::identity::Revision;
 use reviewq_domain::ledger::{FailureKind, PassState, SettleFacts};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
 use super::passes::{self, PASS_STATE};
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::hosts::claude::watch;
 use crate::notifications::publish;
 use crate::queue::{lead_for_run, parse, text};
@@ -117,7 +117,7 @@ pub(super) fn record_failure(
     failure: &FailureRecord,
 ) -> Result<(), StoreError> {
     let lead = lead_for_run(&tx.sql, &failure.run)?.ok_or(AppError::NotFound)?;
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let noted = failures::note(&tx.sql, &lead, failure, time)?;
     if failure.kind == FailureKind::UnfinishedReview
         && let Some(row) = passes::current(&tx.sql, failure.run.as_str())?

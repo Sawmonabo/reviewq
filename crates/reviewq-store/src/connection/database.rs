@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, backup};
 use uuid::Uuid;
 

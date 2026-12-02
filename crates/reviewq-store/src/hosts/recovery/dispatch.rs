@@ -10,13 +10,13 @@ use reviewq_app::workflow::{
 use reviewq_domain::identity::{MrIdentity, ReportHash, SubmissionId};
 use reviewq_domain::ledger::Tool;
 use reviewq_domain::session::LeadTarget;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::hosts::admit_workflow;
 use crate::queue::{lead_for_run, parse};
 use crate::workspace::settings_revision;
@@ -67,7 +67,7 @@ pub(super) fn reserve(tx: &mut WriteTx<'_>, input: PreparedRecovery) -> Result<(
     if occupied >= 2 {
         return Err(AppError::Busy.into());
     }
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM recovery_episodes e JOIN reviews r USING(review_id)
            WHERE e.episode_id=?1 AND e.run_id=?2 AND e.lead_session_key=?3 AND e.revision=?4

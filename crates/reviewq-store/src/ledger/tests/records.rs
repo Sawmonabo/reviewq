@@ -9,7 +9,7 @@ use reviewq_app::ledger::{
 };
 use reviewq_app::reports::Severity;
 use reviewq_domain::ledger::{FindingId, PassKind, RecordRevision};
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 
 use super::{call, fields, file_notes, lead, open, run, short};
 use crate::SqliteStore;

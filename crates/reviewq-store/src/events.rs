@@ -1,12 +1,11 @@
 //! Durable scoped invalidations and same-snapshot projection helpers.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use reviewq_app::access::{AppError, AppFuture};
 use reviewq_app::events::{
     EventLog, Invalidation, MAX_REPLAY_LIMIT, Replay, ResetReason, ResourceKey, Snapshot,
 };
 use reviewq_domain::identity::EventCursor;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +129,7 @@ impl WriteTx<'_> {
         let floor = (head - RETAINED_EVENTS).max(0);
         self.sql.execute(
             "INSERT INTO events(cursor, resources, committed_at_ms) VALUES(?1, ?2, ?3)",
-            params![head, resources, now_ms()?],
+            params![head, resources, unix_millis().ok_or(AppError::Internal)?],
         )?;
         self.sql
             .execute("DELETE FROM events WHERE cursor <= ?1", [floor])?;
@@ -216,11 +215,4 @@ pub(crate) fn snapshot<T>(connection: &Connection, value: T) -> Result<Snapshot<
         value,
         cursor: read_head(connection)?,
     })
-}
-
-pub(crate) fn now_ms() -> Result<i64, StoreError> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| AppError::Internal)?;
-    i64::try_from(elapsed.as_millis()).map_err(|_| AppError::Internal.into())
 }

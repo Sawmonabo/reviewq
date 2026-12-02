@@ -6,8 +6,8 @@ use reviewq_app::history::document::{Position, Query, WindowResult};
 use reviewq_app::history::search::SearchPoint;
 use reviewq_app::history::search::document::{Projection, occurrences, project};
 use reviewq_app::reading::table::paged::MAX_INDEXED_BYTES;
-use reviewq_app::wait::{self, Budget};
 use reviewq_domain::session::SessionTarget;
+use reviewq_utils::wait::{self, Budget};
 
 use crate::history::documents::{self, Documents};
 use crate::history::locator::Source;

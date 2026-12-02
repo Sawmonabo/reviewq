@@ -14,6 +14,7 @@ use reviewq_app::reports::RevisionEvidence;
 use reviewq_domain::identity::{ReceiptId, ReportHash, RunId};
 use reviewq_domain::ledger::Tool;
 use reviewq_domain::session::LeadTarget;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -22,7 +23,6 @@ use super::calls::{self, submit_json};
 use super::passes::{self, RUN_TARGET};
 use super::sequence;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::followups::completion;
 use crate::followups::work::FrozenManifest;
 use crate::hosts::recovery::complete_turn;
@@ -111,7 +111,7 @@ fn update(
     guard: &SnapshotGuard,
     version: NewVersion,
 ) -> Result<PublishOutcome, StoreError> {
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let (receipt, _) = store_version(&tx.sql, guard, &version, time)?;
     finish(
         tx,
@@ -135,7 +135,7 @@ fn close(
         assessments,
         version,
     } = closing;
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let run = guard.lead.run_id().as_str();
     let (receipt, sha256, ready, outcome) = match &version {
         Some(version) => {

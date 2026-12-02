@@ -7,10 +7,10 @@ use reviewq_app::hosts::{
 };
 use reviewq_domain::identity::{ReceiptId, SubmissionId};
 use reviewq_domain::session::HostProvider;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::history::history_session;
 use crate::queue::{parse, text};
 use crate::workspace::actor_key;
@@ -176,7 +176,7 @@ impl QuestionStore for SqliteStore {
                            OR (?7='closed' AND state IN ('submitting','uncertain'))
                            OR (?7 IN ('uncertain','unavailable') AND state='submitting'))",
                     params![session.target.session_key().as_str(),key.request,key.turn.as_str(),
-                        key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,state,now_ms()?,attempt_id.as_str()],
+                        key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,state,unix_millis().ok_or(AppError::Internal)?,attempt_id.as_str()],
                 )?;
                 if changed != 0 {
                     emit(tx, &session)?;
@@ -247,7 +247,7 @@ fn reserve(
         params![session.target.session_key().as_str(),key.request,key.turn.as_str(),
             key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,receipt.blocking,
             actor_key(&actor).as_slice(),submission.as_str(),receipt.digest.as_ref().map(|digest| digest.as_slice()),
-            now_ms()?,receipt.attempt_id.as_str()],
+            unix_millis().ok_or(AppError::Internal)?,receipt.attempt_id.as_str()],
     )?;
     if inserted != 1 {
         return Err(AppError::Conflict.into());

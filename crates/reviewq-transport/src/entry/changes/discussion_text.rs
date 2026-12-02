@@ -1,5 +1,6 @@
 use reviewq_app::changes::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
 use reviewq_protocol::changes::{DiscussionResolution, PatchDiscussion, PatchDiscussionText};
+use reviewq_protocol::deadlines::LONG;
 use tokio::sync::Semaphore;
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;
@@ -30,7 +31,10 @@ pub(super) async fn project_page(items: &[PatchDiscussion]) -> Option<Vec<PatchD
         return None;
     }
 
-    let permit = reviewq_app::wait::permit(&PROJECTION_SLOTS).await.ok()?;
+    let permit =
+        reviewq_utils::wait::permit_until(&PROJECTION_SLOTS, tokio::time::Instant::now() + LONG)
+            .await
+            .ok()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mut items = Vec::new();

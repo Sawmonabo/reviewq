@@ -8,7 +8,8 @@ use reviewq_app::access::AppError;
 use reviewq_app::history::{HistoryParent, HistorySession, SourceAnchor};
 use reviewq_app::hosts::HostProof;
 use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::{AbsolutePath, HostProvider, NativeBinding, NativeIdentity};
+use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_utils::fs::AbsolutePath;
 use rustix::fs::{self as secure, Mode, OFlags, ResolveFlags};
 use sha2::{Digest, Sha256};
 

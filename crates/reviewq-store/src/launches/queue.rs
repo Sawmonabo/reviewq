@@ -8,11 +8,12 @@
 use reviewq_app::access::{Actor, AppError};
 use reviewq_app::launch::{LaunchDoor, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
 use reviewq_domain::identity::{ReviewId, SubmissionId};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 
 use super::{authorize, previous};
-use crate::events::now_ms;
+
 use crate::queue::parse;
 use crate::workspace::actor_key;
 use crate::{SqliteStore, StoreError};
@@ -29,7 +30,7 @@ pub(super) async fn enter(
         .write(move |tx| {
             let db = &tx.sql;
             authorize(db, &actor, &request.review)?;
-            let entered_at_ms = now_ms()?;
+            let entered_at_ms = unix_millis().ok_or(AppError::Internal)?;
             db.execute(
                 "DELETE FROM launch_queue WHERE request='null' AND entered_at_ms<?1",
                 [entered_at_ms.saturating_sub(CANCELLED_KEPT_MS)],

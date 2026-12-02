@@ -3,10 +3,11 @@ use reviewq_app::actions::{
     ActionWork, PublicationEvidence, PublicationRetry, PublicationWorkerStore,
 };
 use reviewq_app::events::ResourceKey;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
 use super::commands::{record_evidence, work_for_lead};
-use crate::events::now_ms;
+
 use crate::queue::{lead_for_run, parse, text};
 use crate::{SqliteStore, StoreError};
 
@@ -25,7 +26,7 @@ impl PublicationWorkerStore for SqliteStore {
     fn defer_publication(&self, work: ActionWork, reason: &'static str) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                let when=now_ms()?;
+                let when=unix_millis().ok_or(AppError::Internal)?;
                 let (previous,uncertainty):(Option<String>,u8)=tx.sql.query_row(
                     "SELECT reason,uncertainty_checks FROM actions WHERE action_id=?1 AND revision=?2
                      AND authority_verified=1 AND state IN ('working','checking','retry_wait','needs_input')",
@@ -73,7 +74,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, StoreError> {
            AND a.due_at_ms<=?1
          ORDER BY a.due_at_ms,a.action_id LIMIT ?2",
     )?;
-    let mut rows = statement.query(params![now_ms()?, limit])?;
+    let mut rows = statement.query(params![unix_millis().ok_or(AppError::Internal)?, limit])?;
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run = parse(text(row, 0)?)?;

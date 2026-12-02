@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use reviewq_app::history::FilePosition;
+use reviewq_protocol::deadlines::LONG;
+use reviewq_utils::wait;
 
 use super::*;
 
@@ -31,9 +33,11 @@ async fn search(documents: &Arc<Documents>, offset: u64) -> Result<(), AppError>
     let documents = documents.clone();
     tokio::task::spawn_blocking(move || {
         let stop = AtomicBool::new(false);
-        let deadline = wait::deadline();
+        let deadline = Deadline::now() + LONG;
         let claim = documents.claim_blocking(target(), reference(offset), deadline, &stop)?;
-        wait::blocking(claim.handle.clone().lock_owned(), deadline, &stop).map(drop)
+        wait::blocking(claim.handle.clone().lock_owned(), deadline, &stop)
+            .map(drop)
+            .map_err(AppError::from)
     })
     .await
     .unwrap()
@@ -48,7 +52,7 @@ async fn a_search_during_window_reads_of_one_document_waits_its_turn() {
     for _ in 0..3 {
         windows.push(
             documents
-                .claim(target(), reference(1), wait::deadline())
+                .claim(target(), reference(1), Deadline::now() + LONG)
                 .await
                 .unwrap(),
         );

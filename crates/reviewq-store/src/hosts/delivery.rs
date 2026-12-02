@@ -15,7 +15,6 @@ pub(super) use workflow::authorize_followup_dispatch;
 use super::questions::async_answers;
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::queue::{lead_for_run, parse, text};
 use crate::workspace::provider_label;
 use reviewq_app::access::AppError;
@@ -27,15 +26,17 @@ use reviewq_app::hosts::{
 };
 use reviewq_domain::identity::{DeliveryFence, DeliveryId, NativeTurnId};
 use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// How long a claim holds its delivery. Its owner records the outcome even after the service
-/// cut the attempt at `DELIVERY_LIMIT`, and that write may wait `wait::LONGEST` for room, so
+/// cut the attempt at `DELIVERY_LIMIT`, and that write may wait `LONG` for room, so
 /// the lease outlasts both and no other claim takes the delivery before the outcome lands.
 const CLAIM_MS: i64 = 120_000;
 const _: () = assert!(
     CLAIM_MS as u128
-        > reviewq_app::hosts::DELIVERY_LIMIT.as_millis() + reviewq_app::wait::LONGEST.as_millis()
+        > reviewq_app::hosts::DELIVERY_LIMIT.as_millis()
+            + reviewq_protocol::deadlines::LONG.as_millis()
 );
 const INPUT_OBSERVATION_MS: i64 = 8_000;
 pub(super) const AWAITING_NATIVE_INPUT: &str = "awaiting_native_input";
@@ -120,7 +121,7 @@ pub(super) fn recoverable(
         provider_label(provider),
         time,
         id,
-        now_ms()?,
+        unix_millis().ok_or(AppError::Internal)?,
         limit
     ])?;
     let mut values = Vec::new();
@@ -162,7 +163,7 @@ pub(super) fn claim(
         return Ok(None);
     };
     let prior = recoverable_label(expected);
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     if outcome_label(&delivery.receipt.outcome) != prior
         || delivery.due_at_ms.is_none_or(|due| due > time)
     {
@@ -343,7 +344,7 @@ pub(super) fn authorize_dispatch(
         return Err(AppError::Forbidden.into());
     };
     let stored = matching_claim(connection, &claim)?;
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     if stored.due_at_ms.is_none_or(|deadline| deadline <= now) {
         return Err(AppError::Conflict.into());
     }

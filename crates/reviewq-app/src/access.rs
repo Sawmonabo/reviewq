@@ -6,18 +6,10 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use reviewq_domain::session::NativeIdentity;
+use reviewq_utils::WaitError;
 
 /// A future returned by an async adapter port.
 pub type AppFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>> + Send + 'a>>;
-
-/// Linux filesystem types admitted for large disposable disk-backed reader files.
-pub fn admits_disk_scratch(filesystem: u64) -> bool {
-    // ext, XFS, Btrfs, F2FS and ZFS.
-    matches!(
-        filesystem,
-        0xef53 | 0x5846_5342 | 0x9123_683e | 0xf2f5_2010 | 0x2fc1_2fc1
-    )
-}
 
 /// Stable authority for idempotency and scope checks. This contains no credentials.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -348,3 +340,14 @@ impl Display for AppError {
 }
 
 impl std::error::Error for AppError {}
+
+impl From<WaitError> for AppError {
+    /// The answers the wait helpers gave before they returned their own error.
+    fn from(error: WaitError) -> Self {
+        match error {
+            WaitError::Deadline => Self::Busy,
+            WaitError::Closed => Self::Unavailable,
+            WaitError::Internal => Self::Internal,
+        }
+    }
+}

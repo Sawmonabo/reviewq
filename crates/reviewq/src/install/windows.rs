@@ -1,7 +1,9 @@
 use std::io::Read;
 use std::path::Path;
 
+use data_encoding::HEXLOWER;
 use reviewq_providers::{WindowsDesktop, WindowsRegistration};
+use reviewq_utils::fs::open_regular;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -34,7 +36,7 @@ impl Registration {
                 let mut random = [0; 32];
                 getrandom::fill(&mut random)
                     .map_err(|_| "Could not reserve the Windows notification identity.")?;
-                bundle::hex(&random)
+                HEXLOWER.encode(&random)
             }
         };
         let digest = bundle
@@ -66,10 +68,13 @@ impl Registration {
 
     pub(super) async fn set(&self, release: &Path, previous: Option<&Self>) -> Result<(), Failure> {
         let mut icon = Vec::new();
-        bundle::regular(&release.join(ICON))?
+        let file = release.join(ICON);
+        open_regular(&file, &bundle::REGULAR)
+            .map_err(bundle::refused_file(&file))?
+            .0
             .take(32 * 1024 + 1)
             .read_to_end(&mut icon)?;
-        if icon.len() > 32 * 1024 || bundle::hex(&Sha256::digest(&icon)) != self.digest {
+        if icon.len() > 32 * 1024 || HEXLOWER.encode(&Sha256::digest(&icon)) != self.digest {
             return Err("The Windows notification icon does not match the release.".into());
         }
         self.sender()?

@@ -18,7 +18,7 @@ use reviewq_app::reports::DrawingRenderer;
 use reviewq_app::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
 use reviewq_app::sources::{ReviewSourceReader, SourceRefreshStore};
 use reviewq_app::workspace::{WorkspaceConfig, WorkspaceStore};
-use reviewq_domain::session::{AbsolutePath, HostProvider};
+use reviewq_domain::session::HostProvider;
 use reviewq_providers::{
     Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, SourceNetwork,
     Terminal, TerminalProvider, Workflows,
@@ -27,6 +27,7 @@ use reviewq_store::SqliteStore;
 use reviewq_transport::{
     BrowserDesktop, ServiceEndpoint, ServiceIdentity, StartupState, WorkflowIntegration,
 };
+use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::watch;

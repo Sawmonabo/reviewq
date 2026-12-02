@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use reviewq_app::access::AppError;
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 use rustix::process::geteuid;

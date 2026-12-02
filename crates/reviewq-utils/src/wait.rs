@@ -1,16 +1,15 @@
 //! How a call waits for its turn. A call that finds every slot, queue place or lock taken
 //! waits until one is free, in arrival order, instead of being refused: only a real limit
 //! refuses a call. A caller with a deadline of its own, such as an MCP tool call, is cut by that
-//! deadline first. The helpers here bound a wait by `LONGEST`. A wait whose every holder ahead
-//! ends by bounds of its own may instead have no deadline, so nothing is refused for waiting
-//! behind others: a launch's wait for its slot (`launch::LaunchLine`), a GitLab or Jira
-//! request's wait for its permit, a Codex catalogue read's wait for its place in the
-//! connection's queue, and a Codex launch's wait for its place among the conversations loading.
-//! The bound is on waiting only: work a call has started runs under its own
-//! bounds. A call that waits more than once before its work takes one `deadline` and spends it
-//! across those waits; a call that also waits between pieces of work spends one `Budget`,
-//! which counts only the time it waits. Either way all its waits together last at most
-//! `LONGEST`.
+//! deadline first. The helpers here bound a wait by a deadline the caller gives. A wait whose
+//! every holder ahead ends by bounds of its own may instead have no deadline, so nothing is
+//! refused for waiting behind others: a launch's wait for its slot, a GitLab or Jira request's
+//! wait for its permit, a Codex catalogue read's wait for its place in the connection's queue,
+//! and a Codex launch's wait for its place among the conversations loading. The bound is on
+//! waiting only: work a call has started runs under its own bounds. A call that waits more
+//! than once before its work takes one deadline and spends it across those waits; a call that
+//! also waits between pieces of work spends one `Budget`, which counts only the time it waits.
+//! Either way all its waits together last at most the limit the caller chose.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -23,80 +22,10 @@ use tokio::runtime::Handle;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use tokio::time::Instant;
 
-use crate::access::AppError;
-
-/// The longest any call waits for its turn: the longest deadline of a tool a model calls. The
-/// MCP server checks at build time that its longest tool deadline is this value.
-pub const LONGEST: Duration = Duration::from_secs(55);
+use crate::WaitError;
 
 /// How often a wait on a blocking thread looks at its caller's stop flag.
 const STOP_CHECK: Duration = Duration::from_millis(50);
-
-/// The deadline of a call that starts now: `LONGEST` from now.
-pub fn deadline() -> Instant {
-    Instant::now() + LONGEST
-}
-
-/// Awaits `turn` for at most `LONGEST`, answering `Busy` past it.
-pub async fn within<T>(turn: impl Future<Output = T>) -> Result<T, AppError> {
-    until(deadline(), turn).await
-}
-
-/// Awaits `turn` until `deadline`, answering `Busy` past it.
-pub async fn until<T>(deadline: Instant, turn: impl Future<Output = T>) -> Result<T, AppError> {
-    tokio::time::timeout_at(deadline, turn)
-        .await
-        .map_err(|_| AppError::Busy)
-}
-
-/// Awaits `turn` until `deadline` from a blocking thread of the runtime, and leaves with
-/// `Unavailable` once `stop` is set, so a caller that went away frees what it holds.
-pub fn blocking<T>(
-    turn: impl Future<Output = T>,
-    deadline: Instant,
-    stop: &AtomicBool,
-) -> Result<T, AppError> {
-    let runtime = Handle::try_current().map_err(|_| AppError::Internal)?;
-    // The same future is polled throughout, so the call keeps its place in the queue.
-    let mut turn = pin!(turn);
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err(AppError::Unavailable);
-        }
-        // The turn is looked at before the deadline, so one that is free needs no time left.
-        let left = deadline.saturating_duration_since(Instant::now());
-        if let Ok(value) =
-            runtime.block_on(tokio::time::timeout(left.min(STOP_CHECK), turn.as_mut()))
-        {
-            return Ok(value);
-        }
-        if left <= STOP_CHECK {
-            return Err(AppError::Busy);
-        }
-    }
-}
-
-/// Waits for one of `slots`. A closed semaphore answers `Unavailable`.
-pub async fn permit(slots: &Semaphore) -> Result<SemaphorePermit<'_>, AppError> {
-    within(slots.acquire())
-        .await?
-        .map_err(|_| AppError::Unavailable)
-}
-
-/// Waits for one of `slots`, as a permit that owns its semaphore.
-pub async fn owned(slots: Arc<Semaphore>) -> Result<OwnedSemaphorePermit, AppError> {
-    owned_until(slots, deadline()).await
-}
-
-/// Waits for one of `slots` until `deadline`, as a permit that owns its semaphore.
-pub async fn owned_until(
-    slots: Arc<Semaphore>,
-    deadline: Instant,
-) -> Result<OwnedSemaphorePermit, AppError> {
-    until(deadline, slots.acquire_owned())
-        .await?
-        .map_err(|_| AppError::Unavailable)
-}
 
 /// The time a call may still spend waiting, for a call that waits between pieces of work, as
 /// a search does for a document it reaches partway through its scan. Each wait is given what
@@ -106,15 +35,14 @@ pub struct Budget {
     left: Mutex<Duration>,
 }
 
-impl Default for Budget {
-    fn default() -> Self {
+impl Budget {
+    /// A budget of `limit` in all.
+    pub fn new(limit: Duration) -> Self {
         Self {
-            left: Mutex::new(LONGEST),
+            left: Mutex::new(limit),
         }
     }
-}
 
-impl Budget {
     /// Runs one wait, given what is left as its deadline, and spends the time it took.
     pub fn spend<T>(&self, wait: impl FnOnce(Instant) -> T) -> T {
         let started = Instant::now();
@@ -210,18 +138,18 @@ impl Turn<'_> {
     }
 
     /// Waits until this turn is given a place or another caller takes one, whichever is
-    /// first, keeping its place in line; `Busy` once the deadline passes.
-    pub async fn wait(&mut self) -> Result<(), AppError> {
+    /// first, keeping its place in line; `Deadline` once the deadline passes.
+    pub async fn wait(&mut self) -> Result<(), WaitError> {
         until(self.deadline, self.next()).await?
     }
 
     /// Waits like `wait`, from a blocking thread, leaving once `stop` is set.
-    pub fn wait_blocking(&mut self, stop: &AtomicBool) -> Result<(), AppError> {
+    pub fn wait_blocking(&mut self, stop: &AtomicBool) -> Result<(), WaitError> {
         let deadline = self.deadline;
         blocking(self.next(), deadline, stop)?
     }
 
-    async fn next(&mut self) -> Result<(), AppError> {
+    async fn next(&mut self) -> Result<(), WaitError> {
         let Self {
             places,
             seen,
@@ -241,8 +169,62 @@ impl Turn<'_> {
         .await;
         if let Some(permit) = given {
             *queued = None;
-            *held = Some(permit.map_err(|_| AppError::Unavailable)?);
+            *held = Some(permit.map_err(|_| WaitError::Closed)?);
         }
         Ok(())
     }
+}
+
+/// Awaits `turn` until `deadline`, answering `Deadline` past it.
+pub async fn until<T>(deadline: Instant, turn: impl Future<Output = T>) -> Result<T, WaitError> {
+    tokio::time::timeout_at(deadline, turn)
+        .await
+        .map_err(|_| WaitError::Deadline)
+}
+
+/// Awaits `turn` until `deadline` from a blocking thread of the runtime, and leaves with
+/// `Closed` once `stop` is set, so a caller that went away frees what it holds.
+pub fn blocking<T>(
+    turn: impl Future<Output = T>,
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<T, WaitError> {
+    let runtime = Handle::try_current().map_err(|_| WaitError::Internal)?;
+    // The same future is polled throughout, so the call keeps its place in the queue.
+    let mut turn = pin!(turn);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(WaitError::Closed);
+        }
+        // The turn is looked at before the deadline, so one that is free needs no time left.
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Ok(value) =
+            runtime.block_on(tokio::time::timeout(left.min(STOP_CHECK), turn.as_mut()))
+        {
+            return Ok(value);
+        }
+        if left <= STOP_CHECK {
+            return Err(WaitError::Deadline);
+        }
+    }
+}
+
+/// Waits for one of `slots` until `deadline`. A closed semaphore answers `Closed`.
+pub async fn permit_until(
+    slots: &Semaphore,
+    deadline: Instant,
+) -> Result<SemaphorePermit<'_>, WaitError> {
+    until(deadline, slots.acquire())
+        .await?
+        .map_err(|_| WaitError::Closed)
+}
+
+/// Waits for one of `slots` until `deadline`, as a permit that owns its semaphore.
+pub async fn owned_until(
+    slots: Arc<Semaphore>,
+    deadline: Instant,
+) -> Result<OwnedSemaphorePermit, WaitError> {
+    until(deadline, slots.acquire_owned())
+        .await?
+        .map_err(|_| WaitError::Closed)
 }

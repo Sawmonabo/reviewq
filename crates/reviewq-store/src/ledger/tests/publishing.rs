@@ -19,7 +19,7 @@ use reviewq_app::reports::{
 };
 use reviewq_domain::identity::{GitSha, ReportHash, Revision, RunId};
 use reviewq_domain::ledger::{FailureKind, FindingId, PassKind, RecordRevision, VersionKind};
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
 use super::{

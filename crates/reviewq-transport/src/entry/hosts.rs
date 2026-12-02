@@ -11,9 +11,10 @@ use reviewq_app::hosts::{
 };
 use reviewq_app::ledger::readback::RULE;
 use reviewq_domain::identity::NativeSessionId;
-use reviewq_domain::session::{AbsolutePath, LeadTarget};
+use reviewq_domain::session::LeadTarget;
 use reviewq_protocol::queue::ReviewSelection;
 use reviewq_protocol::{EventCursorDto, Failure, ReviewIdDto, RunIdDto, SessionKeyDto, Success};
+use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
 
 use super::auth::Bridge;

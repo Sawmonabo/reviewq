@@ -4,7 +4,7 @@ use reviewq_app::access::{Actor, AppError};
 use reviewq_app::launch::{
     LaunchDoor, LaunchRecord, LaunchRequest, LaunchState, LaunchStore, QueuedCancel,
 };
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 use rusqlite::params;
 
 use crate::SqliteStore;

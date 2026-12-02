@@ -5,10 +5,11 @@ use reviewq_app::sources::{
     SourceFailure, SourceObservation, SourceRefreshStore, SourceSync,
 };
 use reviewq_domain::identity::{EventCursor, MrIdentity, Revision};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::identity;
 use crate::workspace::{operator, settings_revision};
 use crate::{SqliteStore, StoreError};
@@ -49,7 +50,7 @@ impl SourceRefreshStore for SqliteStore {
                 if let Some(id) = current {
                     return Ok(RefreshAdmission { receipt: receipt(&tx.sql,cursor(id)?)?, started:false });
                 }
-                let now = now_ms()?;
+                let now = unix_millis().ok_or(AppError::Internal)?;
                 tx.sql.execute(
                     "UPDATE source_refresh_receipts SET state='superseded',finished_at_ms=?1
                      WHERE state='running'", [now],
@@ -177,7 +178,7 @@ impl SourceRefreshStore for SqliteStore {
                 )?;
                 tx.sql.execute(
                     "UPDATE source_refresh_receipts SET state='failed',error='interrupted',finished_at_ms=?1
-                     WHERE state='running'",[now_ms()?],
+                     WHERE state='running'",[unix_millis().ok_or(AppError::Internal)?],
                 )?;
                 if updated != 0 {
                     tx.emit(&[ResourceKey::QueueSync])?;
@@ -195,7 +196,7 @@ fn finish(
     attempt: RefreshAttempt,
     result: Result<SourceObservation, SourceFailure>,
 ) -> Result<(), StoreError> {
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     if settings_revision(&tx.sql)? != attempt.settings_revision {
         return supersede(tx, attempt, now);
     }

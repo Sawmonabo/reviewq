@@ -1,7 +1,6 @@
 //! Private host provenance and exact registered message targets.
 
-use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::identity::{InvalidIdentity, NativeSessionId, ReviewId, RunId, SessionKey};
 
@@ -20,30 +19,6 @@ impl HostProvider {
             Self::Codex => native.as_str().parse(),
             Self::Claude => format!("claude:{native}").parse(),
         }
-    }
-}
-
-/// A local path resolved to its canonical absolute form by a trusted adapter.
-#[derive(Clone, Eq, Hash, PartialEq)]
-pub struct AbsolutePath(PathBuf);
-
-impl AbsolutePath {
-    /// Checks path structure. The adapter proves filesystem identity.
-    pub fn from_canonical(path: PathBuf) -> Result<Self, InvalidIdentity> {
-        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-            return Err(InvalidIdentity);
-        }
-        Ok(Self(path))
-    }
-
-    pub fn as_path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl fmt::Debug for AbsolutePath {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        output.write_str("AbsolutePath(<private>)")
     }
 }
 

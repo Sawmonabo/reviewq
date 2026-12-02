@@ -2,8 +2,8 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 
-use reviewq_app::access::admits_disk_scratch;
 use reviewq_domain::identity::MrIdentity;
+use reviewq_utils::fs::scratch_file_in;
 
 // A decoded selected patch is smaller than its bounded 32 MiB JSON response.
 // Reserve the entire possible file before creating it. The counter survives
@@ -29,14 +29,7 @@ struct Reservation(ScratchKey);
 impl ScratchFile {
     pub(in crate::gitlab::changes) fn create(profile: &Path, key: ScratchKey) -> Option<Self> {
         let reservation = Reservation::acquire(key)?;
-        if !admits_disk_scratch(rustix::fs::statfs(profile).ok()?.f_type as u64) {
-            return None;
-        }
-        let file = crate::http::private_file(profile).ok()?;
-        // Verify the actual open file, including if its directory moved.
-        if !admits_disk_scratch(rustix::fs::fstatfs(&file).ok()?.f_type as u64) {
-            return None;
-        }
+        let file = scratch_file_in(profile).ok()??;
         Some(Self {
             file,
             _reservation: reservation,

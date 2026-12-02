@@ -4,7 +4,7 @@ use reviewq_app::access::AppError;
 use reviewq_app::sources::{HistoryPage, ProjectHistoryRow, ProjectHistoryStore};
 use reviewq_app::workspace::ConfiguredProject;
 use reviewq_domain::identity::{GitLabOrigin, MergeRequestIid, ProjectId, TicketKey};
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::SqliteStore;
 

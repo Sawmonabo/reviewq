@@ -4,11 +4,11 @@ use reviewq_app::followups::{FollowupObservationStore, MonitoredReview, TrackedR
 use reviewq_app::queue::MergeRequestState;
 use reviewq_app::sources::{DiscoveryEvidence, WorkflowSnapshot};
 use reviewq_domain::identity::ReviewId;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{observations, revision};
 use crate::connection::{WriteTx, read_head};
-use crate::events::now_ms;
 use crate::notifications::{gitlab, publish};
 use crate::queue::{identity_for_review, parse, save_observations, text};
 use crate::workspace::{advance_queue, configured, settings_revision};
@@ -52,7 +52,12 @@ impl FollowupObservationStore for SqliteStore {
             }
             self.write(move |tx| {
                 active(&tx.sql, &target)?;
-                hold(tx, &target.review, now_ms()?, "followup_source_unavailable")
+                hold(
+                    tx,
+                    &target.review,
+                    unix_millis().ok_or(AppError::Internal)?,
+                    "followup_source_unavailable",
+                )
             })
             .await
             .map_err(StoreError::app)
@@ -112,7 +117,7 @@ fn list(
         after.as_ref().map_or("", |id| id.as_str()),
         limit,
         settings.as_sqlite_integer(),
-        now_ms()?,
+        unix_millis().ok_or(AppError::Internal)?,
     ])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
@@ -219,7 +224,9 @@ fn record_discovery(
             target.review.as_str(),
             target.settings.as_sqlite_integer(),
             head.as_str(),
-            now_ms()?.saturating_add(delay)
+            unix_millis()
+                .ok_or(AppError::Internal)?
+                .saturating_add(delay)
         ],
     )?;
     Ok(())
@@ -287,7 +294,7 @@ fn record(
         }
     }
     let db = &tx.sql;
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let keys = [
         ResourceKey::Followup(Some(review.clone())),
         ResourceKey::Review(Some(review.clone())),

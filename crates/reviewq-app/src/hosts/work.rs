@@ -20,7 +20,7 @@ use super::{
 /// observation by `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for recording it;
 /// the host chooses how much of that it needs after the native submit. The record itself is
 /// made by `until_recorded`, which the cut does not stop, so the claim's lease (`CLAIM_MS` in
-/// the store) must outlast this limit and the store's own wait for room, `wait::LONGEST`.
+/// the store) must outlast this limit and the store's own wait for room, `LONG`.
 pub const DELIVERY_LIMIT: Duration = Duration::from_secs(60);
 /// The part of `DELIVERY_LIMIT` kept for recording the outcome after the host returns.
 const FINISH_RESERVE: Duration = Duration::from_secs(10);

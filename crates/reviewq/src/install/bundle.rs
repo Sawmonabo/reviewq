@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
+use data_encoding::HEXLOWER;
+use reviewq_utils::fs::{FileRefusal, FileRule, Mode, open_regular};
+use reviewq_utils::hash::sha256_reader;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -83,7 +85,10 @@ impl Bundle {
             return Err("Use the canonical absolute directory of the release bundle.".into());
         }
         let mut bytes = Vec::new();
-        regular(&path.join("manifest.json"))?
+        let manifest_path = path.join("manifest.json");
+        open_regular(&manifest_path, &REGULAR)
+            .map_err(refused_file(&manifest_path))?
+            .0
             .take(MAX_MANIFEST + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_MANIFEST {
@@ -107,7 +112,7 @@ impl Bundle {
             previous = &entry.path;
         }
         Ok(Self {
-            id: hex(&Sha256::digest(&bytes)),
+            id: HEXLOWER.encode(&Sha256::digest(&bytes)),
             root: path.to_path_buf(),
             manifest,
         })
@@ -152,11 +157,11 @@ impl Bundle {
         walk(&self.root, &self.root, &mut actual)?;
         let mut expected = BTreeSet::from(["manifest.json".to_owned()]);
         for entry in &self.manifest.files {
-            let file = regular(&self.root.join(&entry.path))?;
-            let info = file.metadata()?;
+            let path = self.root.join(&entry.path);
+            let (mut file, info) = open_regular(&path, &REGULAR).map_err(refused_file(&path))?;
             if info.len() != entry.size
                 || info.permissions().mode() & 0o777 != entry.mode
-                || digest_file(file)? != entry.sha256
+                || HEXLOWER.encode(&sha256_reader(&mut file)?) != entry.sha256
             {
                 return Err(format!("Release contents changed at {}", entry.path).into());
             }
@@ -250,35 +255,20 @@ const fn target_env() -> &'static str {
     }
 }
 
-pub(super) fn regular(path: &Path) -> Result<File, Failure> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)?;
-    let info = file.metadata()?;
-    if !info.is_file() || info.nlink() != 1 {
-        return Err(format!("Expected a regular file at {}", path.display()).into());
-    }
-    Ok(file)
-}
+/// What every file of a release must be: a regular file with one link.
+pub(super) const REGULAR: FileRule = FileRule {
+    owner: false,
+    private_mode: Mode::Any,
+    single_link: true,
+    limit: None,
+};
 
-pub(super) fn digest_file(mut file: File) -> io::Result<String> {
-    let mut digest = Sha256::new();
-    let mut chunk = [0; 32 * 1024];
-    loop {
-        let consumed = file.read(&mut chunk)?;
-        if consumed == 0 {
-            break;
-        }
-        digest.update(&chunk[..consumed]);
+/// The installer's answer for a file at `path` that `open_regular` refused under `REGULAR`:
+/// the system's own error when it could not be opened, else "Expected a regular file at …".
+pub(super) fn refused_file(path: &Path) -> impl FnOnce(FileRefusal) -> Failure + '_ {
+    move |refusal| match refusal {
+        FileRefusal::Missing => io::Error::from(rustix::io::Errno::NOENT).into(),
+        FileRefusal::Io(error) => error.into(),
+        _ => format!("Expected a regular file at {}", path.display()).into(),
     }
-    Ok(hex(&digest.finalize()))
-}
-
-pub(super) fn hex(bytes: &[u8]) -> String {
-    let mut result = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(&mut result, "{byte:02x}").expect("writing to String");
-    }
-    result
 }

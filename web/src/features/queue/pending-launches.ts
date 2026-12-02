@@ -47,8 +47,9 @@ export type PendingLaunch = {
 
 /**
  * How long after the first uncertain receipt check a second one can settle the launch. It is the
- * service's wait between its two reads of a turnless conversation, `wait::LONGEST` in
- * `crates/reviewq-app/src/wait.rs`; no shared constant reaches the browser, so change both.
+ * service's wait between its two reads of a turnless conversation, `deadlines::LONG` in
+ * `crates/reviewq-protocol/src/deadlines.rs`; no shared constant reaches the browser, so change
+ * both.
  */
 const SECOND_CHECK_MS = 55_000;
 

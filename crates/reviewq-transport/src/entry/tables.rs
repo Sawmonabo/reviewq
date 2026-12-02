@@ -10,6 +10,7 @@ use reviewq_app::reports::{
     DisplayBlockKind, DisplayIndex, HtmlRendering, build_report_display_index,
 };
 use reviewq_domain::identity::ReportHash;
+use reviewq_protocol::deadlines::LONG;
 use reviewq_protocol::reports::{DocumentDisplay, PreparedTable, TableColumn, TableInline};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc};
@@ -161,7 +162,12 @@ impl Cache {
         if let Some(cached) = lookup(&self.entries, &key) {
             return cached.as_deref().cloned();
         }
-        let permit = reviewq_app::wait::owned(self.producer.clone()).await.ok()?;
+        let permit = reviewq_utils::wait::owned_until(
+            self.producer.clone(),
+            tokio::time::Instant::now() + LONG,
+        )
+        .await
+        .ok()?;
         let entries = self.entries.clone();
         let source = source.to_owned();
         tokio::task::spawn_blocking(move || {

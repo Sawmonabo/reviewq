@@ -9,7 +9,6 @@ use futures_util::{SinkExt, StreamExt};
 use reviewq_app::access::{AppError, Part};
 use reviewq_app::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
 use reviewq_app::launch::LaunchProgress;
-use reviewq_app::wait;
 use reviewq_domain::identity::NativeSessionId;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -30,6 +29,7 @@ mod tool_startups;
 
 pub(super) use reach::Reach;
 use reach::Sightings;
+use reviewq_protocol::deadlines::LONG;
 pub(super) use served::{Reply, Served};
 pub(super) use tool_startups::Tools;
 
@@ -330,7 +330,7 @@ impl Connection {
     }
 
     /// Sends one request and reads its result as `T`. It must be written by `write_by`, by
-    /// default `wait::LONGEST` from now; a request that waits for its place in line however
+    /// default `LONG` from now; a request that waits for its place in line however
     /// long that takes, such as a catalogue read for a launch or its preview, passes
     /// `IN_LINE` from now, so it is never answered `Busy` for waiting.
     pub(super) async fn read<T: DeserializeOwned>(
@@ -408,7 +408,7 @@ impl Connection {
     }
 
     /// Queues one request and returns its reply. It must be written by `write_by`, by
-    /// default `wait::LONGEST` from now: the wait for a place in the queue, the loop's wait
+    /// default `LONG` from now: the wait for a place in the queue, the loop's wait
     /// for the guard check and its last look before the write all end then, each leaving the
     /// request unsent as `BeforeSend` with `Busy`. The loop answers `Denied` for a guard that
     /// refused, and waits for the reply from the moment it wrote the request, so `Uncertain`
@@ -421,7 +421,7 @@ impl Connection {
         guard: Option<Effect>,
         write_by: Option<Instant>,
     ) -> Result<Reply, CallError> {
-        let write_by = write_by.unwrap_or_else(|| Instant::now() + wait::LONGEST);
+        let write_by = write_by.unwrap_or_else(|| Instant::now() + LONG);
         let (reply, receive) = oneshot::channel();
         let mark = Withdraw(Mark::default());
         let request = Rpc {

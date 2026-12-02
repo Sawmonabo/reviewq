@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use reviewq_domain::identity::{
     DeliveryId, NativeInputId, NativeSessionId, NativeTurnId, RunId, SessionKey,
 };
-use reviewq_domain::session::{AbsolutePath, NativeBinding, SessionTarget};
+use reviewq_domain::session::{NativeBinding, SessionTarget};
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{Actor, AppFuture};
 use crate::events::Snapshot;

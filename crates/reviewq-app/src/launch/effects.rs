@@ -3,7 +3,8 @@ use std::sync::Arc;
 use reviewq_domain::identity::{
     DeliveryId, NativeSessionId, ReviewId, RunId, SessionKey, SubmissionId,
 };
-use reviewq_domain::session::{AbsolutePath, HostProvider, LeadTarget};
+use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_utils::fs::AbsolutePath;
 
 use crate::access::{Actor, AppError, AppFuture};
 use crate::events::Snapshot;

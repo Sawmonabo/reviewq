@@ -15,8 +15,10 @@ use reviewq_domain::identity::{
     EventCursor, GitLabOrigin, MergeRequestIid, MrIdentity, ProjectId, ReviewId, RunId,
 };
 use reviewq_domain::session::{
-    AbsolutePath, HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
+    HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
 };
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -200,7 +202,11 @@ pub(crate) fn save_observations(
         if written && item.state != MergeRequestState::Open {
             // The review is over: its passes end and its report failures no longer need the
             // reviewer.
-            crate::ledger::passes::end_for_review(&tx.sql, &id, crate::events::now_ms()?)?;
+            crate::ledger::passes::end_for_review(
+                &tx.sql,
+                &id,
+                unix_millis().ok_or(AppError::Internal)?,
+            )?;
             let alerts = crate::reports::failures::unresolved_alerts(&tx.sql, &id, None)?;
             inbox.extend(crate::notifications::withdraw(&tx.sql, alerts)?);
         }

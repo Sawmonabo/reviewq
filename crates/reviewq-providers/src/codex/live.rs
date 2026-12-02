@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use reviewq_app::access::AppError;
 use reviewq_app::history::{HistorySession, NativeLiveSignal, SourceAnchor};
 use reviewq_domain::identity::{NativeInputId, NativeTurnId};
-use reviewq_domain::session::{AbsolutePath, HostProvider};
+use reviewq_domain::session::HostProvider;
+use reviewq_utils::fs::AbsolutePath;
 use serde_json::Value;
 use tokio::sync::broadcast;
 

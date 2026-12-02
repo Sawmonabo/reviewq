@@ -8,13 +8,16 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use data_encoding::HEXLOWER;
+use reviewq_utils::fs::{open_regular, write_atomic};
+use reviewq_utils::process::TextOutput;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use super::{Failure, bundle, codex_hook, own, paths, paths::Paths};
-use crate::service::{self, Ran};
+use crate::service;
 
 /// The assembled marketplace's folder in the profile.
 pub(super) const FOLDER: &str = "codex-marketplace";
@@ -110,7 +113,10 @@ impl Wanted {
         let mut files = Vec::with_capacity(STATIC.len() + 1);
         for path in STATIC {
             let mut bytes = Vec::new();
-            bundle::regular(&source.join(path))?
+            let file = source.join(path);
+            open_regular(&file, &bundle::REGULAR)
+                .map_err(bundle::refused_file(&file))?
+                .0
                 .take(FILE_LIMIT + 1)
                 .read_to_end(&mut bytes)?;
             if bytes.len() as u64 > FILE_LIMIT {
@@ -146,7 +152,7 @@ impl Wanted {
         Ok(Self {
             files,
             version,
-            digest: bundle::hex(&digest.finalize()),
+            digest: HEXLOWER.encode(&digest.finalize()),
         })
     }
 
@@ -171,7 +177,7 @@ impl Wanted {
         for (path, bytes) in &self.files {
             let file = stage.path().join(path);
             paths::ensure_dir(paths::parent(&file)?, false)?;
-            paths::atomic_file(&file, bytes, false)?;
+            write_atomic(&file, bytes, false)?;
         }
         stamp.write(stage.path())?;
         let assembled = stage.path();
@@ -292,7 +298,7 @@ fn listed_plugin(listed: &str) -> Result<Option<Plugin>, Failure> {
 }
 
 impl Codex<'_> {
-    async fn call(&self, args: &[&str]) -> Result<Ran, Failure> {
+    async fn call(&self, args: &[&str]) -> Result<TextOutput, Failure> {
         let mut command = Command::new(self.executable);
         command
             .args(args)

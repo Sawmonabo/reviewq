@@ -12,6 +12,7 @@ use reviewq_app::history::{
 };
 use reviewq_app::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
 use reviewq_domain::identity::{NativeInputId, ReportHash};
+use reviewq_protocol::deadlines::LONG;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
@@ -27,7 +28,8 @@ impl Codex {
         session: HistorySession,
         query: RpcSearchQuery,
     ) -> Result<RpcSearchPage, AppError> {
-        let _slot = reviewq_app::wait::permit(&READS).await?;
+        let _slot =
+            reviewq_utils::wait::permit_until(&READS, tokio::time::Instant::now() + LONG).await?;
         let observation = self.read_history_stamp(session.clone(), true).await?;
         let at = if let Some((saved, position)) = query.from {
             if saved != observation {

@@ -1,7 +1,8 @@
 use std::fs;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_domain::session::{AbsolutePath, HostProvider, NativeBinding, NativeIdentity};
+use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 
 use super::claude_lead_source;

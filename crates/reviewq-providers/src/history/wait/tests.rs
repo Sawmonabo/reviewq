@@ -6,9 +6,8 @@ use reviewq_app::history::{
     search::HistorySearch,
 };
 use reviewq_app::reading::Literal;
-use reviewq_domain::session::{
-    AbsolutePath, HostProvider, NativeBinding, NativeIdentity, SessionTarget,
-};
+use reviewq_domain::session::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
 use crate::history::FileHistory;

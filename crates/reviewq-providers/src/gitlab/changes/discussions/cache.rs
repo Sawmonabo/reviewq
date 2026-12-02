@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use reviewq_app::access::AppError;
 use reviewq_app::changes::{Discussion, DiscussionDraft, DiscussionScope};
-use reviewq_app::wait::{Place, Places, Turn};
 use reviewq_domain::identity::{EventCursor, MrIdentity};
+use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 use tokio::time::Instant as Deadline;
 

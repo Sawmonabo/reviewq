@@ -7,14 +7,13 @@ use reviewq_app::hosts::{
     HostProof, LiveHooks, MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
 };
 use reviewq_domain::identity::{DeliveryId, NativeSessionId};
-use reviewq_domain::session::{
-    AbsolutePath, HostProvider, LeadTarget, NativeBinding, NativeIdentity,
-};
+use reviewq_domain::session::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::Codex;
+use reviewq_utils::fs::AbsolutePath;
 use tokio::time::Instant;
 
 #[derive(Deserialize)]

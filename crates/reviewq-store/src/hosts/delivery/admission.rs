@@ -7,6 +7,8 @@ use reviewq_app::hosts::{
 };
 use reviewq_domain::identity::{DeliveryId, SubmissionId};
 use reviewq_domain::session::{LeadTarget, SessionTarget};
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -15,11 +17,11 @@ use super::labels::purpose_label;
 use super::{by_id, emit_delivery};
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::hosts::allow_target;
 use crate::queue::{lead_for_run, parse};
 use crate::reports::authorize_feedback;
-use crate::workspace::{actor_key, hash_field};
+use crate::workspace::actor_key;
 
 const OPERATION: &str = "message";
 
@@ -120,7 +122,7 @@ pub(in crate::hosts) fn insert_intent(
         .map(|quote| i64::try_from(quote.offset()))
         .transpose()
         .map_err(|_| AppError::Internal)?;
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     tx.sql.execute(
         "INSERT INTO messages(message_id, actor_key, operation, submission_id, run_id, session_key, purpose,
                              body, receipt_id, report_hash, current_receipt_id, quoted_text, quoted_offset,
@@ -222,7 +224,7 @@ pub(in crate::hosts) fn find_receipt(
 pub(super) fn request_digest(input: &SubmitMessage) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"reviewq.message.v1");
-    let mut field = |value: &str| hash_field(&mut digest, value.as_bytes());
+    let mut field = |value: &str| update_framed(&mut digest, value.as_bytes());
     field(input.target.review_id().as_str());
     field(input.target.run_id().as_str());
     field(input.target.session_key().as_str());

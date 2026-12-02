@@ -10,6 +10,7 @@ use reviewq_app::workspace::{
 };
 use reviewq_domain::identity::{GitLabOrigin, MrIdentity, ProjectId, ReviewId, Revision};
 use reviewq_domain::session::{HostProvider, NativeIdentity};
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -112,20 +113,15 @@ pub(crate) fn actor_key(actor: &Actor) -> [u8; 32] {
         ActorScope::Agent => digest.update(b"agent"),
         ActorScope::NativeSession(native) => {
             digest.update(b"native");
-            hash_field(&mut digest, provider_label(native.provider()).as_bytes());
-            hash_field(
+            update_framed(&mut digest, provider_label(native.provider()).as_bytes());
+            update_framed(
                 &mut digest,
                 native.profile().as_path().as_os_str().as_bytes(),
             );
-            hash_field(&mut digest, native.native_id().as_str().as_bytes());
+            update_framed(&mut digest, native.native_id().as_str().as_bytes());
         }
     }
     digest.finalize().into()
-}
-
-pub(crate) fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
-    digest.update((bytes.len() as u64).to_be_bytes());
-    digest.update(bytes);
 }
 
 pub(crate) fn provider_label(provider: HostProvider) -> &'static str {

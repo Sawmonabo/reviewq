@@ -7,7 +7,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reviewq_app::access::{Actor, AppError};
-use reviewq_protocol::deadlines::{ADMISSION_LIMIT, LONG, NOT_STARTED, tool_deadline};
+use reviewq_protocol::deadlines::{ADMISSION_LIMIT, NOT_STARTED, tool_deadline};
 use reviewq_protocol::ledger::LedgerTool;
 use reviewq_protocol::mcp::{
     MANAGEMENT_TOOLS, MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManagementTool,
@@ -38,9 +38,6 @@ mod operations;
 mod workflow;
 pub(super) use gates::Gates;
 pub(super) use workflow::agent_command;
-
-// Every wait for a turn ends by the longest tool deadline.
-const _: () = assert!(LONG.as_nanos() == reviewq_app::wait::LONGEST.as_nanos());
 
 /// Largest MCP request body. It is set well above the largest ledger tool input, so a call whose
 /// input is too large still reaches the ledger validator and gets its field error. rmcp answers

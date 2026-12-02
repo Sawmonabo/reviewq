@@ -6,6 +6,7 @@ use reviewq_app::hosts::{
     DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt, DeliveryWork,
 };
 use reviewq_domain::session::HostProvider;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{ErrorCode, params};
 
 use super::{
@@ -14,7 +15,6 @@ use super::{
 };
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 
 pub(in crate::hosts) fn finish(
     tx: &mut WriteTx<'_>,
@@ -54,7 +54,7 @@ fn finish_with(
     authority: CompletionAuthority,
 ) -> Result<DeliveryReceipt, StoreError> {
     let mut stored = matching_claim(&tx.sql, &claim)?;
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let acknowledged = matches!(observation, DeliveryObservation::Acknowledged);
     let awaiting_input = acknowledged
         || (stored.input_deadline_ms.is_some_and(|end| now < end)

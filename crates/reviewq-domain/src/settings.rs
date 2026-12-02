@@ -1,7 +1,8 @@
 //! Non-secret settings identities shared by provider and persistence adapters.
 
+use reviewq_utils::fs::AbsolutePath;
+
 use crate::identity::ProjectId;
-use crate::session::AbsolutePath;
 
 pub const MAX_CONFIGURED_BOARDS: usize = 128;
 pub const MAX_CONFIGURED_REPOSITORIES: usize = 256;

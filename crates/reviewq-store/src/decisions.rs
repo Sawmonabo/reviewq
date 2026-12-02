@@ -8,15 +8,17 @@ use reviewq_app::decisions::{
 use reviewq_app::events::{ResourceKey, Snapshot};
 use reviewq_app::queue::{MergeRequestState, ReviewSource, RunSummary};
 use reviewq_domain::identity::{MrIdentity, NotificationId, ReviewId, Revision, SubmissionId};
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::notifications::{publish, withdraw};
 use crate::queue::{identity_for_review, parse, save_observations, source_for_review, text};
 use crate::reports::failures::unresolved_alerts;
 use crate::workspace::{
-    actor_key, advance_queue, allow_review, configured, hash_field, scope, settings_revision,
+    actor_key, advance_queue, allow_review, configured, scope, settings_revision,
 };
 use crate::{SqliteStore, StoreError};
 
@@ -129,7 +131,9 @@ impl DecisionStore for SqliteStore {
                     outcome.disposition = Some(disposition);
                     let covered = disposition != Disposition::NeedsReview;
                     outcome.reviewed_sha = covered.then(|| input.source_sha.clone());
-                    outcome.reviewed_at_ms = covered.then(now_ms).transpose()?;
+                    outcome.reviewed_at_ms = covered
+                        .then(|| unix_millis().ok_or(AppError::Internal))
+                        .transpose()?;
                 }
                 if let Some(frontier) = checkpoint {
                     mark_handled(db, &input.review, frontier)?;
@@ -210,15 +214,15 @@ fn digest(input: &DecisionRequest) -> [u8; 32] {
         return terminal_digest(target, &input.source_sha, disposition);
     }
     let mut digest = Sha256::new();
-    hash_field(&mut digest, input.review.as_str().as_bytes());
-    hash_field(&mut digest, input.source_sha.as_str().as_bytes());
-    hash_field(&mut digest, operation(input).as_bytes());
-    hash_field(
+    update_framed(&mut digest, input.review.as_str().as_bytes());
+    update_framed(&mut digest, input.source_sha.as_str().as_bytes());
+    update_framed(&mut digest, operation(input).as_bytes());
+    update_framed(
         &mut digest,
         input.checkpoint_id.as_deref().unwrap_or("").as_bytes(),
     );
     if let Some(choice) = input.disposition {
-        hash_field(&mut digest, choice.to_string().as_bytes());
+        update_framed(&mut digest, choice.to_string().as_bytes());
     }
     digest.update(input.expected_revision.get().to_be_bytes());
     digest.update(input.expected_settings.get().to_be_bytes());
@@ -231,9 +235,9 @@ fn terminal_digest(
     disposition: Disposition,
 ) -> [u8; 32] {
     let mut digest = Sha256::new();
-    hash_field(&mut digest, target.as_bytes());
-    hash_field(&mut digest, sha.as_str().as_bytes());
-    hash_field(&mut digest, disposition.to_string().as_bytes());
+    update_framed(&mut digest, target.as_bytes());
+    update_framed(&mut digest, sha.as_str().as_bytes());
+    update_framed(&mut digest, disposition.to_string().as_bytes());
     digest.finalize().into()
 }
 

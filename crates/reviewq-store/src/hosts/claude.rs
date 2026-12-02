@@ -7,11 +7,12 @@ use reviewq_app::hosts::{
     ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeQuestionAddress, ClaudeStore,
 };
 use reviewq_domain::session::{HostProvider, LeadTarget, SessionTarget};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{OptionalExtension, params};
 
 use super::{activity_columns, allow_target};
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::queue::{lead_for_run, parse};
 use crate::workspace::advance_queue;
 use crate::{SqliteStore, StoreError};
@@ -170,7 +171,7 @@ impl ClaudeStore for SqliteStore {
                     params![
                         context.session_id.as_str(),
                         context.cwd.as_path().as_os_str().as_bytes(),
-                        now_ms()?.saturating_sub(30_000),
+                        unix_millis().ok_or(AppError::Internal)?.saturating_sub(30_000),
                         profile,
                         reserved_profile,
                     ],
@@ -327,7 +328,7 @@ fn heartbeat(
     }
     allow_target(db, &Actor::native_session(native.clone()), &lead)?;
     let key = lead.session_key().as_str();
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     // A stored companion whose trusted host is proven dead ends now. A report of its own
     // generation, as from a helper that outlived the process, is refused; another generation
     // takes the session over at once.

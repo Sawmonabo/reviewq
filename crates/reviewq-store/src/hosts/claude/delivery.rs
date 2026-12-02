@@ -6,11 +6,11 @@ use reviewq_app::hosts::{
 };
 use reviewq_app::workflow::ReadyWorkflow;
 use reviewq_domain::session::LeadTarget;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::hosts::{allow_target, delivery};
 use crate::queue::parse;
 
@@ -19,7 +19,7 @@ pub(super) fn offer(
     lead: LeadTarget,
     generation: String,
 ) -> Result<Option<ClaudeOffer>, StoreError> {
-    let now = now_ms()?;
+    let now = unix_millis().ok_or(AppError::Internal)?;
     let key = lead.session_key().as_str();
     if let Some((id, fence, prior, authorized, expired, state)) = tx
         .sql
@@ -181,7 +181,7 @@ pub(super) fn authorize(
          WHERE delivery_id=?1 AND fence=?6 AND authorized_at_ms IS NULL AND finished_kind IS NULL",
         params![
             offer.id.as_str(),
-            now_ms()?,
+            unix_millis().ok_or(AppError::Internal)?,
             anchor.source_generation,
             i64::try_from(anchor.file.offset).map_err(|_| AppError::InvalidRequest)?,
             anchor.file.witness.as_slice(),

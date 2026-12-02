@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::{AppError, admits_disk_scratch};
+use reviewq_app::access::AppError;
 use reviewq_app::history::search::index::{
     CandidateIndex, CandidateWriter, IndexProof, SearchIndex,
 };
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use super::profile::Profile;
@@ -152,10 +152,7 @@ impl SearchIndex for Indexes {
             (stage, 0)
         };
         let file = std::fs::File::open(&stage.database).map_err(|_| AppError::Unavailable)?;
-        let fs = rustix::fs::fstatfs(&file)
-            .map_err(|_| AppError::Unavailable)?
-            .f_type as u64;
-        if !admits_disk_scratch(fs) {
+        if !reviewq_utils::fs::on_disk(&file).map_err(|_| AppError::Unavailable)? {
             return Err(AppError::Unavailable);
         }
         let db = Connection::open_with_flags(

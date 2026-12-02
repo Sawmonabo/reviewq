@@ -206,7 +206,7 @@ mod tests {
     use reviewq_app::queue::ReviewLookup;
     use reviewq_app::sources::MergeRequestAddress;
     use reviewq_domain::identity::GitLabOrigin;
-    use reviewq_domain::session::AbsolutePath;
+    use reviewq_utils::fs::AbsolutePath;
 
     use crate::SqliteStore;
 

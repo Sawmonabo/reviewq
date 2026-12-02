@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use reviewq_app::access::AppError;
 use reviewq_app::reports::{DisplayFallback, DisplayIndex};
 use reviewq_domain::identity::{ReceiptId, RunId};
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
@@ -346,7 +347,7 @@ fn publish(
     index_format: u32,
     index: DisplayIndex,
 ) -> Result<(), StoreError> {
-    let time = crate::events::now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "DELETE FROM display_entries WHERE published_at_ms < ?1",
@@ -409,7 +410,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use reviewq_app::reports::build_report_display_index;
-    use reviewq_domain::session::AbsolutePath;
+    use reviewq_utils::fs::AbsolutePath;
     use rusqlite::Connection;
     use uuid::Uuid;
 

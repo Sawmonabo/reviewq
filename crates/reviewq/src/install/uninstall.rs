@@ -8,15 +8,17 @@ use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use data_encoding::HEXLOWER;
 use reviewq_app::notifications::DesktopOutcome;
-use reviewq_domain::session::AbsolutePath;
 use reviewq_providers::HookRevocation;
 use reviewq_store::SqliteStore;
+use reviewq_utils::fs::AbsolutePath;
+use reviewq_utils::text::{clip, with_full_stop};
 use sha2::Digest;
 use tokio::process::Command;
 
 use super::{
-    Failure, Inventory, bundle, claude, codex_hook, codex_plugin, data, files, journal, load,
+    Failure, Inventory, claude, codex_hook, codex_plugin, data, files, journal, load,
     native_command,
     paths::{self, Paths},
     probe, refused, retention, start_door,
@@ -48,7 +50,7 @@ async fn preflight(paths: &mut Paths) -> Result<Inventory, Failure> {
         service::manager().await?;
         service::unit_location(paths).await?;
         if let Some(unit) = files::read_unit(&paths.unit)? {
-            if bundle::hex(&sha2::Sha256::digest(&unit)) != active.unit {
+            if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) != active.unit {
                 return Err(paths::conflict(&paths.unit));
             }
             paths.claude_home_is_explicit = service::unit_has_claude_override(&unit);
@@ -476,10 +478,10 @@ async fn failed(
             format!("Run {} to finish.", finishing(delete_data))
         };
         // The journal keeps the whole reason; the notice keeps it short.
-        let reason = format!("{}.", error.to_string().trim_end_matches('.'));
+        let reason = with_full_stop(&error.to_string());
         let body = format!(
             "ReviewQ couldn't finish uninstalling. {next} {}",
-            reviewq_domain::text::clip(reason, 300)
+            clip(reason, 300)
         );
         notify(paths, &body).await;
     }

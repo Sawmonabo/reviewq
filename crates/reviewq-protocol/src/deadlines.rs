@@ -27,8 +27,7 @@ const PLUGIN_MARGIN: Duration = Duration::from_secs(30);
 /// A call that reads, or files one record.
 const SHORT: Duration = Duration::from_secs(30);
 /// A call that publishes a report version, reads GitLab or starts native work. It is the
-/// longest tool deadline, so it is also how long any ReviewQ call waits for its turn
-/// (`reviewq_app::wait::LONGEST`, which the MCP server checks is this value).
+/// longest tool deadline, so it is also how long any ReviewQ call waits for its turn.
 pub const LONG: Duration = Duration::from_secs(55);
 
 /// How long the MCP server waits for room to hold a request before it answers busy without

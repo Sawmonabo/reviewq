@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::{AppError, admits_disk_scratch};
+use reviewq_app::access::AppError;
 use reviewq_app::history::search::SourceObservation;
 use reviewq_domain::session::SessionTarget;
+use reviewq_utils::fs::scratch_file_in;
 
 use super::{Body, NativeValue, RecordWindow, Source, file, project_body, stream_value};
 
@@ -125,13 +126,9 @@ impl StagedBody {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| AppError::Busy)?;
         let reservation = Reservation;
-        let file = tempfile::tempfile_in(directory).map_err(|_| AppError::Unavailable)?;
-        let kind = rustix::fs::fstatfs(&file)
+        let file = scratch_file_in(directory)
             .map_err(|_| AppError::Unavailable)?
-            .f_type as u64;
-        if !admits_disk_scratch(kind) {
-            return Err(AppError::Unavailable);
-        }
+            .ok_or(AppError::Unavailable)?;
         let mut writer = BoundedBody {
             output: BufWriter::new(&file),
             remaining: body.bytes,

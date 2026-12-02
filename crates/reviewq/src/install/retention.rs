@@ -3,6 +3,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use data_encoding::HEXLOWER;
+use reviewq_utils::fs::open_regular;
+use reviewq_utils::hash::sha256_reader;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -526,10 +529,11 @@ fn matches_asset(path: &Path, entries: &[&Entry]) -> bool {
         if path.canonicalize()? != path {
             return Ok(false);
         }
-        let file = bundle::regular(path)?;
+        let (mut file, _) =
+            open_regular(path, &bundle::REGULAR).map_err(bundle::refused_file(path))?;
         paths::private(&file, path)?;
         let size = file.metadata()?.len();
-        let digest = bundle::digest_file(file)?;
+        let digest = HEXLOWER.encode(&sha256_reader(&mut file)?);
         Ok(entries
             .iter()
             .any(|entry| entry.size == size && entry.sha256 == digest))
@@ -549,6 +553,7 @@ fn remove_file(path: &Path) -> Result<(), Failure> {
 mod tests {
     use std::os::unix::fs::symlink;
 
+    use reviewq_utils::fs::write_atomic;
     use sha2::{Digest, Sha256};
 
     use super::*;
@@ -590,7 +595,7 @@ mod tests {
             )?;
         }
         let user_file = legacy.join("notes.txt");
-        paths::atomic_file(&user_file, b"user notes", false)?;
+        write_atomic(&user_file, b"user notes", false)?;
         let mut known = vec![archived.id.clone(), previous.id.clone(), next.id.clone()];
         symlink(
             Path::new("releases").join(&previous.id),
@@ -639,19 +644,19 @@ mod tests {
             path,
             mode: 0o600,
             size: chunk.len() as u64,
-            sha256: bundle::hex(&Sha256::digest(chunk.as_bytes())),
+            sha256: HEXLOWER.encode(&Sha256::digest(chunk.as_bytes())),
         };
         // These historical manifests deliberately omit components now required for install.
         let files = serde_json::to_string(&[&entry])?;
         let manifest = format!(
             "{{\"format\":1,\"version\":\"{label}\",\"target\":\"legacy\",\"source\":\"legacy\",\"protocol\":1,\"store\":1,\"files\":{files}}}\n"
         );
-        let id = bundle::hex(&Sha256::digest(manifest.as_bytes()));
+        let id = HEXLOWER.encode(&Sha256::digest(manifest.as_bytes()));
         let root = release_path(paths, &id);
         let file = root.join(&entry.path);
         paths::ensure_dir(paths::parent(&file)?, true)?;
-        paths::atomic_file(&file, chunk.as_bytes(), false)?;
-        paths::atomic_file(&root.join("manifest.json"), manifest.as_bytes(), false)?;
+        write_atomic(&file, chunk.as_bytes(), false)?;
+        write_atomic(&root.join("manifest.json"), manifest.as_bytes(), false)?;
         Ok((installed_bundle(paths, &id)?, entry))
     }
 

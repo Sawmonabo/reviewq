@@ -1,9 +1,9 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use reviewq_transport::ServiceIdentity;
-use tokio::io::AsyncReadExt;
+use reviewq_utils::Error;
+use reviewq_utils::process::{self, Limits, TextOutput};
 use tokio::process::Command;
 
 use crate::install::{self, Failure, paths::Paths};
@@ -387,119 +387,29 @@ pub(crate) async fn output(
     command: Command,
     allow_failure: bool,
 ) -> Result<(bool, String), Failure> {
-    run(command, false).await?.checked(allow_failure)
+    Ok(run(command, false).await?.checked(allow_failure)?)
 }
 
-/// The most of a command's output ReviewQ reads.
-const OUTPUT_LIMIT: usize = 512 * 1024;
-/// The most of a command's error output ReviewQ keeps; the rest is read and dropped, so the
-/// command never waits on a full pipe.
-const ERRORS_LIMIT: u64 = 64 * 1024;
+/// The bounds of every command the CLI runs: 25 seconds and 512 KiB of output.
+const LIMITS: Limits = Limits {
+    time: Some(Duration::from_secs(25)),
+    output: 512 * 1024,
+    errors: None,
+};
 
-/// What a finished command printed.
-pub(crate) struct Ran {
-    program: String,
-    pub(crate) success: bool,
-    /// Its output, trimmed.
-    pub(crate) output: String,
-    /// The start of its error output, when it was asked for, and otherwise empty.
-    pub(crate) errors: String,
-}
-
-impl Ran {
-    /// Whether it succeeded and its output, or, unless `allow_failure`, its failure with the
-    /// command's own reason when its error output was read.
-    pub(crate) fn checked(self, allow_failure: bool) -> Result<(bool, String), Failure> {
-        if self.success || allow_failure {
-            return Ok((self.success, self.output));
-        }
-        let reason = self.reason();
-        Err(if reason.is_empty() {
-            format!("{} did not complete successfully.", self.program)
-        } else {
-            format!("{} did not complete successfully: {reason}", self.program)
-        }
-        .into())
-    }
-
-    /// The command's error output as one line of at most 400 characters.
-    pub(crate) fn reason(&self) -> String {
-        let line = self.errors.split_whitespace().collect::<Vec<_>>().join(" ");
-        line.chars().take(400).collect()
-    }
-}
-
-/// Runs `command` without input for at most 25 seconds and reads at most 512 KiB of its
-/// output and, when `errors`, the start of its error output, which is otherwise discarded.
-pub(crate) async fn run(mut command: Command, errors: bool) -> Result<Ran, Failure> {
-    let program = Path::new(command.as_std().get_program())
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    tokio::time::timeout(Duration::from_secs(25), async {
-        let mut child = command
-            .stdin(Stdio::null())
-            .stderr(if errors {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or("Output not available.")?
-            .take(OUTPUT_LIMIT as u64 + 1);
-        let stderr = child.stderr.take();
-        let (mut text, mut kept) = (Vec::new(), Vec::new());
-        // Output past the limit ends the run at once, without waiting for the error output to
-        // close; the child is killed when it is dropped.
-        let read_output = async {
-            stdout.read_to_end(&mut text).await?;
-            if text.len() > OUTPUT_LIMIT {
-                return Err::<_, Failure>("Command output exceeded the 512 KiB limit.".into());
-            }
-            Ok(())
-        };
-        let read_errors = async {
-            if let Some(mut stderr) = stderr {
-                (&mut stderr)
-                    .take(ERRORS_LIMIT)
-                    .read_to_end(&mut kept)
-                    .await?;
-                tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
-            }
-            Ok::<_, Failure>(())
-        };
-        tokio::try_join!(read_output, read_errors)?;
-        let success = child.wait().await?.success();
-        Ok(Ran {
-            program,
-            success,
-            output: String::from_utf8(text)?.trim().to_owned(),
-            errors: String::from_utf8_lossy(&kept).into_owned(),
+/// Runs `command` without input within `LIMITS`, keeping the first 64 KiB of its error output
+/// when `errors`, and reads what it printed as text.
+pub(crate) async fn run(command: Command, errors: bool) -> Result<TextOutput, Failure> {
+    let limits = Limits {
+        errors: errors.then_some(64 * 1024),
+        ..LIMITS
+    };
+    process::run(command, limits)
+        .await
+        .and_then(process::Output::into_text)
+        .map_err(|error| match error {
+            Error::TooLarge => "Command output exceeded the 512 KiB limit.".into(),
+            Error::Deadline => "A local lifecycle command timed out.".into(),
+            error => error.into(),
         })
-    })
-    .await
-    .map_err(|_| "A local lifecycle command timed out.")?
-}
-
-#[cfg(test)]
-mod tests {
-    use tokio::process::Command;
-
-    /// A command that overflows its output while its error output stays open fails with the
-    /// limit at once, rather than waiting out the timeout for the error output to close.
-    #[tokio::test]
-    async fn overflowing_output_fails_with_the_limit() {
-        let refused = super::run(Command::new("yes"), true)
-            .await
-            .err()
-            .expect("the output exceeds the limit")
-            .to_string();
-        assert!(refused.contains("512 KiB"), "{refused}");
-    }
 }

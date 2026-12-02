@@ -1,9 +1,8 @@
-use std::fs::File;
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use reviewq_app::access::AppError;
+use reviewq_utils::fs::temp_file_in;
 use tokio::io::AsyncWriteExt;
 
 use super::{BODY_LIMIT, Response};
@@ -35,7 +34,7 @@ impl Response {
             length += chunk.len();
             if spool.is_none() && length > memory_limit {
                 let path = profile.to_owned();
-                let file = tokio::task::spawn_blocking(move || private_file(&path))
+                let file = tokio::task::spawn_blocking(move || temp_file_in(&path))
                     .await
                     .map_err(|_| AppError::Internal)?
                     .map_err(|_| AppError::Internal)?;
@@ -65,10 +64,4 @@ impl Response {
             }
         }
     }
-}
-
-pub(crate) fn private_file(profile: &Path) -> io::Result<File> {
-    let file = tempfile::tempfile_in(profile)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(file)
 }

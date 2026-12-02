@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use reviewq_app::ledger::{LedgerStore, RecordWrite};
 use reviewq_domain::ledger::{PassState, Settlement, settle};
-use reviewq_domain::session::AbsolutePath;
+use reviewq_utils::fs::AbsolutePath;
 
 use super::{SHA, activity, call, fields, lead, open, run, short};
 use crate::SqliteStore;

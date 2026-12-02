@@ -2,6 +2,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use reviewq_utils::fs::open_regular;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::process::Command;
 
@@ -60,7 +61,9 @@ pub(super) fn plan(
         .root
         .join("hosts/claude/plugin/.claude-plugin/plugin.json");
     let mut text = Vec::new();
-    super::bundle::regular(&path)?
+    open_regular(&path, &super::bundle::REGULAR)
+        .map_err(super::bundle::refused_file(&path))?
+        .0
         .take(16 * 1024 + 1)
         .read_to_end(&mut text)?;
     if text.len() > 16 * 1024 {
@@ -223,9 +226,9 @@ impl Registration {
             command.env_remove("CLAUDE_CONFIG_DIR");
         }
         // Claude's error output carries its reason for a failed command.
-        crate::service::run(command, true)
+        Ok(crate::service::run(command, true)
             .await?
-            .checked(allow_failure)
+            .checked(allow_failure)?)
     }
 
     async fn json<T: DeserializeOwned>(&self, paths: &Paths, args: &[&str]) -> Result<T, Failure> {

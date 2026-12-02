@@ -12,8 +12,9 @@ use reviewq_app::hosts::{
 use reviewq_app::queue::{MergeRequestState, QueueStore, ReviewSource};
 use reviewq_app::workspace::{ConfiguredProject, WorkspaceConfig, WorkspaceStore};
 use reviewq_domain::identity::{GitLabOrigin, MrIdentity, Revision};
-use reviewq_domain::session::{AbsolutePath, HostProvider, LeadTarget};
+use reviewq_domain::session::{HostProvider, LeadTarget};
 use reviewq_store::SqliteStore;
+use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 
 const WAIT: Duration = Duration::from_secs(5);

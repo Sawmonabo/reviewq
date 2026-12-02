@@ -7,9 +7,9 @@ use reviewq_app::launch::{
     Invocation, LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult, NativeLauncher,
     ObservedLaunchSettings,
 };
-use reviewq_app::wait;
 use reviewq_domain::identity::DeliveryId;
 use reviewq_domain::session::{HostProvider, LeadTarget};
+use reviewq_protocol::deadlines::LONG;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
@@ -284,11 +284,11 @@ impl Codex {
         }
     }
 
-    /// Sends the review's first turn, `params`, within one deadline, `wait::LONGEST` from now.
+    /// Sends the review's first turn, `params`, within one deadline, `LONG` from now.
     /// A start that ReviewQ was too busy to send is known unsent, so it is sent again while
     /// time remains, and so a turn is never sent twice.
     async fn start_turn(&self, params: Value, progress: &LaunchProgress) -> TurnStart {
-        let turn_by = Instant::now() + wait::LONGEST;
+        let turn_by = Instant::now() + LONG;
         let mut pause = TURN_RETRY_PAUSE;
         loop {
             let started: Result<(Value, _), _> = self

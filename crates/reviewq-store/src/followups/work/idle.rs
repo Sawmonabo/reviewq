@@ -1,11 +1,11 @@
 use reviewq_app::access::AppError;
 use reviewq_app::followups::ExecutingCheck;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
 use super::emit;
 use crate::StoreError;
 use crate::connection::WriteTx;
-use crate::events::now_ms;
 use crate::queue::{lead_for_run, parse};
 
 const AWAITING_IDLE: &str = "
@@ -70,7 +70,7 @@ pub(super) fn observe(tx: &mut WriteTx<'_>, check: ExecutingCheck) -> Result<(),
             lead.run_id().as_str(),
             lead.session_key().as_str(),
             check.turn.as_str(),
-            now_ms()?
+            unix_millis().ok_or(AppError::Internal)?
         ],
     )?;
     if updated != 0 {
@@ -78,7 +78,7 @@ pub(super) fn observe(tx: &mut WriteTx<'_>, check: ExecutingCheck) -> Result<(),
             &tx.sql,
             lead.review_id(),
             &check.batch_id,
-            now_ms()?,
+            unix_millis().ok_or(AppError::Internal)?,
         )?;
         emit(tx, lead.review_id(), lead.run_id())?;
     }

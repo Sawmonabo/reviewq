@@ -10,12 +10,13 @@ use reviewq_app::sources::WorkflowSnapshot;
 use reviewq_app::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
 use reviewq_domain::identity::{MrIdentity, ReportHash, Revision, SubmissionId};
 use reviewq_domain::session::LeadTarget;
+use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{by_id, current};
 use crate::connection::WriteTx;
-use crate::events::{now_ms, snapshot};
+use crate::events::snapshot;
 use crate::hosts::admit_workflow;
 use crate::hosts::claude::watch;
 use crate::notifications::insert_notification;
@@ -220,7 +221,7 @@ fn declare(
         return Err(AppError::Conflict.into());
     }
     let id = Uuid::new_v4().to_string();
-    let time = now_ms()?;
+    let time = unix_millis().ok_or(AppError::Internal)?;
     db.execute(
         "UPDATE actions SET state='cancelled', reason='new_native_declaration', due_at_ms=NULL,
             revision=revision+1, updated_at_ms=max(updated_at_ms,?2)
@@ -537,7 +538,7 @@ fn emit(tx: &mut WriteTx<'_>, target: &LeadTarget, notify: Option<&str>) -> Resu
                 session: Some(target.session_key().clone()),
                 event_ref: Some(action.to_owned()),
                 label: "Publication outcome needs verification".to_owned(),
-                occurred_at_ms: now_ms()?,
+                occurred_at_ms: unix_millis().ok_or(AppError::Internal)?,
                 desktop_episode: None,
             },
         )?
