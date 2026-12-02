@@ -23,7 +23,7 @@ fn pass_hold_and_start_follow_lead_activity() {
         activity(&store, "working").await;
         store
             .write(|tx| {
-                tx.sql.execute(
+                tx.execute(
                     "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
                        settings_revision,source_sha,provider,checkout,common_dir,invocation,profile,
                        native_id,run_id,session_key,state,created_at_ms,updated_at_ms)
@@ -32,7 +32,7 @@ fn pass_hold_and_start_follow_lead_activity() {
                        'run','claude:lead','confirmed',0,0)",
                     [SHA],
                 )?;
-                crate::ledger::passes::open_for_launch(&tx.sql, "launch", 0)
+                crate::ledger::passes::open_for_launch(tx, "launch", 0)
             })
             .await
             .unwrap();

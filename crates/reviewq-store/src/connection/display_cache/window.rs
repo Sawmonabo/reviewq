@@ -19,14 +19,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use uuid::Uuid;
 
 use super::layout::{self, SPAN_COLUMNS, WINDOW_BYTES};
-use super::{Heal, MAX_AGE_MS, open, publish};
-use crate::connection::profile::Profile;
+use super::{Failure, MAX_AGE_MS, publish};
+use crate::SqliteStore;
+use crate::cache::Cache;
 use crate::events::snapshot;
 use crate::reports::{Version, authorized_version, read_artifact_bytes, read_markdown};
-use crate::{SqliteStore, StoreError};
 
 const MAX_WINDOW_READS: usize = 8;
 const MAX_BLOCKS: usize = 32;
@@ -38,22 +37,12 @@ struct IndexKey {
     hash: ReportHash,
 }
 
-pub(in crate::connection) struct Builds {
+pub(crate) struct Builds {
     state: Mutex<BuildState>,
     reads: Arc<Semaphore>,
     released: watch::Sender<()>,
-    heal: Heal,
-}
-
-impl Default for Builds {
-    fn default() -> Self {
-        Self {
-            state: Mutex::default(),
-            reads: Arc::new(Semaphore::new(MAX_WINDOW_READS)),
-            released: watch::channel(()).0,
-            heal: Heal::default(),
-        }
-    }
+    /// The one display cache, whose memory limits replacing a bad file to once an interval.
+    cache: Cache,
 }
 
 #[derive(Default)]
@@ -83,7 +72,6 @@ enum Claim {
 
 #[derive(Clone)]
 struct CacheRead {
-    profile: Arc<Profile>,
     builds: Arc<Builds>,
     slot: Arc<OwnedSemaphorePermit>,
 }
@@ -116,21 +104,18 @@ impl SqliteStore {
         run: RunId,
         reference: ReportReference,
         position: DisplayWindowPosition,
-    ) -> Result<Snapshot<DisplayWindow>, StoreError> {
+    ) -> Result<Snapshot<DisplayWindow>, AppError> {
         let budget = Budget::new(LONG);
         let slot = budget
             .spend_async(|deadline| wait::owned_until(self.display_builds.reads.clone(), deadline))
             .await?;
         let slot = Arc::new(slot);
-        let (version, profile) = {
+        let version = {
             let (actor, run, reference, slot) =
                 (actor.clone(), run.clone(), reference.clone(), slot.clone());
-            self.submit_spending(false, &budget, move |db, profile| {
+            self.read_spending(&budget, move |tx| {
                 let _slot = slot;
-                let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-                let version = authorized_version(&tx, &actor, &run, &reference)?;
-                tx.commit()?;
-                Ok((version, profile.clone()))
+                authorized_version(tx, &actor, &run, &reference)
             })
             .await?
         };
@@ -139,16 +124,14 @@ impl SqliteStore {
             artifact: version.artifact_id,
             hash: reference.hash.clone(),
         };
-        let store_id = self.identity().store_id;
         let cache_read = CacheRead {
-            profile,
             builds: self.display_builds.clone(),
             slot: slot.clone(),
         };
         let window = if version.summary.stats.require_markdown_budget().is_err() {
             CacheWindow::Fallback(DisplayFallback::DocumentBudget)
         } else {
-            lookup(cache_read.clone(), store_id, key.clone(), position).await?
+            lookup(cache_read.clone(), key.clone(), position).await?
         };
         let window = match window {
             CacheWindow::Missing => {
@@ -165,7 +148,7 @@ impl SqliteStore {
                 CacheWindow::Building => DisplayWindowState::Building,
                 CacheWindow::Ready(spans) => prepare_blocks(tx, &version, spans)?,
                 CacheWindow::Fallback(reason) => DisplayWindowState::Fallback(reason),
-                CacheWindow::Missing => return Err(AppError::Internal.into()),
+                CacheWindow::Missing => return Err(AppError::Internal),
             };
             snapshot(
                 tx,
@@ -180,11 +163,10 @@ impl SqliteStore {
 
     pub(super) async fn build_published_index(
         &self,
-        profile: Arc<Profile>,
         artifact: String,
         hash: ReportHash,
         source: String,
-    ) -> Result<(), StoreError> {
+    ) -> Result<(), AppError> {
         let key = IndexKey { artifact, hash };
         let mut released = self.display_builds.released.subscribe();
         let build = loop {
@@ -194,16 +176,12 @@ impl SqliteStore {
                 // Keep the source until a concurrent cold build has published
                 // or released its slot after a canceled request.
                 Claim::Pending => released.changed().await.map_err(|_| AppError::Internal)?,
-                Claim::Busy | Claim::Cooling => return Err(AppError::Busy.into()),
+                Claim::Busy | Claim::Cooling => return Err(AppError::Busy),
             }
         };
-        let store_id = self.identity().store_id;
-        tokio::task::spawn_blocking(move || {
-            let heal = &build.builds.heal;
-            build_and_publish(&profile, store_id, heal, &key, source)
-        })
-        .await
-        .map_err(|_| AppError::Internal)?
+        tokio::task::spawn_blocking(move || build_and_publish(&build.builds.cache, &key, source))
+            .await
+            .map_err(|_| AppError::Internal)?
     }
 
     // The request owns the slot only while reading the admitted source. The owned
@@ -219,7 +197,7 @@ impl SqliteStore {
             DisplayWindowPosition,
         ),
         budget: &Budget,
-    ) -> Result<CacheWindow, StoreError> {
+    ) -> Result<CacheWindow, AppError> {
         let build = match self.display_builds.claim(&key, Lane::Cold)? {
             Claim::Started(build) => build,
             // While the one cold build is another report's, the reader gets "building" at
@@ -231,35 +209,27 @@ impl SqliteStore {
             Claim::Cooling => return Ok(CacheWindow::Fallback(DisplayFallback::CacheUnavailable)),
         };
 
-        let store_id = self.identity().store_id;
         // An earlier worker or normal publish may have published after our
         // first lookup and before this request reserved the build slot.
-        match lookup(cache_read.clone(), store_id, key.clone(), position).await? {
+        match lookup(cache_read.clone(), key.clone(), position).await? {
             CacheWindow::Missing => {}
             found => return Ok(found),
         }
 
         let (actor, run, reference) = (actor.clone(), run.clone(), reference.clone());
         let runtime = Handle::current();
-        self.submit_spending(false, budget, move |db, _| {
-            // A canceled queued read is skipped by submit. If the SQLite read
+        self.read_spending(budget, move |tx| {
+            // A canceled queued read is skipped by the store. If the SQLite read
             // has started, finish scheduling the build regardless of the caller.
-            let CacheRead {
-                profile,
-                slot: _slot,
-                ..
-            } = cache_read;
-            let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-            let version = authorized_version(&tx, &actor, &run, &reference)?;
-            let source = read_markdown(&tx, &version)?;
-            tx.commit()?;
+            let CacheRead { slot: _slot, .. } = cache_read;
+            let version = authorized_version(tx, &actor, &run, &reference)?;
+            let source = read_markdown(tx, &version)?;
             runtime.spawn_blocking(move || {
-                let heal = &build.builds.heal;
-                if build_and_publish(&profile, store_id, heal, &key, source).is_err() {
+                if build_and_publish(&build.builds.cache, &key, source).is_err() {
                     build.cool_down();
                 }
             });
-            Ok(())
+            Ok::<_, AppError>(())
         })
         .await?;
         Ok(CacheWindow::Building)
@@ -267,7 +237,16 @@ impl SqliteStore {
 }
 
 impl Builds {
-    fn claim(self: &Arc<Self>, key: &IndexKey, lane: Lane) -> Result<Claim, StoreError> {
+    pub(crate) fn new(cache: Cache) -> Self {
+        Self {
+            state: Mutex::default(),
+            reads: Arc::new(Semaphore::new(MAX_WINDOW_READS)),
+            released: watch::channel(()).0,
+            cache,
+        }
+    }
+
+    fn claim(self: &Arc<Self>, key: &IndexKey, lane: Lane) -> Result<Claim, AppError> {
         let mut state = self.state.lock().map_err(|_| AppError::Internal)?;
         if state.publish.as_ref() == Some(key) || state.cold.as_ref() == Some(key) {
             return Ok(Claim::Pending);
@@ -317,41 +296,29 @@ impl Drop for Build {
     }
 }
 
-fn build_and_publish(
-    profile: &Profile,
-    store_id: Uuid,
-    heal: &Heal,
-    key: &IndexKey,
-    source: String,
-) -> Result<(), StoreError> {
-    let result = publish_index(profile, store_id, heal, key, source);
-    if let Err(error) = &result {
-        heal.after_failure(profile, store_id, error);
+fn build_and_publish(cache: &Cache, key: &IndexKey, source: String) -> Result<(), AppError> {
+    let result = publish_index(cache, key, source);
+    if let Err(Failure::Store(error)) = &result {
+        cache.after_failure(error);
     }
-    result
+    result.map_err(AppError::from)
 }
 
-fn publish_index(
-    profile: &Profile,
-    store_id: Uuid,
-    heal: &Heal,
-    key: &IndexKey,
-    source: String,
-) -> Result<(), StoreError> {
+fn publish_index(cache: &Cache, key: &IndexKey, source: String) -> Result<(), Failure> {
     // Each connection holds off a cache swap, so none stays open through the parse.
-    let cache = open(profile, store_id, heal, true)?.ok_or(AppError::Internal)?;
-    if cache_entry(&cache, key)?.is_some() {
+    let connection = cache.open(true)?.ok_or(AppError::Internal)?;
+    if cache_entry(&connection, key)?.is_some() {
         return Ok(());
     }
-    drop(cache);
+    drop(connection);
     if ReportHash::from_sha256(Sha256::digest(source.as_bytes()).into()) != key.hash {
         return Err(AppError::PreconditionFailed.into());
     }
     let index = std::panic::catch_unwind(|| build_report_display_index(&source))
         .unwrap_or(DisplayIndex::Fallback(DisplayFallback::ParserFailed));
-    let mut cache = open(profile, store_id, heal, true)?.ok_or(AppError::Internal)?;
+    let mut connection = cache.open(true)?.ok_or(AppError::Internal)?;
     publish(
-        &mut cache,
+        &mut connection,
         &key.artifact,
         key.hash.as_str(),
         DISPLAY_INDEX_FORMAT,
@@ -359,20 +326,20 @@ fn publish_index(
     )
 }
 
-fn validate_position(position: DisplayWindowPosition, byte_length: u64) -> Result<(), StoreError> {
+fn validate_position(position: DisplayWindowPosition, byte_length: u64) -> Result<(), AppError> {
     match position {
         DisplayWindowPosition::AtByte { offset, .. } if offset > byte_length => {
-            Err(AppError::RangeNotSatisfiable.into())
+            Err(AppError::RangeNotSatisfiable)
         }
         DisplayWindowPosition::Exact { from, to }
             if from >= to || to > byte_length || to - from > u64::from(WINDOW_BYTES) =>
         {
-            Err(AppError::RangeNotSatisfiable.into())
+            Err(AppError::RangeNotSatisfiable)
         }
         DisplayWindowPosition::Before(byte) | DisplayWindowPosition::After(byte)
             if u64::from(byte) >= byte_length =>
         {
-            Err(AppError::CursorExpired.into())
+            Err(AppError::CursorExpired)
         }
         _ => Ok(()),
     }
@@ -380,40 +347,35 @@ fn validate_position(position: DisplayWindowPosition, byte_length: u64) -> Resul
 
 async fn lookup(
     cache_read: CacheRead,
-    store_id: Uuid,
     key: IndexKey,
     position: DisplayWindowPosition,
-) -> Result<CacheWindow, StoreError> {
+) -> Result<CacheWindow, AppError> {
     tokio::task::spawn_blocking(move || {
         let CacheRead {
-            profile,
             builds,
             slot: _slot,
         } = cache_read;
         let result = (|| {
-            let Some(mut cache) = open(&profile, store_id, &builds.heal, false)? else {
+            let Some(mut connection) = builds.cache.open(false)? else {
                 return Ok(CacheWindow::Missing);
             };
-            let tx = cache.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
             let window = cache_window(&tx, &key, position)?;
             tx.commit()?;
-            Ok::<_, StoreError>(window)
+            Ok::<_, Failure>(window)
         })();
         // The cache is optional, including corrupt and inaccessible sidecars.
-        if let Err(error) = &result {
-            builds.heal.after_failure(&profile, store_id, error);
+        if let Err(Failure::Store(error)) = &result {
+            builds.cache.after_failure(error);
         }
-        match result {
+        match result.map_err(AppError::from) {
             Ok(window) => Ok(window),
-            Err(error) => match error.app() {
-                error @ (AppError::RangeNotSatisfiable | AppError::CursorExpired) => Err(error),
-                _ => Ok(CacheWindow::Fallback(DisplayFallback::CacheUnavailable)),
-            },
+            Err(error @ (AppError::RangeNotSatisfiable | AppError::CursorExpired)) => Err(error),
+            Err(_) => Ok(CacheWindow::Fallback(DisplayFallback::CacheUnavailable)),
         }
     })
     .await
     .map_err(|_| AppError::Internal)?
-    .map_err(StoreError::from)
 }
 
 struct CacheEntry {
@@ -425,7 +387,7 @@ struct CacheEntry {
     utf16_length: u32,
 }
 
-fn cache_entry(connection: &Connection, key: &IndexKey) -> Result<Option<CacheEntry>, StoreError> {
+fn cache_entry(connection: &Connection, key: &IndexKey) -> Result<Option<CacheEntry>, Failure> {
     let found = connection
         .query_row(
             "SELECT id, span_count, fallback, byte_length, scalar_length, utf16_length, checksum
@@ -475,7 +437,7 @@ fn cache_window(
     connection: &Connection,
     key: &IndexKey,
     position: DisplayWindowPosition,
-) -> Result<CacheWindow, StoreError> {
+) -> Result<CacheWindow, Failure> {
     let Some(entry) = cache_entry(connection, key)? else {
         return Ok(CacheWindow::Missing);
     };
@@ -575,7 +537,7 @@ fn next_span(
     entry: &CacheEntry,
     report_hash: &str,
     last: &DisplayBlock,
-) -> Result<(bool, u32), StoreError> {
+) -> Result<(bool, u32), Failure> {
     let sql = format!(
         "SELECT {SPAN_COLUMNS} FROM display_spans WHERE entry_id=?1 AND byte_start>?2
          ORDER BY byte_start ASC LIMIT 1"
@@ -597,7 +559,7 @@ fn read_layout(
     connection: &Connection,
     entry: &CacheEntry,
     report_hash: &str,
-) -> Result<DisplayLayout, StoreError> {
+) -> Result<DisplayLayout, Failure> {
     let limit = MAX_DISPLAY_BLOCKS + 1;
     let sql = format!(
         "SELECT {SPAN_COLUMNS} FROM display_spans WHERE entry_id=?1 ORDER BY byte_start ASC LIMIT {limit}"
@@ -662,7 +624,7 @@ fn prepare_blocks(
     connection: &Connection,
     version: &Version,
     spans: Spans,
-) -> Result<DisplayWindowState, StoreError> {
+) -> Result<DisplayWindowState, AppError> {
     let stats = &version.summary.stats;
     stats.require_markdown_budget()?;
     let start = spans.blocks.first().ok_or(AppError::Internal)?.byte_start;
@@ -737,7 +699,7 @@ fn prepare_blocks(
     })
 }
 
-fn parse_fallback(reason: &str) -> Result<DisplayFallback, StoreError> {
+fn parse_fallback(reason: &str) -> Result<DisplayFallback, Failure> {
     Ok(match reason {
         "document_budget" => DisplayFallback::DocumentBudget,
         "parser_budget" => DisplayFallback::ParserBudget,

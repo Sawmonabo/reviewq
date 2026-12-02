@@ -2,10 +2,9 @@
 //! stored companion's host is proven dead. `ClaudeHost::is_dead` is the one test of death;
 //! this module only decides which stored hosts it may be asked about.
 
+use reviewq_app::access::AppError;
 use reviewq_app::hosts::ClaudeHost;
 use rusqlite::{Connection, OptionalExtension, Row};
-
-use crate::StoreError;
 
 /// How far apart two reports of one generation must be before the host they both name is
 /// trusted. A helper started through a process of its own for each call would name a new
@@ -54,10 +53,7 @@ pub(super) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Cl
 /// The generation of `session`'s stored companion when its trusted host is proven dead, which
 /// every report checks first: a report of that generation is refused, since a generation lives
 /// in one process, and a report of another takes the session over at once.
-pub(super) fn dead_generation(
-    db: &Connection,
-    session: &str,
-) -> Result<Option<String>, StoreError> {
+pub(super) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, AppError> {
     let found = db
         .prepare_cached(&format!(
             "SELECT c.generation, {COLUMNS} FROM claude_companions c

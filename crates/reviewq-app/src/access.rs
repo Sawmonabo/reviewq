@@ -354,6 +354,18 @@ impl From<WaitError> for AppError {
     }
 }
 
+impl From<rusqlite::Error> for AppError {
+    /// A failed SQLite call: a busy or locked database is busy, anything else is internal.
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::Busy
+            }
+            _ => Self::Internal,
+        }
+    }
+}
+
 impl From<UnknownValue> for AppError {
     /// A stored or requested text outside its value list.
     fn from(_: UnknownValue) -> Self {

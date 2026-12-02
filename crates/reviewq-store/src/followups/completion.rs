@@ -12,17 +12,16 @@ use reviewq_protocol::events::ResourceKey;
 use rusqlite::{Connection, params};
 
 use super::work::FrozenManifest;
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 
 /// The private manifest frozen when the batch started.
-pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, StoreError> {
+pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, AppError> {
     let source: String = db.query_row(
         "SELECT private_manifest FROM followup_batches WHERE batch_id=?1",
         [batch],
         |row| row.get(0),
     )?;
-    serde_json::from_str(&source).map_err(|_| AppError::Internal.into())
+    serde_json::from_str(&source).map_err(|_| AppError::Internal)
 }
 
 /// The finding IDs one "Include" error names before counting the rest.
@@ -98,15 +97,15 @@ pub(crate) fn assessment_errors(
 /// reconciles the earlier observations it covers. `Conflict` when the batch is no longer
 /// executing; nothing is written then.
 pub(crate) fn complete(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     kind: ResultKind,
     assessments: &[Assessment],
     manifest: &FrozenManifest,
     receipt: &str,
     time: i64,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     let review = lead.review_id().as_str();
     let run = lead.run_id().as_str();
     db.execute(
@@ -133,7 +132,7 @@ pub(crate) fn complete(
         params![manifest.batch_id,time],
     )?;
     if changed != 1 {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     tx.emit(&[ResourceKey::Followup(Some(lead.review_id().clone()))])?;
     Ok(())
@@ -149,7 +148,7 @@ pub(crate) fn edit_errors(
     manifest: &FrozenManifest,
     edits: &ReportEdits,
     assessments: &[Assessment],
-) -> Result<Vec<FieldError>, StoreError> {
+) -> Result<Vec<FieldError>, AppError> {
     let tracked = tracked(manifest);
     let tracks = |discussion: &str, finding: &str| {
         tracked

@@ -85,7 +85,7 @@ async fn route(
         Ok(result)
     })
     .await?;
-    Ok(Json(success(result, *entry.commits.borrow())?))
+    Ok(Json(success(result, entry.committed()?)?))
 }
 
 fn arguments<T: DeserializeOwned>(object: JsonObject) -> Result<T, AppError> {

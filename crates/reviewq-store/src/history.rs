@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use reviewq_app::access::{Actor, ActorScope, AppError, AppFuture};
 use reviewq_app::events::Snapshot;
+use reviewq_app::history::search::index::{self as search, CandidateIndex, CandidateWriter};
 use reviewq_app::history::{
     HistoryParent, HistorySession, HistoryStore, PromptOverviewCheckpoint, SourceAnchor,
 };
@@ -12,7 +13,7 @@ use rusqlite::{Connection, params};
 use crate::events::snapshot;
 use crate::queue::{identity_for_review, parse, path, provider, text};
 use crate::workspace::{allow_review, scope};
-use crate::{SqliteStore, StoreError};
+use crate::{IndexProof, IndexReader, IndexWriter, SqliteStore};
 
 mod index;
 
@@ -25,7 +26,6 @@ impl HistoryStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| index::read(db, &source, start_offset))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -36,9 +36,8 @@ impl HistoryStore for SqliteStore {
         checkpoint: PromptOverviewCheckpoint,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            self.write(move |tx| index::remember(&tx.sql, &source, expected, checkpoint))
+            self.write(move |tx| index::remember(tx, &source, expected, checkpoint))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -56,7 +55,7 @@ impl HistoryStore for SqliteStore {
                 let run=source.target.run_id().clone();
                 let session=source.target.session_key().clone();
                 if history_session(db,&actor,run.clone(),session.clone())?!=source {
-                    return Err(AppError::CursorExpired.into());
+                    return Err(AppError::CursorExpired);
                 }
                 let ids=serde_json::to_string(&entries.iter().map(|value|value.as_str()).collect::<Vec<_>>())
                     .map_err(|_|AppError::Internal)?;
@@ -70,11 +69,11 @@ impl HistoryStore for SqliteStore {
                     let entry=parse(text(row,0)?)?;
                     let turn=parse(text(row,1)?)?;
                     if result.insert(entry,turn).is_some() {
-                        return Err(AppError::Conflict.into());
+                        return Err(AppError::Conflict);
                     }
                 }
                 Ok(result)
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
@@ -90,8 +89,89 @@ impl HistoryStore for SqliteStore {
                 snapshot(connection, source)
             })
             .await
-            .map_err(StoreError::app)
         })
+    }
+}
+
+impl search::SearchIndex for SqliteStore {
+    fn reader(&self, key: [u8; 32], trigram: &str) -> Option<Box<dyn CandidateIndex>> {
+        let reader = self.search_index().reader(key, trigram)?;
+        Some(Box::new(reader))
+    }
+
+    fn proof(&self, source: [u8; 32]) -> Option<search::IndexProof> {
+        self.search_index()
+            .proof(source)
+            .map(search::IndexProof::from)
+    }
+
+    fn writer(
+        &self,
+        key: [u8; 32],
+        reuse: Option<search::IndexProof>,
+    ) -> Result<Box<dyn CandidateWriter>, AppError> {
+        let writer = self
+            .search_index()
+            .writer(key, reuse.map(IndexProof::from))?;
+        Ok(Box::new(writer))
+    }
+}
+
+impl CandidateIndex for IndexReader {
+    fn covered_through(&self) -> u64 {
+        IndexReader::covered_through(self)
+    }
+
+    fn next(&self, record: u64, reverse: bool) -> Result<Option<u64>, AppError> {
+        IndexReader::next(self, record, reverse).map_err(AppError::from)
+    }
+}
+
+impl CandidateWriter for IndexWriter {
+    fn covered_through(&self) -> u64 {
+        IndexWriter::covered_through(self)
+    }
+
+    fn begin_record(&mut self, start: u64) -> Result<(), AppError> {
+        IndexWriter::begin_record(self, start).map_err(AppError::from)
+    }
+
+    fn folded_chunk(&mut self, folded: &str) -> Result<(), AppError> {
+        IndexWriter::folded_chunk(self, folded).map_err(AppError::from)
+    }
+
+    fn commit_record(&mut self, end: u64, certified: bool) -> Result<(), AppError> {
+        IndexWriter::commit_record(self, end, certified).map_err(AppError::from)
+    }
+
+    fn publish(self: Box<Self>, proof: search::IndexProof) -> Result<(), AppError> {
+        IndexWriter::publish(*self, proof.into()).map_err(AppError::from)
+    }
+}
+
+impl From<IndexProof> for search::IndexProof {
+    fn from(proof: IndexProof) -> Self {
+        Self {
+            source: proof.source,
+            observation: proof.observation,
+            high_water: proof.high_water,
+            covered_through: proof.covered_through,
+            prefix_hash: proof.prefix_hash,
+            capped: proof.capped,
+        }
+    }
+}
+
+impl From<search::IndexProof> for IndexProof {
+    fn from(proof: search::IndexProof) -> Self {
+        Self {
+            source: proof.source,
+            observation: proof.observation,
+            high_water: proof.high_water,
+            covered_through: proof.covered_through,
+            prefix_hash: proof.prefix_hash,
+            capped: proof.capped,
+        }
     }
 }
 
@@ -100,7 +180,7 @@ pub(crate) fn history_session(
     actor: &Actor,
     run: RunId,
     session: SessionKey,
-) -> Result<HistorySession, StoreError> {
+) -> Result<HistorySession, AppError> {
     let access = scope(connection, actor)?;
     let mut query = connection.prepare_cached(
         "SELECT r.review_id,s.provider,s.profile,s.native_id,s.cwd,s.source_path,
@@ -122,7 +202,7 @@ pub(crate) fn history_session(
         parse(text(row, 3)?)?,
     );
     if matches!(actor.scope(), ActorScope::NativeSession(owner) if *owner != identity) {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     let parent = match row.get::<_, Option<String>>(6)? {
         None => None,

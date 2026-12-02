@@ -1,3 +1,4 @@
+use reviewq_app::access::AppError;
 use reviewq_app::ledger::{
     CallBinding, FindingFields, HostSession, LedgerRead, LedgerSelection, LedgerStore, NoteKey,
     NoteWrite, RecordWrite,
@@ -56,10 +57,12 @@ fn run(test: impl std::future::Future<Output = ()>) {
 
 /// Opens the store and, on a fresh database, registers one Claude lead on one review.
 async fn open(path: AbsolutePath) -> SqliteStore {
-    let store = SqliteStore::open(path).await.unwrap();
+    let store = SqliteStore::open(path, reviewq_protocol::tools::deadlines::LONG)
+        .await
+        .unwrap();
     store
         .write(|tx| {
-            tx.sql.execute_batch(
+            tx.execute_batch(
                 "INSERT OR IGNORE INTO configured_projects VALUES('https://git.example',1);
                  INSERT OR IGNORE INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                    VALUES('review','https://git.example',1,7,'billing/api','Bound invoice retries',printf('%040d',0),'open',0);
@@ -67,7 +70,7 @@ async fn open(path: AbsolutePath) -> SqliteStore {
                  INSERT OR IGNORE INTO sessions(session_key,run_id,provider,profile,native_id,cwd,host_activity)
                    VALUES('claude:lead','run','claude',CAST('/claude' AS BLOB),'lead',CAST('/work' AS BLOB),'idle');",
             )?;
-            Ok(())
+            Ok::<_, AppError>(())
         })
         .await
         .unwrap();
@@ -132,7 +135,7 @@ async fn lead_idle(store: &SqliteStore) -> Vec<bool> {
 async fn activity(store: &SqliteStore, phase: impl Into<Option<&'static str>>) {
     let phase = phase.into();
     store
-        .write(move |tx| crate::hosts::record_activity(&tx.sql, "claude:lead", phase, false))
+        .write(move |tx| crate::hosts::record_activity(tx, "claude:lead", phase, false))
         .await
         .unwrap();
 }

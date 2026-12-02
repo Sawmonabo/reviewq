@@ -4,8 +4,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
 use super::emit;
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::queue::{lead_for_run, parse};
 
 const AWAITING_IDLE: &str = "
@@ -13,7 +12,7 @@ const AWAITING_IDLE: &str = "
     AND (r.state='open' AND b.holds_slot=1 AND b.hold_reason='followup_native_input_required'
          OR r.state IN ('closed','merged') OR b.hold_reason='followup_reconciliation_pending')";
 
-pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, StoreError> {
+pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, AppError> {
     let sql = format!(
         "SELECT b.batch_id,b.run_id,b.lead_session_key,coalesce(b.continuation_turn_id,b.native_turn_id)
            FROM followup_batches b JOIN reviews r USING(review_id)
@@ -46,10 +45,13 @@ pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, StoreError>
     Ok(output)
 }
 
-pub(super) fn observe(tx: &mut WriteTx<'_>, check: ExecutingCheck) -> Result<(), StoreError> {
+pub(super) fn observe(
+    tx: &mut WriteTransaction<'_>,
+    check: ExecutingCheck,
+) -> Result<(), AppError> {
     let lead = &check.lead;
-    if lead_for_run(&tx.sql, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(AppError::StaleRevision.into());
+    if lead_for_run(tx, lead.run_id())?.as_ref() != Some(lead) {
+        return Err(AppError::StaleRevision);
     }
     let sql = format!(
         "UPDATE followup_batches AS x SET holds_slot=0,
@@ -63,7 +65,7 @@ pub(super) fn observe(tx: &mut WriteTx<'_>, check: ExecutingCheck) -> Result<(),
          WHERE x.batch_id=b.batch_id AND b.batch_id=?1 AND b.run_id=?2 AND b.lead_session_key=?3
             AND coalesce(b.continuation_turn_id,b.native_turn_id)=?4 AND {AWAITING_IDLE}"
     );
-    let updated = tx.sql.execute(
+    let updated = tx.execute(
         &sql,
         params![
             check.batch_id,
@@ -75,7 +77,7 @@ pub(super) fn observe(tx: &mut WriteTx<'_>, check: ExecutingCheck) -> Result<(),
     )?;
     if updated != 0 {
         crate::followups::observations::retry_batch(
-            &tx.sql,
+            tx,
             lead.review_id(),
             &check.batch_id,
             unix_millis().ok_or(AppError::Internal)?,

@@ -98,7 +98,7 @@ pub(super) async fn watch(
     } else if companion.finish_question(&session, &address, QuestionStatus::Unavailable, None) {
         let _ = entry.store.fence_claude_question(lead, address, true).await;
     }
-    Ok(Json(success(result, *entry.commits.borrow())?))
+    Ok(Json(success(result, entry.committed()?)?))
 }
 
 #[derive(Deserialize)]
@@ -146,5 +146,5 @@ pub(super) async fn finish(
             .fence_claude_question(lead, address, true)
             .await?;
     }
-    Ok(Json(success((), *entry.commits.borrow())?))
+    Ok(Json(success((), entry.committed()?)?))
 }

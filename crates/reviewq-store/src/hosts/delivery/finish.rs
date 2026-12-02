@@ -13,26 +13,25 @@ use super::{
     AWAITING_NATIVE_INPUT, ClaimKind, async_answers, emit_delivery, matching_claim, outcome_label,
     workflow,
 };
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 
 pub(in crate::hosts) fn finish(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
     observation: DeliveryObservation,
-) -> Result<DeliveryReceipt, StoreError> {
+) -> Result<DeliveryReceipt, AppError> {
     finish_with(tx, claim, observation, CompletionAuthority::Claim)
 }
 
 /// Called only after the Claude bridge identifies a definite drop on the original offer.
 pub(in crate::hosts) fn finish_claude_drop(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
-) -> Result<DeliveryReceipt, StoreError> {
+) -> Result<DeliveryReceipt, AppError> {
     if claim.target.binding().identity().provider() != HostProvider::Claude
         || ClaimKind::from_work(&claim.work) != ClaimKind::Reconcile
     {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     finish_with(
         tx,
@@ -48,12 +47,12 @@ enum CompletionAuthority {
 }
 
 fn finish_with(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
     observation: DeliveryObservation,
     authority: CompletionAuthority,
-) -> Result<DeliveryReceipt, StoreError> {
-    let mut stored = matching_claim(&tx.sql, &claim)?;
+) -> Result<DeliveryReceipt, AppError> {
+    let mut stored = matching_claim(tx, &claim)?;
     let now = unix_millis().ok_or(AppError::Internal)?;
     let acknowledged = matches!(observation, DeliveryObservation::Acknowledged);
     let awaiting_input = acknowledged
@@ -68,7 +67,7 @@ fn finish_with(
         {
             (!awaiting_input).then(|| cursor.clone())
         }
-        DeliveryObservation::ReconcileFrom(_) => return Err(AppError::InvalidRequest.into()),
+        DeliveryObservation::ReconcileFrom(_) => return Err(AppError::InvalidRequest),
         _ => None,
     };
     let uncertain_proof = match &observation {
@@ -82,11 +81,11 @@ fn finish_with(
         {
             Some(input.clone())
         }
-        DeliveryObservation::UncertainInput { .. } => return Err(AppError::Conflict.into()),
+        DeliveryObservation::UncertainInput { .. } => return Err(AppError::Conflict),
         _ => None,
     };
     if let DeliveryObservation::RecoveryAllowanceChanged(ref allowance) = observation {
-        crate::hosts::recovery::refresh_allowance(&tx.sql, &claim, allowance)?;
+        crate::hosts::recovery::refresh_allowance(tx, &claim, allowance)?;
     }
     let terminal_answer = matches!(observation, DeliveryObservation::QuestionAlreadyAnswered);
     let outcome = match observation {
@@ -101,7 +100,7 @@ fn finish_with(
             DeliveryOutcome::Queued
         }
         DeliveryObservation::NotSubmitted | DeliveryObservation::RecoveryAllowanceChanged(_) => {
-            return Err(AppError::Conflict.into());
+            return Err(AppError::Conflict);
         }
         DeliveryObservation::Acknowledged
             if matches!(stored.receipt.outcome, DeliveryOutcome::Dispatching)
@@ -117,7 +116,7 @@ fn finish_with(
         {
             DeliveryOutcome::Dispatching
         }
-        DeliveryObservation::Acknowledged => return Err(AppError::Conflict.into()),
+        DeliveryObservation::Acknowledged => return Err(AppError::Conflict),
         DeliveryObservation::Started { delivery_id, input } => {
             if delivery_id != claim.delivery_id
                 || stored
@@ -125,7 +124,7 @@ fn finish_with(
                     .as_ref()
                     .is_some_and(|previous| previous != &input)
             {
-                return Err(AppError::Conflict.into());
+                return Err(AppError::Conflict);
             }
             DeliveryOutcome::Started(input)
         }
@@ -136,7 +135,7 @@ fn finish_with(
         {
             DeliveryOutcome::Rejected
         }
-        DeliveryObservation::QuestionAlreadyAnswered => return Err(AppError::Conflict.into()),
+        DeliveryObservation::QuestionAlreadyAnswered => return Err(AppError::Conflict),
         DeliveryObservation::Uncertain | DeliveryObservation::ReconcileFrom(_)
             if awaiting_input =>
         {
@@ -149,7 +148,7 @@ fn finish_with(
     if stored.raced_input.is_some()
         && matches!(outcome, DeliveryOutcome::Queued | DeliveryOutcome::Rejected)
     {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let new_raced_input = uncertain_proof.is_some() && stored.raced_input.is_none();
     let state = outcome_label(&outcome);
@@ -167,7 +166,7 @@ fn finish_with(
             }
             _ => (None, None),
         };
-        let changed = tx.sql.execute(
+        let changed = tx.execute(
             "UPDATE messages SET state=?2, updated_at_ms=?3, native_turn_id=?4, native_input_id=?5,
                 outcome_detail=CASE
                     WHEN ?7 THEN 'native_turn_start_unproved'
@@ -181,17 +180,17 @@ fn finish_with(
             ],
         ).map_err(|error| {
             if error.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {
-                StoreError::from(AppError::Conflict)
+                AppError::Conflict
             } else {
                 error.into()
             }
         })?;
         if changed != 1 {
-            return Err(AppError::Conflict.into());
+            return Err(AppError::Conflict);
         }
         emit_delivery(tx, &stored.receipt.target)?;
         if (state == "uncertain") != (prior == "uncertain") {
-            crate::workspace::advance_queue(&tx.sql)?;
+            crate::workspace::advance_queue(tx)?;
             tx.emit(&[
                 ResourceKey::Queue,
                 ResourceKey::Review(Some(stored.receipt.target.review_id().clone())),
@@ -200,7 +199,7 @@ fn finish_with(
     }
     match outcome {
         DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected => {
-            tx.sql.execute(
+            tx.execute(
                 "DELETE FROM outbox WHERE delivery_id=?1",
                 [claim.delivery_id.as_str()],
             )?;
@@ -222,7 +221,7 @@ fn finish_with(
                 };
                 (count, now.saturating_add(1_000_i64 << (count - 1)))
             };
-            tx.sql.execute(
+            tx.execute(
                 "UPDATE outbox SET claim_kind=NULL,due_at_ms=?2,retry_count=?3,reconcile_cursor=?4,
                     uncertain_turn_id=coalesce(?5,uncertain_turn_id),uncertain_input_id=coalesce(?6,uncertain_input_id)
                  WHERE delivery_id=?1",
@@ -232,7 +231,7 @@ fn finish_with(
             )?;
         }
     }
-    if let Some(guard) = workflow::read_guard(&tx.sql, &claim.delivery_id)? {
+    if let Some(guard) = workflow::read_guard(tx, &claim.delivery_id)? {
         workflow::advance(
             tx,
             &claim.target,

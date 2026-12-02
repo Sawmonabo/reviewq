@@ -39,14 +39,16 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = AbsolutePath::from_canonical(temp.path().join("history.sqlite3")).unwrap();
-        let store = SqliteStore::open(path).await.unwrap();
+        let store = SqliteStore::open(path, reviewq_protocol::tools::deadlines::LONG)
+            .await
+            .unwrap();
         store
             .write(|tx| {
-                tx.sql.execute(
+                tx.execute(
                     "INSERT INTO configured_projects VALUES('https://git.example',1)",
                     [],
                 )?;
-                Ok(())
+                Ok::<_, AppError>(())
             })
             .await
             .unwrap();
@@ -140,9 +142,8 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
         // A history cleared since a scan began takes no page read from a time.
         store
             .write(|tx| {
-                tx.sql
-                    .execute("UPDATE source_history_projects SET valid=0", [])?;
-                Ok(())
+                tx.execute("UPDATE source_history_projects SET valid=0", [])?;
+                Ok::<_, AppError>(())
             })
             .await
             .unwrap();
@@ -152,11 +153,11 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
         ));
         store
             .write(|tx| {
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE service_state SET settings_revision=settings_revision+1",
                     [],
                 )?;
-                Ok(())
+                Ok::<_, AppError>(())
             })
             .await
             .unwrap();

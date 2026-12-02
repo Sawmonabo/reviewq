@@ -6,9 +6,9 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::queue::{parse, text};
-use crate::{SqliteStore, StoreError};
 
 const MAX_GROUP: u16 = 25;
 
@@ -16,7 +16,7 @@ impl DesktopStore for SqliteStore {
     fn recover_desktop_claims(&self) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(|tx| {
-                let count = tx.sql.execute(
+                let count = tx.execute(
                     "UPDATE desktop_receipts SET state='uncertain', finished_at_ms=?1,
                        reason='service_interrupted' WHERE state='claimed'",
                     [unix_millis().ok_or(AppError::Internal)?],
@@ -27,28 +27,19 @@ impl DesktopStore for SqliteStore {
                 Ok(())
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
     fn claim_desktop(&self) -> AppFuture<'_, Option<DesktopClaim>> {
-        Box::pin(async move { self.write(claim).await.map_err(StoreError::app) })
+        Box::pin(async move { self.write(claim).await })
     }
 
     fn refresh_desktop_claim(&self, claim: DesktopClaim) -> AppFuture<'_, Option<DesktopClaim>> {
-        Box::pin(async move {
-            self.write(move |tx| refresh_claim(&tx.sql, claim))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| refresh_claim(tx, claim)).await })
     }
 
     fn finish_desktop(&self, claim: DesktopClaim, result: DesktopOutcome) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| finish(tx, claim, result))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| finish(tx, claim, result)).await })
     }
 
     fn next_desktop_due(&self) -> AppFuture<'_, Option<i64>> {
@@ -60,7 +51,7 @@ impl DesktopStore for SqliteStore {
                        AND n.dismissed_at_ms IS NULL ORDER BY d.due_at_ms,d.receipt_id LIMIT 1",
                     [], |row| row.get(0),
                 ).optional()?)
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 }
@@ -70,7 +61,7 @@ const UNREAD_ELIGIBLE_MEMBER: &str = "
     WHERE m.receipt_id=d.receipt_id AND n.desktop_eligible=1 AND n.read_at_ms IS NULL
       AND n.dismissed_at_ms IS NULL AND n.notified_at_ms IS NULL";
 
-fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopClaim>, StoreError> {
+fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopClaim>, AppError> {
     let fence = i64::try_from(claim.fence).map_err(|_| AppError::Internal)?;
     let sql = format!(
         "SELECT (SELECT n.notification_id {UNREAD_ELIGIBLE_MEMBER}
@@ -94,8 +85,8 @@ fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopC
     read_claim(db, &claim.id).map(Some)
 }
 
-fn claim(tx: &mut WriteTx<'_>) -> Result<Option<DesktopClaim>, StoreError> {
-    let db = &tx.sql;
+fn claim(tx: &mut WriteTransaction<'_>) -> Result<Option<DesktopClaim>, AppError> {
+    let db = &**tx;
     let now = unix_millis().ok_or(AppError::Internal)?;
     let retry_sql = format!(
         "SELECT d.receipt_id FROM desktop_receipts d
@@ -147,7 +138,7 @@ fn claim(tx: &mut WriteTx<'_>) -> Result<Option<DesktopClaim>, StoreError> {
     read_claim(db, &id).map(Some)
 }
 
-fn read_claim(db: &Connection, id: &str) -> Result<DesktopClaim, StoreError> {
+fn read_claim(db: &Connection, id: &str) -> Result<DesktopClaim, AppError> {
     let sql = format!(
         "SELECT d.fence,n.notification_id,n.review_id,n.run_id,n.session_key,n.kind,n.label,
            (SELECT count(*) {UNREAD_ELIGIBLE_MEMBER})
@@ -178,11 +169,11 @@ fn read_claim(db: &Connection, id: &str) -> Result<DesktopClaim, StoreError> {
 }
 
 fn finish(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     claim: DesktopClaim,
     result: DesktopOutcome,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     let fence = i64::try_from(claim.fence).map_err(|_| AppError::Conflict)?;
     let attempts: i64 = db.query_row(
         "SELECT attempts FROM desktop_receipts WHERE receipt_id=?1 AND state='claimed' AND fence=?2",

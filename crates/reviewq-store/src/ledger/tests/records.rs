@@ -150,8 +150,8 @@ fn a_codex_call_binds_by_its_thread() {
         };
         let register = |sql: String| {
             store.write(move |tx| {
-                tx.sql.execute_batch(&sql)?;
-                Ok(())
+                tx.execute_batch(&sql)?;
+                Ok::<_, AppError>(())
             })
         };
         let call = |id: &str| CallBinding {

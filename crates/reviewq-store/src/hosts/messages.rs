@@ -7,10 +7,10 @@ use reviewq_app::hosts::{
 use reviewq_protocol::ids::{MessageId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::queue::{parse, text};
 use crate::reports::authorize_run;
-use crate::{SqliteStore, StoreError};
 
 impl MessageHistoryStore for SqliteStore {
     fn read_messages(
@@ -33,12 +33,11 @@ impl MessageHistoryStore for SqliteStore {
                     |row| row.get(0),
                 )?;
                 if !exists {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
                 snapshot(tx, read_page(tx, &run, &session, after, limit)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -49,7 +48,7 @@ fn read_page(
     session: &SessionKey,
     after: Option<MessagePosition>,
     limit: u16,
-) -> Result<MessageHistory, StoreError> {
+) -> Result<MessageHistory, AppError> {
     let cursor_message_id: Option<MessageId> = after
         .as_ref()
         .map(|position| {
@@ -104,7 +103,7 @@ fn read_page(
     })
 }
 
-fn decode(row: &Row<'_>) -> Result<RecordedMessage, StoreError> {
+fn decode(row: &Row<'_>) -> Result<RecordedMessage, AppError> {
     let attachment = MessageAttachment {
         receipt_id: optional(row, 5)?,
         report_hash: optional(row, 6)?,
@@ -126,7 +125,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, StoreError> {
         "codex_recovery" => RecordedPurpose::CodexRecovery,
         "thread_followup" => RecordedPurpose::ThreadFollowup,
         "publication" => RecordedPurpose::Publication,
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(AppError::Internal),
     };
     let state = match text(row, 3)? {
         "queued" => DeliveryState::Queued,
@@ -134,7 +133,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, StoreError> {
         "started" => DeliveryState::Started,
         "rejected" => DeliveryState::Rejected,
         "uncertain" => DeliveryState::Uncertain,
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(AppError::Internal),
     };
     Ok(RecordedMessage {
         position: MessagePosition {
@@ -158,7 +157,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, StoreError> {
     })
 }
 
-fn optional<T: std::str::FromStr>(row: &Row<'_>, index: usize) -> Result<Option<T>, StoreError> {
+fn optional<T: std::str::FromStr>(row: &Row<'_>, index: usize) -> Result<Option<T>, AppError> {
     let value: Option<String> = row.get(index)?;
     value.as_deref().map(parse).transpose()
 }

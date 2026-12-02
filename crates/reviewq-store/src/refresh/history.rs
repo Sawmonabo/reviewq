@@ -9,9 +9,9 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::SqliteStore;
 use crate::queue::{parse, text};
 use crate::workspace::settings_revision;
-use crate::{SqliteStore, StoreError};
 
 const MAX_PAGE_SIZE: usize = 100;
 
@@ -27,7 +27,6 @@ impl ProjectHistoryStore for SqliteStore {
                 })
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -44,27 +43,25 @@ impl ProjectHistoryStore for SqliteStore {
             // and the write lock is taken only for a page that changes something.
             let read = project.clone();
             let (changed, page) = self
-                .read(move |db| Ok((changes(db, &read, &page)?, page)))
-                .await
-                .map_err(StoreError::app)?;
+                .read(move |db| Ok::<_, AppError>((changes(db, &read, &page)?, page)))
+                .await?;
             if !changed {
                 return Ok(());
             }
             self.write(move |tx| {
                 // Decided again: another scan may have saved the same changes since the read.
-                if !changes(&tx.sql, &project, &page)? {
+                if !changes(tx, &project, &page)? {
                     return Ok(());
                 }
-                let prior = advance(&tx.sql, &project, &page)?;
+                let prior = advance(tx, &project, &page)?;
                 for row in &page.rows {
-                    if !unchanged(&tx.sql, &project, row, prior)? {
-                        apply(&tx.sql, &project, row)?;
+                    if !unchanged(tx, &project, row, prior)? {
+                        apply(tx, &project, row)?;
                     }
                 }
                 Ok(())
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -84,7 +81,6 @@ impl ProjectHistoryStore for SqliteStore {
                 candidates(db, project, keys).map(Some)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -97,13 +93,13 @@ fn changes(
     db: &Connection,
     project: &ConfiguredProject,
     page: &HistoryPage,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     check(db, page.settings, project)?;
     let Some((known, resume)) = position(db, project)? else {
         // A page read from a time extends only a valid history: one cleared since needs a scan
         // from the start, or the merge requests changed in between would be missing from it.
         if page.from.is_some() {
-            return Err(AppError::Conflict.into());
+            return Err(AppError::Conflict);
         }
         return Ok(true);
     };
@@ -139,7 +135,7 @@ fn unchanged(
     project: &ConfiguredProject,
     row: &ProjectHistoryRow,
     watermark: Option<i64>,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let stored = db
         .prepare_cached(
             "SELECT title,branch,updated_at_ms FROM source_history_rows
@@ -186,7 +182,7 @@ fn advance(
     db: &Connection,
     project: &ConfiguredProject,
     page: &HistoryPage,
-) -> Result<Option<i64>, StoreError> {
+) -> Result<Option<i64>, AppError> {
     let prior = position(db, project)?.map(|(known, _)| known);
     let args = params![
         project.origin.as_str(),
@@ -223,7 +219,7 @@ fn apply(
     db: &Connection,
     project: &ConfiguredProject,
     row: &ProjectHistoryRow,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let args = params![
         project.origin.as_str(),
         project.project_id.as_sqlite_integer(),
@@ -261,7 +257,7 @@ fn candidates(
     db: &Connection,
     project: ConfiguredProject,
     keys: Vec<TicketKey>,
-) -> Result<Vec<HistoryCandidate>, StoreError> {
+) -> Result<Vec<HistoryCandidate>, AppError> {
     let wanted = serde_json::to_string(&keys.iter().map(TicketKey::as_str).collect::<Vec<_>>())
         .map_err(|_| AppError::Internal)?;
     let mut query = db.prepare_cached(
@@ -280,7 +276,7 @@ fn candidates(
     let mut matching = Vec::new();
     while let Some(row) = rows.next()? {
         if matching.len() == MAX_PUBLICATION_REVIEWS {
-            return Err(AppError::PayloadTooLarge.into());
+            return Err(AppError::PayloadTooLarge);
         }
         let keys: Vec<String> =
             serde_json::from_str(text(row, 1)?).map_err(|_| AppError::Internal)?;
@@ -302,7 +298,7 @@ fn candidates(
 fn position(
     db: &Connection,
     project: &ConfiguredProject,
-) -> Result<Option<(i64, Option<i64>)>, StoreError> {
+) -> Result<Option<(i64, Option<i64>)>, AppError> {
     Ok(db
         .query_row(
             "SELECT watermark_ms,resume_ms FROM source_history_projects
@@ -317,11 +313,7 @@ fn position(
 }
 
 /// Refuses a page read under other settings, or for a project no longer configured.
-fn check(
-    db: &Connection,
-    settings: Revision,
-    project: &ConfiguredProject,
-) -> Result<(), StoreError> {
+fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Result<(), AppError> {
     let configured = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM configured_projects WHERE (origin,project_id)=(?1,?2))",
         params![
@@ -331,7 +323,7 @@ fn check(
         |row| row.get::<_, bool>(0),
     )?;
     if !configured || settings_revision(db)? != settings {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     Ok(())
 }

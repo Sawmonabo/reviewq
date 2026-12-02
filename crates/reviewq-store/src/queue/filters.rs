@@ -8,7 +8,6 @@ use rusqlite::{Connection, ToSql, named_params};
 
 use super::workspace::{MR_SEARCH, read_scope};
 use super::{ITEM_COLUMNS, SCOPE_PREDICATE, cached, make_context, parse, queue_item, text};
-use crate::StoreError;
 use crate::workspace::{scope, settings_revision};
 
 pub(super) fn queue(
@@ -17,13 +16,13 @@ pub(super) fn queue(
     filter: QueueFilter,
     after: Option<QueuePosition>,
     limit: u16,
-) -> Result<QueuePage, StoreError> {
+) -> Result<QueuePage, AppError> {
     if filter.boards.len() > MAX_CONFIGURED_BOARDS
         || filter.projects.len() > MAX_CONFIGURED_REPOSITORIES
         || filter.pairs.len() > 32
         || filter.search.chars().count() > 200
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let access = scope(db, &actor)?;
     let (scope_code, scope_id) = read_scope(&access);
@@ -201,7 +200,7 @@ fn read_facets(
     args: &[(&str, &dyn ToSql)],
     hide_reviewed: u64,
     hide_in_progress: u64,
-) -> Result<QueueFacets, StoreError> {
+) -> Result<QueueFacets, AppError> {
     let boards = facets(
         db,
         "SELECT board_id,label FROM settings_boards WHERE enabled=1 ORDER BY label,board_id",
@@ -245,7 +244,7 @@ fn facets(
     db: &Connection,
     sql: &str,
     args: &[(&str, &dyn ToSql)],
-) -> Result<Vec<QueueFacet>, StoreError> {
+) -> Result<Vec<QueueFacet>, AppError> {
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query(args)?;
     let mut values = Vec::new();
@@ -258,6 +257,6 @@ fn facets(
     Ok(values)
 }
 
-fn positive(value: i64) -> Result<u64, StoreError> {
-    value.try_into().map_err(|_| AppError::Internal.into())
+fn positive(value: i64) -> Result<u64, AppError> {
+    value.try_into().map_err(|_| AppError::Internal)
 }

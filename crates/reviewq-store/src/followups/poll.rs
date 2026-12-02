@@ -4,15 +4,17 @@ use reviewq_app::sources::{DiscoveryEvidence, WorkflowSnapshot};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ReviewId;
+use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{observations, revision};
-use crate::connection::{WriteTx, read_head};
+use crate::SqliteStore;
+use crate::WriteTransaction;
+use crate::events::head;
 use crate::notifications::{gitlab, publish};
 use crate::queue::{identity_for_review, parse, save_observations, text};
 use crate::workspace::{advance_queue, configured, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 const ACTIVE: &str = "
    m.binding_verified=1 AND m.state='enabled' AND m.run_id IS NOT NULL
@@ -39,9 +41,7 @@ impl FollowupObservationStore for SqliteStore {
             if !(1..=32).contains(&limit) {
                 return Err(AppError::InvalidRequest);
             }
-            self.read(move |db| list(db, after, limit))
-                .await
-                .map_err(StoreError::app)
+            self.read(move |db| list(db, after, limit)).await
         })
     }
 
@@ -51,7 +51,7 @@ impl FollowupObservationStore for SqliteStore {
                 return Ok(());
             }
             self.write(move |tx| {
-                active(&tx.sql, &target)?;
+                active(tx, &target)?;
                 hold(
                     tx,
                     &target.review,
@@ -60,7 +60,6 @@ impl FollowupObservationStore for SqliteStore {
                 )
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -69,11 +68,7 @@ impl FollowupObservationStore for SqliteStore {
         target: TrackedReview,
         observation: WorkflowSnapshot,
     ) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| record(tx, target, observation))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| record(tx, target, observation)).await })
     }
 
     fn record_discovery_evidence(
@@ -84,7 +79,6 @@ impl FollowupObservationStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| record_discovery(tx, target, observation))
                 .await
-                .map_err(StoreError::app)
         })
     }
 }
@@ -93,9 +87,9 @@ fn list(
     db: &Connection,
     after: Option<ReviewId>,
     limit: u16,
-) -> Result<Vec<TrackedReview>, StoreError> {
+) -> Result<Vec<TrackedReview>, AppError> {
     let settings = settings_revision(db)?;
-    let observed_before = read_head(db)?;
+    let observed_before = EventCursor::try_from(head(db)?).map_err(|_| AppError::Internal)?;
     let sql = format!(
         "SELECT r.review_id,
            CASE WHEN {ACTIVE} THEN m.run_id
@@ -150,11 +144,11 @@ fn list(
 }
 
 fn record_discovery(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     target: TrackedReview,
     observation: Option<DiscoveryEvidence>,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     let head = target.discovery_head.ok_or(AppError::Internal)?;
     let current = crate::queue::source_for_review(db, &target.review)?;
     if target.settings != settings_revision(db)?
@@ -167,7 +161,7 @@ fn record_discovery(
             |row| row.get::<_, bool>(0),
         )?
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let complete = observation
         .as_ref()
@@ -181,7 +175,7 @@ fn record_discovery(
         if value.review.identity != target.identity
             || value.review.updated_at_ms < current.updated_at_ms
         {
-            return Err(AppError::StaleRevision.into());
+            return Err(AppError::StaleRevision);
         }
         crate::queue::check_observation(db, target.observed_before, &value.review)?;
         let reviewers = observations::monitored_reviewers(db, value.authenticated_actor)?;
@@ -216,7 +210,7 @@ fn record_discovery(
             )?;
         }
     }
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO review_discovery_due VALUES(?1,?2,?3,?4)
          ON CONFLICT(review_id) DO UPDATE SET settings_revision=excluded.settings_revision,
             source_sha=excluded.source_sha,next_due_at_ms=excluded.next_due_at_ms",
@@ -233,17 +227,17 @@ fn record_discovery(
 }
 
 fn record(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     tracked: TrackedReview,
     observation: WorkflowSnapshot,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     if tracked.settings != settings_revision(db)?
         || !configured(db, &tracked.identity)?
         || observation.review.identity != tracked.identity
         || identity_for_review(db, &tracked.review)? != tracked.identity
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     crate::queue::check_observation(db, tracked.observed_before, &observation.review)?;
     let local_updated: i64 = db.query_row(
@@ -252,7 +246,7 @@ fn record(
         |row| row.get(0),
     )?;
     if local_updated > observation.review.updated_at_ms {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let reviewers = observations::monitored_reviewers(db, observation.authenticated_actor)?;
     let owned = db.query_row(
@@ -269,7 +263,7 @@ fn record(
             [tracked.review.as_str()],
             |row| row.get::<_, bool>(0),
         )? {
-            return Err(AppError::StaleRevision.into());
+            return Err(AppError::StaleRevision);
         }
         Vec::new()
     };
@@ -288,12 +282,12 @@ fn record(
     let review = &target.review;
     let initial = target.generation.as_sqlite_integer() == 0;
     if !initial {
-        match active(&tx.sql, &target).map_err(StoreError::app) {
+        match active(tx, &target) {
             Err(AppError::StaleRevision) => return Ok(()),
             result => result?,
         }
     }
-    let db = &tx.sql;
+    let db = &**tx;
     let now = unix_millis().ok_or(AppError::Internal)?;
     let keys = [
         ResourceKey::Followup(Some(review.clone())),
@@ -332,7 +326,7 @@ fn record(
             None,
             true,
         )?;
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&keys)?;
         return Ok(());
     }
@@ -342,7 +336,7 @@ fn record(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if previous_complete_at.is_some_and(|previous| previous > observation.observed_at_ms) {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     if reviewer.as_deref() != Some(observation.authenticated_actor.to_string().as_str()) {
         return hold(tx, review, now, "monitored_reviewer_changed");
@@ -377,10 +371,10 @@ fn record(
             &observation,
             &reviewers,
         ) {
-            if error.app() == AppError::Conflict {
+            if error == AppError::Conflict {
                 return hold(tx, review, now, "monitored_discussion_unavailable");
             }
-            return Err(AppError::Internal.into());
+            return Err(AppError::Internal);
         }
         let changed = db.execute(
             "UPDATE followup_monitors SET reason=NULL,updated_at_ms=max(updated_at_ms,?2)
@@ -405,12 +399,12 @@ fn record(
             return Ok(());
         }
     }
-    advance_queue(&tx.sql)?;
+    advance_queue(tx)?;
     tx.emit(&keys)?;
     Ok(())
 }
 
-fn active(db: &Connection, target: &MonitoredReview) -> Result<(), StoreError> {
+fn active(db: &Connection, target: &MonitoredReview) -> Result<(), AppError> {
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM followup_monitors m JOIN reviews r USING(review_id)
            WHERE m.review_id=?1 AND m.run_id=?2 AND m.generation=?3 AND {ACTIVE})"
@@ -425,19 +419,24 @@ fn active(db: &Connection, target: &MonitoredReview) -> Result<(), StoreError> {
         |row| row.get(0),
     )?;
     if !unchanged || target.settings != settings_revision(db)? {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     Ok(())
 }
 
-fn hold(tx: &mut WriteTx<'_>, review: &ReviewId, now: i64, reason: &str) -> Result<(), StoreError> {
-    let changed = tx.sql.execute(
+fn hold(
+    tx: &mut WriteTransaction<'_>,
+    review: &ReviewId,
+    now: i64,
+    reason: &str,
+) -> Result<(), AppError> {
+    let changed = tx.execute(
         "UPDATE followup_monitors SET reason=?2,updated_at_ms=max(updated_at_ms,?3)
          WHERE review_id=?1 AND reason IS NOT ?2",
         params![review.as_str(), reason, now],
     )?;
     if changed != 0 {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[
             ResourceKey::Followup(Some(review.clone())),
             ResourceKey::Review(Some(review.clone())),

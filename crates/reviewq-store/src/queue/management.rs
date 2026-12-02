@@ -10,7 +10,6 @@ use super::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, ReadScope, SCOPE_PREDICATE, allow_review, cached,
     identity_for_review, parse, provider, queue_item, scope, settings_revision, text,
 };
-use crate::StoreError;
 use crate::refresh::read_sync;
 
 /// A review one of whose runs published a finding titled with the search: one of the reviews
@@ -50,10 +49,10 @@ pub(super) fn reviews(
     search: String,
     offset: u32,
     limit: u16,
-) -> Result<ManagementReviews, StoreError> {
+) -> Result<ManagementReviews, AppError> {
     // The dashboard's queue search takes the same length and folds the same way.
     if search.chars().count() > 200 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let search = search.to_lowercase();
     let access = scope(tx, &actor)?;
@@ -123,7 +122,7 @@ fn finding_matches(
     tx: &Connection,
     items: &[QueueItem],
     search: &str,
-) -> Result<Vec<FindingMatch>, StoreError> {
+) -> Result<Vec<FindingMatch>, AppError> {
     let ids: Vec<&str> = items.iter().map(|item| item.review_id.as_str()).collect();
     let ids = serde_json::to_string(&ids).map_err(|_| AppError::Internal)?;
     let mut statement = tx.prepare_cached(FINDING_MATCHES)?;
@@ -149,7 +148,7 @@ pub(super) fn runs(
     review: ReviewId,
     offset: u32,
     limit: u16,
-) -> Result<ManagementRuns, StoreError> {
+) -> Result<ManagementRuns, AppError> {
     let access = scope(tx, &actor)?;
     let mr = identity_for_review(tx, &review)?;
     allow_review(tx, access, &review, &mr)?;
@@ -179,7 +178,7 @@ pub(super) fn runs(
     })
 }
 
-fn run(row: &Row<'_>) -> Result<RunSummary, StoreError> {
+fn run(row: &Row<'_>) -> Result<RunSummary, AppError> {
     Ok(RunSummary {
         run_id: parse(text(row, 0)?)?,
         started_at_ms: row.get(1)?,

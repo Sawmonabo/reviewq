@@ -161,7 +161,7 @@ pub(super) async fn start(
             };
             return Ok(Json(success(
                 queued(&review, &submission, entered.since_ms(), cause)?,
-                *entry.commits.borrow(),
+                entry.committed()?,
             )?));
         }
     };
@@ -342,7 +342,7 @@ pub(super) async fn receipt(
             };
             return Ok(Json(success(
                 queued(&review, &submission, since_ms, cause)?,
-                *entry.commits.borrow(),
+                entry.committed()?,
             )?));
         }
         queue::Found::Unsaved(queue::Unsaved::Refused(error)) => {

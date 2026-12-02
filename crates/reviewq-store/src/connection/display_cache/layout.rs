@@ -5,7 +5,7 @@ use reviewq_app::reports::{DisplayBlock, DisplayBlockKind, MAX_DISPLAY_HEADING_B
 use rusqlite::{Connection, Row, params};
 use sha2::{Digest, Sha256};
 
-use crate::StoreError;
+use super::Failure;
 
 pub(super) const WINDOW_BYTES: u32 = 64 * 1024;
 pub(super) const SPAN_COLUMNS: &str =
@@ -31,7 +31,7 @@ pub(super) fn write_spans(
     id: i64,
     report_hash: &str,
     blocks: Vec<DisplayBlock>,
-) -> Result<(), StoreError> {
+) -> Result<(), Failure> {
     let sql = format!(
         "INSERT INTO display_spans(entry_id,{SPAN_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
     );
@@ -54,7 +54,7 @@ pub(super) fn write_spans(
     Ok(())
 }
 
-pub(super) fn read_span(row: &Row<'_>, report_hash: &str) -> Result<DisplayBlock, StoreError> {
+pub(super) fn read_span(row: &Row<'_>, report_hash: &str) -> Result<DisplayBlock, Failure> {
     let kind = parse_kind(
         row.get_ref(4)?.as_str().map_err(rusqlite::Error::from)?,
         row.get(5)?,
@@ -133,7 +133,7 @@ fn block_label(kind: DisplayBlockKind) -> (&'static str, Option<u8>) {
     }
 }
 
-fn parse_kind(kind: &str, level: Option<u8>) -> Result<DisplayBlockKind, StoreError> {
+fn parse_kind(kind: &str, level: Option<u8>) -> Result<DisplayBlockKind, Failure> {
     Ok(match (kind, level) {
         ("paragraph", None) => DisplayBlockKind::Paragraph,
         ("heading", Some(level @ 1..=6)) => DisplayBlockKind::Heading(level),

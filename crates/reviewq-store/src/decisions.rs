@@ -17,6 +17,7 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::notifications::{publish, withdraw};
 use crate::queue::{identity_for_review, parse, save_observations, source_for_review, text};
@@ -24,7 +25,6 @@ use crate::reports::failures::unresolved_alerts;
 use crate::workspace::{
     actor_key, advance_queue, allow_review, configured, scope, settings_revision,
 };
-use crate::{SqliteStore, StoreError};
 
 const DECISION: &str = "review_decision";
 const CHECKPOINT: &str = "review_checkpoint";
@@ -37,7 +37,7 @@ impl DecisionStore for SqliteStore {
         input: TerminalDecision,
     ) -> AppFuture<'_, Option<Snapshot<DecisionResult>>> {
         Box::pin(async move {
-            crate::workspace::operator(&actor).map_err(StoreError::app)?;
+            crate::workspace::operator(&actor)?;
             self.read(move |db| {
                 let key = actor_key(&actor);
                 let digest = terminal_digest(&input.target, &input.source_sha, input.disposition);
@@ -49,7 +49,6 @@ impl DecisionStore for SqliteStore {
                 Ok(Some(snapshot(db, result)?))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -66,7 +65,6 @@ impl DecisionStore for SqliteStore {
                     .transpose()
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -75,12 +73,11 @@ impl DecisionStore for SqliteStore {
             self.read(move |db| {
                 let identity = authorized(db, &actor, &review)?;
                 if !configured(db, &identity)? {
-                    return Err(AppError::Unavailable.into());
+                    return Err(AppError::Unavailable);
                 }
                 source_for_review(db, &review)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -94,7 +91,7 @@ impl DecisionStore for SqliteStore {
     ) -> AppFuture<'_, Snapshot<DecisionResult>> {
         Box::pin(async move {
             self.write(move |tx| {
-                let db = &tx.sql;
+                let db = &**tx;
                 let current_identity = authorized(db, &actor, &input.review)?;
                 if let Some(previous) = replay(db, &actor, &input)? {
                     return snapshot(db, previous);
@@ -104,7 +101,7 @@ impl DecisionStore for SqliteStore {
                     || !configured(db, &current_identity)?
                     || settings_revision(db)? != input.expected_settings
                 {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 if input.checkpoint_id.is_some() != checkpoint.is_some()
                     || (checkpoint.is_none() && input.disposition.is_none())
@@ -113,7 +110,7 @@ impl DecisionStore for SqliteStore {
                             || input.disposition.is_none()
                             || !matches!(actor.scope(), ActorScope::LocalOperator)))
                 {
-                    return Err(AppError::InvalidRequest.into());
+                    return Err(AppError::InvalidRequest);
                 }
                 let source = source_for_review(db, &input.review)?;
                 if observed.head_sha != input.source_sha
@@ -122,14 +119,14 @@ impl DecisionStore for SqliteStore {
                     || (observed.updated_at_ms < source.updated_at_ms
                         && observed.head_sha != source.head_sha)
                 {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 let mut outcome = current(db, &input.review)?;
                 if outcome.revision != input.expected_revision {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 save_observations(tx, std::slice::from_ref(&observed))?;
-                let db = &tx.sql;
+                let db = &**tx;
                 outcome.revision = outcome.revision.checked_add(1).ok_or(AppError::Internal)?;
                 if let Some(disposition) = input.disposition {
                     outcome.disposition = Some(disposition);
@@ -151,7 +148,7 @@ impl DecisionStore for SqliteStore {
                     ResourceKey::Queue,
                 ])?;
                 snapshot(
-                    &tx.sql,
+                    tx,
                     DecisionResult {
                         review: input.review,
                         decision: outcome,
@@ -160,7 +157,6 @@ impl DecisionStore for SqliteStore {
                 )
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -173,7 +169,7 @@ impl DecisionStore for SqliteStore {
 fn answered_alerts(
     db: &Connection,
     input: &DecisionRequest,
-) -> Result<Vec<NotificationId>, StoreError> {
+) -> Result<Vec<NotificationId>, AppError> {
     if !matches!(
         input.disposition,
         Some(Disposition::Reviewed | Disposition::WaitingAuthor)
@@ -193,9 +189,9 @@ fn answered_alerts(
     }
 }
 
-fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIdentity, StoreError> {
+fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIdentity, AppError> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     let access = scope(db, actor)?;
     let identity = identity_for_review(db, review)?;
@@ -245,7 +241,7 @@ fn replay(
     db: &Connection,
     actor: &Actor,
     input: &DecisionRequest,
-) -> Result<Option<DecisionResult>, StoreError> {
+) -> Result<Option<DecisionResult>, AppError> {
     let key = actor_key(actor);
     if !verify_replay(
         db,
@@ -269,7 +265,7 @@ fn read_receipt(
     key: &[u8; 32],
     operation: &str,
     submission: &SubmissionId,
-) -> Result<DecisionResult, StoreError> {
+) -> Result<DecisionResult, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT review_id, revision, disposition, reviewed_sha, reviewed_at_ms, checkpoint_id
          FROM review_decision_receipts WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
@@ -288,7 +284,7 @@ fn record(
     actor: &Actor,
     input: &DecisionRequest,
     next: &Decision,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let key = record_receipt(
         db,
         actor,
@@ -330,7 +326,7 @@ pub(crate) fn verify_replay(
     operation: &str,
     submission: &SubmissionId,
     digest: &[u8; 32],
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let previous = db.query_row(
         "SELECT request_digest FROM mutation_receipts WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
         params![key.as_slice(), operation, submission.as_str()], |row| row.get::<_, Vec<u8>>(0),
@@ -339,7 +335,7 @@ pub(crate) fn verify_replay(
         .as_deref()
         .is_some_and(|previous| previous != digest)
     {
-        return Err(AppError::IdempotencyConflict.into());
+        return Err(AppError::IdempotencyConflict);
     }
     Ok(previous.is_some())
 }
@@ -350,7 +346,7 @@ pub(crate) fn record_receipt(
     operation: &str,
     submission: &SubmissionId,
     digest: &[u8; 32],
-) -> Result<[u8; 32], StoreError> {
+) -> Result<[u8; 32], AppError> {
     let key = actor_key(actor);
     db.execute(
         "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
@@ -365,7 +361,7 @@ pub(crate) fn record_receipt(
     Ok(key)
 }
 
-pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, StoreError> {
+pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT revision, disposition, reviewed_sha, reviewed_at_ms FROM review_decisions WHERE review_id=?1",
     )?;
@@ -381,7 +377,7 @@ pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, St
     }
 }
 
-pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, StoreError> {
+pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, AppError> {
     Ok(Decision {
         revision: revision(row.get(column)?)?,
         disposition: row
@@ -398,15 +394,15 @@ pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, StoreErro
     })
 }
 
-fn revision(value: i64) -> Result<Revision, StoreError> {
-    Revision::try_from(value).map_err(|_| AppError::Internal.into())
+fn revision(value: i64) -> Result<Revision, AppError> {
+    Revision::try_from(value).map_err(|_| AppError::Internal)
 }
 
 pub(crate) fn capture_frontier(
     db: &Connection,
     review: &ReviewId,
     visible_runs: &[RunSummary],
-) -> Result<Frontier, StoreError> {
+) -> Result<Frontier, AppError> {
     let mut source = db.prepare_cached(
         "SELECT ordinal, notification_id, kind, label FROM notifications n
          WHERE n.review_id=?1 AND n.source='gitlab' AND n.ordinal>coalesce(
@@ -477,7 +473,7 @@ pub(crate) fn capture_frontier(
     Ok(frontier)
 }
 
-fn attention(row: &Row<'_>) -> Result<ObservedAttention, StoreError> {
+fn attention(row: &Row<'_>) -> Result<ObservedAttention, AppError> {
     Ok(ObservedAttention {
         ordinal: row.get(0)?,
         id: parse(text(row, 1)?)?,
@@ -486,7 +482,7 @@ fn attention(row: &Row<'_>) -> Result<ObservedAttention, StoreError> {
     })
 }
 
-fn mark_handled(db: &Connection, review: &ReviewId, frontier: Frontier) -> Result<(), StoreError> {
+fn mark_handled(db: &Connection, review: &ReviewId, frontier: Frontier) -> Result<(), AppError> {
     if let Some(ordinal) = frontier.source.last().map(|event| event.ordinal) {
         db.execute(
             "INSERT INTO review_handled_frontiers(review_id, source_ordinal) VALUES(?1, ?2)

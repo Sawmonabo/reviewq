@@ -15,16 +15,15 @@ use super::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, parse,
     queue_item, text,
 };
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::workspace::{scope, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 impl ArchiveStore for SqliteStore {
     fn archive_scope(&self, actor: Actor) -> AppFuture<'_, Snapshot<ArchiveScope>> {
         Box::pin(async move {
             self.read(move |db| snapshot(db, archive_scope(db, actor)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
     fn read_archive(
@@ -40,17 +39,16 @@ impl ArchiveStore for SqliteStore {
             check_limit(limit)?;
             self.read(move |db| {
                 if &archive_scope(db, actor.clone())? != captured.as_ref() {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 snapshot(db, archive(db, actor, filter, &metadata, after, limit)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
 
-fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, StoreError> {
+fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, AppError> {
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
     let sql = format!(
@@ -107,7 +105,7 @@ fn archive(
     metadata: &ArchiveMetadata,
     after: Option<ArchivePosition>,
     limit: u16,
-) -> Result<ArchivePage, StoreError> {
+) -> Result<ArchivePage, AppError> {
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
     let observation = cached::projection(db)?;
@@ -208,7 +206,7 @@ fn archive(
             Some("report") => Some(ArchiveDate::Report),
             Some("followup") => Some(ArchiveDate::Followup),
             None => None,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         };
         items.push(ArchiveItem {
             card: RunCard {

@@ -18,11 +18,11 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::queue::{identity_for_review, lead_for_run, parse, save_review};
 use crate::workspace::{advance_queue, allow_review, configured, provider_label, scope};
-use crate::{SqliteStore, StoreError};
 
 pub(crate) mod children;
 pub(crate) mod claude;
@@ -37,17 +37,17 @@ impl SqliteStore {
     /// Reopens claims left by the previous exclusive profile owner: read-only reconciliation
     /// for an attempt that may have reached the host, and a new dispatch for one that provably
     /// did not. Answers it left reserved become uncertain.
-    pub async fn recover_delivery_claims(&self) -> Result<(), StoreError> {
+    pub async fn recover_delivery_claims(&self) -> Result<(), AppError> {
         self.write(|tx| {
-            tx.sql.execute("UPDATE managed_interrupts SET state='uncertain' WHERE state='reserved'",[])?;
+            tx.execute("UPDATE managed_interrupts SET state='uncertain' WHERE state='reserved'",[])?;
             // No answer is still being sent after a restart. One left reserved may have been
             // sent, and a question the host still shows waiting takes a new answer in its place.
-            tx.sql.execute(
+            tx.execute(
                 "UPDATE question_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
                  WHERE state='submitting'",
                 [unix_millis().ok_or(AppError::Internal)?],
             )?;
-            let recovered = tx.sql.execute(
+            let recovered = tx.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
                  WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM claude_deliveries WHERE finished_kind IS NULL)",
                 [unix_millis().ok_or(AppError::Internal)?],
@@ -65,11 +65,7 @@ impl LeadStore for SqliteStore {
         actor: Actor,
         input: RegisterLead,
     ) -> AppFuture<'_, Snapshot<LeadTarget>> {
-        Box::pin(async move {
-            self.write(move |tx| register(tx, actor, input))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| register(tx, actor, input)).await })
     }
 
     fn lookup_lead(
@@ -82,13 +78,12 @@ impl LeadStore for SqliteStore {
             self.read(move |tx| {
                 let target = lead_for_run(tx, &run_id)?.ok_or(AppError::NotFound)?;
                 if target.session_key() != &session_key {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
                 allow_target(tx, &actor, &target)?;
                 snapshot(tx, target)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -100,7 +95,6 @@ impl LeadStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| delivery::admit(tx, actor, input))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -112,7 +106,6 @@ impl LeadStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| delivery::replay(db, actor, input))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -125,7 +118,7 @@ impl LeadStore for SqliteStore {
                 let target = native_lead(tx, binding.identity())?;
                 if let Some(target) = &target {
                     if target.binding() != &binding {
-                        return Err(AppError::Forbidden.into());
+                        return Err(AppError::Forbidden);
                     }
                     allow_target(
                         tx,
@@ -136,7 +129,6 @@ impl LeadStore for SqliteStore {
                 snapshot(tx, target)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -149,7 +141,6 @@ impl LeadStore for SqliteStore {
         Box::pin(async move {
             self.read(move |tx| delivery::read_receipt(tx, actor, target, submission_id))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -165,16 +156,11 @@ impl LeadStore for SqliteStore {
             }
             self.read(move |tx| delivery::recoverable(tx, provider, after, limit))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
     fn next_delivery_due(&self, provider: HostProvider) -> AppFuture<'_, Option<i64>> {
-        Box::pin(async move {
-            self.read(move |tx| delivery::next_due(tx, provider))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |tx| delivery::next_due(tx, provider)).await })
     }
 
     fn claim_delivery(
@@ -185,18 +171,16 @@ impl LeadStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| delivery::claim(tx, delivery_id, expected_state))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
     fn authorize_dispatch(&self, claim: DeliveryClaim) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                delivery::authorize_dispatch(&tx.sql, claim.clone())?;
-                delivery::mark_sent(&tx.sql, &claim)
+                delivery::authorize_dispatch(tx, claim.clone())?;
+                delivery::mark_sent(tx, &claim)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -207,11 +191,10 @@ impl LeadStore for SqliteStore {
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                delivery::authorize_followup_dispatch(&tx.sql, claim.clone(), pending_threads)?;
-                delivery::mark_sent(&tx.sql, &claim)
+                delivery::authorize_followup_dispatch(tx, claim.clone(), pending_threads)?;
+                delivery::mark_sent(tx, &claim)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -223,7 +206,6 @@ impl LeadStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| delivery::workflow_requirements(db, claim))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -235,31 +217,30 @@ impl LeadStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| delivery::finish(tx, claim, observation))
                 .await
-                .map_err(StoreError::app)
         })
     }
 }
 
 pub(crate) fn register(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: RegisterLead,
-) -> Result<Snapshot<LeadTarget>, StoreError> {
-    if crate::workspace::settings_revision(&tx.sql)? != input.expected_settings {
-        return Err(AppError::StaleRevision.into());
+) -> Result<Snapshot<LeadTarget>, AppError> {
+    if crate::workspace::settings_revision(tx)? != input.expected_settings {
+        return Err(AppError::StaleRevision);
     }
     let identity = NativeIdentity::new(input.provider, input.profile, input.native_id);
     let binding = NativeBinding::new(identity, input.cwd);
     match actor.scope() {
         ActorScope::LocalOperator => {}
         ActorScope::Agent => {
-            if !configured(&tx.sql, &input.review.identity)? {
-                return Err(AppError::NotFound.into());
+            if !configured(tx, &input.review.identity)? {
+                return Err(AppError::NotFound);
             }
         }
         ActorScope::NativeSession(native) => {
-            if native != binding.identity() || !configured(&tx.sql, &input.review.identity)? {
-                return Err(AppError::Forbidden.into());
+            if native != binding.identity() || !configured(tx, &input.review.identity)? {
+                return Err(AppError::Forbidden);
             }
         }
     }
@@ -269,20 +250,20 @@ pub(crate) fn register(
         HostProvider::Codex => metadata::MetadataUpdate::Full,
         HostProvider::Claude => metadata::MetadataUpdate::Partial,
     };
-    if let Some(target) = native_lead(&tx.sql, native)? {
+    if let Some(target) = native_lead(tx, native)? {
         if target.binding() != &binding
-            || identity_for_review(&tx.sql, target.review_id())? != input.review.identity
+            || identity_for_review(tx, target.review_id())? != input.review.identity
         {
-            return Err(AppError::Conflict.into());
+            return Err(AppError::Conflict);
         }
         if let Some(source) = &input.native_source {
-            tx.sql.execute(
+            tx.execute(
                 "UPDATE sessions SET source_path=?2 WHERE session_key=?1 AND source_path IS NOT ?2",
                 params![target.session_key().as_str(), bytes(source)],
             )?;
         }
         let metadata_changed = metadata::record(
-            &tx.sql,
+            tx,
             target.session_key().as_str(),
             &input.metadata,
             metadata_update,
@@ -295,19 +276,18 @@ pub(crate) fn register(
         }
         if let Some(activity) = input.activity {
             let (phase, questions) = activity_columns(Some(activity));
-            if record_activity(&tx.sql, target.session_key().as_str(), phase, questions)? {
-                advance_queue(&tx.sql)?;
+            if record_activity(tx, target.session_key().as_str(), phase, questions)? {
+                advance_queue(tx)?;
                 tx.emit(&[
                     ResourceKey::Queue,
                     ResourceKey::Run(Some(target.run_id().clone())),
                 ])?;
             }
         }
-        return snapshot(&tx.sql, target);
+        return snapshot(tx, target);
     }
 
     let session_key_used = tx
-        .sql
         .query_row(
             "SELECT 1 FROM sessions WHERE session_key=?1",
             [input.session_key.as_str()],
@@ -316,17 +296,17 @@ pub(crate) fn register(
         .optional()?
         .is_some();
     if session_key_used {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
 
-    let (review_id, _) = save_review(&tx.sql, &input.review, false)?;
+    let (review_id, _) = save_review(tx, &input.review, false)?;
     let run_id: RunId = parse(&Uuid::new_v4().to_string())?;
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO runs(run_id, review_id, lead_session_key, started_at_ms) VALUES (?1, ?2, ?3, ?4)",
         params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), unix_millis().ok_or(AppError::Internal)?],
     )?;
     let (phase, questions) = activity_columns(input.activity);
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO sessions(session_key, run_id, provider, profile, native_id, cwd, source_path, host_activity, host_questions)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
@@ -340,12 +320,12 @@ pub(crate) fn register(
         ],
     )?;
     metadata::record(
-        &tx.sql,
+        tx,
         input.session_key.as_str(),
         &input.metadata,
         metadata_update,
     )?;
-    advance_queue(&tx.sql)?;
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Queue,
         ResourceKey::Review(Some(review_id.clone())),
@@ -356,13 +336,10 @@ pub(crate) fn register(
         SessionTarget::new(review_id, run_id, input.session_key),
         binding,
     );
-    snapshot(&tx.sql, target)
+    snapshot(tx, target)
 }
 
-fn native_lead(
-    tx: &Connection,
-    identity: &NativeIdentity,
-) -> Result<Option<LeadTarget>, StoreError> {
+fn native_lead(tx: &Connection, identity: &NativeIdentity) -> Result<Option<LeadTarget>, AppError> {
     let existing = tx.query_row(
         "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND profile=?2 AND native_id=?3",
         params![provider_label(identity.provider()), bytes(identity.profile()), identity.native_id().as_str()],
@@ -372,7 +349,7 @@ fn native_lead(
         return Ok(None);
     };
     if parent.is_some() {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let target = lead_for_run(tx, &parse(&run)?)?.ok_or(AppError::Conflict)?;
     Ok(Some(target))
@@ -390,14 +367,14 @@ fn allow_target(
     connection: &Connection,
     actor: &Actor,
     target: &LeadTarget,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let access = scope(connection, actor)?;
     let source = identity_for_review(connection, target.review_id())?;
     allow_review(connection, access, target.review_id(), &source)?;
     if let ActorScope::NativeSession(identity) = actor.scope()
         && identity != target.binding().identity()
     {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     Ok(())
 }
@@ -412,7 +389,7 @@ pub(crate) fn record_activity(
     session: &str,
     phase: Option<&str>,
     questions: bool,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let before = db
         .prepare_cached(
             "SELECT s.run_id, s.host_activity, r.lead_session_key IS s.session_key

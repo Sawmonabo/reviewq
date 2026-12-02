@@ -8,16 +8,15 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::workflow::ensure_lead;
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::workspace::advance_queue;
 
 pub(super) fn record(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     event: ClaudeClassicEvent,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     ensure_lead(db, &lead)?;
     let key = lead.session_key().as_str();
     if let ClaudeClassicEvent::Disconnected { generation } = event {
@@ -39,7 +38,7 @@ pub(super) fn record(
         )
         .optional()?;
     let Some((live, active)) = companion else {
-        return Err(AppError::Unavailable.into());
+        return Err(AppError::Unavailable);
     };
     if !live && matches!(event, ClaudeClassicEvent::PermissionPending) {
         // Stored unbound and shown as blocked now; the companion's next report binds it to the
@@ -60,7 +59,7 @@ pub(super) fn record(
         return Ok(());
     }
     let Some(active) = active else {
-        return Err(AppError::Unavailable.into());
+        return Err(AppError::Unavailable);
     };
     match event {
         ClaudeClassicEvent::PermissionPending => {
@@ -79,7 +78,7 @@ pub(super) fn record(
                 affected(tx, &lead)?;
             }
         }
-        _ => return Err(AppError::Conflict.into()),
+        _ => return Err(AppError::Conflict),
     }
     Ok(())
 }
@@ -89,7 +88,7 @@ pub(super) fn permission_alert(
     db: &Connection,
     lead: &LeadTarget,
     turn: String,
-) -> Result<Option<NotificationId>, StoreError> {
+) -> Result<Option<NotificationId>, AppError> {
     let occurrence = reviewq_app::notifications::NativeOccurrence {
         kind: NotificationKind::AgentPermission,
         native_ref: turn,
@@ -110,13 +109,13 @@ pub(super) fn permission_alert(
 /// gone, because a report may have landed since the tick read it. The next report of the same
 /// generation makes it live again, and a different generation may take it over at once.
 pub(super) fn store_ended(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     run: &RunId,
     session: &SessionKey,
     generation: &str,
     if_silent: bool,
-) -> Result<(), StoreError> {
-    let changed = tx.sql.execute(
+) -> Result<(), AppError> {
+    let changed = tx.execute(
         "UPDATE claude_companions SET seen_at_ms=0 WHERE session_key=?1 AND generation=?2
            AND seen_at_ms<>0 AND (?3=0 OR reviewq_companion_gone(seen_at_ms))",
         params![session.as_str(), generation, if_silent],
@@ -127,12 +126,16 @@ pub(super) fn store_ended(
     Ok(())
 }
 
-fn affected(tx: &mut WriteTx<'_>, lead: &LeadTarget) -> Result<(), StoreError> {
+fn affected(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), AppError> {
     announce(tx, lead.run_id(), lead.session_key())
 }
 
-fn announce(tx: &mut WriteTx<'_>, run: &RunId, session: &SessionKey) -> Result<(), StoreError> {
-    advance_queue(&tx.sql)?;
+fn announce(
+    tx: &mut WriteTransaction<'_>,
+    run: &RunId,
+    session: &SessionKey,
+) -> Result<(), AppError> {
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Queue,
         ResourceKey::Run(Some(run.clone())),

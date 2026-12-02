@@ -153,7 +153,7 @@ pub(super) async fn check(
                 effort: guard.ready.effort,
             }),
         },
-        *entry.commits.borrow(),
+        entry.committed()?,
     )?))
 }
 
@@ -473,5 +473,5 @@ async fn ledger_session(
 
 /// The hook reply: `data` in the common envelope.
 fn answered<T: Serialize>(entry: &Entry, data: T) -> Result<Response, ApiError> {
-    Ok(Json(success(data, *entry.commits.borrow())?).into_response())
+    Ok(Json(success(data, entry.committed()?)?).into_response())
 }

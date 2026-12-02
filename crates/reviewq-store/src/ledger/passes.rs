@@ -20,8 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::rows::LINE_COLUMNS;
 use super::{active_findings, caller, calls, rows, sequence, unpublished};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::followups::completion;
 use crate::notifications::{insert_notification, publish};
 use crate::queue::{parse, text};
@@ -70,7 +69,7 @@ pub(super) struct PassRow {
     question: Option<String>,
 }
 
-pub(super) fn current(db: &Connection, run: &str) -> Result<Option<PassRow>, StoreError> {
+pub(super) fn current(db: &Connection, run: &str) -> Result<Option<PassRow>, AppError> {
     let sql = format!(
         "SELECT p.pass_id, p.kind, {PASS_STATE}, p.opened_sequence, p.batch_id, p.gate_turn_id,
            p.gate_blocks, p.opened_call, p.hold_reason
@@ -99,7 +98,7 @@ pub(super) fn current(db: &Connection, run: &str) -> Result<Option<PassRow>, Sto
     }))
 }
 
-pub(super) fn current_id(db: &Connection, run: &str) -> Result<Option<i64>, StoreError> {
+pub(super) fn current_id(db: &Connection, run: &str) -> Result<Option<i64>, AppError> {
     Ok(db
         .prepare_cached("SELECT pass_id FROM review_passes WHERE run_id=?1 AND state<>'closed'")?
         .query_row([run], |row| row.get(0))
@@ -107,11 +106,11 @@ pub(super) fn current_id(db: &Connection, run: &str) -> Result<Option<i64>, Stor
 }
 
 /// The run's pass that is not closed, with its frozen batch.
-pub(super) fn open_pass(db: &Connection, run: &str) -> Result<Option<OpenPass>, StoreError> {
+pub(super) fn open_pass(db: &Connection, run: &str) -> Result<Option<OpenPass>, AppError> {
     current(db, run)?.map(|row| describe(db, &row)).transpose()
 }
 
-pub(super) fn describe(db: &Connection, row: &PassRow) -> Result<OpenPass, StoreError> {
+pub(super) fn describe(db: &Connection, row: &PassRow) -> Result<OpenPass, AppError> {
     let batch = match &row.batch {
         Some(batch) => {
             let manifest = completion::frozen(db, batch)?;
@@ -147,7 +146,7 @@ pub(super) fn open_for_record(
     call: &str,
     opened_sequence: u64,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     db.prepare_cached(&format!(
         "INSERT INTO review_passes(run_id, kind, state, opened_by, call_id, opened_sequence,
            opened_call, lead_started_at_ms)
@@ -176,7 +175,7 @@ fn started_at_open(run: &str, time: &str) -> String {
 
 /// Opens the full-review pass of a launch that just became confirmed. Inside the launch's
 /// confirmation transaction; opens nothing when the launch is not confirmed or bound to a run.
-pub(crate) fn open_for_launch(db: &Connection, launch: &str, time: i64) -> Result<(), StoreError> {
+pub(crate) fn open_for_launch(db: &Connection, launch: &str, time: i64) -> Result<(), AppError> {
     let started = started_at_open("l.run_id", "?3");
     let call = calls::last_ordinal("l.run_id");
     db.prepare_cached(&format!(
@@ -198,7 +197,7 @@ pub(crate) fn open_for_batch(
     review: &ReviewId,
     batch: &str,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     db.prepare_cached(
         "UPDATE review_passes SET state='closed', closed_by='successor', closed_at_ms=?3
          WHERE run_id=(SELECT run_id FROM followup_batches WHERE review_id=?1 AND batch_id=?2)
@@ -229,7 +228,7 @@ pub(crate) fn end_for_review(
     db: &Connection,
     review: &ReviewId,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     db.prepare_cached(
         "UPDATE review_passes SET state='closed', closed_by='archive', closed_at_ms=?2
          WHERE state<>'closed' AND run_id IN (SELECT run_id FROM runs WHERE review_id=?1)",
@@ -245,7 +244,7 @@ pub(super) fn lead_seen(
     run: &str,
     turn: Option<&TurnId>,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     mark_started(db, run, time)?;
     reopen(db, run, turn, false)
 }
@@ -254,14 +253,14 @@ pub(super) fn lead_seen(
 /// its lead started, and a held pass reopens. Inside the transaction that stores the lead's
 /// activity. A hold records its lead as working first, so the activity that follows the
 /// holding turn is a change only once the lead was seen out of that turn.
-pub(crate) fn lead_started(db: &Connection, run: &str, time: i64) -> Result<(), StoreError> {
+pub(crate) fn lead_started(db: &Connection, run: &str, time: i64) -> Result<(), AppError> {
     mark_started(db, run, time)?;
     reopen(db, run, None, true)
 }
 
 /// The open pass records that its lead started, once: the lead started a turn, called, or
 /// failed. Settling waits for it.
-pub(crate) fn mark_started(db: &Connection, run: &str, time: i64) -> Result<(), StoreError> {
+pub(crate) fn mark_started(db: &Connection, run: &str, time: i64) -> Result<(), AppError> {
     db.prepare_cached(
         "UPDATE review_passes SET lead_started_at_ms=?2
          WHERE run_id=?1 AND state<>'closed' AND lead_started_at_ms IS NULL",
@@ -279,7 +278,7 @@ pub(super) fn reopen(
     run: &str,
     turn: Option<&TurnId>,
     input: bool,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let sql = format!(
         "UPDATE review_passes AS p SET state='open', held_turn_id=NULL
          WHERE p.run_id=?1 AND p.state<>'closed' AND p.state='waiting'
@@ -308,7 +307,7 @@ pub(super) fn reopen(
 
 /// Lets an executing batch's slot go once the lead is idle, so a successor batch can take
 /// over its records.
-pub(super) fn release_batch(db: &Connection, row: &PassRow) -> Result<(), StoreError> {
+pub(super) fn release_batch(db: &Connection, row: &PassRow) -> Result<(), AppError> {
     if let Some(batch) = &row.batch {
         db.prepare_cached(
             "UPDATE followup_batches SET hold_reason=?2 WHERE batch_id=?1 AND state='executing'
@@ -325,14 +324,14 @@ pub(super) fn release_batch(db: &Connection, row: &PassRow) -> Result<(), StoreE
 /// cannot reopen the hold. A repeat while the pass still waits keeps the hold and updates its
 /// question.
 pub(super) fn hold(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     binding: &CallBinding,
     question: &str,
-) -> Result<Option<HoldReceipt>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Option<HoldReceipt>, AppError> {
+    let db = &**tx;
     let caller = caller::resolve(db, binding)?;
     if !may_call(Tool::WaitForUser, caller.role()) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     if let Some((stored, _)) = calls::replay(db, &caller, Tool::WaitForUser, RUN_TARGET)? {
         return calls::hold_from(&stored);
@@ -400,7 +399,7 @@ pub(super) fn hold(
         )?;
         let (review, run) = (lead.review_id().clone(), lead.run_id().clone());
         publish(tx, notification.as_slice())?;
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[
             ResourceKey::Queue,
             ResourceKey::Followup(Some(review.clone())),
@@ -408,7 +407,7 @@ pub(super) fn hold(
             ResourceKey::Run(Some(run)),
         ])?;
     } else if working {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[
             ResourceKey::Queue,
             ResourceKey::Run(Some(lead.run_id().clone())),
@@ -423,7 +422,7 @@ pub(super) fn hold(
 /// because a change to working starts a turn and would reopen a hold made earlier in this
 /// same turn. A lead stored as working, blocked or unknown is left alone. Returns whether the
 /// stored activity changed.
-pub(super) fn lead_calling(db: &Connection, run: &str) -> Result<bool, StoreError> {
+pub(super) fn lead_calling(db: &Connection, run: &str) -> Result<bool, AppError> {
     let lead: Option<String> = db
         .prepare_cached(
             "SELECT s.session_key FROM runs r JOIN sessions s ON s.session_key=r.lead_session_key
@@ -439,7 +438,7 @@ pub(super) fn lead_calling(db: &Connection, run: &str) -> Result<bool, StoreErro
 
 /// Stores the run's lead as working, through the one activity writer, unless it is already
 /// working or blocked. Returns whether the stored activity changed.
-fn lead_working(db: &Connection, run: &str) -> Result<bool, StoreError> {
+fn lead_working(db: &Connection, run: &str) -> Result<bool, AppError> {
     let lead: Option<(String, bool)> = db
         .prepare_cached(
             "SELECT s.session_key, s.host_questions FROM runs r
@@ -465,7 +464,7 @@ pub(super) const RUN_TARGET: &str = "run";
 pub(super) fn released(
     db: &Connection,
     request: &GateRequest,
-) -> Result<Option<GateAnswer>, StoreError> {
+) -> Result<Option<GateAnswer>, AppError> {
     if matches!(request.session, HookSession::Codex(_)) && !stop_hook_reported(db)? {
         return Ok(None);
     }
@@ -482,7 +481,7 @@ const RELEASE: GateAnswer = GateAnswer {
 };
 
 /// Answers one stop request and, for Codex, stores that its stop hook reported.
-pub(super) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswer, StoreError> {
+pub(super) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswer, AppError> {
     if matches!(request.session, HookSession::Codex(_)) {
         db.prepare_cached(
             "INSERT INTO codex_stop_hook_reported(singleton) VALUES(1) ON CONFLICT DO NOTHING",
@@ -540,7 +539,7 @@ pub(super) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswe
 pub(super) fn read_back(
     db: &Connection,
     session: &HookSession,
-) -> Result<Option<ReadBack>, StoreError> {
+) -> Result<Option<ReadBack>, AppError> {
     let Some((run, _, true)) = caller::hook(db, session)? else {
         return Ok(None);
     };
@@ -555,7 +554,7 @@ pub(super) fn lines(
     db: &Connection,
     run: &RunId,
     order: &str,
-) -> Result<Vec<FindingLine>, StoreError> {
+) -> Result<Vec<FindingLine>, AppError> {
     let sql = format!(
         "SELECT {LINE_COLUMNS} FROM ledger_findings f
          JOIN ledger_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
@@ -571,7 +570,7 @@ pub(super) fn lines(
 }
 
 /// Whether Codex's stop hook has ever reported on this installation.
-pub(super) fn stop_hook_reported(db: &Connection) -> Result<bool, StoreError> {
+pub(super) fn stop_hook_reported(db: &Connection) -> Result<bool, AppError> {
     Ok(db
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM codex_stop_hook_reported)")?
         .query_row([], |row| row.get(0))?)

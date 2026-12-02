@@ -13,12 +13,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
 use super::{authorize_run, optional};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::decisions::{record_receipt, verify_replay};
 use crate::events::snapshot;
 use crate::queue::{parse, text};
 use crate::workspace::actor_key;
-use crate::{SqliteStore, StoreError};
 
 const DISPOSITION: &str = "report_disposition";
 const VIEWED: &str = "report_viewed";
@@ -37,9 +37,7 @@ impl ReportMutationStore for SqliteStore {
             {
                 return Err(AppError::InvalidRequest);
             }
-            self.write(move |tx| disposition(tx, actor, edit))
-                .await
-                .map_err(StoreError::app)
+            self.write(move |tx| disposition(tx, actor, edit)).await
         })
     }
 
@@ -48,27 +46,23 @@ impl ReportMutationStore for SqliteStore {
         actor: Actor,
         view: ViewedReport,
     ) -> AppFuture<'_, Snapshot<ViewReceipt>> {
-        Box::pin(async move {
-            self.write(move |tx| viewed(tx, actor, view))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| viewed(tx, actor, view)).await })
     }
 }
 
-fn authorize(db: &Connection, actor: &Actor, run: &RunId) -> Result<(), StoreError> {
+fn authorize(db: &Connection, actor: &Actor, run: &RunId) -> Result<(), AppError> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     authorize_run(db, actor, run)
 }
 
 fn disposition(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     edit: DispositionEdit,
-) -> Result<Snapshot<DispositionReceipt>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<DispositionReceipt>, AppError> {
+    let db = &**tx;
     authorize(db, &actor, &edit.run)?;
     let digest = disposition_digest(&edit);
     let key = actor_key(&actor);
@@ -89,17 +83,17 @@ fn disposition(
         )
         .optional()?;
     let Some((receipt, revision)) = head else {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     };
     if receipt != edit.receipt.as_str() || revision != edit.expected_revision.as_sqlite_integer() {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding_id=?3)",
         params![edit.run.as_str(), edit.receipt.as_str(), edit.finding_id], |row| row.get(0),
     )?;
     if !exists {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     let previous: Option<(Option<bool>, Option<String>)> = db
         .query_row(
@@ -139,7 +133,7 @@ fn disposition(
             edit.receipt.as_str(), next, edit.finding_id],
     )?;
     tx.emit(&[ResourceKey::Report(Some(edit.run.clone()))])?;
-    report_disposition(&tx.sql, &edit.run, edit.receipt, &edit.finding_id, next)
+    report_disposition(tx, &edit.run, edit.receipt, &edit.finding_id, next)
 }
 
 fn disposition_digest(edit: &DispositionEdit) -> [u8; 32] {
@@ -170,7 +164,7 @@ fn report_disposition(
     receipt: ReceiptId,
     id: &str,
     revision: i64,
-) -> Result<Snapshot<DispositionReceipt>, StoreError> {
+) -> Result<Snapshot<DispositionReceipt>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT blocking, publication, reason FROM finding_dispositions
          WHERE run_id=?1 AND disposition_version=?2 AND finding_id=?3",
@@ -193,11 +187,11 @@ fn report_disposition(
 }
 
 fn viewed(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     view: ViewedReport,
-) -> Result<Snapshot<ViewReceipt>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<ViewReceipt>, AppError> {
+    let db = &**tx;
     authorize(db, &actor, &view.run)?;
     let mut hash = Sha256::new();
     for field in [
@@ -258,7 +252,7 @@ fn viewed(
         tx.emit(&keys)?;
     }
     snapshot(
-        &tx.sql,
+        tx,
         ViewReceipt {
             receipt_id: view.receipt,
             previous_receipt_id: previous.as_deref().map(parse).transpose()?,
@@ -271,7 +265,7 @@ fn replay_viewed(
     db: &Connection,
     key: &[u8; 32],
     view: &ViewedReport,
-) -> Result<Snapshot<ViewReceipt>, StoreError> {
+) -> Result<Snapshot<ViewReceipt>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT receipt_id, previous_receipt_id, rendered_batch_id FROM report_mutation_receipts
          WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",

@@ -11,9 +11,9 @@ use super::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, SCOPE_PREDICATE, cached, check_limit, make_context, parse,
     queue_item, text,
 };
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::workspace::{ReadScope, scope};
-use crate::{SqliteStore, StoreError};
 
 pub(super) const MR_SEARCH: &str = "(:search='' OR instr(reviewq_fold(r.title),:search)>0
       OR instr(reviewq_fold(r.project_path),:search)>0
@@ -37,7 +37,6 @@ impl WorkspaceQueue for SqliteStore {
             check_limit(limit)?;
             self.read(move |db| snapshot(db, cards(db, actor, filter, after, limit)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 }
@@ -48,7 +47,7 @@ fn cards(
     filter: RunCardsFilter,
     after: Option<RunCardsPosition>,
     limit: u16,
-) -> Result<RunCards, StoreError> {
+) -> Result<RunCards, AppError> {
     if filter.search.chars().count() > 200
         || filter.reason.as_ref().is_some_and(|value| {
             value.is_empty()
@@ -58,7 +57,7 @@ fn cards(
                     .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
         })
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
@@ -85,7 +84,7 @@ fn cards(
             "working" => counts.working = count,
             "waiting" => counts.waiting = count,
             "archived" => counts.archived = count,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         }
     }
     let stage = filter.stage.map(RunStage::as_str);
@@ -154,7 +153,7 @@ fn cards(
     })
 }
 
-pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, StoreError> {
+pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, AppError> {
     serde_json::from_str::<Vec<String>>(value)
         .map_err(|_| AppError::Internal)?
         .iter()
@@ -170,6 +169,6 @@ pub(super) fn read_scope(access: &ReadScope) -> (i64, Option<&str>) {
     }
 }
 
-fn positive(value: i64) -> Result<u64, StoreError> {
-    value.try_into().map_err(|_| AppError::Internal.into())
+fn positive(value: i64) -> Result<u64, AppError> {
+    value.try_into().map_err(|_| AppError::Internal)
 }

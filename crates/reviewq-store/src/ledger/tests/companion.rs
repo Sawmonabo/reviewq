@@ -24,7 +24,8 @@ pub(super) async fn restarted_companion(store: &SqliteStore) {
     let companion = "INSERT INTO claude_companions(session_key,generation,sequence,seen_at_ms,
         turn_id,latest_prompt_manual,proof_sha256) VALUES('claude:lead',printf('%032d',0),1,1000,'turn-1',0,zeroblob(32))";
     sql(store, companion).await;
-    let lead = store.read(|db| Ok(lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
+    let lead =
+        store.read(|db| Ok::<_, AppError>(lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
     let lead = lead.await.unwrap();
     let live = async || {
         let context = store.claude_workflow_context(lead.clone(), None);
@@ -128,7 +129,7 @@ pub(super) async fn restarted_companion(store: &SqliteStore) {
 
 async fn sql(store: &SqliteStore, sql: &'static str) {
     store
-        .write(move |tx| Ok(tx.sql.execute(sql, [])?))
+        .write(move |tx| Ok::<_, AppError>(tx.execute(sql, [])?))
         .await
         .unwrap();
 }
@@ -190,7 +191,7 @@ async fn shown(store: &SqliteStore) -> (String, Option<String>) {
     let shown = store.read(|db| {
         let sql = "SELECT host_activity, (SELECT group_concat(event_ref) FROM notifications
             WHERE kind='agent_permission') FROM sessions WHERE session_key='claude:lead'";
-        Ok(db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        Ok::<_, AppError>(db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?)
     });
     shown.await.unwrap()
 }

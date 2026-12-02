@@ -5,8 +5,6 @@ use reviewq_app::reports::{ArtifactStats, CHUNK_BYTES};
 use reviewq_protocol::ids::ReportHash;
 use rusqlite::{Connection, params};
 
-use crate::StoreError;
-
 /// Writes `text` as artifact `artifact`: one row with its hash and statistics, then its
 /// chunks of at most `CHUNK_BYTES` in order, each ending on a character boundary and carrying
 /// its byte and scalar starts. Call it inside the transaction that references the artifact.
@@ -16,7 +14,7 @@ pub(crate) fn write(
     text: &str,
     hash: &ReportHash,
     stats: &ArtifactStats,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     db.prepare_cached(
         "INSERT INTO artifacts(artifact_id, sha256, byte_length, total_code_points, line_count,
            max_line_bytes) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
@@ -65,6 +63,6 @@ fn chunks(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn db_int(value: u64) -> Result<i64, StoreError> {
-    i64::try_from(value).map_err(|_| AppError::Internal.into())
+fn db_int(value: u64) -> Result<i64, AppError> {
+    i64::try_from(value).map_err(|_| AppError::Internal)
 }

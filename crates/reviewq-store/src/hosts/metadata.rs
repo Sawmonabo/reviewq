@@ -1,16 +1,15 @@
 //! Native presentation facts keyed by an already verified session.
 
+use reviewq_app::access::AppError;
 use reviewq_app::hosts::NativeSessionMetadata;
 use rusqlite::{Connection, Row, params};
-
-use crate::StoreError;
 
 pub(crate) enum MetadataUpdate {
     Full,
     Partial,
 }
 
-pub(crate) fn read(db: &Connection, session: &str) -> Result<NativeSessionMetadata, StoreError> {
+pub(crate) fn read(db: &Connection, session: &str) -> Result<NativeSessionMetadata, AppError> {
     Ok(db.query_row(
         "SELECT s.native_name, coalesce(s.native_status, s.host_activity), s.native_started_at_ms,
                 coalesce(s.native_model, c.model), coalesce(s.native_effort, c.effort)
@@ -39,7 +38,7 @@ pub(crate) fn record(
     session: &str,
     value: &NativeSessionMetadata,
     update: MetadataUpdate,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let observed = (
         value.name.as_deref(),
         value.status.as_deref(),

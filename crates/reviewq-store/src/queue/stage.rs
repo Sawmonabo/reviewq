@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use reviewq_app::access::AppError;
 use reviewq_app::queue::stage::{WorkspaceEvidence, classify_review, queue_state};
 use reviewq_app::sources::{DiscussionNoteTime, WorkflowSnapshot};
 use reviewq_protocol::events::ResourceKey;
@@ -8,8 +9,7 @@ use reviewq_protocol::ids::{GitSha, ReviewId};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::workspace::advance_queue;
 
 pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {
@@ -63,13 +63,13 @@ pub(crate) fn register(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn observe_source(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     review: &ReviewId,
     settings: Revision,
     source: &WorkflowSnapshot,
     reviewers: &BTreeSet<u64>,
-) -> Result<(), StoreError> {
-    if tx.sql.query_row(
+) -> Result<(), AppError> {
+    if tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM notification_gitlab_observations n WHERE n.review_id=?1 AND n.observed_at_ms>?2)",
         params![review.as_str(), source.observed_at_ms],
         |row| row.get::<_, bool>(0),
@@ -146,16 +146,16 @@ pub(crate) fn count_discussions<A: IntoIterator<Item = DiscussionNoteTime>>(
 }
 
 pub(crate) fn observe_signals(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     review: &ReviewId,
     settings: Revision,
     head: &GitSha,
     observed_at: i64,
     approval: Option<bool>,
     comments: Option<ObservedComments>,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let comments = comments.as_ref();
-    let changed = tx.sql.prepare_cached(
+    let changed = tx.prepare_cached(
         "INSERT INTO review_source_signals
             (review_id, settings_revision, source_sha, personal_approval, our_comments,
              observed_at_ms, our_threads, open_threads)
@@ -181,27 +181,20 @@ pub(crate) fn observe_signals(
     ])?;
     let handoff_changed = comments
         .map(|comments| {
-            observe_reviewer_activity(
-                &tx.sql,
-                review,
-                settings,
-                head,
-                observed_at,
-                comments.latest_at,
-            )
+            observe_reviewer_activity(tx, review, settings, head, observed_at, comments.latest_at)
         })
         .transpose()?
         .unwrap_or(false);
     if changed == 0 {
         // A later, identical snapshot must still fence out older observations.
-        tx.sql.execute(
+        tx.execute(
             "UPDATE review_source_signals SET observed_at_ms=?2
                         WHERE review_id=?1 AND observed_at_ms<?2",
             params![review.as_str(), observed_at],
         )?;
     }
     if changed != 0 || handoff_changed {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[
             ResourceKey::Queue,
             ResourceKey::Review(Some(review.clone())),
@@ -217,7 +210,7 @@ fn observe_reviewer_activity(
     head: &GitSha,
     observed_at: i64,
     latest_comment: Option<i64>,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let changed = db.prepare_cached(
         "INSERT INTO review_reviewer_activity VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(review_id) DO UPDATE SET settings_revision=?2,source_sha=?3,

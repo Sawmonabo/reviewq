@@ -17,10 +17,10 @@ use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::queue::{identity_for_review, parse, text};
 use crate::workspace::{actor_key, allow_review, scope};
-use crate::{SqliteStore, StoreError};
 
 impl FollowupStore for SqliteStore {
     fn read_followup_preferences(&self, actor: Actor) -> AppFuture<'_, Snapshot<Preferences>> {
@@ -30,7 +30,6 @@ impl FollowupStore for SqliteStore {
                 snapshot(db, preferences(db)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -57,7 +56,7 @@ impl FollowupStore for SqliteStore {
                     unviewed_batches: unsigned(unviewed)?,
                 };
                 snapshot(db, value)
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
@@ -77,7 +76,6 @@ impl FollowupStore for SqliteStore {
                 snapshot(db, results(db, &review, after, limit)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -101,18 +99,17 @@ impl FollowupStore for SqliteStore {
                 )
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
 
-fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), StoreError> {
+fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), AppError> {
     let access = scope(db, actor)?;
     let identity = identity_for_review(db, review)?;
     allow_review(db, access, review, &identity)
 }
 
-fn preferences(db: &Connection) -> Result<Preferences, StoreError> {
+fn preferences(db: &Connection) -> Result<Preferences, AppError> {
     let (automatic, concurrency, value) = db
         .query_row(
             "SELECT automatic, active_limit, revision FROM followup_preferences WHERE singleton=1",
@@ -128,7 +125,7 @@ fn preferences(db: &Connection) -> Result<Preferences, StoreError> {
     })
 }
 
-fn monitor(db: &Connection, review: &ReviewId) -> Result<Option<Monitor>, StoreError> {
+fn monitor(db: &Connection, review: &ReviewId) -> Result<Option<Monitor>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT run_id, generation, state, policy_override, binding_verified, reason, updated_at_ms
          FROM followup_monitors WHERE review_id=?1",
@@ -154,7 +151,7 @@ fn selections(
     db: &Connection,
     review: &ReviewId,
     generation: Revision,
-) -> Result<Vec<SelectedThread>, StoreError> {
+) -> Result<Vec<SelectedThread>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT t.original_note_id, t.discussion_id, t.reviewer_id, t.selected, t.discussion_version,
            t.resolved, (SELECT json_group_array(f.finding_id) FROM (
@@ -173,7 +170,7 @@ fn selections(
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         if output.len() == usize::from(MAX_SELECTED_NOTES) {
-            return Err(AppError::PayloadTooLarge.into());
+            return Err(AppError::PayloadTooLarge);
         }
         output.push(SelectedThread {
             original_note_id: row.get(0)?,
@@ -188,7 +185,7 @@ fn selections(
     Ok(output)
 }
 
-fn batches(db: &Connection, review: &ReviewId) -> Result<Vec<Batch>, StoreError> {
+fn batches(db: &Connection, review: &ReviewId) -> Result<Vec<Batch>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT b.batch_id, b.run_id, b.generation, b.state, b.authority_verified, b.source_sha,
             b.target_sha, b.submission_id, b.hold_reason, b.due_at_ms,
@@ -225,7 +222,7 @@ fn results(
     review: &ReviewId,
     after: Option<ResultPosition>,
     limit: u16,
-) -> Result<ResultPage, StoreError> {
+) -> Result<ResultPage, AppError> {
     const PREVIEW_FINDINGS: usize = 12;
     let (time, id) = after.as_ref().map_or((None, ""), |p| {
         (Some(p.completed_at_ms), p.batch_id.as_str())
@@ -290,14 +287,14 @@ fn assessments(
     selection: AssessmentSelection,
     after: Option<AssessmentPosition>,
     limit: u16,
-) -> Result<AssessmentPage, StoreError> {
+) -> Result<AssessmentPage, AppError> {
     let (through, exact) = match selection {
         AssessmentSelection::Unviewed { through } => (through, false),
         AssessmentSelection::Batch(id) => (Some(id), true),
     };
     let pinned = match (through, &after) {
         (Some(through), Some(after)) if through != after.through_batch_id => {
-            return Err(AppError::CursorExpired.into());
+            return Err(AppError::CursorExpired);
         }
         (Some(through), _) => Some(through),
         (None, Some(after)) => Some(after.through_batch_id.clone()),
@@ -377,21 +374,21 @@ fn assessments(
     })
 }
 
-fn finding_ids(row: &Row<'_>, column: usize) -> Result<Vec<String>, StoreError> {
-    serde_json::from_str(text(row, column)?).map_err(|_| AppError::Internal.into())
+fn finding_ids(row: &Row<'_>, column: usize) -> Result<Vec<String>, AppError> {
+    serde_json::from_str(text(row, column)?).map_err(|_| AppError::Internal)
 }
 
-fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, StoreError> {
+fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, AppError> {
     row.get::<_, Option<String>>(column)?
         .as_deref()
         .map(parse)
         .transpose()
 }
 
-fn revision(value: i64) -> Result<Revision, StoreError> {
-    Revision::try_from(value).map_err(|_| AppError::Internal.into())
+fn revision(value: i64) -> Result<Revision, AppError> {
+    Revision::try_from(value).map_err(|_| AppError::Internal)
 }
 
-fn unsigned(value: i64) -> Result<u64, StoreError> {
-    u64::try_from(value).map_err(|_| AppError::Internal.into())
+fn unsigned(value: i64) -> Result<u64, AppError> {
+    u64::try_from(value).map_err(|_| AppError::Internal)
 }

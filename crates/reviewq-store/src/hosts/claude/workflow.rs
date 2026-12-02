@@ -5,11 +5,11 @@ use reviewq_protocol::ids::TurnId;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::delivery::fresh;
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::history::history_session;
 use crate::hosts::allow_target;
 use crate::queue::{lead_for_run, parse};
-use crate::{SqliteStore, StoreError};
 
 impl ClaudeWorkflowStore for SqliteStore {
     fn claude_workflow_context(
@@ -17,19 +17,11 @@ impl ClaudeWorkflowStore for SqliteStore {
         lead: LeadTarget,
         turn: Option<TurnId>,
     ) -> AppFuture<'_, ClaudeWorkflowContext> {
-        Box::pin(async move {
-            self.read(move |db| context(db, lead, turn))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| context(db, lead, turn)).await })
     }
 
     fn record_claude_turn(&self, lead: LeadTarget, result: ClaudeTurnResult) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| finish_turn(tx, &lead, result))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| finish_turn(tx, &lead, result)).await })
     }
 }
 
@@ -37,7 +29,7 @@ fn context(
     db: &Connection,
     lead: LeadTarget,
     turn: Option<TurnId>,
-) -> Result<ClaudeWorkflowContext, StoreError> {
+) -> Result<ClaudeWorkflowContext, AppError> {
     ensure_lead(db, &lead)?;
     let session = history_session(
         db,
@@ -112,11 +104,11 @@ fn context(
 }
 
 fn finish_turn(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     result: ClaudeTurnResult,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     ensure_lead(db, lead)?;
     let key = lead.session_key().as_str();
     let id = result.turn.as_str();
@@ -125,7 +117,7 @@ fn finish_turn(
         params![key,id,result.generation], |row| row.get(0),
     )?;
     if !live {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let written = db.execute(
         "INSERT INTO claude_turns(session_key,turn_id,companion_generation,normal)
@@ -141,7 +133,7 @@ fn finish_turn(
             |row| row.get(0),
         )?;
         if !same {
-            return Err(AppError::Conflict.into());
+            return Err(AppError::Conflict);
         }
     }
     // The turn's permission prompt ends with it, bound or not: a prompt stored unbound while
@@ -154,12 +146,12 @@ fn finish_turn(
     Ok(())
 }
 
-pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), StoreError> {
+pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), AppError> {
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
         || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
     {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     allow_target(db, &Actor::native_session(native.clone()), lead)
 }

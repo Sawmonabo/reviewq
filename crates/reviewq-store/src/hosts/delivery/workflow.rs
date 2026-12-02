@@ -13,18 +13,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::{emit_delivery, find_receipt, insert_intent, request_digest, validate_target};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::followups::work::CODEX_CONTEXT_READY;
 use crate::hosts::bytes;
 use crate::queue::{identity_for_review, parse, text};
 use crate::workspace::{actor_key, advance_queue, settings_revision};
 
 pub(crate) fn admit_workflow(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     command: WorkflowAdmission,
-) -> Result<DeliveryId, StoreError> {
-    let authority_revision = authority_revision(&tx.sql, &command.binding)?;
+) -> Result<DeliveryId, AppError> {
+    let authority_revision = authority_revision(tx, &command.binding)?;
     let guard = WorkflowGuard {
         authority_revision,
         binding: command.binding,
@@ -45,12 +44,12 @@ pub(crate) fn admit_workflow(
         || guard.ready.effort.len() > 64
         || batch.is_some_and(|id| id.is_empty() || id.len() > 512)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let actor = Actor::local_operator();
-    let target = validate_target(&tx.sql, &actor, command.target.target())?;
+    let target = validate_target(tx, &actor, command.target.target())?;
     if target != command.target {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let input = SubmitMessage {
         target,
@@ -61,18 +60,18 @@ pub(crate) fn admit_workflow(
     };
     let digest = workflow_digest(&guard, &input);
     if let Some((id, previous)) =
-        find_receipt(&tx.sql, &actor_key(&actor), operation, &input.submission_id)?
+        find_receipt(tx, &actor_key(&actor), operation, &input.submission_id)?
     {
         if previous.as_slice() != digest {
-            return Err(AppError::IdempotencyConflict.into());
+            return Err(AppError::IdempotencyConflict);
         }
         return Ok(id);
     }
-    if !current(&tx.sql, &input.target, &input.submission_id, &guard)? {
-        return Err(AppError::StaleRevision.into());
+    if !current(tx, &input.target, &input.submission_id, &guard)? {
+        return Err(AppError::StaleRevision);
     }
     let (id, _) = insert_intent(tx, &actor, &input, operation, &digest, None, batch)?;
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO workflow_dispatch(delivery_id,review_id,action_id,batch_id,settings_revision,head_sha,
               model,effort,latest_user_entry_id,latest_user_turn_id,authority_revision,recovery_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![id.as_str(),input.target.review_id().as_str(),action,batch,guard.settings.as_sqlite_integer(),
@@ -88,12 +87,12 @@ pub(in crate::hosts) fn authorize_followup_dispatch(
     db: &Connection,
     claim: DeliveryClaim,
     pending_threads: Vec<AgentSessionId>,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let target = &claim.target;
     let identity = target.binding().identity();
     if claim.purpose != MessagePurpose::ThreadFollowup || identity.provider() != HostProvider::Codex
     {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     if !pending_threads.is_empty() {
         let ids: Vec<_> = pending_threads.iter().map(AgentSessionId::as_str).collect();
@@ -103,7 +102,7 @@ pub(in crate::hosts) fn authorize_followup_dispatch(
              WHERE s.run_id=?1 AND s.provider='codex' AND s.profile=?2 AND s.native_id=pending.value)",
         )?.query_row(params![target.run_id().as_str(), bytes(identity.profile()), ids], |row| row.get(0))?;
         if pending {
-            return Err(AppError::PreconditionFailed.into());
+            return Err(AppError::PreconditionFailed);
         }
     }
     super::authorize_dispatch(db, claim)
@@ -142,7 +141,7 @@ fn workflow_digest(guard: &WorkflowGuard, input: &SubmitMessage) -> [u8; 32] {
 pub(super) fn read_guard(
     db: &Connection,
     id: &DeliveryId,
-) -> Result<Option<WorkflowGuard>, StoreError> {
+) -> Result<Option<WorkflowGuard>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT action_id,batch_id,settings_revision,head_sha,model,effort,latest_user_entry_id,latest_user_turn_id,authority_revision,recovery_id
          FROM workflow_dispatch WHERE delivery_id=?1",
@@ -161,7 +160,7 @@ pub(super) fn read_guard(
         (None, None, Some(id)) => {
             WorkflowBinding::Recovery(crate::hosts::recovery::read_authorization(db, &id)?)
         }
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(AppError::Internal),
     };
     Ok(Some(WorkflowGuard {
         binding,
@@ -191,7 +190,7 @@ pub(super) fn current(
     target: &LeadTarget,
     submission: &SubmissionId,
     guard: &WorkflowGuard,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     if settings_revision(db)? != guard.settings
         || authority_revision(db, &guard.binding)? != guard.authority_revision
     {
@@ -243,7 +242,7 @@ pub(super) fn current(
     }
 }
 
-fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revision, StoreError> {
+fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revision, AppError> {
     let (query, id) = match binding {
         WorkflowBinding::Recovery(auth) => (
             "SELECT revision FROM recovery_episodes WHERE episode_id=?1",
@@ -264,16 +263,16 @@ fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revi
         .optional()?
         .ok_or(AppError::Forbidden)?;
     if revision <= 0 {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
-    Revision::try_from(revision).map_err(|_| AppError::Internal.into())
+    Revision::try_from(revision).map_err(|_| AppError::Internal)
 }
 
 pub(super) fn requirements(
     db: &Connection,
     lead: &LeadTarget,
     guard: &WorkflowGuard,
-) -> Result<WorkflowRequirements, StoreError> {
+) -> Result<WorkflowRequirements, AppError> {
     let identity = identity_for_review(db, lead.review_id())?;
     match &guard.binding {
         WorkflowBinding::Recovery(auth) => crate::hosts::recovery::requirements(db, identity, auth),
@@ -297,7 +296,7 @@ pub(super) fn requirements(
             }
             let approval_pending = approval == "absent";
             if remaining.is_empty() && !approval_pending {
-                return Err(AppError::Conflict.into());
+                return Err(AppError::Conflict);
             }
             Ok(WorkflowRequirements {
                 identity,
@@ -339,7 +338,7 @@ pub(super) fn requirements(
                 })
                 .collect::<Vec<_>>();
             if discussions.is_empty() || discussions.iter().any(|item| item.originals.is_empty()) {
-                return Err(AppError::Conflict.into());
+                return Err(AppError::Conflict);
             }
             let reviewer_id = reviewer.parse().map_err(|_| AppError::Internal)?;
             let configured_reviewers =
@@ -357,13 +356,13 @@ pub(super) fn requirements(
 }
 
 pub(super) fn advance(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     submission: &SubmissionId,
     guard: &WorkflowGuard,
     outcome: &DeliveryOutcome,
     timestamp: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     if matches!(outcome, DeliveryOutcome::Uncertain) {
         return uncertain(tx, target, submission, guard, timestamp);
     }
@@ -380,14 +379,14 @@ pub(super) fn advance(
         }
         WorkflowBinding::Followup(batch) => {
             let changed = if rejected {
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE followup_batches SET state='reconciliation',holds_slot=0,
                       hold_reason='followup_native_delivery_rejected'
                      WHERE batch_id=?1 AND state='reserved' AND submission_id=?2 AND authority_verified=1",
                     params![batch,submission.as_str()],
                 )?
             } else {
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE followup_batches SET state='executing',native_turn_id=?3,hold_reason=NULL
                      WHERE batch_id=?1 AND state='reserved' AND submission_id=?2 AND authority_verified=1",
                     params![batch,submission.as_str(),turn],
@@ -395,23 +394,18 @@ pub(super) fn advance(
             };
             if rejected && changed != 0 {
                 crate::followups::observations::retry_batch(
-                    &tx.sql,
+                    tx,
                     target.review_id(),
                     batch,
                     timestamp,
                 )?;
             } else if changed != 0 {
-                crate::ledger::passes::open_for_batch(
-                    &tx.sql,
-                    target.review_id(),
-                    batch,
-                    timestamp,
-                )?;
+                crate::ledger::passes::open_for_batch(tx, target.review_id(), batch, timestamp)?;
             }
             (changed != 0).then_some(ResourceKey::Followup(Some(target.review_id().clone())))
         }
         WorkflowBinding::Action(action) => {
-            let changed = tx.sql.execute(
+            let changed = tx.execute(
                 "UPDATE actions SET pending_submission_id=NULL,
                    state=CASE WHEN state IN ('cancelled','completed') THEN state WHEN ?3 IS NULL THEN 'needs_input' ELSE 'checking' END,
                    last_executed_submission_id=CASE WHEN ?3 IS NULL THEN last_executed_submission_id ELSE ?2 END,
@@ -426,7 +420,7 @@ pub(super) fn advance(
         }
     };
     if let Some(resource) = resource {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[
             resource,
             ResourceKey::Queue,
@@ -437,12 +431,12 @@ pub(super) fn advance(
 }
 
 fn uncertain(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     submission: &SubmissionId,
     guard: &WorkflowGuard,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let resource = match &guard.binding {
         WorkflowBinding::Recovery(auth) => {
             return crate::hosts::recovery::advance(
@@ -455,7 +449,7 @@ fn uncertain(
             );
         }
         WorkflowBinding::Action(action) => {
-            let changed=tx.sql.execute(
+            let changed=tx.execute(
                 "UPDATE actions SET state='needs_input',reason='publication_delivery_uncertain',due_at_ms=?3,
                     revision=revision+1,updated_at_ms=max(updated_at_ms,?4)
                  WHERE action_id=?1 AND pending_submission_id=?2 AND authority_verified=1
@@ -465,7 +459,7 @@ fn uncertain(
             (changed != 0).then_some(ResourceKey::Action(Some(target.run_id().clone())))
         }
         WorkflowBinding::Followup(batch) => {
-            let changed=tx.sql.execute(
+            let changed=tx.execute(
                 "UPDATE followup_batches SET hold_reason='followup_delivery_uncertain'
                  WHERE batch_id=?1 AND submission_id=?2 AND state='reserved' AND authority_verified=1
                    AND hold_reason IS NOT 'followup_delivery_uncertain'",
@@ -475,7 +469,7 @@ fn uncertain(
         }
     };
     if let Some(resource) = resource {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[resource, ResourceKey::Queue])?;
     }
     Ok(())

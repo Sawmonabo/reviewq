@@ -12,8 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
 use super::{check, offset, question_state};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::history::history_session;
 use crate::hosts::delivery::{find_receipt, insert_intent};
 use crate::queue::{parse, text};
@@ -29,7 +28,7 @@ pub(crate) fn list(
     session: &HistorySession,
     request: Option<&str>,
     active: bool,
-) -> Result<Vec<ObservedAsyncQuestion>, StoreError> {
+) -> Result<Vec<ObservedAsyncQuestion>, AppError> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT {FIELDS} FROM native_async_questions q
          WHERE (q.run_id,q.session_key)=(?1,?2) AND (?3 IS NULL OR q.request_id=?3)
@@ -53,11 +52,11 @@ pub(crate) fn remember(
     db: &Connection,
     session: &HistorySession,
     evidence: &ObservedAsyncQuestion,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let state = match evidence.state {
         QuestionStatus::Pending => "pending",
         QuestionStatus::Answered => "answered",
-        _ => return Err(AppError::InvalidRequest.into()),
+        _ => return Err(AppError::InvalidRequest),
     };
     let changed = db.execute(
         "INSERT INTO native_async_questions(run_id,session_key,request_id,native_turn_id,native_item_id,
@@ -77,25 +76,25 @@ pub(crate) fn remember(
 }
 
 pub(super) fn admit(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     session: HistorySession,
     submission: SubmissionId,
     question: ObservedAsyncQuestion,
     body: MessageBody,
     digest: [u8; 32],
-) -> Result<QuestionStatus, StoreError> {
-    check(&tx.sql, &actor, &session)?;
+) -> Result<QuestionStatus, AppError> {
+    check(tx, &actor, &session)?;
     let target = &session.target;
     if session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     if body.as_str().len() > 48_000 {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(AppError::PayloadTooLarge);
     }
     let digest = request_digest(target, &question.key.request, digest);
     if let Some(state) = replay(
-        &tx.sql,
+        tx,
         &actor,
         target,
         &submission,
@@ -104,28 +103,28 @@ pub(super) fn admit(
     )? {
         return Ok(state);
     }
-    if question.state != QuestionStatus::Pending || !review_open(&tx.sql, target)? {
-        return Err(AppError::PreconditionFailed.into());
+    if question.state != QuestionStatus::Pending || !review_open(tx, target)? {
+        return Err(AppError::PreconditionFailed);
     }
-    let current = list(&tx.sql, &session, Some(&question.key.request), false)?
+    let current = list(tx, &session, Some(&question.key.request), false)?
         .pop()
         .ok_or(AppError::NotFound)?;
     if current != question {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let address = LeadTarget::new(target.clone(), session.binding.clone());
-    crate::hosts::recovery::cancel(&tx.sql, &address, "recovery_superseded_by_user_message")?;
+    crate::hosts::recovery::cancel(tx, &address, "recovery_superseded_by_user_message")?;
     let input = SubmitMessage::user_input(address, submission, body, None);
     let (delivery, _) = insert_intent(tx, &actor, &input, OPERATION, &digest, None, None)?;
     // New answers store the service delivery ID. Historical imports hold their original submission ID
     // and cannot become dispatch authority because they have no matching admitted delivery.
-    let changed = tx.sql.execute(
+    let changed = tx.execute(
         "UPDATE native_async_questions SET state='submitting',answer_submission_id=?4
          WHERE (run_id,session_key,request_id)=(?1,?2,?3) AND state='pending' AND answer_submission_id IS NULL",
         params![target.run_id().as_str(), target.session_key().as_str(), question.key.request, delivery.as_str()],
     )?;
     if changed != 1 {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     emit(tx, target)?;
     Ok(QuestionStatus::Submitting)
@@ -138,13 +137,13 @@ pub(super) fn replay(
     submission: &SubmissionId,
     request: &str,
     digest: &[u8; 32],
-) -> Result<Option<QuestionStatus>, StoreError> {
+) -> Result<Option<QuestionStatus>, AppError> {
     let Some((delivery, recorded)) = find_receipt(db, &actor_key(actor), OPERATION, submission)?
     else {
         return Ok(None);
     };
     if recorded.as_slice() != digest {
-        return Err(AppError::IdempotencyConflict.into());
+        return Err(AppError::IdempotencyConflict);
     }
     let state = db
         .query_row(
@@ -181,7 +180,7 @@ pub(super) fn request_digest(target: &SessionTarget, request: &str, answer: [u8;
 pub(in crate::hosts) fn binding(
     db: &Connection,
     target: &SessionTarget,
-) -> Result<HistorySession, StoreError> {
+) -> Result<HistorySession, AppError> {
     let session = history_session(
         db,
         &Actor::local_operator(),
@@ -189,7 +188,7 @@ pub(in crate::hosts) fn binding(
         target.session_key().clone(),
     )?;
     if session.target != *target || session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     Ok(session)
 }
@@ -198,7 +197,7 @@ pub(in crate::hosts) fn for_delivery(
     db: &Connection,
     target: &SessionTarget,
     delivery: &DeliveryId,
-) -> Result<Option<AsyncQuestionDispatch>, StoreError> {
+) -> Result<Option<AsyncQuestionDispatch>, AppError> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT {FIELDS} FROM native_async_questions q
          WHERE (q.run_id,q.session_key,q.answer_submission_id)=(?1,?2,?3) AND q.state='submitting'",
@@ -213,7 +212,7 @@ pub(in crate::hosts) fn for_delivery(
     };
     let question = evidence(row)?;
     if rows.next()?.is_some() {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     Ok(Some(AsyncQuestionDispatch {
         session: binding(db, target)?,
@@ -224,7 +223,7 @@ pub(in crate::hosts) fn for_delivery(
 pub(in crate::hosts) fn review_open(
     db: &Connection,
     target: &SessionTarget,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
                        WHERE r.review_id=?1 AND r.state='open')",
@@ -234,12 +233,12 @@ pub(in crate::hosts) fn review_open(
 }
 
 pub(in crate::hosts) fn advance(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     target: &SessionTarget,
     delivery: &DeliveryId,
     outcome: &DeliveryOutcome,
     terminal_answer: bool,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let state = match outcome {
         DeliveryOutcome::Started(_) => "answered",
         DeliveryOutcome::Rejected if terminal_answer => "answered",
@@ -247,7 +246,7 @@ pub(in crate::hosts) fn advance(
         DeliveryOutcome::Uncertain => "uncertain",
         _ => return Ok(()),
     };
-    if tx.sql.execute(
+    if tx.execute(
         "UPDATE native_async_questions SET state=?4
          WHERE (run_id,session_key,answer_submission_id)=(?1,?2,?3)
            AND state IN ('submitting','uncertain') AND state IS NOT ?4",
@@ -264,8 +263,8 @@ pub(in crate::hosts) fn advance(
     Ok(())
 }
 
-fn emit(tx: &mut WriteTx<'_>, target: &SessionTarget) -> Result<(), StoreError> {
-    advance_queue(&tx.sql)?;
+fn emit(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), AppError> {
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Queue,
         ResourceKey::Review(Some(target.review_id().clone())),
@@ -276,7 +275,7 @@ fn emit(tx: &mut WriteTx<'_>, target: &SessionTarget) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn evidence(row: &Row<'_>) -> Result<ObservedAsyncQuestion, StoreError> {
+fn evidence(row: &Row<'_>) -> Result<ObservedAsyncQuestion, AppError> {
     Ok(ObservedAsyncQuestion {
         key: QuestionKey {
             request: row.get(0)?,

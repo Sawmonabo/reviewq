@@ -6,12 +6,11 @@ use reviewq_app::queue::{FocusedLaunch, QueueItem};
 use rusqlite::Connection;
 
 use super::{parse, provider, text};
-use crate::StoreError;
 
 pub(super) fn hydrate<'a>(
     db: &Connection,
     items: impl Iterator<Item = &'a mut QueueItem>,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let mut items: Vec<_> = items.collect();
     if items.is_empty() {
         return Ok(());
@@ -89,7 +88,7 @@ pub(super) fn hydrate<'a>(
             Some("blocked") => Some(HostPhase::Blocked),
             Some("failed") => Some(HostPhase::Failed),
             None => None,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         };
         let mut providers =
             serde_json::from_str::<Vec<String>>(text(row, 9)?).map_err(|_| AppError::Internal)?;

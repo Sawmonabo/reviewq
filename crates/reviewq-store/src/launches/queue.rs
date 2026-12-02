@@ -12,9 +12,9 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{authorize, previous};
+use crate::SqliteStore;
 use crate::queue::parse;
 use crate::workspace::actor_key;
-use crate::{SqliteStore, StoreError};
 
 /// How long a cancelled launch's row is kept, from when the launch entered the line.
 const CANCELLED_KEPT_MS: i64 = 2 * 24 * 60 * 60 * 1000;
@@ -26,7 +26,7 @@ pub(super) async fn enter(
 ) -> Result<i64, AppError> {
     store
         .write(move |tx| {
-            let db = &tx.sql;
+            let db = &**tx;
             authorize(db, &actor, &request.review)?;
             let entered_at_ms = unix_millis().ok_or(AppError::Internal)?;
             db.execute(
@@ -44,7 +44,7 @@ pub(super) async fn enter(
                 .optional()?;
             if let Some((review, digest, entered_at_ms, cancelled)) = saved {
                 if cancelled || review != request.review.as_str() || digest != request.digest {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 return Ok(entered_at_ms);
             }
@@ -64,7 +64,6 @@ pub(super) async fn enter(
             Ok(entered_at_ms)
         })
         .await
-        .map_err(StoreError::app)
 }
 
 pub(super) async fn leave(
@@ -74,7 +73,7 @@ pub(super) async fn leave(
 ) -> Result<(), AppError> {
     store
         .write(move |tx| {
-            tx.sql.execute(
+            tx.execute(
                 "DELETE FROM launch_queue WHERE actor=?1 AND submission_id=?2
                    AND request<>'null'",
                 params![actor_key(&actor).as_slice(), submission.as_str()],
@@ -82,7 +81,6 @@ pub(super) async fn leave(
             Ok(())
         })
         .await
-        .map_err(StoreError::app)
 }
 
 /// Cancels the launch `submission` of `actor` saved in line, unless its attempt is saved.
@@ -93,10 +91,10 @@ pub(super) async fn cancel(
 ) -> Result<QueuedCancel, AppError> {
     store
         .write(move |tx| {
-            if previous(&tx.sql, &actor, None, &submission, None)?.is_some() {
+            if previous(tx, &actor, None, &submission, None)?.is_some() {
                 return Ok(QueuedCancel::Claimed);
             }
-            let changed = tx.sql.execute(
+            let changed = tx.execute(
                 "UPDATE launch_queue SET request='null'
                  WHERE actor=?1 AND submission_id=?2 AND request<>'null'",
                 params![actor_key(&actor).as_slice(), submission.as_str()],
@@ -108,7 +106,6 @@ pub(super) async fn cancel(
             })
         })
         .await
-        .map_err(StoreError::app)
 }
 
 /// Whether the launch `submission` of `actor` was cancelled while it waited.
@@ -116,7 +113,7 @@ pub(super) fn cancelled(
     db: &Connection,
     actor: &Actor,
     submission: &SubmissionId,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     Ok(db
         .query_row(
             "SELECT 1 FROM launch_queue
@@ -168,7 +165,6 @@ pub(super) async fn list(store: &SqliteStore) -> Result<Vec<QueuedLaunch>, AppEr
             Ok(found)
         })
         .await
-        .map_err(StoreError::app)
 }
 
 /// The attempt of `submission`, or else its saved place in line, in one read.
@@ -203,7 +199,6 @@ pub(super) async fn record(
             })
         })
         .await
-        .map_err(StoreError::app)
 }
 
 fn door_label(door: LaunchDoor) -> &'static str {

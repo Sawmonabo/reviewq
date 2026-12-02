@@ -22,8 +22,7 @@ use super::rows::{
     self, FINDING_COLUMNS, NOTE_COLUMNS, finding_changes, locations_json, note_title,
 };
 use super::{active_findings, caller, passes, unpublished};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::workspace::{advance_queue, provider_label};
 
 /// A write that passed every rule: the record to store, or the stored one when the write
@@ -44,15 +43,15 @@ enum Planned {
 }
 
 pub(super) fn write(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     binding: &CallBinding,
     write: RecordWrite,
-) -> Result<Result<Recorded, WriteRefusal>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Result<Recorded, WriteRefusal>, AppError> {
+    let db = &**tx;
     let caller = caller::resolve(db, binding)?;
     let tool = write.tool();
     if !may_call(tool, caller.role()) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     let run = caller.lead.run_id().clone();
     let target = match &write {
@@ -122,7 +121,7 @@ pub(super) fn write(
     let result = calls::receipt_json(&receipt);
     calls::store(db, &caller, tool, &target, sequence, &result)?;
     if activity_changed {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[ResourceKey::Queue, ResourceKey::Run(Some(run.clone()))])?;
     }
     Ok(Ok(Recorded { run, receipt }))
@@ -132,7 +131,7 @@ fn create(
     db: &Connection,
     caller: &Caller,
     fields: FindingFields,
-) -> Result<Result<Planned, WriteRefusal>, StoreError> {
+) -> Result<Result<Planned, WriteRefusal>, AppError> {
     if replies_without_comment(&fields) {
         return Ok(Err(WriteRefusal::ReplyWithoutComment));
     }
@@ -196,7 +195,7 @@ fn change(
     id: FindingId,
     expected: RecordRevision,
     patch: FindingPatch,
-) -> Result<Result<Planned, WriteRefusal>, StoreError> {
+) -> Result<Result<Planned, WriteRefusal>, AppError> {
     let Some((mut record, active)) = current_finding(db, run, id)? else {
         return Ok(Err(WriteRefusal::UnknownFinding));
     };
@@ -232,7 +231,7 @@ fn assess(
     db: &Connection,
     run: &str,
     assessment: FindingAssessment,
-) -> Result<Result<Planned, WriteRefusal>, StoreError> {
+) -> Result<Result<Planned, WriteRefusal>, AppError> {
     let Some((mut record, active)) = current_finding(db, run, assessment.id)? else {
         return Ok(Err(WriteRefusal::UnknownFinding));
     };
@@ -263,7 +262,7 @@ fn write_note(
     db: &Connection,
     run: &str,
     note: NoteWrite,
-) -> Result<Result<Planned, WriteRefusal>, StoreError> {
+) -> Result<Result<Planned, WriteRefusal>, AppError> {
     let NoteWrite {
         key,
         body,
@@ -354,7 +353,7 @@ fn current_finding(
     db: &Connection,
     run: &str,
     id: FindingId,
-) -> Result<Option<(FindingRecord, bool)>, StoreError> {
+) -> Result<Option<(FindingRecord, bool)>, AppError> {
     let sql = format!(
         "SELECT f.active, {FINDING_COLUMNS} FROM ledger_findings f
          JOIN ledger_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
@@ -375,7 +374,7 @@ fn stale_finding(
     run: &str,
     current: &FindingRecord,
     expected: RecordRevision,
-) -> Result<Option<WriteRefusal>, StoreError> {
+) -> Result<Option<WriteRefusal>, AppError> {
     if expected == current.revision {
         return Ok(None);
     }
@@ -486,7 +485,7 @@ fn apply(fields: &mut FindingFields, patch: FindingPatch) {
     }
 }
 
-fn extra_notes(db: &Connection, run: &str) -> Result<u32, StoreError> {
+fn extra_notes(db: &Connection, run: &str) -> Result<u32, AppError> {
     super::count(
         db,
         "SELECT count(*) FROM ledger_notes WHERE run_id=?1 AND section='extra' AND present=1",
@@ -495,14 +494,14 @@ fn extra_notes(db: &Connection, run: &str) -> Result<u32, StoreError> {
 }
 
 /// Advances the run's ledger sequence and returns the new value.
-fn advance(db: &Connection, run: &str) -> Result<Revision, StoreError> {
+fn advance(db: &Connection, run: &str) -> Result<Revision, AppError> {
     let value: i64 = db
         .prepare_cached(
             "INSERT INTO ledger_runs(run_id, sequence) VALUES(?1, 1)
              ON CONFLICT(run_id) DO UPDATE SET sequence=sequence+1 RETURNING sequence",
         )?
         .query_row([run], |row| row.get(0))?;
-    Revision::try_from(value).map_err(|_| AppError::Internal.into())
+    Revision::try_from(value).map_err(|_| AppError::Internal)
 }
 
 /// The change row's call identity: provider, native session, turn, call and author.
@@ -520,7 +519,7 @@ fn put_finding(
     record: &FindingRecord,
     assessed: bool,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let run = caller.lead.run_id().as_str();
     let fields = &record.fields;
     let body = &fields.body;
@@ -600,7 +599,7 @@ fn put_note(
     revision: RecordRevision,
     body: &str,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let run = caller.lead.run_id().as_str();
     let section = key.section().to_string();
     let title = note_title(key);
@@ -646,7 +645,7 @@ fn open_pass(
     caller: &Caller,
     sequence: Revision,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let run = caller.lead.run_id().as_str();
     let has_version: bool = db
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM report_heads WHERE run_id=?1)")?

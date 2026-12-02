@@ -10,11 +10,11 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::queue::identity;
 use crate::workspace::{operator, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 mod history;
 mod scope;
@@ -26,15 +26,14 @@ impl SourceRefreshStore for SqliteStore {
         settings: Revision,
     ) -> AppFuture<'_, Snapshot<SourceSync>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             self.read(move |db| {
                 if settings_revision(db)? != settings {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 snapshot(db, read_sync(db, settings)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -42,23 +41,23 @@ impl SourceRefreshStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| {
                 operator(&actor)?;
-                if settings_revision(&tx.sql)? != revision {
-                    return Err(AppError::StaleRevision.into());
+                if settings_revision(tx)? != revision {
+                    return Err(AppError::StaleRevision);
                 }
-                let current = tx.sql.query_row(
+                let current = tx.query_row(
                     "SELECT attempt FROM source_refresh WHERE settings_revision=?1 AND active=1",
                     [revision.as_sqlite_integer()],|row| row.get::<_,i64>(0),
                 ).optional()?;
                 if let Some(id) = current {
-                    return Ok(RefreshAdmission { receipt: receipt(&tx.sql,cursor(id)?)?, started:false });
+                    return Ok(RefreshAdmission { receipt: receipt(tx,cursor(id)?)?, started:false });
                 }
                 let now = unix_millis().ok_or(AppError::Internal)?;
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE source_refresh_receipts SET state='superseded',finished_at_ms=?1
                      WHERE state='running'", [now],
                 )?;
                 let id = tx.emit(&[ResourceKey::QueueSync])?;
-                tx.sql.execute(
+                tx.execute(
                     "INSERT INTO source_refresh(singleton,attempt,settings_revision,started_at_ms,active)
                      VALUES(1,?1,?2,?3,1)
                      ON CONFLICT(singleton) DO UPDATE SET
@@ -70,19 +69,18 @@ impl SourceRefreshStore for SqliteStore {
                          started_at_ms=excluded.started_at_ms,active=1",
                     params![id.as_sqlite_integer(), revision.as_sqlite_integer(), now],
                 )?;
-                tx.sql.execute(
+                tx.execute(
                     "INSERT INTO source_refresh_receipts(id,settings_revision,state) VALUES (?1,?2,'running')",
                     params![id.as_sqlite_integer(),revision.as_sqlite_integer()],
                 )?;
-                tx.sql.execute(
+                tx.execute(
                     "DELETE FROM source_refresh_receipts WHERE id < coalesce(
                         (SELECT id FROM source_refresh_receipts ORDER BY id DESC LIMIT 1 OFFSET 511),0)",
                     [],
                 )?;
-                Ok(RefreshAdmission { receipt:receipt(&tx.sql,id)?, started:true })
+                Ok(RefreshAdmission { receipt:receipt(tx,id)?, started:true })
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -92,10 +90,8 @@ impl SourceRefreshStore for SqliteStore {
         id: EventCursor,
     ) -> AppFuture<'_, Snapshot<RefreshReceipt>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
-            self.read(move |db| receipt(db, id))
-                .await
-                .map_err(StoreError::app)
+            operator(&actor)?;
+            self.read(move |db| receipt(db, id)).await
         })
     }
 
@@ -112,11 +108,10 @@ impl SourceRefreshStore for SqliteStore {
                 },
                 move |tx, result| {
                     finish(tx, attempt, result)?;
-                    scope::clear(&tx.sql)
+                    scope::clear(tx)
                 },
             )
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -124,7 +119,7 @@ impl SourceRefreshStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| {
                 if settings_revision(db)? != attempt.settings_revision {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 let mut query = db.prepare_cached(
                     "SELECT origin,project_id,iid FROM reviews AS r
@@ -137,14 +132,13 @@ impl SourceRefreshStore for SqliteStore {
                 let mut retained = Vec::new();
                 while let Some(row) = rows.next()? {
                     if retained.len() >= MAX_PUBLICATION_REVIEWS {
-                        return Err(AppError::PayloadTooLarge.into());
+                        return Err(AppError::PayloadTooLarge);
                     }
                     retained.push(identity(row, 0)?);
                 }
                 Ok(retained)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -154,7 +148,7 @@ impl SourceRefreshStore for SqliteStore {
     ) -> AppFuture<'_, Vec<reviewq_app::sources::ScopedSprint>> {
         Box::pin(async move {
             self.read(move |db|{
-                if settings_revision(db)?!=attempt.settings_revision { return Err(AppError::StaleRevision.into()); }
+                if settings_revision(db)?!=attempt.settings_revision { return Err(AppError::StaleRevision); }
                 let mut query=db.prepare_cached("SELECT board_id,sprint_id,label FROM loaded_sprints ORDER BY board_id,sprint_id")?;
                 let mut rows=query.query([])?;
                 let mut sprints=Vec::new();
@@ -166,7 +160,7 @@ impl SourceRefreshStore for SqliteStore {
                     });
                 }
                 Ok(sprints)
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
@@ -174,11 +168,11 @@ impl SourceRefreshStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| {
                 operator(&actor)?;
-                let updated = tx.sql.execute(
+                let updated = tx.execute(
                     "UPDATE source_refresh SET active=0,error='interrupted' WHERE active=1",
                     [],
                 )?;
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE source_refresh_receipts SET state='failed',error='interrupted',finished_at_ms=?1
                      WHERE state='running'",[unix_millis().ok_or(AppError::Internal)?],
                 )?;
@@ -188,21 +182,20 @@ impl SourceRefreshStore for SqliteStore {
                 Ok(())
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
 
 fn finish(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     attempt: RefreshAttempt,
     result: Result<SourceObservation, SourceFailure>,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let now = unix_millis().ok_or(AppError::Internal)?;
-    if settings_revision(&tx.sql)? != attempt.settings_revision {
+    if settings_revision(tx)? != attempt.settings_revision {
         return supersede(tx, attempt, now);
     }
-    let active = tx.sql.query_row(
+    let active = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM source_refresh WHERE attempt=?1 AND settings_revision=?2 AND active=1)",
         params![attempt.id.as_sqlite_integer(),attempt.settings_revision.as_sqlite_integer()],
         |row| row.get::<_,bool>(0),
@@ -217,7 +210,7 @@ fn finish(
         },
         Err(error) => (None, Some(failure_label(error))),
     };
-    tx.sql.execute(
+    tx.execute(
         "UPDATE source_refresh SET active=0,error=?2,
          last_success_at_ms=CASE WHEN ?2 IS NULL THEN ?3 ELSE last_success_at_ms END
          WHERE attempt=?1",
@@ -228,7 +221,7 @@ fn finish(
     } else {
         "succeeded"
     };
-    let written = tx.sql.execute(
+    let written = tx.execute(
         "UPDATE source_refresh_receipts SET state=?2,finished_at_ms=?3,total_rows=?4,error=?5
          WHERE id=?1 AND settings_revision=?6 AND state='running'",
         params![
@@ -241,19 +234,23 @@ fn finish(
         ],
     )?;
     if written != 1 {
-        return Err(AppError::Internal.into());
+        return Err(AppError::Internal);
     }
     tx.emit(&[ResourceKey::QueueSync])?;
     Ok(())
 }
 
-fn supersede(tx: &mut WriteTx<'_>, attempt: RefreshAttempt, now: i64) -> Result<(), StoreError> {
-    let changed = tx.sql.execute(
+fn supersede(
+    tx: &mut WriteTransaction<'_>,
+    attempt: RefreshAttempt,
+    now: i64,
+) -> Result<(), AppError> {
+    let changed = tx.execute(
         "UPDATE source_refresh_receipts SET state='superseded',finished_at_ms=?2 WHERE id=?1 AND state='running'",
         params![attempt.id.as_sqlite_integer(),now],
     )?;
     if changed != 0 {
-        tx.sql.execute(
+        tx.execute(
             "UPDATE source_refresh SET active=0 WHERE attempt=?1",
             [attempt.id.as_sqlite_integer()],
         )?;
@@ -262,7 +259,7 @@ fn supersede(tx: &mut WriteTx<'_>, attempt: RefreshAttempt, now: i64) -> Result<
     Ok(())
 }
 
-fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>, StoreError> {
+fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>, AppError> {
     let value = db.query_row(
         "SELECT settings_revision,state,finished_at_ms,total_rows,error FROM source_refresh_receipts WHERE id=?1",
         [id.as_sqlite_integer()],|row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,
@@ -273,7 +270,7 @@ fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>,
         "succeeded" => RefreshState::Succeeded,
         "failed" => RefreshState::Failed,
         "superseded" => RefreshState::Superseded,
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(AppError::Internal),
     };
     snapshot(
         db,
@@ -293,14 +290,14 @@ fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>,
     )
 }
 
-fn cursor(value: i64) -> Result<EventCursor, StoreError> {
-    EventCursor::try_from(value).map_err(|_| AppError::Internal.into())
+fn cursor(value: i64) -> Result<EventCursor, AppError> {
+    EventCursor::try_from(value).map_err(|_| AppError::Internal)
 }
 
 pub(crate) fn read_sync(
     connection: &Connection,
     revision: Revision,
-) -> Result<SourceSync, StoreError> {
+) -> Result<SourceSync, AppError> {
     let state = connection
         .query_row(
             "SELECT started_at_ms,last_success_at_ms,active,error FROM source_refresh
@@ -354,7 +351,7 @@ fn failure_label(error: SourceFailure) -> &'static str {
     }
 }
 
-fn parse_failure(value: &str) -> Result<SourceFailure, StoreError> {
+fn parse_failure(value: &str) -> Result<SourceFailure, AppError> {
     use SourceProblem::{BotCheck, GatewayPage, Refused, RefusedPage, Wait, WrongAddress};
     let problem = match value {
         "unavailable" => return Ok(SourceFailure::Unavailable),
@@ -372,7 +369,7 @@ fn parse_failure(value: &str) -> Result<SourceFailure, StoreError> {
         "jira_refused_page" => RefusedPage(Service::Jira),
         "gitlab_wait" => Wait(Service::GitLab, None),
         "jira_wait" => Wait(Service::Jira, None),
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(AppError::Internal),
     };
     Ok(SourceFailure::Source(problem))
 }

@@ -17,8 +17,7 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::hosts::admit_workflow;
 use crate::queue::{lead_for_run, parse};
 use crate::workspace::settings_revision;
@@ -40,14 +39,17 @@ const READY: &str = "
                 (SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
        )))";
 
-pub(super) fn reserve(tx: &mut WriteTx<'_>, input: PreparedRecovery) -> Result<(), StoreError> {
+pub(super) fn reserve(
+    tx: &mut WriteTransaction<'_>,
+    input: PreparedRecovery,
+) -> Result<(), AppError> {
     let PreparedRecovery {
         candidate,
         authorization,
         ready,
         reviewer,
     } = input;
-    let db = &tx.sql;
+    let db = &**tx;
     let lead = &candidate.lead;
     if !preferences(db)?.automatic
         || settings_revision(db)? != candidate.settings
@@ -59,7 +61,7 @@ pub(super) fn reserve(tx: &mut WriteTx<'_>, input: PreparedRecovery) -> Result<(
         || authorization.kind != RecoveryKind::ModelCapacity
             && candidate.prior_capacity.as_ref() == Some(&authorization.capacity)
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let occupied: i64 = db.query_row(
         "SELECT count(*) FROM recovery_episodes WHERE state IN ('queued','uncertain')",
@@ -67,7 +69,7 @@ pub(super) fn reserve(tx: &mut WriteTx<'_>, input: PreparedRecovery) -> Result<(
         |row| row.get(0),
     )?;
     if occupied >= 2 {
-        return Err(AppError::Busy.into());
+        return Err(AppError::Busy);
     }
     let now = unix_millis().ok_or(AppError::Internal)?;
     let sql = format!(
@@ -88,7 +90,7 @@ pub(super) fn reserve(tx: &mut WriteTx<'_>, input: PreparedRecovery) -> Result<(
         |row| row.get(0),
     )?;
     if !eligible {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let mut prompt = format!(
         "Resume the interrupted private ReviewQ review using the previously established scope. Continue the unfinished analysis. {PRIVATE_WORK} Close the review with {} once it is complete.",
@@ -117,7 +119,7 @@ pub(super) fn reserve(tx: &mut WriteTx<'_>, input: PreparedRecovery) -> Result<(
             ready,
         },
     )?;
-    tx.sql.execute(
+    tx.execute(
         "UPDATE recovery_episodes SET delivery_id=?2 WHERE episode_id=?1",
         params![candidate.episode.id, delivery.as_str()],
     )?;
@@ -129,7 +131,7 @@ pub(crate) fn current(
     lead: &LeadTarget,
     submission: &SubmissionId,
     auth: &RecoveryAuthorization,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     if !preferences(db)?.automatic {
         return Ok(false);
     }
@@ -155,7 +157,7 @@ pub(crate) fn current(
 pub(crate) fn read_authorization(
     db: &Connection,
     id: &str,
-) -> Result<RecoveryAuthorization, StoreError> {
+) -> Result<RecoveryAuthorization, AppError> {
     let (turn,root,kind,account,capacity,provider)=db.query_row(
         "SELECT failed_turn_id,root_turn_id,kind,account_hash,capacity_hash,model_provider FROM recovery_episodes WHERE episode_id=?1",
         [id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
@@ -176,7 +178,7 @@ pub(crate) fn requirements(
     db: &Connection,
     identity: MrIdentity,
     auth: &RecoveryAuthorization,
-) -> Result<WorkflowRequirements, StoreError> {
+) -> Result<WorkflowRequirements, AppError> {
     let reviewer: String = db.query_row(
         "SELECT reviewer_id FROM recovery_episodes WHERE episode_id=?1",
         [&auth.episode],
@@ -193,19 +195,19 @@ pub(crate) fn refresh_allowance(
     db: &Connection,
     claim: &DeliveryClaim,
     hash: &ReportHash,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let DeliveryWork::Dispatch {
         workflow: Some(guard),
         ..
     } = &claim.work
     else {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     };
     let WorkflowBinding::Recovery(auth) = &guard.binding else {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     };
     if claim.purpose != MessagePurpose::CodexRecovery {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     db.execute(
         "UPDATE recovery_episodes AS e SET capacity_hash=?3 WHERE episode_id=?1 AND delivery_id=?2
@@ -218,20 +220,20 @@ pub(crate) fn refresh_allowance(
 }
 
 pub(crate) fn advance(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     submission: &SubmissionId,
     auth: &RecoveryAuthorization,
     result: &DeliveryOutcome,
     at: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let (state, reason, turn) = match result {
         DeliveryOutcome::Started(input) => ("started", None, Some(input.turn_id.as_str())),
         DeliveryOutcome::Uncertain => ("uncertain", Some("recovery_delivery_uncertain"), None),
         DeliveryOutcome::Rejected => ("cancelled", Some("recovery_dispatch_rejected"), None),
         _ => return Ok(()),
     };
-    let changed=tx.sql.execute(
+    let changed=tx.execute(
         "UPDATE recovery_episodes SET state=CASE WHEN state IN ('cancelled','disabled','complete') THEN state ELSE ?3 END,
             reason=CASE WHEN state IN ('cancelled','disabled','complete') THEN reason ELSE ?4 END,
             resumed_turn_id=coalesce(resumed_turn_id,?5),due_at_ms=NULL,revision=revision+1,
@@ -241,7 +243,7 @@ pub(crate) fn advance(
         params![auth.episode,submission.as_str(),state,reason,turn,at],
     )?;
     if let Some(turn) = turn {
-        let adopted=tx.sql.execute(
+        let adopted=tx.execute(
             "UPDATE followup_batches AS b SET continuation_turn_id=?4,holds_slot=1,hold_reason=NULL
              WHERE review_id=?1 AND run_id=?2 AND lead_session_key=?3 AND state='executing'
                AND authority_verified=1 AND coalesce(continuation_turn_id,native_turn_id)=?5

@@ -1,7 +1,7 @@
 //! What `publish_is_conditional`'s managing reads return while the lead holds draft records:
 //! the findings read of the current version and the review search by finding title.
 
-use reviewq_app::access::Actor;
+use reviewq_app::access::{Actor, AppError};
 use reviewq_app::queue::{ManagementFilter, ReviewLookup};
 use reviewq_app::reports::{
     Collection, ContextRequest, Descriptor, FindingSelection, FindingState, ReportStore,
@@ -46,11 +46,11 @@ pub(super) async fn published_findings(store: &SqliteStore) -> Vec<(String, Stri
 pub(super) async fn found_by_title(store: &SqliteStore, query: &str) -> Option<String> {
     store
         .write(|tx| {
-            tx.sql.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO review_discoveries VALUES('review')",
                 [],
             )?;
-            Ok(())
+            Ok::<_, AppError>(())
         })
         .await
         .unwrap();

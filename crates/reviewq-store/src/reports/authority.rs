@@ -8,7 +8,6 @@ use reviewq_protocol::ids::{ReportHash, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use crate::StoreError;
 use crate::queue::{lead_for_run, parse};
 
 /// Hashes the configured project, its GitLab principal and its checkout, or `None` when the
@@ -16,7 +15,7 @@ use crate::queue::{lead_for_run, parse};
 pub(crate) fn for_project(
     db: &Connection,
     mr: &MrIdentity,
-) -> Result<Option<ReportAuthority>, StoreError> {
+) -> Result<Option<ReportAuthority>, AppError> {
     let material: Option<String> = db.query_row(
         "SELECT json_array(p.origin, p.project_id, s.origin, s.identity_id, hex(r.checkout), hex(r.common_dir))
          FROM configured_projects p
@@ -33,7 +32,7 @@ pub(crate) fn for_project(
 }
 
 /// The lead of the run whose registered lead session is `session`, or `NotFound`.
-pub(crate) fn run_lead(db: &Connection, session: &SessionKey) -> Result<LeadTarget, StoreError> {
+pub(crate) fn run_lead(db: &Connection, session: &SessionKey) -> Result<LeadTarget, AppError> {
     let run = db
         .query_row(
             "SELECT r.run_id FROM sessions s
@@ -46,7 +45,7 @@ pub(crate) fn run_lead(db: &Connection, session: &SessionKey) -> Result<LeadTarg
         .ok_or(AppError::NotFound)?;
     let lead = lead_for_run(db, &parse(&run)?)?.ok_or(AppError::NotFound)?;
     if lead.session_key() != session {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     Ok(lead)
 }

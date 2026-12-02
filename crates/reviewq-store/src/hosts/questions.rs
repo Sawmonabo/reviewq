@@ -10,11 +10,11 @@ use reviewq_protocol::ids::{ReceiptId, SubmissionId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::history::history_session;
 use crate::queue::{parse, text};
 use crate::workspace::actor_key;
-use crate::{SqliteStore, StoreError};
 
 pub(super) mod async_answers;
 pub(crate) use async_answers::remember as remember_async;
@@ -22,7 +22,7 @@ pub(crate) use async_answers::remember as remember_async;
 pub(crate) fn active_async(
     db: &Connection,
     session: &HistorySession,
-) -> Result<Vec<ObservedAsyncQuestion>, StoreError> {
+) -> Result<Vec<ObservedAsyncQuestion>, AppError> {
     async_answers::list(db, session, None, true)
 }
 
@@ -42,7 +42,6 @@ impl QuestionStore for SqliteStore {
                 async_answers::list(db, &session, request.as_deref(), false)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -60,7 +59,6 @@ impl QuestionStore for SqliteStore {
                 async_answers::admit(tx, actor, session, submission, question, body, digest)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -79,7 +77,6 @@ impl QuestionStore for SqliteStore {
                 async_answers::replay(db, &actor, &session.target, &submission, &request, &digest)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -114,7 +111,6 @@ impl QuestionStore for SqliteStore {
                 Ok(receipts)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -132,7 +128,6 @@ impl QuestionStore for SqliteStore {
                 replay(db, &actor, &session, &request, &submission, Some(digest))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -146,7 +141,6 @@ impl QuestionStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| reserve(tx, actor, session, submission, receipt))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -160,15 +154,15 @@ impl QuestionStore for SqliteStore {
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                check(&tx.sql, &actor, &session)?;
+                check(tx, &actor, &session)?;
                 let state = match state {
                     QuestionStatus::Answered => "answered",
                     QuestionStatus::Closed => "closed",
                     QuestionStatus::Uncertain => "uncertain",
                     QuestionStatus::Unavailable => "unavailable",
-                    _ => return Err(AppError::InvalidRequest.into()),
+                    _ => return Err(AppError::InvalidRequest),
                 };
-                let changed = tx.sql.execute(
+                let changed = tx.execute(
                     "UPDATE question_attempts SET state=?7,updated_at_ms=?8
                      WHERE session_key=?1 AND request_id=?2 AND native_turn_id=?3 AND native_item_id=?4
                        AND source_generation=?5 AND source_position=?6 AND state!=?7 AND attempt_id=?9
@@ -182,12 +176,12 @@ impl QuestionStore for SqliteStore {
                     emit(tx, &session)?;
                 }
                 Ok(())
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 }
 
-fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(), StoreError> {
+fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(), AppError> {
     let current = history_session(
         db,
         actor,
@@ -195,21 +189,21 @@ fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(),
         session.target.session_key().clone(),
     )?;
     if current != *session || current.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     Ok(())
 }
 
 fn reserve(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     session: HistorySession,
     submission: SubmissionId,
     receipt: QuestionReceipt,
-) -> Result<QuestionAdmission, StoreError> {
-    check(&tx.sql, &actor, &session)?;
+) -> Result<QuestionAdmission, AppError> {
+    check(tx, &actor, &session)?;
     if let Some(existing) = replay(
-        &tx.sql,
+        tx,
         &actor,
         &session,
         &receipt.key.request,
@@ -220,13 +214,13 @@ fn reserve(
     }
     let key = &receipt.key;
     if receipt.state != QuestionStatus::Submitting || key.anchor.generation.len() != 64 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     // One answer at a time is sent, and none once an answer is known to have arrived or the
     // question to have closed. An earlier answer left uncertain, as by a restart while it was
     // sent, gives way to this one, as the host still shows the question waiting, but keeps its
     // state: it may have arrived, and its transcript proof can still record it answered.
-    let settled: bool = tx.sql.query_row(
+    let settled: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM question_attempts WHERE session_key=?1 AND native_turn_id=?2
            AND native_item_id=?3 AND state IN ('answered','closed'))",
         params![
@@ -237,9 +231,9 @@ fn reserve(
         |row| row.get(0),
     )?;
     if settled {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
-    let inserted = tx.sql.execute(
+    let inserted = tx.execute(
         "INSERT INTO question_attempts(session_key,request_id,native_turn_id,native_item_id,
              source_generation,source_position,blocking,actor_key,submission_id,answer_digest,state,updated_at_ms,attempt_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'submitting',?11,?12)
@@ -250,9 +244,9 @@ fn reserve(
             unix_millis().ok_or(AppError::Internal)?,receipt.attempt_id.as_str()],
     )?;
     if inserted != 1 {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO question_receipt_heads VALUES(?1,?2,?3)
          ON CONFLICT(session_key,request_id) DO UPDATE SET attempt_id=excluded.attempt_id",
         params![
@@ -272,7 +266,7 @@ fn replay(
     request: &str,
     submission: &SubmissionId,
     digest: Option<[u8; 32]>,
-) -> Result<Option<QuestionReceipt>, StoreError> {
+) -> Result<Option<QuestionReceipt>, AppError> {
     let mut query = db.prepare_cached(&format!(
         "SELECT {FIELDS},session_key FROM question_attempts WHERE actor_key=?1 AND submission_id=?2"
     ))?;
@@ -286,12 +280,12 @@ fn replay(
         || found.digest.is_none()
         || digest != found.digest
     {
-        return Err(AppError::IdempotencyConflict.into());
+        return Err(AppError::IdempotencyConflict);
     }
     Ok(Some(found))
 }
 
-fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, StoreError> {
+fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, AppError> {
     let position: i64 = row.get(4)?;
     let digest = row
         .get::<_, Option<Vec<u8>>>(6)?
@@ -315,7 +309,7 @@ fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, StoreError> {
     })
 }
 
-fn question_state(value: &str) -> Result<QuestionStatus, StoreError> {
+fn question_state(value: &str) -> Result<QuestionStatus, AppError> {
     Ok(match value {
         "pending" => QuestionStatus::Pending,
         "submitting" => QuestionStatus::Submitting,
@@ -323,7 +317,7 @@ fn question_state(value: &str) -> Result<QuestionStatus, StoreError> {
         "closed" => QuestionStatus::Closed,
         "unavailable" => QuestionStatus::Unavailable,
         "uncertain" => QuestionStatus::Uncertain,
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(AppError::Internal),
     })
 }
 
@@ -331,7 +325,7 @@ fn offset(opening: u64) -> Result<i64, AppError> {
     i64::try_from(opening).map_err(|_| AppError::InvalidRequest)
 }
 
-fn emit(tx: &mut WriteTx<'_>, session: &HistorySession) -> Result<(), StoreError> {
+fn emit(tx: &mut WriteTransaction<'_>, session: &HistorySession) -> Result<(), AppError> {
     tx.emit(&[
         ResourceKey::Run(Some(session.target.run_id().clone())),
         ResourceKey::Session(Some(session.target.session_key().clone())),

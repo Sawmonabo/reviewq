@@ -6,9 +6,9 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::{allow_review, identity_for_review, scope, settings_revision};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::DiscussionObservation;
-use crate::{SqliteStore, StoreError};
 
 impl DiscussionEpochStore for SqliteStore {
     fn discussion_epoch(
@@ -16,11 +16,7 @@ impl DiscussionEpochStore for SqliteStore {
         review: ReviewId,
         settings: Revision,
     ) -> AppFuture<'_, DiscussionEpoch> {
-        Box::pin(async move {
-            self.read(move |db| epoch(db, &review, settings))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| epoch(db, &review, settings)).await })
     }
 
     fn invalidate_discussions(
@@ -32,18 +28,13 @@ impl DiscussionEpochStore for SqliteStore {
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                let current = epoch(&tx.sql, &review, settings)?;
+                let current = epoch(tx, &review, settings)?;
                 let denied = change == DiscussionInvalidation::Denied;
                 if current.cursor == expected
                     && (change == DiscussionInvalidation::Changed || denied != current.denied)
                 {
-                    let identity = identity_for_review(&tx.sql, &review)?;
-                    allow_review(
-                        &tx.sql,
-                        scope(&tx.sql, &Actor::local_operator())?,
-                        &review,
-                        &identity,
-                    )?;
+                    let identity = identity_for_review(tx, &review)?;
+                    allow_review(tx, scope(tx, &Actor::local_operator())?, &review, &identity)?;
                     let denied = if change == DiscussionInvalidation::Changed {
                         current.denied
                     } else {
@@ -58,7 +49,6 @@ impl DiscussionEpochStore for SqliteStore {
                 Ok(())
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -67,9 +57,9 @@ fn epoch(
     db: &Connection,
     review: &ReviewId,
     settings: Revision,
-) -> Result<DiscussionEpoch, StoreError> {
+) -> Result<DiscussionEpoch, AppError> {
     if settings != settings_revision(db)? {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     // Discussion invalidations own their journal row. The bounded replay window doubles as
     // the committed fence for the short-lived provider projection.
@@ -89,14 +79,13 @@ fn epoch(
 }
 
 pub(crate) fn record(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     review: &ReviewId,
     settings: Revision,
     observed_at: i64,
     fingerprint: [u8; 32],
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let latest: Option<String> = tx
-        .sql
         .prepare_cached(
             "SELECT json_extract(resources,'$.discussion') FROM events
          WHERE json_extract(resources,'$.keys[0].kind')='discussions'

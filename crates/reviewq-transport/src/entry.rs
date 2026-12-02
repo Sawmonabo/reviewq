@@ -170,7 +170,7 @@ pub(super) struct Entry {
     system: Option<Arc<dyn SystemControl>>,
     stopped_page: std::path::PathBuf,
     sends_allowed: bool,
-    commits: watch::Receiver<EventCursor>,
+    commits: watch::Receiver<u64>,
     shutdown: watch::Receiver<bool>,
     startup: watch::Receiver<StartupState>,
     event_slots: Arc<Semaphore>,
@@ -232,7 +232,7 @@ pub struct ServiceRuntime<'a> {
     pub terminal: Arc<dyn NativeTerminal>,
     pub browser_desktop: Option<BrowserDesktop>,
     pub system: Option<Arc<dyn SystemControl>>,
-    pub commits: watch::Receiver<EventCursor>,
+    pub commits: watch::Receiver<u64>,
     pub shutdown: watch::Receiver<bool>,
     pub startup: watch::Receiver<StartupState>,
 }
@@ -623,10 +623,15 @@ async fn browser_proof(
     let body = BrowserProof {
         csrf_token: entry.auth.csrf(&headers)?,
     };
-    Ok(Json(pages::success(body, *entry.commits.borrow())?))
+    Ok(Json(pages::success(body, entry.committed()?)?))
 }
 
 impl Entry {
+    /// The newest event cursor the store has committed.
+    fn committed(&self) -> Result<EventCursor, AppError> {
+        EventCursor::try_from(*self.commits.borrow()).map_err(|_| AppError::Internal)
+    }
+
     async fn head(&self) -> Result<EventCursor, AppError> {
         let snapshot = self
             .store

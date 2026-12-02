@@ -19,21 +19,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{by_id, current};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::hosts::admit_workflow;
 use crate::hosts::claude::watch;
 use crate::notifications::insert_notification;
 use crate::queue::{identity_for_review, lead_for_run, parse};
 use crate::workspace::{advance_queue, configured, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 impl ActionCommandStore for SqliteStore {
     fn run_lead(&self, session: SessionKey) -> AppFuture<'_, LeadTarget> {
         Box::pin(async move {
             self.read(move |db| crate::reports::authority::run_lead(db, &session))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -44,7 +43,6 @@ impl ActionCommandStore for SqliteStore {
                 Ok((identity, settings_revision(db)?))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -61,7 +59,6 @@ impl ActionCommandStore for SqliteStore {
                     .transpose()
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -77,16 +74,11 @@ impl ActionCommandStore for SqliteStore {
             input.validate()?;
             self.write(move |tx| declare(tx, call, input, digest, observed, settings))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
     fn current_action_work(&self, lead: LeadTarget) -> AppFuture<'_, Option<ActionWork>> {
-        Box::pin(async move {
-            self.read(move |db| work_for_lead(db, lead))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| work_for_lead(db, lead)).await })
     }
 
     fn record_action_evidence(
@@ -98,7 +90,6 @@ impl ActionCommandStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| record_evidence(tx, work, evidence, superseded_request, None))
                 .await
-                .map_err(StoreError::app)
         })
     }
 }
@@ -106,7 +97,7 @@ impl ActionCommandStore for SqliteStore {
 pub(super) fn work_for_lead(
     db: &Connection,
     lead: LeadTarget,
-) -> Result<Option<ActionWork>, StoreError> {
+) -> Result<Option<ActionWork>, AppError> {
     let identity = verified_lead(db, &lead)?;
     let Some(action) = current(db, lead.run_id())? else {
         return Ok(None);
@@ -128,13 +119,13 @@ pub(super) fn work_for_lead(
     }))
 }
 
-fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, StoreError> {
+fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, AppError> {
     if lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     let identity = identity_for_review(db, lead.review_id())?;
     if !configured(db, &identity)? {
-        return Err(AppError::Unavailable.into());
+        return Err(AppError::Unavailable);
     }
     Ok(identity)
 }
@@ -143,7 +134,7 @@ fn replay(
     db: &Connection,
     call: &NativeCall,
     digest: &ReportHash,
-) -> Result<Option<Action>, StoreError> {
+) -> Result<Option<Action>, AppError> {
     let previous = db.query_row(
         "SELECT action_id, declaration_sha256, request_entry_id, source_generation, source_position
          FROM actions WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3 AND native_call_id=?4
@@ -160,20 +151,20 @@ fn replay(
         || call.source_generation != generation
         || i64::try_from(call.source_position).ok() != Some(position)
     {
-        return Err(AppError::IdempotencyConflict.into());
+        return Err(AppError::IdempotencyConflict);
     }
     by_id(db, call.lead.run_id(), &id)
 }
 
 fn declare(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     call: NativeCall,
     input: ActionDeclaration,
     digest: ReportHash,
     observed: WorkflowSnapshot,
     settings: Revision,
-) -> Result<Snapshot<Action>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<Action>, AppError> {
+    let db = &**tx;
     let identity = verified_lead(db, &call.lead)?;
     if let Some(previous) = replay(db, &call, &digest)? {
         return snapshot(db, previous);
@@ -183,7 +174,7 @@ fn declare(
         || call.call_id.is_empty()
         || call.call_id.len() > 512
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let request = call.request_entry_id.as_ref().ok_or(AppError::Conflict)?;
     if settings != settings_revision(db)?
@@ -193,12 +184,12 @@ fn declare(
         || observed.review.state != MergeRequestState::Open
         || !at_open_head(db, &call.lead, input.reviewed_sha.as_str())?
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let run = call.lead.run_id().as_str();
     let session = call.lead.session_key().as_str();
     if let Some(hold) = crate::hosts::unresolved_workflow_input(db, &call.lead, &call.turn_id)? {
-        return Err(hold.into());
+        return Err(hold);
     }
     let invalid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE run_id=?1 AND session_key=?2 AND actor_key IS NOT NULL
@@ -207,7 +198,7 @@ fn declare(
         params![run, session, call.turn_id.as_str(), request.as_str()], |row| row.get(0),
     )?;
     if invalid {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let position = i64::try_from(call.source_position).map_err(|_| AppError::InvalidRequest)?;
     // A declaration answers a later input than the head's, or the same one: calls under one
@@ -222,7 +213,7 @@ fn declare(
             || prior > position
             || (prior == position && input != request.as_str())
     }) {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let id = Uuid::new_v4().to_string();
     let time = unix_millis().ok_or(AppError::Internal)?;
@@ -300,11 +291,11 @@ fn declare(
         params![run, id],
     )?;
     emit(tx, &call.lead, None)?;
-    let action = by_id(&tx.sql, call.lead.run_id(), &id)?.ok_or(AppError::Internal)?;
-    snapshot(&tx.sql, action)
+    let action = by_id(tx, call.lead.run_id(), &id)?.ok_or(AppError::Internal)?;
+    snapshot(tx, action)
 }
 
-fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool, StoreError> {
+fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool, AppError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews WHERE review_id=?1 AND head_sha=?2 AND state='open')",
         params![target.review_id().as_str(), head],
@@ -313,7 +304,7 @@ fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool
 }
 
 /// Whether `lead`'s Claude companion is neither live nor gone.
-fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, StoreError> {
+fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, AppError> {
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND {})",
         watch::unknown("seen_at_ms")
@@ -324,24 +315,24 @@ fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, StoreEr
 }
 
 pub(super) fn record_evidence(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     work: ActionWork,
     evidence: PublicationEvidence,
     superseded: bool,
     retry: Option<PublicationRetry>,
-) -> Result<Snapshot<Action>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<Action>, AppError> {
+    let db = &**tx;
     if verified_lead(db, &work.target)? != work.identity
         || evidence.actor != work.authenticated_actor
     {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let action = current(db, work.target.run_id())?.ok_or(AppError::NotFound)?;
     if action.id != work.action.id
         || action.revision != work.action.revision
         || evidence.targets.len() != action.targets.len()
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     if matches!(action.state, State::Completed | State::Cancelled) {
         return snapshot(db, action);
@@ -421,7 +412,7 @@ pub(super) fn record_evidence(
     // Asking the reviewer acts on the lead being absent, so it waits while the lead's Claude
     // companion is neither live nor gone; the publication stays due and is checked again.
     if state == State::NeedsInput && companion_unknown(db, &work.target)? {
-        return Err(AppError::Busy.into());
+        return Err(AppError::Busy);
     }
     let unknown = evidence.approval == Approval::Unknown
         || evidence
@@ -475,11 +466,15 @@ pub(super) fn record_evidence(
         )?;
     }
     emit(tx, &work.target, notify.then_some(id))?;
-    let result = by_id(&tx.sql, work.target.run_id(), id)?.ok_or(AppError::Internal)?;
-    snapshot(&tx.sql, result)
+    let result = by_id(tx, work.target.run_id(), id)?.ok_or(AppError::Internal)?;
+    snapshot(tx, result)
 }
 
-fn emit(tx: &mut WriteTx<'_>, target: &LeadTarget, notify: Option<&str>) -> Result<(), StoreError> {
+fn emit(
+    tx: &mut WriteTransaction<'_>,
+    target: &LeadTarget,
+    notify: Option<&str>,
+) -> Result<(), AppError> {
     let mut keys = vec![
         ResourceKey::Action(Some(target.run_id().clone())),
         ResourceKey::Run(Some(target.run_id().clone())),
@@ -488,7 +483,7 @@ fn emit(tx: &mut WriteTx<'_>, target: &LeadTarget, notify: Option<&str>) -> Resu
     ];
     if let Some(action) = notify
         && let Some(notification) = insert_notification(
-            &tx.sql,
+            tx,
             Observation {
                 source: NotificationSource::Action,
                 occurrence_id: action.to_owned(),
@@ -505,7 +500,7 @@ fn emit(tx: &mut WriteTx<'_>, target: &LeadTarget, notify: Option<&str>) -> Resu
     {
         keys.push(ResourceKey::Notification(Some(notification)));
     }
-    advance_queue(&tx.sql)?;
+    advance_queue(tx)?;
     tx.emit(&keys)?;
     Ok(())
 }

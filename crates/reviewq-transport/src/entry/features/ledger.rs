@@ -167,7 +167,7 @@ async fn tool_route(
         require_companion(&entry, &headers, session).await?;
     }
     let result = call(&entry, binding, tool, &request.input).await?;
-    Ok(Json(success(result, *entry.commits.borrow())?))
+    Ok(Json(success(result, entry.committed()?)?))
 }
 
 /// The Claude caller the plugin proves: the linked session, the subagent's ID when one calls,
@@ -204,7 +204,7 @@ async fn gate(
         stop_hook_active: request.stop_hook_active,
     };
     let reply = answer_gate(&entry, request).await?;
-    Ok(Json(success(reply, *entry.commits.borrow())?))
+    Ok(Json(success(reply, entry.committed()?)?))
 }
 
 /// `readback`: the Codex `SessionStart` hook after compaction asks for the read-back.
@@ -218,5 +218,5 @@ async fn read_back_route(
     entry.codex_hook_reports.record(&thread);
     let session = HookSession::Codex(thread);
     let reply = read_back(&entry, Some(session)).await?;
-    Ok(Json(success(reply, *entry.commits.borrow())?))
+    Ok(Json(success(reply, entry.committed()?)?))
 }

@@ -38,12 +38,12 @@ fn a_saved_line_survives_a_restart() {
             std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
             let path = AbsolutePath::from_canonical(temp.path().join("q.sqlite3")).unwrap();
-            let store = SqliteStore::open(path).await.unwrap();
+            let store = SqliteStore::open(path, reviewq_protocol::tools::deadlines::LONG).await.unwrap();
             let operator = Actor::local_operator();
             let key = actor_key(&operator);
             store
                 .write(move |tx| {
-                    tx.sql.execute_batch(
+                    tx.execute_batch(
                         "INSERT INTO configured_projects VALUES('https://git.example',1);
                          INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                            VALUES('review','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),'open',0);
@@ -57,7 +57,7 @@ fn a_saved_line_survives_a_restart() {
                         ("00000000-0000-4000-8000-0000000000a1", IN_LINE, None),
                         ("00000000-0000-4000-8000-0000000000a2", STARTED, Some("run")),
                     ] {
-                        tx.sql.execute(
+                        tx.execute(
                             "INSERT INTO launch_attempts(id,actor,submission_id,review_id,request_digest,
                                settings_revision,source_sha,provider,checkout,common_dir,invocation,
                                run_id,session_key,native_id,profile,state,created_at_ms,updated_at_ms)
@@ -75,7 +75,7 @@ fn a_saved_line_survives_a_restart() {
                             ],
                         )?;
                     }
-                    Ok(())
+                    Ok::<_, AppError>(())
                 })
                 .await
                 .unwrap();

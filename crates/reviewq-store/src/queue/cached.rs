@@ -3,7 +3,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use reviewq_app::access::AppError;
 use reviewq_utils::clock::unix_millis;
 
-use crate::StoreError;
 use crate::hosts::claude::watch::SILENCE;
 use crate::workspace::queue_revision;
 const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_approval,our_comments,
@@ -11,7 +10,7 @@ const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_app
 
 /// Shares compact classified rows across reads of the same committed generation.
 /// TEMP storage belongs to the reader connection. Its main database handle is read-only.
-pub(super) fn projection(db: &Connection) -> Result<i64, StoreError> {
+pub(super) fn projection(db: &Connection) -> Result<i64, AppError> {
     let revision = queue_revision(db)?.as_sqlite_integer();
     let now = unix_millis().ok_or(AppError::Internal)?;
     let exists: bool = db.query_row(
@@ -33,7 +32,7 @@ pub(super) fn projection(db: &Connection) -> Result<i64, StoreError> {
     result.map(|()| now)
 }
 
-fn rebuild(db: &Connection, revision: i64, now: i64, exists: bool) -> Result<(), StoreError> {
+fn rebuild(db: &Connection, revision: i64, now: i64, exists: bool) -> Result<(), AppError> {
     if !exists {
         db.execute_batch(&format!(
             "CREATE TEMP TABLE queue_projection AS SELECT {COLUMNS} FROM review_activity WHERE 0;

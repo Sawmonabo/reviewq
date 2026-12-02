@@ -120,9 +120,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .transpose()?
         .unwrap_or(browser);
     let store = Arc::new(
-        SqliteStore::open(AbsolutePath::from_canonical(
-            profile.join("reviewq.sqlite3"),
-        )?)
+        SqliteStore::open(
+            AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
+            reviewq_protocol::tools::deadlines::LONG,
+        )
         .await?,
     );
     let identity = store.identity();
@@ -326,8 +327,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         source.clone(),
         host.clone(),
         Arc::new(
-            FileHistory::with_search_profile(profile.clone())
-                .with_search_index(store.history_search_index()),
+            FileHistory::with_search_profile(profile.clone()).with_search_index(store.clone()),
         ),
         reviewq_transport::ServiceRuntime {
             sends_allowed,
@@ -356,7 +356,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             web: &web,
             retained_assets: retained_assets.as_deref(),
             drawing_renderer,
-            commits: store.subscribe(),
+            commits: store.watch_events(),
             shutdown: wait.clone(),
             startup,
         },

@@ -17,10 +17,10 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::queue::{parse, text};
 use crate::workspace::{ReadScope, actor_key, scope, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 impl InboxStore for SqliteStore {
     fn read_inbox_item(
@@ -31,7 +31,6 @@ impl InboxStore for SqliteStore {
         Box::pin(async move {
             self.read(move |tx| snapshot(tx, inbox_item(tx, actor, id)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -48,7 +47,6 @@ impl InboxStore for SqliteStore {
             }
             self.read(move |tx| snapshot(tx, page(tx, actor, view, after, limit)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -69,20 +67,19 @@ impl InboxStore for SqliteStore {
                 .collect();
             let selection = selection(&ids)?;
             self.write(move |tx| {
-                let (scope_code, scope_id) = define_scope(scope(&tx.sql, &actor)?);
+                let (scope_code, scope_id) = define_scope(scope(tx, &actor)?);
                 let authorized_sql = format!(
                     "SELECT count(*) FROM json_each(?3) selected
                      JOIN notifications n ON n.notification_id=selected.value
                      JOIN reviews r ON r.review_id=n.review_id WHERE {SCOPE_PREDICATE}"
                 );
                 let approved: i64 = tx
-                    .sql
                     .prepare_cached(&authorized_sql)?
                     .query_row(params![scope_code, scope_id, selection], |row| row.get(0))?;
                 if approved != ids.len() as i64 {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
-                let (affected, stage_changed) = assign(&tx.sql, action, ids, &selection)?;
+                let (affected, stage_changed) = assign(tx, action, ids, &selection)?;
                 if !affected.is_empty() {
                     let mut keys = if affected.len() <= 31 {
                         affected
@@ -93,16 +90,15 @@ impl InboxStore for SqliteStore {
                         vec![ResourceKey::Notification(None)]
                     };
                     if stage_changed {
-                        crate::workspace::advance_queue(&tx.sql)?;
+                        crate::workspace::advance_queue(tx)?;
                     }
                     keys.push(ResourceKey::Queue);
                     tx.emit(&keys)?;
                 }
-                let counts = counts(&tx.sql, scope_code, &scope_id, i64::MAX)?;
-                snapshot(&tx.sql, InboxChange { affected, counts })
+                let counts = counts(tx, scope_code, &scope_id, i64::MAX)?;
+                snapshot(tx, InboxChange { affected, counts })
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -121,7 +117,7 @@ const NOTIFICATION_COLUMNS: &str = "n.notification_id, n.source, n.kind, n.revie
     (SELECT d.reason FROM desktop_members m JOIN desktop_receipts d USING(receipt_id)
      WHERE m.notification_id=n.notification_id)";
 
-fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<InboxItem, StoreError> {
+fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<InboxItem, AppError> {
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
     let sql = format!(
         "SELECT {NOTIFICATION_COLUMNS}, n.dismissed_at_ms IS NOT NULL
@@ -154,7 +150,7 @@ fn selection(ids: &[NotificationId]) -> Result<String, AppError> {
 pub(crate) fn withdraw(
     db: &Connection,
     ids: Vec<NotificationId>,
-) -> Result<Vec<NotificationId>, StoreError> {
+) -> Result<Vec<NotificationId>, AppError> {
     if ids.is_empty() {
         return Ok(ids);
     }
@@ -169,7 +165,7 @@ fn assign(
     action: NotificationAction,
     ids: Vec<NotificationId>,
     selection: &str,
-) -> Result<(Vec<NotificationId>, bool), StoreError> {
+) -> Result<(Vec<NotificationId>, bool), AppError> {
     let (field, only_if) = match action {
         NotificationAction::Read => ("read_at_ms=?2", "AND read_at_ms IS NULL"),
         NotificationAction::Unread => ("read_at_ms=NULL", "AND read_at_ms IS NOT NULL"),
@@ -218,7 +214,7 @@ fn page(
     view: InboxView,
     after: Option<InboxPosition>,
     limit: u16,
-) -> Result<InboxPage, StoreError> {
+) -> Result<InboxPage, AppError> {
     use sha2::{Digest, Sha256};
 
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
@@ -238,7 +234,7 @@ fn page(
             || position.limit != limit
             || position.view != view
         {
-            return Err(AppError::CursorExpired.into());
+            return Err(AppError::CursorExpired);
         }
         (
             position.watermark,
@@ -305,7 +301,7 @@ fn review_contexts(
     db: &Connection,
     items: &[Notification],
     watermark: i64,
-) -> Result<Vec<ReviewContext>, StoreError> {
+) -> Result<Vec<ReviewContext>, AppError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
@@ -367,7 +363,7 @@ fn review_contexts(
     Ok(contexts)
 }
 
-fn decode(row: &Row<'_>) -> Result<Notification, StoreError> {
+fn decode(row: &Row<'_>) -> Result<Notification, AppError> {
     Ok(Notification {
         id: parse(text(row, 0)?)?,
         source: parse(text(row, 1)?)?,
@@ -398,7 +394,7 @@ fn counts(
     scope: i64,
     scope_id: &str,
     watermark: i64,
-) -> Result<UnreadCounts, StoreError> {
+) -> Result<UnreadCounts, AppError> {
     let sql = format!(
         "SELECT count(*), count(DISTINCT n.review_id) {JOIN_SCOPE} AND {SCOPE_PREDICATE} AND n.read_at_ms IS NULL"
     );
@@ -414,14 +410,14 @@ fn counts(
 
 /// Announces the notifications a transaction added or dismissed.
 pub(crate) fn publish(
-    tx: &mut crate::connection::WriteTx<'_>,
+    tx: &mut crate::WriteTransaction<'_>,
     ids: &[NotificationId],
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     if ids.is_empty() {
         return Ok(());
     }
     tx.desktop_changed = true;
-    crate::workspace::advance_queue(&tx.sql)?;
+    crate::workspace::advance_queue(tx)?;
     let mut keys = vec![ResourceKey::Queue];
     if ids.len() < MAX_INVALIDATION_KEYS {
         keys.extend(
@@ -439,7 +435,7 @@ pub(crate) fn publish(
 pub(crate) fn insert_notification(
     db: &Connection,
     input: reviewq_app::notifications::Observation,
-) -> Result<Option<NotificationId>, StoreError> {
+) -> Result<Option<NotificationId>, AppError> {
     let id = uuid::Uuid::new_v4().to_string();
     let changed = db.execute(
         "INSERT INTO notifications(notification_id, source, occurrence_id, kind, review_id, run_id,

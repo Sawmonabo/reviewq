@@ -13,7 +13,6 @@ use reviewq_protocol::ids::numbers::RecordRevision;
 use rusqlite::Row;
 use serde_json::{Value, json};
 
-use crate::StoreError;
 use crate::queue::{parse, text};
 
 /// The columns `finding` decodes, in order, from `ledger_changes c`.
@@ -33,7 +32,7 @@ pub(super) const LINE_COLUMNS: &str =
     "c.finding, c.revision, c.severity, c.blocking, c.title, c.author";
 
 /// Decodes `LINE_COLUMNS` starting at column 0.
-pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, StoreError> {
+pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, AppError> {
     let author: Option<String> = row.get(5)?;
     Ok(FindingLine {
         id: finding_id(row.get(0)?)?,
@@ -46,7 +45,7 @@ pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, StoreError> {
 }
 
 /// Decodes `FINDING_COLUMNS` starting at column `at`.
-pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, StoreError> {
+pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, AppError> {
     let author: Option<String> = row.get(at + 2)?;
     let conclusion: Option<String> = row.get(at + 16)?;
     let outcome = match conclusion {
@@ -76,7 +75,7 @@ pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, StoreEr
 
 /// Decodes the eight detail columns, `locations` through `details` in `FINDING_COLUMNS`
 /// order, starting at column `at`.
-fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, StoreError> {
+fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, AppError> {
     Ok(FindingDetails {
         locations: locations(text(row, at)?)?,
         issue: row.get(at + 1)?,
@@ -92,7 +91,7 @@ fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, StoreError> {
 }
 
 /// Decodes `NOTE_COLUMNS` starting at column `at`.
-pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, StoreError> {
+pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, AppError> {
     Ok(NoteRecord {
         key: note_key(text(row, at)?, text(row, at + 1)?)?,
         revision: revision(row.get(at + 2)?)?,
@@ -100,12 +99,12 @@ pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, StoreError> {
     })
 }
 
-pub(super) fn note_key(section: &str, title: &str) -> Result<NoteKey, StoreError> {
+pub(super) fn note_key(section: &str, title: &str) -> Result<NoteKey, AppError> {
     let section: NoteSection = parse(section)?;
     if section == NoteSection::Extra {
         Ok(NoteKey::extra(title.to_owned()))
     } else {
-        NoteKey::fixed(section).ok_or_else(|| AppError::Internal.into())
+        NoteKey::fixed(section).ok_or(AppError::Internal)
     }
 }
 
@@ -141,7 +140,7 @@ pub(super) fn locations_json(locations: &[FindingLocation]) -> String {
 }
 
 /// Decodes a `locations` column, as `locations_json` writes it.
-pub(crate) fn locations(source: &str) -> Result<Vec<FindingLocation>, StoreError> {
+pub(crate) fn locations(source: &str) -> Result<Vec<FindingLocation>, AppError> {
     let values: Vec<Value> = from_json(source)?;
     values
         .iter()
@@ -161,27 +160,27 @@ pub(crate) fn locations(source: &str) -> Result<Vec<FindingLocation>, StoreError
         .collect()
 }
 
-pub(super) fn from_json<T: serde::de::DeserializeOwned>(source: &str) -> Result<T, StoreError> {
-    serde_json::from_str(source).map_err(|_| AppError::Internal.into())
+pub(super) fn from_json<T: serde::de::DeserializeOwned>(source: &str) -> Result<T, AppError> {
+    serde_json::from_str(source).map_err(|_| AppError::Internal)
 }
 
 pub(super) fn optional<T: std::str::FromStr>(
     row: &Row<'_>,
     column: usize,
-) -> Result<Option<T>, StoreError> {
+) -> Result<Option<T>, AppError> {
     let value: Option<String> = row.get(column)?;
     value.as_deref().map(parse).transpose()
 }
 
-pub(super) fn finding_id(number: i64) -> Result<FindingId, StoreError> {
+pub(super) fn finding_id(number: i64) -> Result<FindingId, AppError> {
     u32::try_from(number)
         .ok()
         .and_then(|number| FindingId::new(number).ok())
-        .ok_or_else(|| AppError::Internal.into())
+        .ok_or(AppError::Internal)
 }
 
-pub(super) fn revision(value: i64) -> Result<RecordRevision, StoreError> {
-    RecordRevision::try_from(value).map_err(|_| AppError::Internal.into())
+pub(super) fn revision(value: i64) -> Result<RecordRevision, AppError> {
+    RecordRevision::try_from(value).map_err(|_| AppError::Internal)
 }
 
 /// The fields that differ between two revisions of one finding.

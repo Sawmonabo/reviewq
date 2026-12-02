@@ -15,19 +15,15 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::{insert_notification, publish};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::history::history_session;
 use crate::queue::parse;
 use crate::workspace::advance_queue;
-use crate::{SqliteStore, StoreError};
 
 impl NativeAttentionStore for SqliteStore {
     fn tracked_native(&self, after: Option<SessionKey>) -> AppFuture<'_, Vec<TrackedNative>> {
-        Box::pin(async move {
-            self.read(move |db| tracked(db, after))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| tracked(db, after)).await })
     }
 
     fn record_native_attention(
@@ -35,18 +31,14 @@ impl NativeAttentionStore for SqliteStore {
         target: HistorySession,
         observed: NativeAttention,
     ) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| record(tx, target, observed))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| record(tx, target, observed)).await })
     }
 }
 
 /// One page of tracked Codex sessions: the ones after `after` in key order, continuing from
 /// the first once the end is reached, so a poll observes a page whenever any session is
 /// tracked and no session twice in one page.
-fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNative>, StoreError> {
+fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNative>, AppError> {
     let idle_decides = crate::ledger::passes::awaits_idle_lead("s.run_id");
     let mut statement = db.prepare_cached(&format!(
         "SELECT s.run_id,s.session_key,f.native_turn_id,s.child_scan_cursor,s.child_scan_archived,x.started_at_ms,
@@ -89,12 +81,12 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNati
 }
 
 fn record(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     session: HistorySession,
     observed: NativeAttention,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let target = &session.target;
-    let db = &tx.sql;
+    let db = &**tx;
     let current = history_session(
         db,
         &Actor::local_operator(),
@@ -102,7 +94,7 @@ fn record(
         target.session_key().clone(),
     )?;
     if session != current || session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let configured: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
@@ -111,7 +103,7 @@ fn record(
         |row| row.get(0),
     )?;
     if !configured {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let (mut phase, questions) = crate::hosts::activity_columns(observed.activity);
     // Only an observation that read no thread carries no metadata: a thread read always
@@ -188,7 +180,7 @@ fn record(
         }
     }
     if (changed || metadata || questions_changed || !children.is_empty()) && ids.is_empty() {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
     }
     if changed || metadata || questions_changed || !children.is_empty() {
         let mut keys = vec![
@@ -215,19 +207,19 @@ pub(crate) fn insert(
     provider: HostProvider,
     target: &SessionTarget,
     event: NativeOccurrence,
-) -> Result<Option<NotificationId>, StoreError> {
+) -> Result<Option<NotificationId>, AppError> {
     if event.native_ref.is_empty()
         || event.native_ref.len() > 512
         || event.native_ref.chars().any(char::is_control)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let label = match event.kind {
         NotificationKind::AgentQuestion => "An agent has a question",
         NotificationKind::AgentPermission => "An agent is waiting on permission",
         NotificationKind::AgentFailure => "An agent turn failed",
         NotificationKind::Quota => "Codex usage is limited",
-        _ => return Err(AppError::InvalidRequest.into()),
+        _ => return Err(AppError::InvalidRequest),
     };
     let source = match provider {
         HostProvider::Claude => NotificationSource::Claude,

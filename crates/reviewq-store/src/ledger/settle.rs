@@ -11,8 +11,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
 use super::passes::{self, PASS_STATE};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::hosts::claude::watch;
 use crate::notifications::publish;
 use crate::queue::{lead_for_run, parse, text};
@@ -40,7 +39,7 @@ const BUSY: &str = "(s.host_activity IN ('working','blocked') OR s.host_question
 /// Recovery states that keep a run from settling.
 const RECOVERING: &str = "('waiting','queued','started','uncertain')";
 
-pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, StoreError> {
+pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, AppError> {
     let sql = format!(
         "WITH candidates(run_id) AS (
            SELECT run_id FROM ledger_runs WHERE sequence>published_sequence
@@ -115,22 +114,22 @@ pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, StoreE
 /// Records a failure once per run, pass and kind. An unfinished selected-thread pass lets
 /// its batch's slot go, so a successor batch takes over its records.
 pub(super) fn record_failure(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     failure: &FailureRecord,
-) -> Result<(), StoreError> {
-    let lead = lead_for_run(&tx.sql, &failure.run)?.ok_or(AppError::NotFound)?;
+) -> Result<(), AppError> {
+    let lead = lead_for_run(tx, &failure.run)?.ok_or(AppError::NotFound)?;
     let time = unix_millis().ok_or(AppError::Internal)?;
-    let noted = failures::note(&tx.sql, &lead, failure, time)?;
+    let noted = failures::note(tx, &lead, failure, time)?;
     if failure.kind == FailureKind::UnfinishedReview
-        && let Some(row) = passes::current(&tx.sql, failure.run.as_str())?
+        && let Some(row) = passes::current(tx, failure.run.as_str())?
         && Some(row.id) == failure.pass
     {
-        passes::release_batch(&tx.sql, &row)?;
+        passes::release_batch(tx, &row)?;
     }
     if let Noted::First(notification) = noted {
         publish(tx, notification.as_slice())?;
     }
-    advance_queue(&tx.sql)?;
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Queue,
         ResourceKey::Review(Some(lead.review_id().clone())),

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
-use crate::StoreError;
+use crate::Error;
 
 const WAL_FORMAT: u32 = 3_007_000;
 const CHECKSUM_LITTLE_ENDIAN: u32 = 0x377f_0682;
@@ -14,11 +14,11 @@ pub(super) fn verify_header(
     wal: &mut File,
     database: &[u8; 100],
     path: &Path,
-) -> Result<(), StoreError> {
+) -> Result<(), Error> {
     let mut header = [0; 32];
     wal.read_exact(&mut header).map_err(|error| {
         if error.kind() == io::ErrorKind::UnexpectedEof {
-            StoreError::path(path, "SQLite WAL header is incomplete")
+            Error::path(path, "SQLite WAL header is incomplete")
         } else {
             error.into()
         }
@@ -28,7 +28,7 @@ pub(super) fn verify_header(
     let big_endian = match field(&header, 0) {
         CHECKSUM_LITTLE_ENDIAN => false,
         CHECKSUM_BIG_ENDIAN => true,
-        _ => return Err(StoreError::path(path, "unrecognized SQLite WAL header")),
+        _ => return Err(Error::path(path, "unrecognized SQLite WAL header")),
     };
     let db_page = u16::from_be_bytes([database[16], database[17]]);
     let db_page = if db_page == 1 {
@@ -42,7 +42,7 @@ pub(super) fn verify_header(
         || field(&header, 8) != db_page
         || database[18..20] != [2, 2]
     {
-        return Err(StoreError::path(
+        return Err(Error::path(
             path,
             "SQLite WAL format or page size does not match the database",
         ));
@@ -65,7 +65,7 @@ pub(super) fn verify_header(
         second = second.wrapping_add(word(4)).wrapping_add(first);
     }
     if (first, second) != (field(&header, 24), field(&header, 28)) {
-        return Err(StoreError::path(
+        return Err(Error::path(
             path,
             "SQLite WAL header checksum does not match",
         ));

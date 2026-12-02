@@ -52,7 +52,7 @@ async fn facts(
                 .and_then(Timestamp::from_unix_milliseconds),
             sync.cursor,
         ),
-        None => (None, *entry.commits.borrow()),
+        None => (None, entry.committed()?),
     };
     let data = dto::SystemFacts {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -87,7 +87,7 @@ async fn login_start(
     let start_at_login = decided(system.set_start_at_login(input.enabled)).await?;
     Ok(Json(success(
         dto::LoginStart { start_at_login },
-        *entry.commits.borrow(),
+        entry.committed()?,
     )?))
 }
 

@@ -20,7 +20,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::queue::{
     identity_for_review, lead_for_run, parse, path, save_observations, source_for_review, text,
@@ -28,7 +29,6 @@ use crate::queue::{
 use crate::workspace::{
     actor_key, allow_review, configured, provider_label, scope, settings_revision,
 };
-use crate::{SqliteStore, StoreError};
 
 mod queue;
 
@@ -77,7 +77,6 @@ impl LaunchStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| previous(db, &actor, review.as_ref(), &submission, digest))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -90,7 +89,7 @@ impl LaunchStore for SqliteStore {
     ) -> AppFuture<'_, LaunchClaim> {
         Box::pin(async move {
             self.write(move |tx| {
-                let db = &tx.sql;
+                let db = &**tx;
                 if let Some(found) =
                     previous(db, &actor, Some(&input.review), &submission, Some(digest))?
                 {
@@ -98,29 +97,29 @@ impl LaunchStore for SqliteStore {
                 }
                 // One cancelled while it waited never starts, even when it got its slot first.
                 if queue::cancelled(db, &actor, &submission)? {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 let identity = identity_for_review(db, &input.review)?;
                 authorize(db, &actor, &input.review)?;
                 if identity != input.source.identity || !configured(db, &identity)? {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
                 if settings_revision(db)? != input.settings
                     || input.source.state != MergeRequestState::Open
                 {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 let current = source_for_review(db, &input.review)?;
                 if current != input.source && current != input.prior_source {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 if input.source.updated_at_ms < current.updated_at_ms
                     && input.source.head_sha != current.head_sha
                 {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 save_observations(tx, std::slice::from_ref(&input.source))?;
-                let db = &tx.sql;
+                let db = &**tx;
                 let id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
                 let created_at_ms = unix_millis().ok_or(AppError::Internal)?;
                 db.execute(
@@ -150,7 +149,6 @@ impl LaunchStore for SqliteStore {
                 Ok(LaunchClaim::Admitted { id, created_at_ms })
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -158,7 +156,6 @@ impl LaunchStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| check(db, &actor, &id).map(|_| ()))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -186,11 +183,11 @@ impl LaunchStore for SqliteStore {
                 // current in its own transaction: this write may wait for room long after any
                 // earlier check, and the spawn must not follow a stale one.
                 if before_spawn {
-                    check(&tx.sql, &actor, &id)?;
+                    check(tx, &actor, &id)?;
                 }
                 // Keep the private CLI parameters with the existing immutable request.
                 // The native identity columns remain empty until roster readback.
-                let changed = tx.sql.execute(
+                let changed = tx.execute(
                     "UPDATE launch_attempts SET invocation=json_set(invocation,'$.claude',json(?3))
                      WHERE id=?1 AND actor=?2 AND provider='claude' AND state='pending'
                        AND (json_extract(invocation,'$.claude') IS NULL OR (
@@ -201,12 +198,11 @@ impl LaunchStore for SqliteStore {
                     params![id.as_str(), actor_key(&actor).as_slice(), locator],
                 )?;
                 if changed != 1 {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 Ok(())
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -226,7 +222,7 @@ impl LaunchStore for SqliteStore {
             let issuer = actor_key(&actor);
             self.write(move |tx| {
                 let native = binding.identity();
-                let recorded = tx.sql.execute(
+                let recorded = tx.execute(
                     "UPDATE launch_attempts SET profile=?2,native_id=?3,
                        observed_model=coalesce(?4,observed_model),observed_effort=coalesce(?5,observed_effort),
                        native_job_id=coalesce(?10,native_job_id),
@@ -243,30 +239,30 @@ impl LaunchStore for SqliteStore {
                     ],
                 )?;
                 if recorded != 1 {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
-                let review: String = tx.sql.query_row(
+                let review: String = tx.query_row(
                     "SELECT review_id FROM launch_attempts WHERE id=?1", [id.as_str()], |row| row.get(0)
                 )?;
                 tx.emit(&[ResourceKey::Review(Some(parse(&review)?))])?;
                 Ok(())
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
     fn record_launch_input(&self, id: DeliveryId, input: ObservedInput) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                let affected = tx.sql.execute(
+                let affected = tx.execute(
                     "UPDATE launch_attempts SET native_turn_id=?2,native_entry_id=?3,updated_at_ms=max(updated_at_ms,?4)
                      WHERE id=?1 AND provider='codex' AND run_id IS NOT NULL
                        AND state IN ('pending','uncertain') AND (native_turn_id IS NULL OR
                          (native_turn_id=?2 AND native_entry_id=?3))",
                     params![id.to_string(),input.turn_id.as_str(),input.entry_id.as_str(),unix_millis().ok_or(AppError::Internal)?],
                 )?;
-                if affected != 1 { return Err(AppError::Conflict.into()); }
+                if affected != 1 { return Err(AppError::Conflict); }
                 Ok(())
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
@@ -281,11 +277,10 @@ impl LaunchStore for SqliteStore {
             self.record_launch_native(actor.clone(), id.clone(), proof.clone(), None, settings)
                 .await?;
             self.write(move |tx| {
-                let bound = check(&tx.sql, &actor, &id)?;
+                let bound = check(tx, &actor, &id)?;
                 register_bound(tx, actor, &id, bound, proof)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -300,7 +295,7 @@ impl LaunchStore for SqliteStore {
         Box::pin(async move {
             validate_job(&job)?;
             self.write(move |tx| {
-                let stored = previous(&tx.sql, &actor, Some(&review), &submission, None)?
+                let stored = previous(tx, &actor, Some(&review), &submission, None)?
                     .ok_or(AppError::NotFound)?;
                 let value = stored.value;
                 let native = proof.binding.identity().clone();
@@ -311,33 +306,33 @@ impl LaunchStore for SqliteStore {
                     || locator.native.as_ref().is_some_and(|expected| expected != native.native_id())
                     || locator.job.as_ref().is_some_and(|expected| expected != &job)
                 {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 if value.state != LaunchState::Uncertain {
                     return Ok(Snapshot { cursor: stored.cursor, value });
                 }
-                let claimed: bool = tx.sql.query_row(
+                let claimed: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider='claude' AND profile=?2 AND native_id=?3)",
                     params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str()],
                     |row| row.get(0),
                 )?;
                 if claimed {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 // The provider already created this job. Reconcile the old attempt even
                 // if its original MR head or settings changed after launch.
-                let settings = settings_revision(&tx.sql)?;
+                let settings = settings_revision(tx)?;
                 register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof)?;
                 let time = unix_millis().ok_or(AppError::Internal)?;
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE launch_attempts SET state='confirmed',profile=?2,native_id=?3,native_job_id=?4,
                       updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
                     params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str(), job, time],
                 )?;
-                crate::ledger::passes::open_for_launch(&tx.sql, value.id.as_str(), time)?;
+                crate::ledger::passes::open_for_launch(tx, value.id.as_str(), time)?;
                 tx.emit(&[ResourceKey::Review(Some(review))])?;
-                snapshot(&tx.sql, receipt_by_id(&tx.sql, &value.id)?)
-            }).await.map_err(StoreError::app)
+                snapshot(tx, receipt_by_id(tx, &value.id)?)
+            }).await
         })
     }
 
@@ -354,10 +349,10 @@ impl LaunchStore for SqliteStore {
                     NativeLaunchResult::Uncertain => "uncertain",
                     NativeLaunchResult::NeverStarted => "never-started",
                     // `withdraw_launch` takes an attempt that was never started.
-                    NativeLaunchResult::NotStarted => return Err(AppError::InvalidRequest.into()),
+                    NativeLaunchResult::NotStarted => return Err(AppError::InvalidRequest),
                 };
                 let time = unix_millis().ok_or(AppError::Internal)?;
-                let changed = tx.sql.execute(
+                let changed = tx.execute(
                     "UPDATE launch_attempts SET state=CASE ?2
                         WHEN 'confirmed' THEN CASE WHEN run_id IS NULL OR (provider='codex' AND native_turn_id IS NULL)
                            THEN 'uncertain' ELSE 'confirmed' END
@@ -375,13 +370,13 @@ impl LaunchStore for SqliteStore {
                      WHERE id=?1 AND (state='pending' OR (state='uncertain' AND ?2 IN ('confirmed','never-started')))",
                     params![id.to_string(), state, time],
                 )?;
-                let value = receipt_by_id(&tx.sql, &id)?;
+                let value = receipt_by_id(tx, &id)?;
                 if changed != 0 {
-                    crate::ledger::passes::open_for_launch(&tx.sql, id.as_str(), time)?;
+                    crate::ledger::passes::open_for_launch(tx, id.as_str(), time)?;
                     tx.emit(&[ResourceKey::Review(Some(value.review.clone()))])?;
                 }
-                snapshot(&tx.sql, value)
-            }).await.map_err(StoreError::app)
+                snapshot(tx, value)
+            }).await
         })
     }
 
@@ -389,7 +384,6 @@ impl LaunchStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| {
                 let review: Option<String> = tx
-                    .sql
                     .query_row(
                         "DELETE FROM launch_attempts
                          WHERE id=?1 AND state='pending' AND native_id IS NULL AND run_id IS NULL
@@ -405,7 +399,6 @@ impl LaunchStore for SqliteStore {
                 Ok(true)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -427,11 +420,11 @@ impl LaunchStore for SqliteStore {
                     WHERE q.actor=launch_attempts.actor AND q.submission_id=launch_attempts.submission_id)";
                 // One still saved in line loses its attempt instead and stays in line, so the
                 // next start enters it again as if it never had a slot.
-                let withdrawn = tx.sql.execute(
+                let withdrawn = tx.execute(
                     &format!("DELETE FROM launch_attempts WHERE {NEVER_REACHED} AND {QUEUED}"),
                     [],
                 )?;
-                let rejected = tx.sql.execute(
+                let rejected = tx.execute(
                     &format!(
                         "UPDATE launch_attempts SET state='rejected',native_id=NULL,profile=NULL,
                            native_job_id=NULL,updated_at_ms=max(updated_at_ms,?1)
@@ -442,13 +435,13 @@ impl LaunchStore for SqliteStore {
                 // Every other attempt still in line may have started, or has ended: its
                 // receipt answers for it from now on, so it leaves the line. So does a launch
                 // saved by an actor that cannot save one.
-                tx.sql.execute(
+                tx.execute(
                     "DELETE FROM launch_queue WHERE actor NOT IN (?1, ?2) OR EXISTS (
                        SELECT 1 FROM launch_attempts l
                        WHERE l.actor=launch_queue.actor AND l.submission_id=launch_queue.submission_id)",
                     params![actors[0].as_slice(), actors[1].as_slice()],
                 )?;
-                let uncertain = tx.sql.execute(
+                let uncertain = tx.execute(
                     "UPDATE launch_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
                      WHERE state='pending'", [time]
                 )?;
@@ -456,7 +449,7 @@ impl LaunchStore for SqliteStore {
                     tx.emit(&[ResourceKey::Review(None)])?;
                 }
                 Ok(())
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
@@ -496,26 +489,26 @@ struct Bound {
 }
 
 fn register_bound(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     id: &DeliveryId,
     bound: Bound,
     proof: HostProof,
-) -> Result<LeadTarget, StoreError> {
-    let found = tx.sql.query_row(
+) -> Result<LeadTarget, AppError> {
+    let found = tx.query_row(
         "SELECT run_id FROM launch_attempts WHERE id=?1",
         [id.as_str()],
         |row| row.get::<_, Option<String>>(0),
     )?;
     if let Some(run) = found {
-        return lead_for_run(&tx.sql, &parse(&run)?)?
+        return lead_for_run(tx, &parse(&run)?)?
             .filter(|target| {
                 target.binding() == &proof.binding && target.review_id() == &bound.review
             })
-            .ok_or_else(|| AppError::Conflict.into());
+            .ok_or(AppError::Conflict);
     }
     let native = proof.binding.identity();
-    let source = source_for_review(&tx.sql, &bound.review)?;
+    let source = source_for_review(tx, &bound.review)?;
     let session_key = native
         .provider()
         .session_key(native.native_id())
@@ -538,9 +531,9 @@ fn register_bound(
     )?
     .value;
     if registered.review_id() != &bound.review {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
-    let changed = tx.sql.execute(
+    let changed = tx.execute(
         "UPDATE launch_attempts SET run_id=?2,session_key=?3,updated_at_ms=max(updated_at_ms,?4)
          WHERE id=?1 AND state IN ('pending','uncertain')",
         params![
@@ -551,7 +544,7 @@ fn register_bound(
         ],
     )?;
     if changed != 1 {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     Ok(registered)
 }
@@ -568,7 +561,7 @@ fn validate_job(job: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, StoreError> {
+fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, AppError> {
     let mut query = db.prepare_cached(
         "SELECT a.review_id,a.settings_revision FROM launch_attempts a
          JOIN reviews r USING(review_id)
@@ -582,7 +575,7 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Store
     authorize(db, actor, &review)?;
     let settings = Revision::try_from(row.get::<_, i64>(1)?).map_err(|_| AppError::Internal)?;
     if settings_revision(db)? != settings {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     Ok(Bound { review, settings })
 }
@@ -593,7 +586,7 @@ fn previous(
     review: Option<&ReviewId>,
     submission: &SubmissionId,
     digest: Option<[u8; 32]>,
-) -> Result<Option<Snapshot<LaunchReceipt>>, StoreError> {
+) -> Result<Option<Snapshot<LaunchReceipt>>, AppError> {
     if let Some(review) = review {
         authorize(db, actor, review)?;
     }
@@ -615,21 +608,20 @@ fn previous(
             AppError::Conflict
         } else {
             AppError::NotFound
-        }
-        .into());
+        });
     }
     Ok(Some(snapshot(db, value)?))
 }
 
-fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), StoreError> {
+fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), AppError> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     let identity = identity_for_review(db, review)?;
     allow_review(db, scope(db, actor)?, review, &identity)
 }
 
-fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, StoreError> {
+fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, AppError> {
     let optional = |column| row.get::<_, Option<String>>(column);
     let provider = crate::queue::provider(text(row, 9)?)?;
     let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
@@ -648,7 +640,7 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, StoreError> {
         };
         profile
             .map(|profile| {
-                Ok::<_, StoreError>(ClaudeLaunchLocator {
+                Ok::<_, AppError>(ClaudeLaunchLocator {
                     profile: path(profile)?,
                     checkout: path(row.get("checkout")?)?,
                     name,
@@ -670,7 +662,7 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, StoreError> {
             "confirmed" => LaunchState::Confirmed,
             "uncertain" => LaunchState::Uncertain,
             "rejected" => LaunchState::Rejected,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         },
         run: optional(3)?.map(|value| parse(&value)).transpose()?,
         session: optional(4)?.map(|value| parse(&value)).transpose()?,
@@ -684,14 +676,14 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, StoreError> {
                 entry_id: parse(&entry)?,
             }),
             (None, None) => None,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         },
         created_at_ms: row.get(6)?,
         updated_at_ms: row.get(7)?,
     })
 }
 
-fn receipt_by_id(db: &Connection, id: &DeliveryId) -> Result<LaunchReceipt, StoreError> {
+fn receipt_by_id(db: &Connection, id: &DeliveryId) -> Result<LaunchReceipt, AppError> {
     let query = format!("SELECT {RECEIPT} FROM launch_attempts WHERE id=?1");
     let mut query = db.prepare_cached(&query)?;
     let mut rows = query.query([id.as_str()])?;
@@ -702,7 +694,7 @@ fn bytes(path: &AbsolutePath) -> &[u8] {
     path.as_path().as_os_str().as_bytes()
 }
 
-fn invocation(input: &LaunchInput) -> Result<String, StoreError> {
+fn invocation(input: &LaunchInput) -> Result<String, AppError> {
     let invocation = match &input.invocation {
         Invocation::Custom { prompt } => StoredInvocation::Custom {
             prompt: prompt.clone(),
@@ -720,7 +712,7 @@ fn invocation(input: &LaunchInput) -> Result<String, StoreError> {
     })
     .map_err(|_| AppError::Internal)?;
     if encoded.len() > 153600 {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(AppError::PayloadTooLarge);
     }
     Ok(encoded)
 }
@@ -728,7 +720,7 @@ fn invocation(input: &LaunchInput) -> Result<String, StoreError> {
 pub(crate) fn request_evidence(
     db: &Connection,
     run: &RunId,
-) -> Result<Option<reviewq_app::launch::RequestEvidence>, StoreError> {
+) -> Result<Option<reviewq_app::launch::RequestEvidence>, AppError> {
     use reviewq_app::launch::{RequestEvidence, RequestInput, RequestInputSlot};
     let mut query = db.prepare_cached(
         "SELECT requested_model, requested_effort, skill_name, input_slot,
@@ -744,7 +736,7 @@ pub(crate) fn request_evidence(
             slot: match slot.as_str() {
                 "review_request" => RequestInputSlot::ReviewRequest,
                 "skill_arguments" => RequestInputSlot::SkillArguments,
-                _ => return Err(AppError::Internal.into()),
+                _ => return Err(AppError::Internal),
             },
             turn: parse(text(row, 4)?)?,
             entry: parse(text(row, 5)?)?,
@@ -763,7 +755,7 @@ pub(crate) fn request_evidence(
 pub(crate) fn run_launch_details(
     db: &Connection,
     run: &RunId,
-) -> Result<Option<LaunchDetails>, StoreError> {
+) -> Result<Option<LaunchDetails>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT source_sha,state,invocation,requested_model,requested_effort,observed_model,observed_effort
          FROM launch_attempts WHERE run_id=?1"
@@ -781,7 +773,7 @@ pub(crate) fn run_launch_details(
             "confirmed" => LaunchState::Confirmed,
             "rejected" => LaunchState::Rejected,
             "uncertain" => LaunchState::Uncertain,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         },
         invocation: match selection.invocation {
             StoredInvocation::Custom { prompt } => Invocation::Custom { prompt },

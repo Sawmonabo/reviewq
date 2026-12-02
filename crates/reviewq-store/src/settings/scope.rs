@@ -12,10 +12,9 @@ use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::StoreError;
 use crate::queue::path;
 
-pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, StoreError> {
+pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, AppError> {
     let mut query = db.prepare_cached(
         "SELECT project_id,path,checkout,common_dir,board_selection,
             codex_skill,codex_skill_path,claude_skill,claude_skill_path
@@ -33,7 +32,7 @@ pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, StoreError> {
                 common_dir: path(common_dir)?,
             }),
             (None, None) => None,
-            _ => return Err(AppError::Internal.into()),
+            _ => return Err(AppError::Internal),
         };
         repositories.push(RepositoryBinding {
             project: project(row.get(0)?)?,
@@ -42,7 +41,7 @@ pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, StoreError> {
             board_selection: match row.get::<_, String>(4)?.as_str() {
                 "selected" => BoardSelection::Selected,
                 "any" => BoardSelection::Any,
-                _ => return Err(AppError::Internal.into()),
+                _ => return Err(AppError::Internal),
             },
             default_skills: DefaultSkills {
                 codex: read_skill(row, 5)?,
@@ -66,7 +65,7 @@ pub(super) fn read(db: &Connection) -> Result<WorkspaceScope, StoreError> {
             board_type: match row.get::<_, String>(3)?.as_str() {
                 "scrum" => BoardType::Scrum,
                 "kanban" => BoardType::Kanban,
-                _ => return Err(AppError::Internal.into()),
+                _ => return Err(AppError::Internal),
             },
             selection: BoardSelectionDraft {
                 scope_id: row.get(0)?,
@@ -96,7 +95,7 @@ pub(super) fn replace(
     db: &Connection,
     origin: &str,
     scope: WorkspaceScope,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     db.execute_batch(
         "DELETE FROM settings_repositories;
          DELETE FROM settings_boards;
@@ -174,10 +173,7 @@ pub(super) fn replace(
     Ok(())
 }
 
-pub(super) fn discovery_changed(
-    db: &Connection,
-    next: &WorkspaceScope,
-) -> Result<bool, StoreError> {
+pub(super) fn discovery_changed(db: &Connection, next: &WorkspaceScope) -> Result<bool, AppError> {
     let previous = read(db)?;
     Ok(discovery(&previous) != discovery(next))
 }
@@ -200,14 +196,14 @@ fn discovery(scope: &WorkspaceScope) -> Vec<(BoardSelectionDraft, BoardType)> {
     selection
 }
 
-fn read_skill(row: &Row<'_>, col: usize) -> Result<Option<NativeSkill>, StoreError> {
+fn read_skill(row: &Row<'_>, col: usize) -> Result<Option<NativeSkill>, AppError> {
     match (row.get(col)?, row.get(col + 1)?) {
         (Some(name), Some(bytes)) => Ok(Some(NativeSkill {
             name,
             path: path(bytes)?,
         })),
         (None, None) => Ok(None),
-        _ => Err(AppError::Internal.into()),
+        _ => Err(AppError::Internal),
     }
 }
 
@@ -221,28 +217,28 @@ fn bytes(path: &AbsolutePath) -> &[u8] {
     path.as_path().as_os_str().as_bytes()
 }
 
-fn project(id: i64) -> Result<ProjectId, StoreError> {
-    ProjectId::try_from(id).map_err(|_| AppError::Internal.into())
+fn project(id: i64) -> Result<ProjectId, AppError> {
+    ProjectId::try_from(id).map_err(|_| AppError::Internal)
 }
 
-fn positive(id: i64) -> Result<u64, StoreError> {
+fn positive(id: i64) -> Result<u64, AppError> {
     u64::try_from(id)
         .ok()
         .filter(|id| *id > 0)
-        .ok_or(AppError::Internal.into())
+        .ok_or(AppError::Internal)
 }
 
-fn integer(id: u64) -> Result<i64, StoreError> {
+fn integer(id: u64) -> Result<i64, AppError> {
     i64::try_from(id)
         .ok()
         .filter(|id| *id > 0)
-        .ok_or(AppError::InvalidRequest.into())
+        .ok_or(AppError::InvalidRequest)
 }
 
-fn encode(value: &impl Serialize) -> Result<String, StoreError> {
-    serde_json::to_string(value).map_err(|_| AppError::Internal.into())
+fn encode(value: &impl Serialize) -> Result<String, AppError> {
+    serde_json::to_string(value).map_err(|_| AppError::Internal)
 }
 
-fn decode<T: DeserializeOwned>(row: &Row<'_>, col: usize) -> Result<T, StoreError> {
-    serde_json::from_str(&row.get::<_, String>(col)?).map_err(|_| AppError::Internal.into())
+fn decode<T: DeserializeOwned>(row: &Row<'_>, col: usize) -> Result<T, AppError> {
+    serde_json::from_str(&row.get::<_, String>(col)?).map_err(|_| AppError::Internal)
 }

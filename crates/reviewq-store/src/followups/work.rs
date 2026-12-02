@@ -14,11 +14,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{preferences, revision};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::hosts::admit_workflow;
 use crate::queue::{identity_for_review, lead_for_run, parse, text};
 use crate::workspace::{advance_queue, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 mod idle;
 
@@ -83,19 +83,11 @@ pub(crate) struct FrozenOriginal {
 
 impl FollowupWorkerStore for SqliteStore {
     fn checks_awaiting_idle(&self) -> AppFuture<'_, Vec<ExecutingCheck>> {
-        Box::pin(async move {
-            self.read(|db| idle::checks(db))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(|db| idle::checks(db)).await })
     }
 
     fn observe_check_idle(&self, check: ExecutingCheck) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| idle::observe(tx, check))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| idle::observe(tx, check)).await })
     }
 
     fn due_checks(&self, limit: u16) -> AppFuture<'_, Vec<PendingCheck>> {
@@ -103,22 +95,20 @@ impl FollowupWorkerStore for SqliteStore {
             if !(1..=16).contains(&limit) {
                 return Err(AppError::InvalidRequest);
             }
-            self.read(move |db| due(db, limit))
-                .await
-                .map_err(StoreError::app)
+            self.read(move |db| due(db, limit)).await
         })
     }
 
     fn hold_check(&self, check: PendingCheck, reason: &'static str) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                let current: Option<String> = tx.sql.query_row(
+                let current: Option<String> = tx.query_row(
                     "SELECT hold_reason FROM followup_batches WHERE batch_id=?1 AND review_id=?2
                      AND generation=?3 AND state='pending' AND authority_verified=1",
                     params![check.batch_id,check.monitor.review.as_str(),check.monitor.generation.as_sqlite_integer()],
                     |row| row.get(0),
                 ).optional()?.ok_or(AppError::StaleRevision)?;
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE followup_batches SET hold_reason=?2,due_at_ms=?3 WHERE batch_id=?1",
                     params![check.batch_id,reason,unix_millis().ok_or(AppError::Internal)?.saturating_add(10_000)],
                 )?;
@@ -126,20 +116,16 @@ impl FollowupWorkerStore for SqliteStore {
                     emit(tx, &check.monitor.review, &check.monitor.run)?;
                 }
                 Ok(())
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
     fn reserve_check(&self, check: PreparedCheck) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| reserve(tx, check))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| reserve(tx, check)).await })
     }
 }
 
-fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, StoreError> {
+fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, AppError> {
     let slots = free_slots(db)?;
     if slots == 0 {
         return Ok(Vec::new());
@@ -193,10 +179,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, StoreError> {
     Ok(result)
 }
 
-fn baseline(
-    db: &Connection,
-    run: &RunId,
-) -> Result<(Option<ReportReference>, Revision), StoreError> {
+fn baseline(db: &Connection, run: &RunId) -> Result<(Option<ReportReference>, Revision), AppError> {
     let mut statement = db.prepare_cached(
         "SELECT h.receipt_id,a.sha256,h.disposition_version FROM report_heads h
          JOIN report_versions v USING(run_id,receipt_id) JOIN artifacts a USING(artifact_id)
@@ -215,11 +198,7 @@ fn baseline(
     Ok((None, revision(0)?))
 }
 
-fn members(
-    db: &Connection,
-    review: &ReviewId,
-    batch: &str,
-) -> Result<Vec<CheckMember>, StoreError> {
+fn members(db: &Connection, review: &ReviewId, batch: &str) -> Result<Vec<CheckMember>, AppError> {
     let mut statement = db.prepare_cached(
            "SELECT o.observation_id,o.discussion_id,o.discussion_version,o.original_note_id,
           (SELECT json_group_array(prior.predecessor_batch_id) FROM (
@@ -258,10 +237,10 @@ fn members(
                             reviewer_id: reviewer.parse().map_err(|_| AppError::Internal)?,
                         })
                     })
-                    .collect::<Result<Vec<_>, StoreError>>()?;
+                    .collect::<Result<Vec<_>, AppError>>()?;
                 values.sort_unstable();
                 if values.is_empty() {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 values
             },
@@ -272,7 +251,7 @@ fn members(
     Ok(output)
 }
 
-fn free_slots(db: &Connection) -> Result<u8, StoreError> {
+fn free_slots(db: &Connection) -> Result<u8, AppError> {
     let count: i64 = db.query_row(
         "SELECT count(*) FROM followup_batches WHERE authority_verified=1 AND holds_slot=1",
         [],
@@ -282,8 +261,8 @@ fn free_slots(db: &Connection) -> Result<u8, StoreError> {
     Ok(cap.saturating_sub(u8::try_from(count).unwrap_or(u8::MAX)))
 }
 
-fn reserve(tx: &mut WriteTx<'_>, check: PreparedCheck) -> Result<(), StoreError> {
-    let db = &tx.sql;
+fn reserve(tx: &mut WriteTransaction<'_>, check: PreparedCheck) -> Result<(), AppError> {
+    let db = &**tx;
     let pending = &check.pending;
     let target = &pending.monitor;
     let when = unix_millis().ok_or(AppError::Internal)?;
@@ -308,16 +287,16 @@ fn reserve(tx: &mut WriteTx<'_>, check: PreparedCheck) -> Result<(), StoreError>
         || settings_revision(db)? != target.settings
         || lead_for_run(db, &target.run)?.as_ref() != Some(&pending.lead)
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     if free_slots(db)? == 0 {
-        return Err(AppError::Busy.into());
+        return Err(AppError::Busy);
     }
     let (base, version) = baseline(db, &target.run)?;
     let selected = members(db, &target.review, &pending.batch_id)?;
     if base != pending.base || version != pending.disposition_version || selected != pending.members
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let submission: SubmissionId = parse(&Uuid::new_v4().to_string())?;
     let manifest = FrozenManifest {
@@ -352,7 +331,7 @@ fn reserve(tx: &mut WriteTx<'_>, check: PreparedCheck) -> Result<(), StoreError>
     };
     let manifest_json = serde_json::to_string(&manifest).map_err(|_| AppError::Internal)?;
     if manifest_json.len() > 128 * 1024 {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(AppError::PayloadTooLarge);
     }
     db.execute(
         "UPDATE followup_batches SET state='reserved',holds_slot=1,source_sha=?2,
@@ -390,7 +369,7 @@ fn split_successor(
     pending: &PendingCheck,
     manifest: &FrozenManifest,
     time: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let keep = serde_json::to_string(
         &manifest
             .observations
@@ -434,8 +413,8 @@ fn split_successor(
     Ok(())
 }
 
-fn emit(tx: &mut WriteTx<'_>, review: &ReviewId, run: &RunId) -> Result<(), StoreError> {
-    advance_queue(&tx.sql)?;
+fn emit(tx: &mut WriteTransaction<'_>, review: &ReviewId, run: &RunId) -> Result<(), AppError> {
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Followup(Some(review.clone())),
         ResourceKey::Run(Some(run.clone())),

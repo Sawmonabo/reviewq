@@ -13,11 +13,11 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{OptionalExtension, params};
 
 use super::{activity_columns, allow_target};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::queue::{lead_for_run, parse};
 use crate::workspace::advance_queue;
-use crate::{SqliteStore, StoreError};
 
 mod child;
 mod classic;
@@ -61,10 +61,9 @@ impl SqliteStore {
                         ending.push((parse(&run)?, parse(&session)?, generation, silent));
                     }
                 }
-                Ok(ending)
+                Ok::<_, AppError>(ending)
             })
-            .await
-            .map_err(StoreError::app)?;
+            .await?;
         if ending.is_empty() {
             return Ok(());
         }
@@ -75,7 +74,6 @@ impl SqliteStore {
             Ok(())
         })
         .await
-        .map_err(StoreError::app)
     }
 }
 
@@ -87,7 +85,7 @@ impl ClaudeStore for SqliteStore {
         invalidate: bool,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
-            let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, StoreError> {
+            let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, AppError> {
                 workflow::ensure_lead(db, &lead)?;
                 let active: bool = db.prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM claude_companions c JOIN sessions s USING(session_key)
@@ -98,22 +96,19 @@ impl ClaudeStore for SqliteStore {
                     lead.session_key().as_str(), address.generation, address.turn.as_str(),
                 ], |row| row.get(0))?;
                 if !active {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 Ok(lead)
             };
             if invalidate {
                 self.write(move |tx| {
-                    let lead = verify(&tx.sql)?;
+                    let lead = verify(tx)?;
                     tx.emit(&[ResourceKey::Session(Some(lead.session_key().clone()))])?;
                     Ok(())
                 })
                 .await
-                .map_err(StoreError::app)
             } else {
-                self.read(move |db| verify(db).map(|_| ()))
-                    .await
-                    .map_err(StoreError::app)
+                self.read(move |db| verify(db).map(|_| ())).await
             }
         })
     }
@@ -127,7 +122,7 @@ impl ClaudeStore for SqliteStore {
             self.read(move |db| {
                 let lead = lead_for_run(db, target.run_id())?.ok_or(AppError::NotFound)?;
                 if lead.target() != &target {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
                 allow_target(db, &actor, &lead)?;
                 if lead.binding().identity().provider() != HostProvider::Claude {
@@ -143,7 +138,6 @@ impl ClaudeStore for SqliteStore {
                 Ok(Some(fresh))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -181,7 +175,6 @@ impl ClaudeStore for SqliteStore {
                 )?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -190,11 +183,7 @@ impl ClaudeStore for SqliteStore {
         lead: LeadTarget,
         event: reviewq_app::hosts::ClaudeClassicEvent,
     ) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| classic::record(tx, lead, event))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| classic::record(tx, lead, event)).await })
     }
 
     fn record_claude_child(
@@ -202,11 +191,7 @@ impl ClaudeStore for SqliteStore {
         lead: LeadTarget,
         child: reviewq_app::hosts::ProvenClaudeChild,
     ) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| child::record(tx, lead, child))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| child::record(tx, lead, child)).await })
     }
 
     fn offer_claude_delivery(
@@ -217,7 +202,6 @@ impl ClaudeStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| delivery::offer(tx, lead, generation))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -226,11 +210,7 @@ impl ClaudeStore for SqliteStore {
         lead: LeadTarget,
         offer: reviewq_app::hosts::ClaudeOffer,
     ) -> AppFuture<'_, reviewq_app::hosts::ClaudeSend> {
-        Box::pin(async move {
-            self.read(move |db| delivery::read(db, lead, &offer))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| delivery::read(db, lead, &offer)).await })
     }
 
     fn authorize_claude_delivery(
@@ -243,7 +223,6 @@ impl ClaudeStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| delivery::authorize(tx, lead, offer, anchor, checked_workflow))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -256,7 +235,6 @@ impl ClaudeStore for SqliteStore {
         Box::pin(async move {
             self.read(move |db| delivery::replay(db, lead, offer, outcome))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -269,7 +247,6 @@ impl ClaudeStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| delivery::finish(tx, lead, offer, result))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -294,11 +271,10 @@ impl ClaudeStore for SqliteStore {
                     Some(stored) if proof.is_some_and(|proof| stored == proof) => Ok(()),
                     Some(_) if admit_gone && gone == Some(true) => Ok(()),
                     None if admit_gone || !known => Ok(()),
-                    _ => Err(AppError::Unauthorized.into()),
+                    _ => Err(AppError::Unauthorized),
                 }
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -310,23 +286,22 @@ impl ClaudeStore for SqliteStore {
         Box::pin(async move {
             observation.validate()?;
             self.write(move |tx| heartbeat(tx, lead, observation))
-                .await
-                .map_err(StoreError::app)?
+                .await?
         })
     }
 }
 
 fn heartbeat(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     observation: ClaudeHeartbeat,
-) -> Result<Result<Snapshot<ClaudeHeartbeatResult>, AppError>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Result<Snapshot<ClaudeHeartbeatResult>, AppError>, AppError> {
+    let db = &**tx;
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
         || lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
     {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     allow_target(db, &Actor::native_session(native.clone()), &lead)?;
     let key = lead.session_key().as_str();
@@ -340,7 +315,7 @@ fn heartbeat(
             return Ok(Err(AppError::StaleRevision));
         }
     }
-    let db = &tx.sql;
+    let db = &**tx;
     // Whether the queue showed the companion, and whether this report binds a permission
     // prompt that arrived while the companion was unknown: to the turn it names when that turn
     // is still running, whatever its generation, since a newer generation that takes over
@@ -388,7 +363,7 @@ fn heartbeat(
             host_pid, host_start, host_boot, host_namespace, binds, observation.proof.as_slice()],
     )?;
     if recorded == 0 {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let mut visible = !was_connected;
     let mut attention = Vec::new();
@@ -450,10 +425,10 @@ fn heartbeat(
         ])?;
     }
     crate::notifications::publish(tx, &attention)?;
-    let label = tx.sql.query_row(
+    let label = tx.query_row(
         "SELECT project_path || ' · !' || iid FROM reviews WHERE review_id=?1",
         [lead.review_id().as_str()],
         |row| row.get(0),
     )?;
-    Ok(Ok(snapshot(&tx.sql, ClaudeHeartbeatResult { label })?))
+    Ok(Ok(snapshot(tx, ClaudeHeartbeatResult { label })?))
 }

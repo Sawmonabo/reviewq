@@ -3,19 +3,18 @@ use reviewq_app::queue::ReviewSource;
 use reviewq_app::sources::SourceObservation;
 use rusqlite::{Connection, params};
 
-use crate::StoreError;
 use crate::queue::{author_number, state_label};
 
-pub(super) fn initialize(db: &Connection) -> Result<(), StoreError> {
+pub(super) fn initialize(db: &Connection) -> Result<(), AppError> {
     db.execute_batch(include_str!("stage.sql"))?;
     Ok(())
 }
 
-pub(super) fn load(db: &Connection, source: &SourceObservation) -> Result<(), StoreError> {
+pub(super) fn load(db: &Connection, source: &SourceObservation) -> Result<(), AppError> {
     let mut mrs = db
         .prepare_cached("INSERT INTO refresh_mrs VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)")?;
     let mut attach = db.prepare_cached("INSERT INTO refresh_links VALUES(?1,?2,?3,?4,?5)")?;
-    let mut save_review = |row: &ReviewSource, discovered: bool| -> Result<(), StoreError> {
+    let mut save_review = |row: &ReviewSource, discovered: bool| -> Result<(), AppError> {
         mrs.execute(params![
             row.identity.origin().as_str(),
             row.identity.project_id().as_sqlite_integer(),
@@ -94,7 +93,7 @@ pub(super) fn load(db: &Connection, source: &SourceObservation) -> Result<(), St
     Ok(())
 }
 
-pub(super) fn discover(db: &Connection) -> Result<bool, StoreError> {
+pub(super) fn discover(db: &Connection) -> Result<bool, AppError> {
     let removed = db.execute(
         "DELETE FROM review_discoveries AS d
          WHERE NOT EXISTS (SELECT 1 FROM reviews r JOIN refresh_mrs q USING(origin,project_id,iid)
@@ -111,7 +110,7 @@ pub(super) fn discover(db: &Connection) -> Result<bool, StoreError> {
     Ok(removed != 0 || added != 0)
 }
 
-pub(super) fn replace_scope(db: &Connection) -> Result<bool, StoreError> {
+pub(super) fn replace_scope(db: &Connection) -> Result<bool, AppError> {
     db.execute(
         "INSERT INTO refresh_review_issues
          SELECT r.review_id,s.board_id,s.ticket_key FROM refresh_links s JOIN reviews r USING(origin,project_id,iid)",
@@ -160,7 +159,7 @@ pub(super) fn replace_scope(db: &Connection) -> Result<bool, StoreError> {
     Ok(changed)
 }
 
-pub(in crate::refresh) fn clear(db: &Connection) -> Result<(), StoreError> {
+pub(in crate::refresh) fn clear(db: &Connection) -> Result<(), AppError> {
     db.execute_batch(
         "DELETE FROM refresh_mrs; DELETE FROM refresh_sprints; DELETE FROM refresh_issues;
          DELETE FROM refresh_membership; DELETE FROM refresh_links; DELETE FROM refresh_review_issues;
@@ -169,6 +168,6 @@ pub(in crate::refresh) fn clear(db: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn number(id: u64) -> Result<i64, StoreError> {
-    i64::try_from(id).map_err(|_| AppError::Internal.into())
+fn number(id: u64) -> Result<i64, AppError> {
+    i64::try_from(id).map_err(|_| AppError::Internal)
 }

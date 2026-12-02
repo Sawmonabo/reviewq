@@ -15,8 +15,7 @@ use uuid::Uuid;
 
 use super::labels::purpose_label;
 use super::{by_id, emit_delivery};
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::hosts::allow_target;
 use crate::queue::{lead_for_run, parse};
@@ -26,43 +25,32 @@ use crate::workspace::actor_key;
 const OPERATION: &str = "message";
 
 pub(in crate::hosts) fn admit(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: SubmitMessage,
-) -> Result<Snapshot<DeliveryReceipt>, StoreError> {
-    let registered = validate_target(&tx.sql, &actor, input.target.target())?;
+) -> Result<Snapshot<DeliveryReceipt>, AppError> {
+    let registered = validate_target(tx, &actor, input.target.target())?;
     if registered != input.target {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     if input.purpose.requires_new_turn()
         || (input.purpose == MessagePurpose::ReportFeedback) != input.report_ref.is_some()
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let digest = request_digest(&input);
     let key = actor_key(&actor);
-    if let Some((delivery, existing)) =
-        find_receipt(&tx.sql, &key, OPERATION, &input.submission_id)?
-    {
+    if let Some((delivery, existing)) = find_receipt(tx, &key, OPERATION, &input.submission_id)? {
         if digest.as_slice() != existing {
-            return Err(AppError::IdempotencyConflict.into());
+            return Err(AppError::IdempotencyConflict);
         }
-        return snapshot(
-            &tx.sql,
-            by_id(&tx.sql, &delivery)?
-                .ok_or(AppError::Internal)?
-                .receipt,
-        );
+        return snapshot(tx, by_id(tx, &delivery)?.ok_or(AppError::Internal)?.receipt);
     }
-    crate::hosts::recovery::cancel(
-        &tx.sql,
-        &input.target,
-        "recovery_superseded_by_user_message",
-    )?;
+    crate::hosts::recovery::cancel(tx, &input.target, "recovery_superseded_by_user_message")?;
     let current_report = input
         .report_ref
         .as_ref()
-        .map(|report| authorize_feedback(&tx.sql, input.target.run_id(), report))
+        .map(|report| authorize_feedback(tx, input.target.run_id(), report))
         .transpose()?
         .flatten();
     let (delivery_id, time) = insert_intent(
@@ -76,7 +64,7 @@ pub(in crate::hosts) fn admit(
     )?;
     emit_delivery(tx, input.target.target())?;
     snapshot(
-        &tx.sql,
+        tx,
         DeliveryReceipt {
             delivery_id,
             submission_id: input.submission_id,
@@ -94,17 +82,17 @@ pub(in crate::hosts) fn admit(
 }
 
 pub(in crate::hosts) fn insert_intent(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: &Actor,
     input: &SubmitMessage,
     operation: &str,
     digest: &[u8; 32],
     current_report: Option<&ReceiptId>,
     batch_id: Option<&str>,
-) -> Result<(DeliveryId, i64), StoreError> {
+) -> Result<(DeliveryId, i64), AppError> {
     let delivery_id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
     let key = actor_key(actor);
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
          VALUES(?1, ?2, ?3, ?4)",
         params![
@@ -123,7 +111,7 @@ pub(in crate::hosts) fn insert_intent(
         .transpose()
         .map_err(|_| AppError::Internal)?;
     let time = unix_millis().ok_or(AppError::Internal)?;
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO messages(message_id, actor_key, operation, submission_id, run_id, session_key, purpose,
                              body, receipt_id, report_hash, current_receipt_id, quoted_text, quoted_offset,
                              state, created_at_ms, updated_at_ms, followup_batch_id)
@@ -136,7 +124,7 @@ pub(in crate::hosts) fn insert_intent(
             current_report.map(|receipt| receipt.as_str()), quote.map(|q| q.text().as_str()), offset, time, batch_id,
         ],
     )?;
-    tx.sql.execute(
+    tx.execute(
         "INSERT INTO outbox(delivery_id, due_at_ms) VALUES(?1, ?2)",
         params![delivery_id.as_str(), time],
     )?;
@@ -148,7 +136,7 @@ pub(in crate::hosts) fn replay(
     db: &Connection,
     actor: Actor,
     input: MessageReplay,
-) -> Result<Option<Snapshot<DeliveryReceipt>>, StoreError> {
+) -> Result<Option<Snapshot<DeliveryReceipt>>, AppError> {
     let Some((id, stored_digest)) =
         find_receipt(db, &actor_key(&actor), OPERATION, &input.submission)?
     else {
@@ -170,7 +158,7 @@ pub(in crate::hosts) fn replay(
         .as_slice()
             != stored_digest
     {
-        return Err(AppError::IdempotencyConflict.into());
+        return Err(AppError::IdempotencyConflict);
     }
     snapshot(db, receipt).map(Some)
 }
@@ -180,13 +168,13 @@ pub(in crate::hosts) fn read_receipt(
     actor: Actor,
     target: SessionTarget,
     submission_id: SubmissionId,
-) -> Result<Snapshot<DeliveryReceipt>, StoreError> {
+) -> Result<Snapshot<DeliveryReceipt>, AppError> {
     validate_target(connection, &actor, &target)?;
     let (id, _) = find_receipt(connection, &actor_key(&actor), OPERATION, &submission_id)?
         .ok_or(AppError::NotFound)?;
     let receipt = by_id(connection, &id)?.ok_or(AppError::Internal)?.receipt;
     if receipt.target != target {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     snapshot(connection, receipt)
 }
@@ -195,10 +183,10 @@ pub(super) fn validate_target(
     connection: &Connection,
     actor: &Actor,
     target: &SessionTarget,
-) -> Result<LeadTarget, StoreError> {
+) -> Result<LeadTarget, AppError> {
     let lead = lead_for_run(connection, target.run_id())?.ok_or(AppError::NotFound)?;
     if lead.target() != target {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     allow_target(connection, actor, &lead)?;
     Ok(lead)
@@ -209,7 +197,7 @@ pub(in crate::hosts) fn find_receipt(
     key: &[u8; 32],
     operation: &str,
     submission: &SubmissionId,
-) -> Result<Option<(DeliveryId, Vec<u8>)>, StoreError> {
+) -> Result<Option<(DeliveryId, Vec<u8>)>, AppError> {
     let row = connection.query_row(
         "SELECT d.message_id, m.request_digest FROM mutation_receipts m
          JOIN messages d ON d.actor_key=m.actor_key AND d.operation=m.operation AND d.submission_id=m.submission_id

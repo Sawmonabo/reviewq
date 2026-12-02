@@ -23,7 +23,8 @@ use uuid::Uuid;
 use super::calls::{self, submit_json};
 use super::passes::{self, RUN_TARGET};
 use super::sequence;
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::followups::completion;
 use crate::followups::work::FrozenManifest;
 use crate::hosts::recovery::complete_turn;
@@ -32,14 +33,13 @@ use crate::queue::{identity_for_review, parse};
 use crate::reports::authority::for_project;
 use crate::reports::{artifact, failures};
 use crate::workspace::advance_queue;
-use crate::{SqliteStore, StoreError};
 
 pub(super) fn commit(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     commit: PublishCommit,
-) -> Result<PublishOutcome, StoreError> {
+) -> Result<PublishOutcome, AppError> {
     let PublishCommit { guard, kind } = commit;
-    let db = &tx.sql;
+    let db = &**tx;
     let run = guard.lead.run_id().as_str();
     // A closing call already stored, by a concurrent request with its call ID: the next
     // snapshot replays its acknowledgement.
@@ -70,7 +70,7 @@ pub(super) fn commit(
     // 3. The authority, or a closing call's pass or batch changed.
     let authority = for_project(db, &identity_for_review(db, guard.lead.review_id())?)?;
     if authority.as_ref() != Some(&guard.authority) {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let closing = match kind {
         CommitKind::Update(version) => return update(tx, &guard, *version),
@@ -79,7 +79,7 @@ pub(super) fn commit(
     if pass_id != guard.pass
         || pass.as_ref().and_then(|row| row.batch.as_ref()) != guard.batch.as_ref()
     {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     // 4. The assessments must cover the frozen batch.
     let manifest = guard
@@ -107,12 +107,12 @@ pub(super) fn commit(
 }
 
 fn update(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     guard: &SnapshotGuard,
     version: NewVersion,
-) -> Result<PublishOutcome, StoreError> {
+) -> Result<PublishOutcome, AppError> {
     let time = unix_millis().ok_or(AppError::Internal)?;
-    let (receipt, _) = store_version(&tx.sql, guard, &version, time)?;
+    let (receipt, _) = store_version(tx, guard, &version, time)?;
     finish(
         tx,
         &guard.lead,
@@ -124,11 +124,11 @@ fn update(
 }
 
 fn close(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     guard: &SnapshotGuard,
     closing: ClosingCommit,
     manifest: Option<&FrozenManifest>,
-) -> Result<PublishOutcome, StoreError> {
+) -> Result<PublishOutcome, AppError> {
     let ClosingCommit {
         call,
         summary,
@@ -139,7 +139,7 @@ fn close(
     let run = guard.lead.run_id().as_str();
     let (receipt, sha256, ready, outcome) = match &version {
         Some(version) => {
-            let (receipt, sha256) = store_version(&tx.sql, guard, version, time)?;
+            let (receipt, sha256) = store_version(tx, guard, version, time)?;
             let ready = version.facts.new_attention.then_some(Ready::Report);
             (
                 receipt.clone(),
@@ -151,7 +151,6 @@ fn close(
         None => {
             let receipt = guard.head.clone().ok_or(AppError::Conflict)?;
             let sha256: String = tx
-                .sql
                 .prepare_cached(
                     "SELECT a.sha256 FROM report_versions v JOIN artifacts a USING(artifact_id)
                      WHERE v.run_id=?1 AND v.receipt_id=?2",
@@ -162,12 +161,11 @@ fn close(
         }
     };
     if let Some(pass) = guard.pass {
-        tx.sql
-            .prepare_cached(
-                "UPDATE review_passes SET state='closed', closed_by='publish', closed_receipt_id=?2,
+        tx.prepare_cached(
+            "UPDATE review_passes SET state='closed', closed_by='publish', closed_receipt_id=?2,
                    closed_at_ms=?3 WHERE pass_id=?1 AND state<>'closed'",
-            )?
-            .execute(params![pass.get(), receipt.as_str(), time])?;
+        )?
+        .execute(params![pass.get(), receipt.as_str(), time])?;
     }
     let ack = SubmitReceipt {
         receipt: receipt.clone(),
@@ -175,7 +173,7 @@ fn close(
         summary,
     };
     calls::store(
-        &tx.sql,
+        tx,
         &call,
         Tool::SubmitReview,
         RUN_TARGET,
@@ -219,7 +217,7 @@ fn store_version(
     guard: &SnapshotGuard,
     version: &NewVersion,
     time: i64,
-) -> Result<(ReceiptId, ReportHash), StoreError> {
+) -> Result<(ReceiptId, ReportHash), AppError> {
     let run = guard.lead.run_id().as_str();
     let receipt: ReceiptId = parse(&Uuid::new_v4().to_string())?;
     let artifact = Uuid::new_v4().to_string();
@@ -301,9 +299,9 @@ fn store_version(
 
 /// The version's finding, section and outcome rows. Each card's columns come from the record
 /// at the guarded sequence.
-fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Result<(), StoreError> {
+fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Result<(), AppError> {
     let text = &version.composed.text;
-    let evidence = |range: &std::ops::Range<usize>| -> Result<String, StoreError> {
+    let evidence = |range: &std::ops::Range<usize>| -> Result<String, AppError> {
         let slice = text.get(range.clone()).ok_or(AppError::Internal)?;
         Ok(
             ReportHash::from_sha256(Sha256::digest(slice.as_bytes()).into())
@@ -382,20 +380,20 @@ fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Resu
 /// Resolves the run's failures and withdraws their notifications and those of earlier runs'
 /// failures, raises the ready notification and emits the change events.
 fn finish(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     receipt: &str,
     time: i64,
     ready: Option<Ready>,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let run = lead.run_id().as_str();
-    let mut alerts = failures::resolve(&tx.sql, run, receipt, time)?;
+    let mut alerts = failures::resolve(tx, run, receipt, time)?;
     alerts.extend(failures::unresolved_alerts(
-        &tx.sql,
+        tx,
         lead.review_id(),
         Some(run),
     )?);
-    let mut changed = withdraw(&tx.sql, alerts)?;
+    let mut changed = withdraw(tx, alerts)?;
     let notification = match ready {
         Some(ready) => {
             let (kind, label, occurrence) = match ready {
@@ -411,7 +409,7 @@ fn finish(
                 ),
             };
             insert_notification(
-                &tx.sql,
+                tx,
                 Observation {
                     source: NotificationSource::Report,
                     occurrence_id: occurrence.clone(),
@@ -430,7 +428,7 @@ fn finish(
     };
     changed.extend(notification);
     publish(tx, &changed)?;
-    advance_queue(&tx.sql)?;
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Queue,
         ResourceKey::Review(Some(lead.review_id().clone())),
@@ -445,6 +443,6 @@ pub(super) async fn index(
     store: &SqliteStore,
     run: RunId,
     receipt: ReceiptId,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     store.cache_report_display(run, receipt).await
 }

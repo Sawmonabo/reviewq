@@ -184,7 +184,7 @@ fn publish_is_conditional() {
         assert_eq!(history.value.items.len(), 1);
         let completed: (String, String) = store
             .read(|db| {
-                Ok(db.query_row(
+                Ok::<_, AppError>(db.query_row(
                     "SELECT b.state, r.kind FROM followup_batches b
                      JOIN followup_results r USING(review_id, batch_id) WHERE b.batch_id='batch'",
                     [],
@@ -398,7 +398,7 @@ async fn select_thread(store: &SqliteStore, receipt: &str) {
     let receipt = receipt.to_owned();
     store
         .write(move |tx| {
-            tx.sql.execute_batch(
+            tx.execute_batch(
                 "INSERT INTO followup_monitors(review_id,run_id,generation,state,reviewer_id,binding_verified,updated_at_ms)
                  VALUES('review','run',1,'enabled','7',1,0);
                  INSERT INTO followup_threads(review_id,generation,original_note_id,discussion_id,reviewer_id,selected)
@@ -411,14 +411,14 @@ async fn select_thread(store: &SqliteStore, receipt: &str) {
                    VALUES(1,'RQ-41','Bound invoice retries','RQ',1,'Open');
                  INSERT INTO scoped_review_issues VALUES('review',1,'RQ-41');",
             )?;
-            tx.sql.execute(
+            tx.execute(
                 "INSERT INTO followup_batches(batch_id,review_id,run_id,lead_session_key,generation,state,source_sha,
                    base_receipt_id,disposition_version,private_manifest,authority_verified,holds_slot,submission_id,
                    native_turn_id,first_observed_at_ms,latest_observed_at_ms)
                  VALUES('batch','review','run','claude:lead',1,'executing',?1,?2,1,?3,1,1,'submission','turn-1',0,0)",
                 rusqlite::params![SHA, receipt, manifest],
             )?;
-            crate::ledger::passes::open_for_batch(&tx.sql, &"review".parse().unwrap(), "batch", 0)
+            crate::ledger::passes::open_for_batch(tx, &"review".parse().unwrap(), "batch", 0)
         })
         .await
         .unwrap();
@@ -519,7 +519,7 @@ async fn versions(store: &SqliteStore) -> Vec<String> {
                  ORDER BY c.depth DESC",
             )?;
             let kinds = statement.query_map([], |row| row.get(0))?;
-            Ok(kinds.collect::<Result<_, _>>()?)
+            Ok::<_, AppError>(kinds.collect::<Result<_, _>>()?)
         })
         .await
         .unwrap()

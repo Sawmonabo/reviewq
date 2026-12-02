@@ -7,17 +7,16 @@ use reviewq_protocol::events::ResourceKey;
 use rusqlite::{OptionalExtension, params};
 
 use super::workflow::ensure_lead;
-use crate::StoreError;
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::queue::parse;
 use crate::workspace::advance_queue;
 
 pub(super) fn record(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     child: ProvenClaudeChild,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     ensure_lead(db, &lead)?;
     let root = lead.binding().identity();
     let native = child.binding.identity();
@@ -25,7 +24,7 @@ pub(super) fn record(
         || root.provider() != native.provider()
         || native.native_id() == root.native_id()
     {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     let profile = root.profile().as_path().as_os_str().as_bytes();
     let run = lead.run_id().as_str();
@@ -44,7 +43,7 @@ pub(super) fn record(
     )?;
     let sequence = i64::try_from(child.sequence).map_err(|_| AppError::InvalidRequest)?;
     if !live || sequence <= 0 {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let (phase, _) = super::super::activity_columns(Some(child.activity));
     let id = native.native_id().as_str();
@@ -52,7 +51,7 @@ pub(super) fn record(
     let source = child.source.as_path().as_os_str().as_bytes();
     let key = format!("claude:{}:{id}", root.native_id());
     if key == parent {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     let changed = db.execute(
         "INSERT INTO sessions(session_key,run_id,provider,profile,native_id,cwd,source_path,host_activity,parent_session_key)

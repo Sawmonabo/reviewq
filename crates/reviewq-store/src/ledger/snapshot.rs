@@ -23,16 +23,15 @@ use super::calls::{self, submit_from};
 use super::passes::{self, PassRow, RUN_TARGET};
 use super::rows::{self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, section_order};
 use super::{caller, sequence};
-use crate::StoreError;
 use crate::queue::{identity_for_review, lead_for_run, parse, text};
 use crate::reports::authority::for_project;
 
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
 /// the caller records.
-pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingRead, StoreError> {
+pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingRead, AppError> {
     let caller = caller::resolve(db, binding)?;
     if caller.role() != CallerRole::Lead {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     if let Some((stored, _)) = calls::replay(db, &caller, Tool::SubmitReview, RUN_TARGET)? {
         return Ok(ClosingRead::Replayed(submit_from(&stored)?.0));
@@ -69,7 +68,7 @@ pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
     let last_closing = calls::last_closing(db, caller.lead.run_id().as_str())?
         .map(|(result, sequence, _)| {
             let (ack, assessments) = submit_from(&rows::from_json(&result)?)?;
-            Ok::<_, StoreError>(LastClosing {
+            Ok::<_, AppError>(LastClosing {
                 ack,
                 sequence: Revision::try_from(sequence).map_err(|_| AppError::Internal)?,
                 assessments,
@@ -83,11 +82,7 @@ pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
     })))
 }
 
-fn refused(
-    db: &Connection,
-    run: RunId,
-    binding: &CallBinding,
-) -> Result<RefusedClosing, StoreError> {
+fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<RefusedClosing, AppError> {
     let pass = passes::current(db, run.as_str())?.map(|row| row.id);
     Ok(RefusedClosing {
         sequence: sequence(db, run.as_str())?,
@@ -98,13 +93,13 @@ fn refused(
 }
 
 /// An update's snapshot. `NotFound` for an unknown run, `Conflict` without authority.
-pub(super) fn update(db: &Connection, run: &RunId) -> Result<LedgerSnapshot, StoreError> {
+pub(super) fn update(db: &Connection, run: &RunId) -> Result<LedgerSnapshot, AppError> {
     let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
-    read(db, lead)?.ok_or_else(|| AppError::Conflict.into())
+    read(db, lead)?.ok_or(AppError::Conflict)
 }
 
 /// The snapshot of `lead`'s run, or `None` when its project no longer has authority.
-fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, StoreError> {
+fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, AppError> {
     let Some(authority) = for_project(db, &identity_for_review(db, lead.review_id())?)? else {
         return Ok(None);
     };
@@ -178,7 +173,7 @@ fn cover(
     lead: &LeadTarget,
     batch: Option<&reviewq_app::ledger::FrozenBatch>,
     findings: &[SnapshotFinding],
-) -> Result<CoverFacts, StoreError> {
+) -> Result<CoverFacts, AppError> {
     let review = lead.review_id().as_str();
     let (origin, project_path, iid, mr_title): (String, String, i64, String) = db
         .prepare_cached("SELECT origin, project_path, iid, title FROM reviews WHERE review_id=?1")?
@@ -221,7 +216,7 @@ fn thread_notes(
     db: &Connection,
     review: &str,
     findings: &[SnapshotFinding],
-) -> Result<HashMap<String, String>, StoreError> {
+) -> Result<HashMap<String, String>, AppError> {
     let named: BTreeSet<&str> = findings
         .iter()
         .flat_map(|finding| {
@@ -290,7 +285,7 @@ fn findings(
     since: i64,
     touched: &Touched,
     disposition: Revision,
-) -> Result<Vec<SnapshotFinding>, StoreError> {
+) -> Result<Vec<SnapshotFinding>, AppError> {
     let run = lead.run_id().as_str();
     let mut parent: HashMap<u32, ParentFinding> = HashMap::new();
     if let Some(head) = head {
@@ -363,7 +358,7 @@ fn dispositions(
     db: &Connection,
     run: &str,
     at: Revision,
-) -> Result<HashMap<u32, FindingDisposition>, StoreError> {
+) -> Result<HashMap<u32, FindingDisposition>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT d.finding_id, d.blocking, d.publication, d.reason FROM finding_dispositions d
          WHERE d.run_id=?1 AND d.removed=0 AND d.disposition_version=(
@@ -387,10 +382,7 @@ fn dispositions(
 }
 
 /// The discussions the run's follow-up monitor links to each finding, by finding number.
-fn discussions(
-    db: &Connection,
-    lead: &LeadTarget,
-) -> Result<HashMap<u32, Vec<String>>, StoreError> {
+fn discussions(db: &Connection, lead: &LeadTarget) -> Result<HashMap<u32, Vec<String>>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT DISTINCT tf.finding_id, t.discussion_id FROM followup_monitors m
          JOIN followup_thread_findings tf ON tf.review_id=m.review_id AND tf.generation=m.generation
@@ -414,7 +406,7 @@ fn discussions(
 }
 
 /// The run's notes: fixed sections in their order, then extra notes in the order first saved.
-fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, StoreError> {
+fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, AppError> {
     let sql = format!(
         "SELECT {NOTE_COLUMNS}, n.first_sequence FROM ledger_notes n
          JOIN ledger_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence

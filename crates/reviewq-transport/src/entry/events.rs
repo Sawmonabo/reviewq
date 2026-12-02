@@ -39,7 +39,7 @@ pub(super) async fn feed(
     let updates = entry.commits.clone();
     let after = match after {
         Some(value) => value.parse().map_err(|_| AppError::InvalidRequest)?,
-        None => *updates.borrow(),
+        None => entry.committed()?,
     };
     let permit = entry
         .event_slots
@@ -61,7 +61,7 @@ pub(super) async fn feed(
 
 struct Feed {
     entry: Arc<Entry>,
-    updates: watch::Receiver<EventCursor>,
+    updates: watch::Receiver<u64>,
     shutdown: watch::Receiver<bool>,
     after: EventCursor,
     pending: VecDeque<(EventCursor, Invalidation)>,

@@ -1,5 +1,6 @@
 //! Persist native-discovered descendants under an already bound Codex parent.
 
+use reviewq_app::access::AppError;
 use reviewq_app::history::HistorySession;
 use reviewq_app::hosts::identity::HostProvider;
 use reviewq_app::notifications::DiscoveredChildren;
@@ -8,14 +9,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::{activity_columns, bytes, metadata};
-use crate::StoreError;
 use crate::queue::parse;
 
 pub(crate) fn record(
     db: &Connection,
     parent: &HistorySession,
     page: DiscoveredChildren,
-) -> Result<Vec<SessionKey>, StoreError> {
+) -> Result<Vec<SessionKey>, AppError> {
     let parent_key = parent.target.session_key().as_str();
     let run = parent.target.run_id().as_str();
     let owner = parent.binding.identity();

@@ -164,7 +164,7 @@ pub(super) async fn claude_registration(
             value.value.as_ref().map(selection).transpose()?,
             value.cursor,
         ),
-        None => (None, *entry.commits.borrow()),
+        None => (None, entry.committed()?),
     };
     let pending_launch =
         registration.is_none() && entry.store.pending_claude_launch(context).await?;

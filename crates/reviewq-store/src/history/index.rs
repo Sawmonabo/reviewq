@@ -6,7 +6,6 @@ use reviewq_app::history::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::history_session;
-use crate::StoreError;
 
 const MAX_GROUPS: usize = 32;
 
@@ -14,7 +13,7 @@ pub(super) fn read(
     db: &Connection,
     source: &HistorySession,
     start_offset: u64,
-) -> Result<Option<PromptOverviewCheckpoint>, StoreError> {
+) -> Result<Option<PromptOverviewCheckpoint>, AppError> {
     ensure_source(db, source)?;
     let key = source.target.session_key().as_str();
     let mut prepared = db.prepare_cached(
@@ -82,7 +81,7 @@ pub(super) fn remember(
     source: &HistorySession,
     expected: Option<SourceAnchor>,
     checkpoint: PromptOverviewCheckpoint,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     ensure_source(db, source)?;
     let key = source.target.session_key().as_str();
     let start = sql(checkpoint.start_offset)?;
@@ -104,7 +103,7 @@ pub(super) fn remember(
         || checkpoint.first_ordinal == 0
         || checkpoint.total < checkpoint.first_ordinal - 1
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let next = checkpoint
         .next
@@ -138,7 +137,7 @@ pub(super) fn remember(
             || group.first < checkpoint.first_ordinal
             || group.last > checkpoint.total
         {
-            return Err(AppError::InvalidRequest.into());
+            return Err(AppError::InvalidRequest);
         }
         insert.execute(params![
             key,
@@ -163,7 +162,7 @@ pub(super) fn remember(
     Ok(())
 }
 
-fn ensure_source(db: &Connection, source: &HistorySession) -> Result<(), StoreError> {
+fn ensure_source(db: &Connection, source: &HistorySession) -> Result<(), AppError> {
     let current = history_session(
         db,
         &Actor::local_operator(),
@@ -171,17 +170,17 @@ fn ensure_source(db: &Connection, source: &HistorySession) -> Result<(), StoreEr
         source.target.session_key().clone(),
     )?;
     if current != *source {
-        return Err(AppError::CursorExpired.into());
+        return Err(AppError::CursorExpired);
     }
     Ok(())
 }
 
-fn integer(value: i64) -> Result<u64, StoreError> {
-    u64::try_from(value).map_err(|_| AppError::Internal.into())
+fn integer(value: i64) -> Result<u64, AppError> {
+    u64::try_from(value).map_err(|_| AppError::Internal)
 }
-fn sql(value: u64) -> Result<i64, StoreError> {
-    i64::try_from(value).map_err(|_| AppError::InvalidRequest.into())
+fn sql(value: u64) -> Result<i64, AppError> {
+    i64::try_from(value).map_err(|_| AppError::InvalidRequest)
 }
-fn witness(bytes: Vec<u8>) -> Result<[u8; 32], StoreError> {
-    bytes.try_into().map_err(|_| AppError::Internal.into())
+fn witness(bytes: Vec<u8>) -> Result<[u8; 32], AppError> {
+    bytes.try_into().map_err(|_| AppError::Internal)
 }

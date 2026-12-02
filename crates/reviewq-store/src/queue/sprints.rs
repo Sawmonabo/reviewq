@@ -7,9 +7,9 @@ use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, params};
 
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::workspace::{advance_queue, operator, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 impl SprintStore for SqliteStore {
     fn unloaded_sprints(
@@ -19,10 +19,9 @@ impl SprintStore for SqliteStore {
         pairs: Vec<SprintPair>,
     ) -> AppFuture<'_, Snapshot<Vec<SprintPair>>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             self.read(move |db| snapshot(db, unloaded(db, settings, pairs)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -33,7 +32,7 @@ impl SprintStore for SqliteStore {
         loaded: Vec<LoadedSprint>,
     ) -> AppFuture<'_, Snapshot<Vec<SprintPair>>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             self.write(move |tx| {
                 let pairs = loaded
                     .iter()
@@ -42,18 +41,17 @@ impl SprintStore for SqliteStore {
                         sprint: entry.sprint.id,
                     })
                     .collect::<Vec<_>>();
-                let missing = unloaded(&tx.sql, settings, pairs)?
+                let missing = unloaded(tx, settings, pairs)?
                     .into_iter()
                     .collect::<BTreeSet<_>>();
                 if !missing.is_empty() {
-                    insert(&tx.sql, loaded, missing)?;
-                    advance_queue(&tx.sql)?;
+                    insert(tx, loaded, missing)?;
+                    advance_queue(tx)?;
                     tx.emit(&[ResourceKey::Queue])?;
                 }
-                snapshot(&tx.sql, loaded_pairs(&tx.sql)?)
+                snapshot(tx, loaded_pairs(tx)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -62,7 +60,7 @@ fn insert(
     db: &Connection,
     loaded: Vec<LoadedSprint>,
     missing: BTreeSet<SprintPair>,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let mut members: usize = db
         .query_row("SELECT count(*) FROM loaded_sprint_issues", [], |row| {
             row.get::<_, i64>(0)
@@ -81,7 +79,7 @@ fn insert(
         }
         members = members.saturating_add(entry.tickets.len());
         if members > 16_384 {
-            return Err(AppError::PayloadTooLarge.into());
+            return Err(AppError::PayloadTooLarge);
         }
         let (board, id) = numbers(pair)?;
         add.execute(params![board, id, entry.sprint.label])?;
@@ -96,12 +94,12 @@ fn unloaded(
     db: &Connection,
     settings: Revision,
     pairs: Vec<SprintPair>,
-) -> Result<Vec<SprintPair>, StoreError> {
+) -> Result<Vec<SprintPair>, AppError> {
     if settings_revision(db)? != settings {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     if pairs.len() > 32 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let mut current = loaded_pairs(db)?.into_iter().collect::<BTreeSet<_>>();
     let mut exists=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM settings_boards WHERE board_id=?1 AND enabled=1 AND kind='scrum')")?;
@@ -109,19 +107,19 @@ fn unloaded(
     for pair in pairs {
         let (board, _) = numbers(pair)?;
         if !exists.query_row([board], |row| row.get::<_, bool>(0))? {
-            return Err(AppError::NotFound.into());
+            return Err(AppError::NotFound);
         }
         if current.insert(pair) {
             missing.push(pair);
         }
     }
     if current.len() > 32 {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     Ok(missing)
 }
 
-fn loaded_pairs(db: &Connection) -> Result<Vec<SprintPair>, StoreError> {
+fn loaded_pairs(db: &Connection) -> Result<Vec<SprintPair>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT board_id,sprint_id FROM loaded_sprints ORDER BY board_id,sprint_id",
     )?;

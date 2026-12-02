@@ -5,17 +5,16 @@ use reviewq_app::reports::QuoteResolution;
 use rusqlite::Connection;
 
 use super::{Version, raw, read_count};
-use crate::StoreError;
 
 pub(super) fn resolve(
     connection: &Connection,
     version: &Version,
     text: &str,
-) -> Result<QuoteResolution, StoreError> {
+) -> Result<QuoteResolution, AppError> {
     let stats = &version.summary.stats;
     stats.require_markdown_budget()?;
     if text.trim().is_empty() {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
 
     let mut first = None;
@@ -31,12 +30,12 @@ pub(super) fn resolve(
     let mut rows = statement.query([&version.artifact_id])?;
     while let Some(row) = rows.next()? {
         if read_count(row, 0)? != bytes || read_count(row, 1)? != scalars {
-            return Err(AppError::Internal.into());
+            return Err(AppError::Internal);
         }
         let chunk = raw(row, 2)?;
         bytes += chunk.len() as u64;
         if bytes > stats.byte_length {
-            return Err(AppError::Internal.into());
+            return Err(AppError::Internal);
         }
         let chunk = str::from_utf8(chunk).map_err(|_| AppError::Internal)?;
         let window = if carry.is_empty() {
@@ -65,7 +64,7 @@ pub(super) fn resolve(
         }
     }
     if bytes != stats.byte_length || scalars != stats.total_code_points {
-        return Err(AppError::Internal.into());
+        return Err(AppError::Internal);
     }
     Ok(match first {
         Some(offset) => QuoteResolution::Unique {

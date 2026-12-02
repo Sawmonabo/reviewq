@@ -14,11 +14,11 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::queue::{identity_for_review, lead_for_run, parse};
 use crate::workspace::{advance_queue, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 mod dispatch;
 mod managed;
@@ -35,9 +35,7 @@ impl RecoveryStore for SqliteStore {
     fn recovery_preferences(&self, actor: Actor) -> AppFuture<'_, Snapshot<Preferences>> {
         Box::pin(async move {
             operator(&actor)?;
-            self.read(|db| snapshot(db, preferences(db)?))
-                .await
-                .map_err(StoreError::app)
+            self.read(|db| snapshot(db, preferences(db)?)).await
         })
     }
 
@@ -51,7 +49,6 @@ impl RecoveryStore for SqliteStore {
             operator(&actor)?;
             self.write(move |tx| set_preferences(tx, expected, automatic))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -70,7 +67,6 @@ impl RecoveryStore for SqliteStore {
                 snapshot(db, if codex { latest(db, &lead)? } else { None })
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -85,22 +81,22 @@ impl RecoveryStore for SqliteStore {
         Box::pin(async move {
             operator(&actor)?;
             self.write(move |tx| {
-                let lead=target(&tx.sql,&actor,&run,&session)?;
-                let current=latest(&tx.sql,&lead)?.ok_or(AppError::NotFound)?;
-                if current.id!=episode_id || current.revision!=expected {return Err(AppError::StaleRevision.into());}
+                let lead=target(tx,&actor,&run,&session)?;
+                let current=latest(tx,&lead)?.ok_or(AppError::NotFound)?;
+                if current.id!=episode_id || current.revision!=expected {return Err(AppError::StaleRevision);}
                 if matches!(current.state,reviewq_app::hosts::recovery::RecoveryState::Complete | reviewq_app::hosts::recovery::RecoveryState::Cancelled) {
-                    return snapshot(&tx.sql,current);
+                    return snapshot(tx,current);
                 }
-                let changed=tx.sql.execute(
+                let changed=tx.execute(
                     "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_operator',
                         due_at_ms=NULL,revision=revision+1
                      WHERE episode_id=?1 AND run_id=?2 AND lead_session_key=?3 AND revision=?4",
                     params![episode_id,run.as_str(),session.as_str(),expected.as_sqlite_integer()],
                 )?;
-                if changed!=1 {return Err(AppError::StaleRevision.into());}
+                if changed!=1 {return Err(AppError::StaleRevision);}
                 emit(tx,&lead)?;
-                snapshot(&tx.sql,latest(&tx.sql,&lead)?.ok_or(AppError::NotFound)?)
-            }).await.map_err(StoreError::app)
+                snapshot(tx,latest(tx,&lead)?.ok_or(AppError::NotFound)?)
+            }).await
         })
     }
 
@@ -108,10 +104,9 @@ impl RecoveryStore for SqliteStore {
         Box::pin(async move {
             self.write(|tx| {
                 retire_obsolete(tx)?;
-                due(&tx.sql)
+                due(tx)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -123,7 +118,7 @@ impl RecoveryStore for SqliteStore {
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             self.write(move |tx| {
-                let changed=tx.sql.execute(
+                let changed=tx.execute(
                     "UPDATE recovery_episodes SET state=CASE WHEN ?3 THEN 'cancelled' ELSE state END,
                         reason=?4,due_at_ms=CASE WHEN ?3 THEN NULL ELSE ?5 END,
                         revision=revision+(reason IS NOT ?4 OR ?3)
@@ -139,16 +134,12 @@ impl RecoveryStore for SqliteStore {
                     }
                 }
                 Ok(())
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
     fn reserve_recovery(&self, input: PreparedRecovery) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.write(move |tx| dispatch::reserve(tx, input))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.write(move |tx| dispatch::reserve(tx, input)).await })
     }
 
     fn interrupt_target(
@@ -161,7 +152,6 @@ impl RecoveryStore for SqliteStore {
             operator(&actor)?;
             self.read(move |db| snapshot(db, managed::target(db, &actor, &run, &session)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -176,16 +166,11 @@ impl RecoveryStore for SqliteStore {
             operator(&actor)?;
             self.write(move |tx| managed::claim(tx, actor, run, session, turn))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
     fn check_interrupt(&self, claim: InterruptClaim) -> AppFuture<'_, ()> {
-        Box::pin(async move {
-            self.read(move |db| managed::check(db, &claim))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| managed::check(db, &claim)).await })
     }
 
     fn finish_interrupt(
@@ -196,9 +181,9 @@ impl RecoveryStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| {
                 if state==InterruptState::Reserved || !claim.acquired && state!=InterruptState::Interrupted {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
-                let changed = tx.sql.execute(
+                let changed = tx.execute(
                     "UPDATE managed_interrupts SET state=?4,updated_at_ms=?5 WHERE run_id=?1
                      AND lead_session_key=?2 AND native_turn_id=?3 AND state IN ('reserved','uncertain')
                      AND native_job_id IS ?6",
@@ -212,18 +197,17 @@ impl RecoveryStore for SqliteStore {
                     ],
                 )?;
                 if changed!=1 {
-                    let current:String=tx.sql.query_row(
+                    let current:String=tx.query_row(
                         "SELECT state FROM managed_interrupts WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3",
                         params![claim.target.run_id().as_str(),claim.target.session_key().as_str(),claim.turn.as_str()],|row|row.get(0),
                     )?;
-                    if current!=state.to_string() {return Err(AppError::Conflict.into());}
+                    if current!=state.to_string() {return Err(AppError::Conflict);}
                 } else {
                     emit(tx,&claim.target)?;
                 }
-                snapshot(&tx.sql, state)
+                snapshot(tx, state)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
@@ -241,10 +225,10 @@ fn target(
     actor: &Actor,
     run: &RunId,
     session: &SessionKey,
-) -> Result<LeadTarget, StoreError> {
+) -> Result<LeadTarget, AppError> {
     let lead = lead(db, actor, run, session)?;
     if lead.binding().identity().provider() != HostProvider::Codex {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     Ok(lead)
 }
@@ -255,16 +239,16 @@ fn lead(
     actor: &Actor,
     run: &RunId,
     session: &SessionKey,
-) -> Result<LeadTarget, StoreError> {
+) -> Result<LeadTarget, AppError> {
     let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
     if lead.session_key() != session {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     super::allow_target(db, actor, &lead)?;
     Ok(lead)
 }
 
-fn preferences(db: &Connection) -> Result<Preferences, StoreError> {
+fn preferences(db: &Connection) -> Result<Preferences, AppError> {
     let (revision, automatic) = db
         .query_row(
             "SELECT revision,automatic FROM recovery_preferences WHERE singleton=1",
@@ -280,14 +264,14 @@ fn preferences(db: &Connection) -> Result<Preferences, StoreError> {
 }
 
 fn set_preferences(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     expected: Revision,
     automatic: bool,
-) -> Result<Snapshot<Preferences>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<Preferences>, AppError> {
+    let db = &**tx;
     let old = preferences(db)?;
     if old.revision != expected {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     if old.automatic == automatic {
         return snapshot(db, old);
@@ -311,14 +295,14 @@ fn set_preferences(
         )?;
     }
     tx.delivery_changed = true;
-    advance_queue(&tx.sql)?;
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Settings,
         ResourceKey::Queue,
         ResourceKey::Run(None),
     ])?;
     snapshot(
-        &tx.sql,
+        tx,
         Preferences {
             revision: next,
             automatic,
@@ -327,11 +311,11 @@ fn set_preferences(
 }
 
 pub(crate) fn observe_failure(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     session: &HistorySession,
     failure: NativeFailure,
-) -> Result<(), StoreError> {
-    let db = &tx.sql;
+) -> Result<(), AppError> {
+    let db = &**tx;
     let lease = &session.target;
     let Some(lead) = lead_for_run(db, lease.run_id())? else {
         return Ok(());
@@ -423,11 +407,11 @@ pub(crate) fn observe_failure(
 }
 
 pub(crate) fn complete_turn(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     turn: &TurnId,
-) -> Result<(), StoreError> {
-    let changed=tx.sql.execute(
+) -> Result<(), AppError> {
+    let changed=tx.execute(
         "UPDATE recovery_episodes SET state='complete',reason=NULL,due_at_ms=NULL,revision=revision+1
          WHERE run_id=?1 AND lead_session_key=?2 AND (failed_turn_id=?3 OR resumed_turn_id=?3)
            AND state IN ('waiting','disabled','queued','started')",
@@ -439,7 +423,7 @@ pub(crate) fn complete_turn(
     Ok(())
 }
 
-fn cancel_interrupted(db: &Connection, lead: &LeadTarget, turn: &TurnId) -> Result<(), StoreError> {
+fn cancel_interrupted(db: &Connection, lead: &LeadTarget, turn: &TurnId) -> Result<(), AppError> {
     db.execute(
         "UPDATE recovery_episodes SET state='cancelled',reason='recovery_cancelled_by_interrupt',due_at_ms=NULL,revision=revision+1
          WHERE run_id=?1 AND lead_session_key=?2 AND (failed_turn_id=?3 OR resumed_turn_id=?3)
@@ -449,7 +433,7 @@ fn cancel_interrupted(db: &Connection, lead: &LeadTarget, turn: &TurnId) -> Resu
     Ok(())
 }
 
-pub(crate) fn cancel(db: &Connection, lead: &LeadTarget, reason: &str) -> Result<(), StoreError> {
+pub(crate) fn cancel(db: &Connection, lead: &LeadTarget, reason: &str) -> Result<(), AppError> {
     db.execute(
         "UPDATE recovery_episodes SET state='cancelled',reason=?3,due_at_ms=NULL,revision=revision+1
          WHERE run_id=?1 AND lead_session_key=?2 AND state IN ('waiting','disabled','queued','started','uncertain')",
@@ -458,7 +442,7 @@ pub(crate) fn cancel(db: &Connection, lead: &LeadTarget, reason: &str) -> Result
     Ok(())
 }
 
-fn latest(db: &Connection, lead: &LeadTarget) -> Result<Option<Episode>, StoreError> {
+fn latest(db: &Connection, lead: &LeadTarget) -> Result<Option<Episode>, AppError> {
     let mut query=db.prepare_cached(
         "SELECT episode_id,revision,failed_turn_id,kind,state,reason,due_at_ms FROM recovery_episodes
          WHERE run_id=?1 AND lead_session_key=?2 ORDER BY observed_at_ms DESC,episode_id DESC LIMIT 1"
@@ -467,7 +451,7 @@ fn latest(db: &Connection, lead: &LeadTarget) -> Result<Option<Episode>, StoreEr
     rows.next()?.map(|row| decode(row, 6)).transpose()
 }
 
-fn retire_obsolete(tx: &mut WriteTx<'_>) -> Result<(), StoreError> {
+fn retire_obsolete(tx: &mut WriteTransaction<'_>) -> Result<(), AppError> {
     let sql = format!(
         "UPDATE recovery_episodes SET state='cancelled',reason='recovery_binding_changed',
              due_at_ms=NULL,revision=revision+1
@@ -476,15 +460,15 @@ fn retire_obsolete(tx: &mut WriteTx<'_>) -> Result<(), StoreError> {
              WHERE e.state IN ('waiting','disabled','queued') AND NOT ({IN_SCOPE})
              ORDER BY e.observed_at_ms,e.episode_id LIMIT 32)",
     );
-    if tx.sql.execute(&sql, [])? > 0 {
+    if tx.execute(&sql, [])? > 0 {
         tx.delivery_changed = true;
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         tx.emit(&[ResourceKey::Queue, ResourceKey::Run(None)])?;
     }
     Ok(())
 }
 
-fn due(db: &Connection) -> Result<Vec<Candidate>, StoreError> {
+fn due(db: &Connection) -> Result<Vec<Candidate>, AppError> {
     if !preferences(db)?.automatic {
         return Ok(Vec::new());
     }
@@ -532,7 +516,7 @@ fn due(db: &Connection) -> Result<Vec<Candidate>, StoreError> {
     Ok(output)
 }
 
-fn decode(row: &Row<'_>, due_column: usize) -> Result<Episode, StoreError> {
+fn decode(row: &Row<'_>, due_column: usize) -> Result<Episode, AppError> {
     Ok(Episode {
         id: row.get(0)?,
         revision: revision_for(row.get(1)?)?,
@@ -544,12 +528,12 @@ fn decode(row: &Row<'_>, due_column: usize) -> Result<Episode, StoreError> {
     })
 }
 
-fn revision_for(value: i64) -> Result<Revision, StoreError> {
-    Revision::try_from(value).map_err(|_| AppError::Internal.into())
+fn revision_for(value: i64) -> Result<Revision, AppError> {
+    Revision::try_from(value).map_err(|_| AppError::Internal)
 }
 
-fn emit(tx: &mut WriteTx<'_>, lead: &LeadTarget) -> Result<(), StoreError> {
-    advance_queue(&tx.sql)?;
+fn emit(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), AppError> {
+    advance_queue(tx)?;
     tx.emit(&[
         ResourceKey::Queue,
         ResourceKey::Run(Some(lead.run_id().clone())),

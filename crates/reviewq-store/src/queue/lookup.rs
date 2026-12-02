@@ -14,8 +14,8 @@ use super::{
     allow_review, check_limit, find_review_id, identity_for_review, lead_for_run, management,
     parse, scope, settings_revision, snapshot, source_for_review, text,
 };
+use crate::SqliteStore;
 use crate::refresh::read_sync;
-use crate::{SqliteStore, StoreError};
 
 impl ReviewLookup for SqliteStore {
     fn management_reviews(
@@ -33,7 +33,6 @@ impl ReviewLookup for SqliteStore {
                 snapshot(tx, page)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -48,7 +47,6 @@ impl ReviewLookup for SqliteStore {
             check_limit(limit)?;
             self.read(move |tx| snapshot(tx, management::runs(tx, actor, review, offset, limit)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -61,16 +59,11 @@ impl ReviewLookup for SqliteStore {
                 Ok(id)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
     fn known_review(&self, address: MergeRequestAddress) -> AppFuture<'_, Option<ReviewSource>> {
-        Box::pin(async move {
-            self.read(move |db| known_review(db, &address))
-                .await
-                .map_err(StoreError::app)
-        })
+        Box::pin(async move { self.read(move |db| known_review(db, &address)).await })
     }
 
     fn authorized_source(
@@ -85,7 +78,6 @@ impl ReviewLookup for SqliteStore {
                 snapshot(db, (settings_revision(db)?, source))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -114,7 +106,6 @@ impl ReviewLookup for SqliteStore {
                 Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -135,7 +126,7 @@ impl ReviewLookup for SqliteStore {
                     |row| row.get::<_, String>(0),
                 ).optional()?.ok_or(AppError::NotFound)?;
                 parse(&id)
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 
@@ -154,7 +145,7 @@ impl ReviewLookup for SqliteStore {
                     Some(id) => {
                         let lead = lead_for_run(tx, &id)?.ok_or(AppError::NotFound)?;
                         if lead.review_id() != &review_id {
-                            return Err(AppError::NotFound.into());
+                            return Err(AppError::NotFound);
                         }
                         Some(lead)
                     }
@@ -167,7 +158,7 @@ impl ReviewLookup for SqliteStore {
                     }
                 };
                 snapshot(tx, SelectedLead::new(review_id, chosen)?)
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 }
@@ -175,7 +166,7 @@ impl ReviewLookup for SqliteStore {
 fn known_review(
     db: &Connection,
     address: &MergeRequestAddress,
-) -> Result<Option<ReviewSource>, StoreError> {
+) -> Result<Option<ReviewSource>, AppError> {
     let sync = read_sync(db, settings_revision(db)?)?;
     if sync.last_success_at_ms.is_none() || sync.error.is_some() {
         return Ok(None);
@@ -205,6 +196,7 @@ fn known_review(
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use reviewq_app::access::AppError;
     use reviewq_app::git_hosting::GitLabOrigin;
     use reviewq_app::queue::ReviewLookup;
     use reviewq_app::sources::MergeRequestAddress;
@@ -225,10 +217,10 @@ mod tests {
             std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
             let path = AbsolutePath::from_canonical(temp.path().join("known.sqlite3")).unwrap();
-            let store = SqliteStore::open(path).await.unwrap();
+            let store = SqliteStore::open(path, reviewq_protocol::tools::deadlines::LONG).await.unwrap();
             store
                 .write(|tx| {
-                    tx.sql.execute_batch(
+                    tx.execute_batch(
                         "INSERT INTO configured_projects VALUES('https://git.example',1);
                          INSERT INTO source_refresh(singleton,attempt,settings_revision,started_at_ms,last_success_at_ms,active)
                            SELECT 1,1,settings_revision,0,0,0 FROM service_state;
@@ -242,7 +234,7 @@ mod tests {
                          INSERT INTO review_discoveries VALUES('current'),('foreign'),('merged'),('renamed');
                          INSERT INTO review_tracking VALUES('tracked');",
                     )?;
-                    Ok(())
+                    Ok::<_, AppError>(())
                 })
                 .await
                 .unwrap();
@@ -262,9 +254,9 @@ mod tests {
             assert_eq!(known("billing/api", "8").await, None);
             store
                 .write(|tx| {
-                    tx.sql
+                    tx
                         .execute("UPDATE source_refresh SET error='unavailable'", [])?;
-                    Ok(())
+                    Ok::<_, AppError>(())
                 })
                 .await
                 .unwrap();

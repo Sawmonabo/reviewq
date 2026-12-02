@@ -7,9 +7,9 @@ use reviewq_protocol::ids::numbers::EventCursor;
 use rusqlite::{Connection, params};
 
 use super::{check_observation, save_observations, source_for_review};
+use crate::SqliteStore;
 use crate::events::snapshot;
 use crate::workspace::{advance_queue, configured, operator, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 impl TrackingStore for SqliteStore {
     fn track(
@@ -18,49 +18,49 @@ impl TrackingStore for SqliteStore {
         input: TrackReview,
     ) -> AppFuture<'_, Snapshot<TrackedReviewReceipt>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             self.write(move |tx| {
-                let db = &tx.sql;
+                let db = &**tx;
                 if settings_revision(db)? != input.settings {
-                    return Err(AppError::StaleRevision.into());
+                    return Err(AppError::StaleRevision);
                 }
                 if !configured(db, &input.review.identity)? {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
                 check_observation(db, input.before, &input.review)?;
                 let id = save_observations(tx, std::slice::from_ref(&input.review))?
                     .into_iter().next().ok_or(AppError::Internal)?;
-                let review = source_for_review(&tx.sql, &id)?;
+                let review = source_for_review(tx, &id)?;
                 if review.head_sha != input.review.head_sha {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
-                let mut changed = tx.sql.execute(
+                let mut changed = tx.execute(
                     "INSERT INTO review_tracking VALUES (?1) ON CONFLICT DO NOTHING",
                     [id.as_str()],
                 )? != 0;
                 for ticket in input.tickets {
-                    let affected = tx.sql.prepare_cached(
+                    let affected = tx.prepare_cached(
                         "INSERT INTO retained_review_tickets VALUES (?1,?2,?3,
                            (SELECT event_head+1 FROM store_meta WHERE singleton=1))
                          ON CONFLICT(review_id,ticket_key) DO UPDATE SET title=excluded.title,verified_cursor=excluded.verified_cursor
                          WHERE title<>excluded.title AND verified_cursor<=?4",
                     )?.execute(params![id.as_str(),ticket.key.as_str(),ticket.title,input.before.as_sqlite_integer()])? != 0;
                     if !affected {
-                        let same=tx.sql.prepare_cached(
+                        let same=tx.prepare_cached(
                             "SELECT title=?3 FROM retained_review_tickets WHERE review_id=?1 AND ticket_key=?2"
                         )?.query_row(params![id.as_str(),ticket.key.as_str(),ticket.title],|row|row.get::<_,bool>(0))?;
                         if !same {
-                            return Err(AppError::StaleRevision.into());
+                            return Err(AppError::StaleRevision);
                         }
                     }
                     changed |= affected;
                 }
                 if changed {
-                    advance_queue(&tx.sql)?;
+                    advance_queue(tx)?;
                     tx.emit(&[ResourceKey::Queue, ResourceKey::Review(Some(id.clone())), ResourceKey::Ticket(None)])?;
                 }
-                snapshot(&tx.sql, TrackedReviewReceipt {id, review})
-            }).await.map_err(StoreError::app)
+                snapshot(tx, TrackedReviewReceipt {id, review})
+            }).await
         })
     }
 
@@ -70,14 +70,14 @@ impl TrackingStore for SqliteStore {
         key: TicketKey,
     ) -> AppFuture<'_, Snapshot<TicketAuthority>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             self.read(move |db| {
                 let present = db.prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM scoped_issues WHERE ticket_key=?1)
                      OR EXISTS(SELECT 1 FROM retained_review_tickets WHERE ticket_key=?1)",
                 )?.query_row([key.as_str()], |row| row.get::<_, bool>(0))?;
                 if !present {
-                    return Err(AppError::NotFound.into());
+                    return Err(AppError::NotFound);
                 }
                 let project = key.as_str().rsplit_once('-').map_or("", |(project, _)| project);
                 let mut stmt = db.prepare_cached(
@@ -100,7 +100,7 @@ impl TrackingStore for SqliteStore {
                 let estimate_fields = stmt.query_map(params![key.as_str(), project], |row| row.get(0))?
                     .collect::<Result<Vec<String>,_>>()?;
                 snapshot(db, TicketAuthority { settings:settings_revision(db)?, estimate_fields })
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
 }
@@ -108,7 +108,7 @@ impl TrackingStore for SqliteStore {
 pub(crate) fn retain_current_tickets(
     db: &Connection,
     observed: Option<EventCursor>,
-) -> Result<bool, StoreError> {
+) -> Result<bool, AppError> {
     let changed = db.execute(
         "INSERT INTO retained_review_tickets(review_id,ticket_key,title,verified_cursor)
          SELECT si.review_id,si.ticket_key,min(i.title),coalesce(?1,0) FROM scoped_review_issues si

@@ -18,8 +18,8 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use crate::SqliteStore;
 use crate::events::snapshot;
-use crate::{SqliteStore, StoreError};
 
 pub(crate) enum ReadScope {
     Local,
@@ -28,14 +28,14 @@ pub(crate) enum ReadScope {
     Review(ReviewId),
 }
 
-pub(crate) fn operator(actor: &Actor) -> Result<(), StoreError> {
+pub(crate) fn operator(actor: &Actor) -> Result<(), AppError> {
     if !matches!(actor.scope(), ActorScope::LocalOperator) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     Ok(())
 }
 
-pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope, StoreError> {
+pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope, AppError> {
     match actor.scope() {
         ActorScope::LocalOperator => Ok(ReadScope::Local),
         ActorScope::Agent => Ok(ReadScope::Agent),
@@ -45,7 +45,7 @@ pub(crate) fn scope(connection: &Connection, actor: &Actor) -> Result<ReadScope,
     }
 }
 
-fn native_review(connection: &Connection, native: &NativeIdentity) -> Result<ReviewId, StoreError> {
+fn native_review(connection: &Connection, native: &NativeIdentity) -> Result<ReviewId, AppError> {
     let review = connection
         .query_row(
             "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)
@@ -59,13 +59,10 @@ fn native_review(connection: &Connection, native: &NativeIdentity) -> Result<Rev
         )
         .optional()?
         .ok_or(AppError::NotFound)?;
-    review.parse().map_err(|_| AppError::Internal.into())
+    review.parse().map_err(|_| AppError::Internal)
 }
 
-pub(crate) fn configured(
-    connection: &Connection,
-    identity: &MrIdentity,
-) -> Result<bool, StoreError> {
+pub(crate) fn configured(connection: &Connection, identity: &MrIdentity) -> Result<bool, AppError> {
     Ok(connection
         .query_row(
             "SELECT 1 FROM configured_projects WHERE origin=?1 AND project_id=?2",
@@ -84,16 +81,16 @@ pub(crate) fn allow_review(
     scope: ReadScope,
     id: &ReviewId,
     source: &MrIdentity,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let retained = || {
-        Ok::<_, StoreError>(connection.query_row(
+        Ok::<_, AppError>(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM retained_reviews WHERE review_id=?1)",
             [id.as_str()],
             |row| row.get::<_, bool>(0),
         )?)
     };
     let discovered = || {
-        Ok::<_, StoreError>(connection.query_row(
+        Ok::<_, AppError>(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM review_discoveries WHERE review_id=?1)",
             [id.as_str()],
             |row| row.get::<_, bool>(0),
@@ -105,7 +102,7 @@ pub(crate) fn allow_review(
         ReadScope::Review(own) => &own == id,
     };
     if !allowed {
-        return Err(AppError::NotFound.into());
+        return Err(AppError::NotFound);
     }
     Ok(())
 }
@@ -135,26 +132,26 @@ pub(crate) fn provider_label(provider: HostProvider) -> &'static str {
     }
 }
 
-pub(crate) fn settings_revision(connection: &Connection) -> Result<Revision, StoreError> {
+pub(crate) fn settings_revision(connection: &Connection) -> Result<Revision, AppError> {
     revision_column(
         connection,
         "SELECT settings_revision FROM service_state WHERE singleton=1",
     )
 }
 
-pub(crate) fn queue_revision(connection: &Connection) -> Result<Revision, StoreError> {
+pub(crate) fn queue_revision(connection: &Connection) -> Result<Revision, AppError> {
     revision_column(
         connection,
         "SELECT queue_revision FROM service_state WHERE singleton=1",
     )
 }
 
-fn revision_column(connection: &Connection, sql: &str) -> Result<Revision, StoreError> {
+fn revision_column(connection: &Connection, sql: &str) -> Result<Revision, AppError> {
     let value = connection.query_row(sql, [], |row| row.get::<_, i64>(0))?;
-    Revision::try_from(value).map_err(|_| AppError::Internal.into())
+    Revision::try_from(value).map_err(|_| AppError::Internal)
 }
 
-pub(crate) fn advance_queue(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) fn advance_queue(connection: &Connection) -> Result<(), AppError> {
     let next = queue_revision(connection)?
         .checked_add(1)
         .ok_or(AppError::Internal)?;
@@ -170,12 +167,11 @@ impl WorkspaceStore for SqliteStore {
         Box::pin(async move {
             self.read(move |tx| {
                 if matches!(scope(tx, &actor)?, ReadScope::Review(_)) {
-                    return Err(AppError::Forbidden.into());
+                    return Err(AppError::Forbidden);
                 }
                 snapshot(tx, context(tx)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -188,26 +184,25 @@ impl WorkspaceStore for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| {
                 operator(&actor)?;
-                if settings_revision(&tx.sql)? != expected {
-                    return Err(AppError::Conflict.into());
+                if settings_revision(tx)? != expected {
+                    return Err(AppError::Conflict);
                 }
-                replace(&tx.sql, input)?;
+                replace(tx, input)?;
                 let next = expected.checked_add(1).ok_or(AppError::Internal)?;
-                tx.sql.execute(
+                tx.execute(
                     "UPDATE service_state SET settings_revision=?1 WHERE singleton=1",
                     [next.as_sqlite_integer()],
                 )?;
-                advance_queue(&tx.sql)?;
+                advance_queue(tx)?;
                 tx.emit(&[ResourceKey::Settings, ResourceKey::Queue])?;
-                snapshot(&tx.sql, context(&tx.sql)?)
+                snapshot(tx, context(tx)?)
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 }
 
-fn context(connection: &Connection) -> Result<WorkspaceContext, StoreError> {
+fn context(connection: &Connection) -> Result<WorkspaceContext, AppError> {
     let mut statement = connection.prepare_cached(
         "SELECT origin, project_id FROM configured_projects ORDER BY origin, project_id",
     )?;
@@ -227,10 +222,10 @@ fn context(connection: &Connection) -> Result<WorkspaceContext, StoreError> {
     })
 }
 
-fn replace(connection: &Connection, input: WorkspaceConfig) -> Result<(), StoreError> {
+fn replace(connection: &Connection, input: WorkspaceConfig) -> Result<(), AppError> {
     let projects: HashSet<_> = input.projects.iter().collect();
     if projects.len() != input.projects.len() {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     connection.execute("DELETE FROM configured_projects", [])?;
     for project in &input.projects {

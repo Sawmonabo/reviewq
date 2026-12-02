@@ -1,48 +1,30 @@
 //! Optional display metadata lives beside the authoritative database.
 
-mod layout;
-mod window;
-
-pub(super) use window::Builds;
-
-use std::ops::{Deref, DerefMut};
-use std::path::{Path, PathBuf};
-use std::sync::{RwLock, RwLockReadGuard};
-use std::time::{Duration, Instant};
-
 use reviewq_app::access::AppError;
 use reviewq_app::reports::{DisplayFallback, DisplayIndex};
 use reviewq_protocol::ids::{ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use uuid::Uuid;
+use rusqlite::{Connection, TransactionBehavior, params};
+pub(crate) use window::Builds;
 
-use super::profile::Profile;
-use super::staging::{self, Stage};
+use crate::cache::CacheSpec;
 use crate::reports::{read_markdown, version};
-use crate::schema::{self, Schema};
-use crate::{SqliteStore, StoreError};
+use crate::{Error, SqliteStore};
 
-/// The sibling file's name after the database's, and the owner its steps are recorded under.
-const SUFFIX: &str = ".findings-display";
-const APPLICATION_ID: i64 = 0x5256_4644;
-/// What SQLite may leave beside the cache file.
-const LEFTOVERS: [&str; 3] = ["-journal", "-wal", "-shm"];
-const HEAL_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const PAGE_BYTES: i64 = 4096;
-// Keep the database at or below 16 MiB. A pending DELETE journal is also bounded by that page count.
-const MAX_PAGES: i64 = 4096;
+mod layout;
+mod window;
+
+/// The display index's side file.
+pub(crate) const DISPLAY_CACHE: CacheSpec = CacheSpec {
+    suffix: ".findings-display",
+    application_id: 0x5256_4644,
+    steps: STEPS,
+    page_bytes: 4096,
+    // Keep the database at or below 16 MiB.
+    max_pages: 4096,
+};
 const CACHE_ENTRIES: i64 = 32;
 const MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const WRITE_FLAGS: OpenFlags =
-    OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
-
-/// The store whose cache this is, created with the file beside the record of steps.
-const CACHE_META: &str = "CREATE TABLE cache_meta (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    store_id TEXT NOT NULL
-) STRICT;
-";
 /// The display index's tables, one step.
 const STEPS: &[&str] = &["
 CREATE TABLE display_entries (
@@ -76,6 +58,40 @@ CREATE TABLE display_spans (
 ) STRICT, WITHOUT ROWID;
 "];
 
+/// A failed read or build of the display index: the store's own error, which the cache reads
+/// to decide whether the file is damaged, or the report's refusal.
+enum Failure {
+    Store(Error),
+    Report(AppError),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+impl From<AppError> for Failure {
+    fn from(error: AppError) -> Self {
+        Self::Report(error)
+    }
+}
+
+impl From<Failure> for AppError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Store(error) => error.into(),
+            Failure::Report(error) => error,
+        }
+    }
+}
+
 impl SqliteStore {
     /// Builds the display index of a published version from its stored text, under the
     /// reader's document budget. A version over the budget is left unindexed, because the
@@ -85,241 +101,28 @@ impl SqliteStore {
         &self,
         run: RunId,
         receipt: ReceiptId,
-    ) -> Result<(), StoreError> {
+    ) -> Result<(), AppError> {
         // Read the text on the normal reader and release its queue slot before opening or
         // writing the independent cache.
         let source = self
-            .submit(false, move |db, profile| {
-                let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-                let version = version(&tx, &run, &receipt)?;
+            .read(move |tx| -> Result<_, AppError> {
+                let version = version(tx, &run, &receipt)?;
                 if version.summary.stats.require_markdown_budget().is_err() {
                     return Ok(None);
                 }
-                let source = read_markdown(&tx, &version)?;
-                tx.commit()?;
+                let source = read_markdown(tx, &version)?;
                 Ok(Some((
-                    profile.clone(),
                     version.artifact_id,
                     version.summary.reference.hash,
                     source,
                 )))
             })
             .await?;
-        let Some((profile, artifact_id, hash, source)) = source else {
+        let Some((artifact_id, hash, source)) = source else {
             return Ok(());
         };
-        self.build_published_index(profile, artifact_id, hash, source)
-            .await
+        self.build_published_index(artifact_id, hash, source).await
     }
-}
-
-/// The one owner of discarding the cache file. A file this build cannot use (one written
-/// for another schema or store, one SQLite cannot read, or WAL files ReviewQ never writes)
-/// is replaced by a fresh cache that has already passed the same check, so nothing is
-/// discarded unless a usable cache takes its place. The swap happens at most once per
-/// `HEAL_INTERVAL`, so a file that keeps failing costs one rebuild per interval and otherwise
-/// answers `cache_unavailable`. Only the four cache file names are ever touched, never the
-/// main database.
-///
-/// Every open cache connection holds the lock for reading, and a swap holds it for writing,
-/// so no connection to the old file is left to write a journal beside the new one. The
-/// standard lock on Linux prefers a waiting writer: a swap waits only for the connections
-/// already open, and connections asked for meanwhile wait for the swap.
-#[derive(Default)]
-pub(super) struct Heal {
-    last_replaced: RwLock<Option<Instant>>,
-}
-
-/// An open cache connection, holding `Heal` for reading until it closes.
-pub(super) struct Cache<'a> {
-    connection: Connection,
-    _held: RwLockReadGuard<'a, Option<Instant>>,
-}
-
-impl Deref for Cache<'_> {
-    type Target = Connection;
-
-    fn deref(&self) -> &Connection {
-        &self.connection
-    }
-}
-
-impl DerefMut for Cache<'_> {
-    fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.connection
-    }
-}
-
-enum Check {
-    Usable(Connection),
-    Unusable,
-}
-
-fn open<'a>(
-    profile: &Profile,
-    store_id: Uuid,
-    heal: &'a Heal,
-    create: bool,
-) -> Result<Option<Cache<'a>>, StoreError> {
-    let held = heal.read()?;
-    match inspect(profile, store_id)? {
-        Some(Check::Usable(connection)) => {
-            return Ok(Some(Cache {
-                connection,
-                _held: held,
-            }));
-        }
-        None if !create => return Ok(None),
-        _ => {}
-    }
-    drop(held);
-    heal.replace(profile, store_id, false)?;
-    let held = heal.read()?;
-    match inspect(profile, store_id)? {
-        Some(Check::Usable(connection)) => Ok(Some(Cache {
-            connection,
-            _held: held,
-        })),
-        _ => Err(AppError::Conflict.into()),
-    }
-}
-
-impl Heal {
-    /// A read or write that finds the open cache damaged discards it like a foreign file.
-    pub(super) fn after_failure(&self, profile: &Profile, store_id: Uuid, error: &StoreError) {
-        if matches!(
-            error.sqlite_code(),
-            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
-        ) {
-            let _ = self.replace(profile, store_id, true);
-        }
-    }
-
-    fn read(&self) -> Result<RwLockReadGuard<'_, Option<Instant>>, StoreError> {
-        Ok(self.last_replaced.read().map_err(|_| AppError::Internal)?)
-    }
-
-    /// `damaged` replaces a file that passed `inspect` but failed a later read or write. The
-    /// caller must not hold a `Cache`, which would wait on itself.
-    fn replace(&self, profile: &Profile, store_id: Uuid, damaged: bool) -> Result<(), StoreError> {
-        let mut last = self.last_replaced.write().map_err(|_| AppError::Internal)?;
-        // Another caller may have created or replaced the file while this one waited.
-        let found = match inspect(profile, store_id)? {
-            Some(Check::Usable(_)) if !damaged => return Ok(()),
-            found => found.is_some(),
-        };
-        if found && last.is_some_and(|at| at.elapsed() < HEAL_INTERVAL) {
-            return Err(AppError::Conflict.into());
-        }
-        let stage = Stage::new(profile)?;
-        create(&stage.database, store_id)?;
-        let Check::Usable(staged) = verify(&stage.database, store_id)? else {
-            return Err(AppError::Conflict.into());
-        };
-        drop(staged);
-        if found {
-            *last = Some(Instant::now());
-            // A stale journal beside the fresh file would be rolled back into it.
-            for leftover in LEFTOVERS {
-                profile.remove_sibling(&format!("{SUFFIX}{leftover}"))?;
-            }
-        }
-        profile.replace_sibling(&stage.database, SUFFIX)?;
-        Ok(())
-    }
-}
-
-/// `None` when there is no cache and nothing left of one.
-fn inspect(profile: &Profile, store_id: Uuid) -> Result<Option<Check>, StoreError> {
-    let exists = profile.file(SUFFIX)?.is_some();
-    let journal = profile.file(&format!("{SUFFIX}-journal"))?.is_some();
-    // A journal beside an existing cache is SQLite's own crash recovery.
-    if (!exists && journal)
-        || profile.file(&format!("{SUFFIX}-wal"))?.is_some()
-        || profile.file(&format!("{SUFFIX}-shm"))?.is_some()
-    {
-        return Ok(Some(Check::Unusable));
-    }
-    if !exists {
-        return Ok(None);
-    }
-    verify(&cache_path(profile), store_id).map(Some)
-}
-
-fn cache_path(profile: &Profile) -> PathBuf {
-    let mut path = profile.path().as_os_str().to_os_string();
-    path.push(SUFFIX);
-    PathBuf::from(path)
-}
-
-fn create(path: &Path, store_id: Uuid) -> Result<(), StoreError> {
-    let file = staging::create_private(path)?;
-    let mut connection = Connection::open_with_flags(path, WRITE_FLAGS)?;
-    connection.pragma_update(None, "page_size", PAGE_BYTES)?;
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(schema::RECORD)?;
-    tx.execute_batch(CACHE_META)?;
-    schema::run_missing(&tx, &[Schema::new(SUFFIX, STEPS)])?;
-    tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-    tx.execute(
-        "INSERT INTO cache_meta(singleton, store_id) VALUES(1, ?1)",
-        [store_id.to_string()],
-    )?;
-    tx.commit()?;
-    drop(connection);
-    file.sync_all()?;
-    Ok(())
-}
-
-/// Whether the file is exactly the cache this build creates for this store. Busy, I/O and
-/// other failures are errors, so a passing moment never discards a good cache.
-fn verify(path: &Path, store_id: Uuid) -> Result<Check, StoreError> {
-    let connection = Connection::open_with_flags(path, WRITE_FLAGS)?;
-    match matches_build(&connection, store_id) {
-        Ok(true) => {}
-        Ok(false) => return Ok(Check::Unusable),
-        Err(error)
-            if matches!(
-                error.sqlite_error_code(),
-                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
-            ) =>
-        {
-            return Ok(Check::Unusable);
-        }
-        Err(error) => return Err(error.into()),
-    }
-    connection.pragma_update(None, "max_page_count", MAX_PAGES)?;
-    let page_limit =
-        connection.pragma_query_value(None, "max_page_count", |row| row.get::<_, i64>(0))?;
-    if page_limit != MAX_PAGES {
-        return Err(AppError::Conflict.into());
-    }
-    Ok(Check::Usable(connection))
-}
-
-fn matches_build(connection: &Connection, store_id: Uuid) -> rusqlite::Result<bool> {
-    connection.busy_timeout(Duration::from_millis(150))?;
-    connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
-    let pragma = |name: &str| connection.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
-    let steps = (1..=STEPS.len() as i64)
-        .map(|step| (SUFFIX.to_owned(), step))
-        .collect::<Vec<_>>();
-    if pragma("application_id")? != APPLICATION_ID
-        || pragma("page_size")? != PAGE_BYTES
-        || connection.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?
-            != "delete"
-        || schema::recorded(connection)? != Some(steps)
-    {
-        return Ok(false);
-    }
-    let owner = connection
-        .query_row(
-            "SELECT store_id FROM cache_meta WHERE singleton=1",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    Ok(owner == Some(store_id.to_string()))
 }
 
 fn publish(
@@ -328,7 +131,7 @@ fn publish(
     hash: &str,
     index_format: u32,
     index: DisplayIndex,
-) -> Result<(), StoreError> {
+) -> Result<(), Failure> {
     let time = unix_millis().ok_or(AppError::Internal)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -384,73 +187,5 @@ fn fallback_label(reason: DisplayFallback) -> &'static str {
         DisplayFallback::InvalidBoundary => "invalid_boundary",
         DisplayFallback::ParserFailed => "parser_failed",
         DisplayFallback::CacheUnavailable => "cache_unavailable",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    use reviewq_app::reports::build_report_display_index;
-    use reviewq_utils::fs::AbsolutePath;
-    use rusqlite::Connection;
-    use uuid::Uuid;
-
-    use super::{CACHE_META, Heal, Profile, STEPS, SUFFIX, WRITE_FLAGS, open, publish, staging};
-    use crate::schema::RECORD;
-
-    /// A cache file for this store that records a step this build does not have, or one SQLite
-    /// cannot read, is replaced by a working cache once; a second unusable file inside the
-    /// interval is left alone; and a file this build made is kept as it is.
-    #[test]
-    fn an_unusable_cache_file_is_replaced_once_and_a_current_one_is_kept() {
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let database = temp.path().join("cache.sqlite3");
-        let profile =
-            Profile::resolve(&AbsolutePath::from_canonical(database.clone()).unwrap()).unwrap();
-        let cache = temp.path().join("cache.sqlite3.findings-display");
-        let store_id = Uuid::new_v4();
-        staging::create_private(&cache).unwrap();
-        let old = Connection::open_with_flags(&cache, WRITE_FLAGS).unwrap();
-        old.execute_batch(&format!(
-            "PRAGMA page_size=4096; {RECORD} {CACHE_META} {}
-             INSERT INTO schema_steps(owner, step) VALUES('{SUFFIX}', 1), ('{SUFFIX}', 2);
-             PRAGMA application_id=1381385796;
-             INSERT INTO cache_meta(singleton, store_id) VALUES(1, '{store_id}');",
-            STEPS[0]
-        ))
-        .unwrap();
-        drop(old);
-
-        let heal = Heal::default();
-        let mut replaced = open(&profile, store_id, &heal, false).unwrap().unwrap();
-        let source = "# Report\n\n### F-01 · One\n\n**P1 · Bug · Blocking**\n\nText.\n";
-        let index = build_report_display_index(source);
-        publish(&mut replaced, "artifact", &"a".repeat(64), 3, index).unwrap();
-        let spans: i64 = replaced
-            .query_row(
-                "SELECT count(*) FROM display_spans WHERE lead_markdown IS NOT NULL",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(spans > 0);
-        drop(replaced);
-        let inode = std::fs::metadata(&cache).unwrap().ino();
-        drop(
-            open(&profile, store_id, &Heal::default(), false)
-                .unwrap()
-                .unwrap(),
-        );
-        assert_eq!(std::fs::metadata(&cache).unwrap().ino(), inode);
-
-        std::fs::write(&cache, b"not a database ".repeat(400)).unwrap();
-        assert!(open(&profile, store_id, &heal, true).is_err());
-        assert!(
-            open(&profile, store_id, &Heal::default(), true)
-                .unwrap()
-                .is_some()
-        );
     }
 }

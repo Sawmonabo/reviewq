@@ -25,13 +25,13 @@ use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use crate::connection::WriteTx;
+use crate::WriteTransaction;
 use crate::events::snapshot;
 use crate::workspace::{
     ReadScope, actor_key, advance_queue, allow_review, operator, queue_revision, scope,
     settings_revision,
 };
-use crate::{SqliteStore, StoreError, decisions};
+use crate::{SqliteStore, decisions};
 
 mod archive;
 mod cached;
@@ -90,7 +90,7 @@ impl QueueStore for SqliteStore {
         actor: Actor,
     ) -> AppFuture<'_, Snapshot<reviewq_app::queue::QueueReadiness>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             self.read(|db| {
                 let settings = settings_revision(db)?;
                 let (projects,total) = db.query_row(
@@ -106,7 +106,7 @@ impl QueueStore for SqliteStore {
                     total_mrs:total.try_into().map_err(|_|AppError::Internal)?,
                     sync:crate::refresh::read_sync(db,settings)?,
                 })
-            }).await.map_err(StoreError::app)
+            }).await
         })
     }
     fn read_queue(
@@ -120,7 +120,6 @@ impl QueueStore for SqliteStore {
             check_limit(limit)?;
             self.read(move |tx| snapshot(tx, filters::queue(tx, actor, filter, after, limit)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -135,7 +134,6 @@ impl QueueStore for SqliteStore {
             check_limit(limit)?;
             self.read(move |tx| snapshot(tx, overview(tx, actor, review_id, after, limit)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -150,34 +148,33 @@ impl QueueStore for SqliteStore {
             check_limit(limit)?;
             self.read(move |tx| snapshot(tx, run_detail(tx, actor, run_id, after, limit)?))
                 .await
-                .map_err(StoreError::app)
         })
     }
 }
 
 pub(crate) fn save_observations(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     source: &[ReviewSource],
-) -> Result<Vec<ReviewId>, StoreError> {
+) -> Result<Vec<ReviewId>, AppError> {
     let mut results = Vec::with_capacity(source.len());
     let mut changed = Vec::new();
     let mut inbox = Vec::new();
     for item in source {
-        let (id, written) = save_review(&tx.sql, item, true)?;
+        let (id, written) = save_review(tx, item, true)?;
         if written && item.state != MergeRequestState::Open {
             // The review is over: its passes end and its report failures no longer need the
             // reviewer.
             crate::ledger::passes::end_for_review(
-                &tx.sql,
+                tx,
                 &id,
                 unix_millis().ok_or(AppError::Internal)?,
             )?;
-            let alerts = crate::reports::failures::unresolved_alerts(&tx.sql, &id, None)?;
-            inbox.extend(crate::notifications::withdraw(&tx.sql, alerts)?);
+            let alerts = crate::reports::failures::unresolved_alerts(tx, &id, None)?;
+            inbox.extend(crate::notifications::withdraw(tx, alerts)?);
         }
         if written {
             if let Some(id) = crate::notifications::gitlab::observe_head(
-                &tx.sql,
+                tx,
                 &id,
                 &item.head_sha,
                 item.updated_at_ms,
@@ -189,7 +186,7 @@ pub(crate) fn save_observations(
         results.push(id);
     }
     if !changed.is_empty() {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         for group in changed.chunks(MAX_INVALIDATION_KEYS - 1) {
             let mut keys = vec![ResourceKey::Queue];
             keys.extend_from_slice(group);
@@ -212,7 +209,7 @@ fn page_context(
     actor: &Actor,
     limit: u16,
     previous: Option<&PageContext>,
-) -> Result<PageContext, StoreError> {
+) -> Result<PageContext, AppError> {
     make_context(connection, actor, limit, previous, None)
 }
 
@@ -222,7 +219,7 @@ fn make_context(
     limit: u16,
     previous: Option<&PageContext>,
     projection: Option<i64>,
-) -> Result<PageContext, StoreError> {
+) -> Result<PageContext, AppError> {
     let context = PageContext {
         generation: queue_revision(connection)?,
         authority: actor_key(actor),
@@ -230,7 +227,7 @@ fn make_context(
         projection,
     };
     if previous.is_some_and(|previous| previous != &context) {
-        return Err(AppError::CursorExpired.into());
+        return Err(AppError::CursorExpired);
     }
     Ok(context)
 }
@@ -241,7 +238,7 @@ fn overview(
     review_id: ReviewId,
     after: Option<RunPosition>,
     limit: u16,
-) -> Result<ReviewOverview, StoreError> {
+) -> Result<ReviewOverview, AppError> {
     let access = scope(connection, &actor)?;
     let identity = identity_for_review(connection, &review_id)?;
     allow_review(connection, access, &review_id, &identity)?;
@@ -252,7 +249,7 @@ fn overview(
         after.as_ref().map(|row| &row.context),
     )?;
     if after.as_ref().is_some_and(|row| row.review_id != review_id) {
-        return Err(AppError::CursorExpired.into());
+        return Err(AppError::CursorExpired);
     }
     let mut statement = connection.prepare_cached(&format!(
         "SELECT {ITEM_COLUMNS} {ITEM_FROM} WHERE r.review_id=?1"
@@ -327,7 +324,7 @@ fn run_detail(
     run_id: RunId,
     after: Option<SessionPosition>,
     limit: u16,
-) -> Result<RunDetail, StoreError> {
+) -> Result<RunDetail, AppError> {
     let access = scope(connection, &actor)?;
     let lead = lead_for_run(connection, &run_id)?.ok_or(AppError::NotFound)?;
     let source = identity_for_review(connection, lead.review_id())?;
@@ -339,7 +336,7 @@ fn run_detail(
         after.as_ref().map(|row| &row.context),
     )?;
     if after.as_ref().is_some_and(|row| row.run_id != run_id) {
-        return Err(AppError::CursorExpired.into());
+        return Err(AppError::CursorExpired);
     }
     let lead_metadata = crate::hosts::metadata::read(connection, lead.session_key().as_str())?;
     let mut statement = connection.prepare_cached(
@@ -392,7 +389,7 @@ fn run_detail(
 pub(crate) fn lead_for_run(
     connection: &Connection,
     run_id: &RunId,
-) -> Result<Option<LeadTarget>, StoreError> {
+) -> Result<Option<LeadTarget>, AppError> {
     let mut statement = connection.prepare_cached(
         "SELECT r.review_id, r.lead_session_key, s.provider, s.profile, s.native_id, s.cwd
          FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
@@ -417,7 +414,7 @@ pub(crate) fn lead_for_run(
 pub(crate) fn identity_for_review(
     connection: &Connection,
     review: &ReviewId,
-) -> Result<MrIdentity, StoreError> {
+) -> Result<MrIdentity, AppError> {
     let mut statement = connection
         .prepare_cached("SELECT origin, project_id, iid FROM reviews WHERE review_id=?1")?;
     let mut rows = statement.query([review.as_str()])?;
@@ -427,7 +424,7 @@ pub(crate) fn identity_for_review(
 pub(crate) fn source_for_review(
     db: &Connection,
     review: &ReviewId,
-) -> Result<ReviewSource, StoreError> {
+) -> Result<ReviewSource, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms,author_id,author_username,draft
          FROM reviews WHERE review_id=?1")?;
@@ -448,7 +445,7 @@ pub(crate) fn source_for_review(
 pub(crate) fn find_review_id(
     connection: &Connection,
     source: &MrIdentity,
-) -> Result<Option<ReviewId>, StoreError> {
+) -> Result<Option<ReviewId>, AppError> {
     let value = connection
         .query_row(
             "SELECT review_id FROM reviews WHERE origin=?1 AND project_id=?2 AND iid=?3",
@@ -467,12 +464,12 @@ pub(crate) fn save_review(
     connection: &Connection,
     source: &ReviewSource,
     refresh: bool,
-) -> Result<(ReviewId, bool), StoreError> {
+) -> Result<(ReviewId, bool), AppError> {
     if source.project_path.is_empty()
         || source.project_path.len() > 4096
         || source.title.len() > 16 * 1024
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(AppError::InvalidRequest);
     }
     let id = find_review_id(connection, &source.identity)?;
     let author_id = author_number(source)?;
@@ -510,7 +507,7 @@ pub(crate) fn check_observation(
     db: &Connection,
     before: EventCursor,
     item: &ReviewSource,
-) -> Result<(), StoreError> {
+) -> Result<(), AppError> {
     let newer = db
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM reviews r WHERE origin=?1 AND project_id=?2 AND iid=?3
@@ -536,12 +533,12 @@ pub(crate) fn check_observation(
             |row| row.get::<_, bool>(0),
         )?;
     if newer {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     Ok(())
 }
 
-fn queue_item(row: &Row<'_>) -> Result<QueueItem, StoreError> {
+fn queue_item(row: &Row<'_>) -> Result<QueueItem, AppError> {
     let tickets = serde_json::from_str::<Vec<(String, String)>>(text(row, 17)?)
         .map_err(|_| AppError::Internal)?
         .into_iter()
@@ -551,7 +548,7 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, StoreError> {
                 title,
             })
         })
-        .collect::<Result<Vec<_>, StoreError>>()?;
+        .collect::<Result<Vec<_>, AppError>>()?;
     Ok(QueueItem {
         review_id: parse(text(row, 0)?)?,
         source: ReviewSource {
@@ -608,7 +605,7 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, StoreError> {
     })
 }
 
-fn read_author(row: &Row<'_>, offset: usize) -> Result<Option<ReviewAuthor>, StoreError> {
+fn read_author(row: &Row<'_>, offset: usize) -> Result<Option<ReviewAuthor>, AppError> {
     let id: Option<i64> = row.get(offset)?;
     id.map(|id| {
         Ok(ReviewAuthor {
@@ -619,25 +616,25 @@ fn read_author(row: &Row<'_>, offset: usize) -> Result<Option<ReviewAuthor>, Sto
     .transpose()
 }
 
-pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, StoreError> {
-    Ok(review
+pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, AppError> {
+    review
         .author
         .as_ref()
         .map(|author| i64::try_from(author.id))
         .transpose()
-        .map_err(|_| AppError::InvalidRequest)?)
+        .map_err(|_| AppError::InvalidRequest)
 }
 
-fn parse_state(value: &str) -> Result<MergeRequestState, StoreError> {
+fn parse_state(value: &str) -> Result<MergeRequestState, AppError> {
     match value {
         "open" => Ok(MergeRequestState::Open),
         "closed" => Ok(MergeRequestState::Closed),
         "merged" => Ok(MergeRequestState::Merged),
-        _ => Err(AppError::Internal.into()),
+        _ => Err(AppError::Internal),
     }
 }
 
-pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, StoreError> {
+pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, AppError> {
     let origin =
         GitLabOrigin::from_canonical(text(row, offset)?).map_err(|_| AppError::Internal)?;
     let project =
@@ -655,25 +652,22 @@ pub(crate) fn state_label(state: MergeRequestState) -> &'static str {
     }
 }
 
-pub(crate) fn provider(label: &str) -> Result<HostProvider, StoreError> {
+pub(crate) fn provider(label: &str) -> Result<HostProvider, AppError> {
     match label {
         "codex" => Ok(HostProvider::Codex),
         "claude" => Ok(HostProvider::Claude),
-        _ => Err(AppError::Internal.into()),
+        _ => Err(AppError::Internal),
     }
 }
 
-pub(crate) fn path(bytes: Vec<u8>) -> Result<AbsolutePath, StoreError> {
-    AbsolutePath::from_canonical(OsString::from_vec(bytes).into())
-        .map_err(|_| AppError::Internal.into())
+pub(crate) fn path(bytes: Vec<u8>) -> Result<AbsolutePath, AppError> {
+    AbsolutePath::from_canonical(OsString::from_vec(bytes).into()).map_err(|_| AppError::Internal)
 }
 
-pub(crate) fn parse<T: FromStr>(text: &str) -> Result<T, StoreError> {
-    text.parse().map_err(|_| AppError::Internal.into())
+pub(crate) fn parse<T: FromStr>(text: &str) -> Result<T, AppError> {
+    text.parse().map_err(|_| AppError::Internal)
 }
 
-pub(crate) fn text<'row>(row: &'row Row<'_>, col: usize) -> Result<&'row str, StoreError> {
-    row.get_ref(col)?
-        .as_str()
-        .map_err(|_| AppError::Internal.into())
+pub(crate) fn text<'row>(row: &'row Row<'_>, col: usize) -> Result<&'row str, AppError> {
+    row.get_ref(col)?.as_str().map_err(|_| AppError::Internal)
 }

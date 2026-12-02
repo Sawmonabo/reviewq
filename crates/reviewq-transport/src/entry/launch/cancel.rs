@@ -32,5 +32,5 @@ pub(in crate::entry) async fn cancel(
         review_id: review.clone(),
         submission_id: submission.clone(),
     };
-    Ok(Json(success(cancelled, *entry.commits.borrow())?))
+    Ok(Json(success(cancelled, entry.committed()?)?))
 }

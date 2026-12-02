@@ -16,12 +16,12 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::{authorize, observations, preferences, revision};
-use crate::connection::WriteTx;
+use crate::SqliteStore;
+use crate::WriteTransaction;
 use crate::decisions::{record_receipt, verify_replay};
 use crate::events::snapshot;
 use crate::queue::{identity_for_review, lead_for_run, parse, text};
 use crate::workspace::{actor_key, advance_queue, configured, operator, settings_revision};
-use crate::{SqliteStore, StoreError};
 
 const SET_PREFERENCES: &str = "followup_preferences";
 const MONITOR: &str = "followup_monitor";
@@ -33,7 +33,7 @@ impl FollowupCommands for SqliteStore {
         input: UpdatePreferences,
     ) -> AppFuture<'_, Snapshot<Preferences>> {
         Box::pin(async move {
-            operator(&actor).map_err(StoreError::app)?;
+            operator(&actor)?;
             if input.concurrency.is_none() && input.automatic.is_none()
                 || input
                     .concurrency
@@ -43,7 +43,6 @@ impl FollowupCommands for SqliteStore {
             }
             self.write(move |tx| save_preferences(tx, actor, input))
                 .await
-                .map_err(StoreError::app)
         })
     }
 
@@ -67,7 +66,6 @@ impl FollowupCommands for SqliteStore {
                     .transpose()
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -83,7 +81,6 @@ impl FollowupCommands for SqliteStore {
                 Ok((identity, settings_revision(db)?))
             })
             .await
-            .map_err(StoreError::app)
         })
     }
 
@@ -97,17 +94,16 @@ impl FollowupCommands for SqliteStore {
         Box::pin(async move {
             self.write(move |tx| monitor(tx, actor, input, settings, observation))
                 .await
-                .map_err(StoreError::app)
         })
     }
 }
 
 fn save_preferences(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: UpdatePreferences,
-) -> Result<Snapshot<Preferences>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<Preferences>, AppError> {
+    let db = &**tx;
     let key = actor_key(&actor);
     let mut digest = Sha256::new();
     digest.update(input.expected_revision.get().to_be_bytes());
@@ -134,7 +130,7 @@ fn save_preferences(
     }
     let mut current = preferences(db)?;
     if current.revision != input.expected_revision {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     current.revision = current.revision.checked_add(1).ok_or(AppError::Internal)?;
     current.automatic = input.automatic.unwrap_or(current.automatic);
@@ -153,12 +149,12 @@ fn save_preferences(
             current.revision.as_sqlite_integer(), current.automatic, current.concurrency],
     )?;
     tx.emit(&[ResourceKey::Settings, ResourceKey::Followup(None)])?;
-    snapshot(&tx.sql, current)
+    snapshot(tx, current)
 }
 
-fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), StoreError> {
+fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), AppError> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden.into());
+        return Err(AppError::Forbidden);
     }
     authorize(db, actor, review)
 }
@@ -167,7 +163,7 @@ fn validated_observation(
     db: &Connection,
     review: &ReviewId,
     observed: Option<WorkflowSnapshot>,
-) -> Result<WorkflowSnapshot, StoreError> {
+) -> Result<WorkflowSnapshot, AppError> {
     let value = observed.ok_or(AppError::Unavailable)?;
     let identity = identity_for_review(db, review)?;
     let (head, state): (String, String) = db.query_row(
@@ -181,7 +177,7 @@ fn validated_observation(
         || state != "open"
         || value.review.state != MergeRequestState::Open
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     Ok(value)
 }
@@ -192,7 +188,7 @@ fn replay(
     review: Option<&ReviewId>,
     submission: &SubmissionId,
     digest: &[u8; 32],
-) -> Result<Option<MonitorReceipt>, StoreError> {
+) -> Result<Option<MonitorReceipt>, AppError> {
     if let Some(review) = review {
         authorize_command(db, actor, review)?;
     }
@@ -210,7 +206,7 @@ fn replay(
         authorize_command(db, actor, &saved_review)?;
     }
     if !verify_replay(db, &key, MONITOR, submission, digest)? {
-        return Err(AppError::Internal.into());
+        return Err(AppError::Internal);
     }
     Ok(Some(MonitorReceipt {
         review: saved_review,
@@ -272,7 +268,7 @@ struct CurrentMonitor {
     policy_override: Option<bool>,
 }
 
-fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>, StoreError> {
+fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>, AppError> {
     let mut statement = db.prepare_cached(
         "SELECT run_id, generation, state, binding_verified, reviewer_id, policy_override FROM followup_monitors WHERE review_id=?1",
     )?;
@@ -292,13 +288,13 @@ fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>,
 }
 
 fn monitor(
-    tx: &mut WriteTx<'_>,
+    tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: MonitorRequest,
     settings: Revision,
     observation: Option<WorkflowSnapshot>,
-) -> Result<Snapshot<MonitorReceipt>, StoreError> {
-    let db = &tx.sql;
+) -> Result<Snapshot<MonitorReceipt>, AppError> {
+    let db = &**tx;
     let digest = monitor_digest(&input);
     if let Some(previous) = replay(db, &actor, Some(&input.review), &input.submission, &digest)? {
         return snapshot(db, previous);
@@ -310,12 +306,12 @@ fn monitor(
         .and_then(|value| value.transition_run.as_ref())
         && previous.as_ref().and_then(|value| value.run.as_deref()) != Some(run.as_str())
     {
-        return Err(AppError::Conflict.into());
+        return Err(AppError::Conflict);
     }
     if settings != settings_revision(db)?
         || input.expected_generation != previous.as_ref().map(|value| value.generation)
     {
-        return Err(AppError::StaleRevision.into());
+        return Err(AppError::StaleRevision);
     }
     let time = unix_millis().ok_or(AppError::Internal)?;
     let mut new_notifications = Vec::new();
@@ -328,14 +324,14 @@ fn monitor(
         } => {
             let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
             if lead.review_id() != &input.review {
-                return Err(AppError::NotFound.into());
+                return Err(AppError::NotFound);
             }
             let observation = validated_observation(db, &input.review, observation)?;
             let reviewers = observations::monitored_reviewers(db, observation.authenticated_actor)?;
             if observation.reviewer_approval(&reviewers) != Some(false)
                 && *state == MonitorState::Enabled
             {
-                return Err(AppError::Conflict.into());
+                return Err(AppError::Conflict);
             }
             let selected = observations::verified_threads(&observation, selections, &reviewers)?;
             new_notifications =
@@ -433,7 +429,7 @@ fn monitor(
                     || previous.reviewer_id.as_deref()
                         != Some(observation.authenticated_actor.to_string().as_str())
                 {
-                    return Err(AppError::Conflict.into());
+                    return Err(AppError::Conflict);
                 }
                 observations::require_known_threads(
                     db,
@@ -451,7 +447,7 @@ fn monitor(
                 )?;
             }
             if pause && previous.state == MonitorState::Archived {
-                return Err(AppError::Conflict.into());
+                return Err(AppError::Conflict);
             }
             let next = if pause {
                 MonitorState::Paused
@@ -475,7 +471,7 @@ fn monitor(
                 || previous.reviewer_id.as_deref()
                     != Some(live.authenticated_actor.to_string().as_str())
             {
-                return Err(AppError::Conflict.into());
+                return Err(AppError::Conflict);
             }
             let run = previous
                 .run
@@ -511,7 +507,7 @@ fn monitor(
     )?;
     crate::notifications::publish(tx, &new_notifications)?;
     if changed {
-        advance_queue(&tx.sql)?;
+        advance_queue(tx)?;
         let keys = [
             ResourceKey::Followup(Some(input.review.clone())),
             ResourceKey::Review(Some(input.review.clone())),
@@ -520,7 +516,7 @@ fn monitor(
         tx.emit(&keys)?;
     }
     snapshot(
-        &tx.sql,
+        tx,
         MonitorReceipt {
             review: input.review,
             submission: input.submission,
