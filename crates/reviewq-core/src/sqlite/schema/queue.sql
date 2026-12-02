@@ -133,7 +133,7 @@ CREATE VIEW review_activity_evidence AS
     LEFT JOIN report_heads h ON h.run_id=x.run_id
     LEFT JOIN report_versions report ON (report.run_id,report.receipt_id)=(h.run_id,h.receipt_id)
     LEFT JOIN action_heads ah ON ah.run_id=x.run_id
-    LEFT JOIN actions action ON action.action_id=ah.action_id AND action.authority_verified=1 AND action.reviewed_sha=r.head_sha;
+    LEFT JOIN actions action ON action.action_id=ah.action_id AND action.reviewed_sha=r.head_sha;
 
 CREATE VIEW review_activity AS
     SELECT e.*, (SELECT run_id FROM sessions s WHERE s.session_key=e.focus_session) AS focus_run, reviewq_stage(

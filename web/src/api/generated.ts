@@ -1724,7 +1724,6 @@ export interface PublicationAction {
   approval: Approval;
   approvalObservedAt: Timestamp | null;
   attempts: number;
-  authorityVerified: boolean;
   callId: ResourceId | null;
   checkedAt: Timestamp | null;
   intent: Intent;

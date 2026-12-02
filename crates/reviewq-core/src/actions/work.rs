@@ -1,19 +1,20 @@
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::actions::{Approval, Evidence};
 
-use crate::Error;
 use crate::hosts::MessageBody;
 use crate::sources::ReviewSourceReader;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
+use crate::{Core, Error};
 
-use super::publication::publication_observation;
-use super::{ActionCommandStore, ActionWork, Approval, Evidence, PublicationEvidence};
+use super::evidence::publication_observation;
+use super::{ActionWork, PublicationEvidence};
 
 pub struct PublicationRetry {
     pub ready: ReadyWorkflow,
     pub prompt: MessageBody,
 }
 
-pub trait PublicationWorkerStore: ActionCommandStore {
+pub trait PublicationWorkerStore: Send + Sync {
     fn due_publications(&self, limit: u16) -> BoxFuture<'_, Result<Vec<ActionWork>, Error>>;
     fn defer_publication(
         &self,
@@ -29,7 +30,7 @@ pub trait PublicationWorkerStore: ActionCommandStore {
 }
 
 pub async fn run_due_publications(
-    store: &dyn PublicationWorkerStore,
+    store: &Core,
     sources: &dyn ReviewSourceReader,
     native: &dyn NativeWorkflowProof,
 ) -> Result<(), Error> {
@@ -45,7 +46,7 @@ pub async fn run_due_publications(
 }
 
 async fn check(
-    store: &dyn PublicationWorkerStore,
+    store: &Core,
     sources: &dyn ReviewSourceReader,
     native: &dyn NativeWorkflowProof,
     work: ActionWork,
@@ -86,7 +87,10 @@ async fn check(
                 if ready.latest_user_entry_id != work.action.request_entry
                     || ready.latest_user_turn_id != work.action.turn
                 {
-                    store.record_action_evidence(work, evidence, true).await?;
+                    store
+                        .actions()
+                        .record_action_evidence(work, evidence, true)
+                        .await?;
                     return Ok(());
                 }
                 if let Some(prompt) = retry_prompt(&work, &evidence) {
@@ -103,7 +107,10 @@ async fn check(
             _ => {}
         }
     }
-    store.record_action_evidence(work, evidence, false).await?;
+    store
+        .actions()
+        .record_action_evidence(work, evidence, false)
+        .await?;
     Ok(())
 }
 

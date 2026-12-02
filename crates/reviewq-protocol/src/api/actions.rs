@@ -47,6 +47,18 @@ labelled!(
     }
 );
 
+impl ActionState {
+    /// The states an action is still checked in.
+    pub const OPEN: &'static [Self] = &[
+        Self::Working,
+        Self::Checking,
+        Self::RetryWait,
+        Self::NeedsInput,
+    ];
+    /// The states an action never leaves.
+    pub const FINAL: &'static [Self] = &[Self::Completed, Self::Cancelled];
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
@@ -68,7 +80,6 @@ pub struct PublicationAction {
     pub turn_id: Option<TurnId>,
     pub call_id: Option<ResourceId>,
     pub reviewed_sha: Option<GitSha>,
-    pub authority_verified: bool,
     pub revision: Revision,
     pub intent: Intent,
     pub state: ActionState,

@@ -8,7 +8,6 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_core::actions::{ActionCommandStore, ActionStore};
 use reviewq_core::actor::Actor;
 use reviewq_core::changes::DiscussionEpochStore;
 use reviewq_core::decisions::{Checkpoints, DecisionStore};
@@ -93,8 +92,6 @@ pub trait Store:
     + MessageHistoryStore
     + InboxStore
     + DecisionStore
-    + ActionStore
-    + ActionCommandStore
     + FollowupStore
     + FollowupCommands
     + SettingsStore
@@ -124,8 +121,6 @@ impl<
         + MessageHistoryStore
         + InboxStore
         + DecisionStore
-        + ActionStore
-        + ActionCommandStore
         + FollowupStore
         + FollowupCommands
         + SettingsStore

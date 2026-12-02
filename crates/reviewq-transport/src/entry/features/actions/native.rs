@@ -4,16 +4,13 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::actions::{
-    ActionDeclaration, CommentTarget, Intent, declare_publication, reconcile_publication,
-};
+use reviewq_core::actions::{ActionDeclaration, CommentTarget, declare_publication, project};
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;
 use sha2::{Digest, Sha256};
 
-use super::project;
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::hosts::claude::require_companion;
@@ -48,7 +45,8 @@ pub(in crate::entry::features) async fn declare(
     let proof = entry.workflow.proof.as_ref();
     let source = entry.source.reader().await?;
     let lead = entry
-        .store
+        .core
+        .actions()
         .run_lead(parse(command.session_key.as_str())?)
         .await?;
     from_plugin(&entry, &headers, &lead).await?;
@@ -74,12 +72,7 @@ pub(in crate::entry::features) async fn declare(
         return Err(Error::NotFound.into());
     }
     let declaration = ActionDeclaration {
-        intent: match command.declaration.intent {
-            dto::Intent::Approval => Intent::Approval,
-            dto::Intent::Comments => Intent::Comments,
-            dto::Intent::Both => Intent::Both,
-            dto::Intent::Cancel => Intent::Cancel,
-        },
+        intent: command.declaration.intent,
         reviewed_sha: parse(command.declaration.reviewed_sha.as_str())?,
         targets: command
             .declaration
@@ -95,7 +88,7 @@ pub(in crate::entry::features) async fn declare(
     };
     let digest = ReportHash::from_sha256(Sha256::digest(encoded).into());
     let stored = declare_publication(
-        entry.store.as_ref(),
+        &entry.core,
         proof,
         source.as_ref(),
         native,
@@ -116,7 +109,8 @@ pub(in crate::entry::features) async fn reconcile(
     let proof = entry.workflow.proof.as_ref();
     let source = entry.source.reader().await?;
     let lead = entry
-        .store
+        .core
+        .actions()
         .run_lead(parse(command.session_key.as_str())?)
         .await?;
     from_plugin(&entry, &headers, &lead).await?;
@@ -126,10 +120,13 @@ pub(in crate::entry::features) async fn reconcile(
     if verified.lead != lead || verified.call_id != command.call_id.as_str() {
         return Err(Error::NotFound.into());
     }
-    if let Some(stored) =
-        reconcile_publication(entry.store.as_ref(), proof, source.as_ref(), verified).await?
+    if let Some(stored) = entry
+        .core
+        .actions()
+        .reconcile(proof, source.as_ref(), verified)
+        .await?
     {
-        return Ok(Json(success(Some(project(stored.value)?), stored.cursor)?));
+        return Ok(Json(success(Some(stored.value), stored.cursor)?));
     }
     Ok(Json(Success {
         data: None,

@@ -1,4 +1,4 @@
-use futures_util::future::BoxFuture;
+use reviewq_protocol::api::actions::{ActionState, Approval, Evidence, Intent};
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
@@ -9,12 +9,10 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{by_id, current};
-use crate::Core;
 use crate::Error;
 use crate::actions::{
-    Action, ActionCommandStore, ActionDeclaration, ActionWork, Approval, Evidence, Intent,
-    PublicationEvidence, PublicationRetry, State, confirms_prior_target,
+    Action, ActionDeclaration, ActionWork, Actions, PublicationEvidence, PublicationRetry, by_id,
+    confirms_prior_target, current,
 };
 use crate::events::Snapshot;
 use crate::events::snapshot;
@@ -31,80 +29,79 @@ use crate::sqlite::queue::{identity_for_review, lead_for_run};
 use crate::sqlite::workspace::{advance_queue, configured};
 use crate::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
 
-impl ActionCommandStore for Core {
-    fn run_lead(&self, session: SessionKey) -> BoxFuture<'_, Result<LeadTarget, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| crate::sqlite::reports::authority::run_lead(db, &session))
-                .await
-        })
+impl Actions<'_> {
+    /// The lead of the run whose registered lead is `session`, or `NotFound`.
+    pub async fn run_lead(&self, session: SessionKey) -> Result<LeadTarget, Error> {
+        self.core
+            .store()
+            .read(move |db| crate::sqlite::reports::authority::run_lead(db, &session))
+            .await
     }
 
-    fn action_source(
+    pub(crate) async fn action_source(
         &self,
         lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<(MrIdentity, Revision), Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    let identity = verified_lead(db, &lead)?;
-                    Ok((identity, settings::revision(db)?))
-                })
-                .await
-        })
+    ) -> Result<(MrIdentity, Revision), Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                let identity = verified_lead(db, &lead)?;
+                Ok((identity, settings::revision(db)?))
+            })
+            .await
     }
 
-    fn declared_action(
+    pub(crate) async fn declared_action(
         &self,
         call: NativeCall,
         digest: ReportHash,
-    ) -> BoxFuture<'_, Result<Option<Snapshot<Action>>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| {
-                    verified_lead(db, &call.lead)?;
-                    replay(db, &call, &digest)?
-                        .map(|value| snapshot(db, value))
-                        .transpose()
-                })
-                .await
-        })
+    ) -> Result<Option<Snapshot<Action>>, Error> {
+        self.core
+            .store()
+            .read(move |db| {
+                verified_lead(db, &call.lead)?;
+                replay(db, &call, &digest)?
+                    .map(|value| snapshot(db, value))
+                    .transpose()
+            })
+            .await
     }
 
-    fn declare_action(
+    pub(crate) async fn declare_action(
         &self,
         call: NativeCall,
         input: ActionDeclaration,
         digest: ReportHash,
         observed: WorkflowSnapshot,
         settings: Revision,
-    ) -> BoxFuture<'_, Result<Snapshot<Action>, Error>> {
-        Box::pin(async move {
-            input.validate()?;
-            self.store()
-                .write(move |tx| declare(tx, call, input, digest, observed, settings))
-                .await
-        })
+    ) -> Result<Snapshot<Action>, Error> {
+        input.validate()?;
+        self.core
+            .store()
+            .write(move |tx| declare(tx, call, input, digest, observed, settings))
+            .await
     }
 
-    fn current_action_work(
+    pub(crate) async fn current_action_work(
         &self,
         lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<Option<ActionWork>, Error>> {
-        Box::pin(async move { self.store().read(move |db| work_for_lead(db, lead)).await })
+    ) -> Result<Option<ActionWork>, Error> {
+        self.core
+            .store()
+            .read(move |db| work_for_lead(db, lead))
+            .await
     }
 
-    fn record_action_evidence(
+    pub(crate) async fn record_action_evidence(
         &self,
         work: ActionWork,
         evidence: PublicationEvidence,
         superseded_request: bool,
-    ) -> BoxFuture<'_, Result<Snapshot<Action>, Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| record_evidence(tx, work, evidence, superseded_request, None))
-                .await
-        })
+    ) -> Result<Snapshot<Action>, Error> {
+        self.core
+            .store()
+            .write(move |tx| record_evidence(tx, work, evidence, superseded_request, None))
+            .await
     }
 }
 
@@ -116,9 +113,6 @@ pub(super) fn work_for_lead(
     let Some(action) = current(db, lead.run_id())? else {
         return Ok(None);
     };
-    if !action.authority_verified {
-        return Ok(None);
-    }
     let (actor, settings, declared_at_ms) = db.query_row(
                     "SELECT authenticated_actor_id, settings_revision, created_at_ms FROM actions WHERE action_id=?1",
                     [action.id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get(2)?)),
@@ -151,8 +145,7 @@ fn replay(
 ) -> Result<Option<Action>, Error> {
     let previous = db.query_row(
         "SELECT action_id, declaration_sha256, request_entry_id, source_generation, source_position
-         FROM actions WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3 AND native_call_id=?4
-            AND authority_verified=1",
+         FROM actions WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3 AND native_call_id=?4",
         params![call.lead.run_id().as_str(), call.lead.session_key().as_str(), call.turn_id.as_str(), call.call_id],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
                   row.get::<_, String>(3)?, row.get::<_, i64>(4)?)),
@@ -221,7 +214,7 @@ fn declare(
     // input share its position, and the later to arrive here replaces the head.
     let current_order: Option<(String, i64, String)> = db.query_row(
         "SELECT a.source_generation,a.source_position,a.request_entry_id FROM action_heads h JOIN actions a USING(run_id,action_id)
-         WHERE h.run_id=?1 AND a.authority_verified=1",
+         WHERE h.run_id=?1",
         [run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?;
     if current_order.is_some_and(|(generation, prior, input)| {
@@ -237,18 +230,13 @@ fn declare(
         "UPDATE actions SET state='cancelled', reason='new_native_declaration', due_at_ms=NULL,
             revision=revision+1, updated_at_ms=max(updated_at_ms,?2)
          WHERE action_id=(SELECT action_id FROM action_heads WHERE run_id=?1)
-           AND authority_verified=1 AND state NOT IN ('completed','cancelled')",
+           AND state NOT IN ('completed','cancelled')",
         params![run, time],
     )?;
-    let attention = db.query_row(
-        "SELECT v.attention_receipt_id FROM report_heads h JOIN report_versions v USING(run_id,receipt_id)
-         WHERE h.run_id=?1",
-        [run], |row| row.get::<_, String>(0),
-    ).optional()?;
     let state = if input.intent == Intent::Cancel {
-        State::Cancelled
+        ActionState::Cancelled
     } else {
-        State::Working
+        ActionState::Working
     };
     let approval = if matches!(input.intent, Intent::Approval | Intent::Both) {
         Approval::Unknown
@@ -257,21 +245,21 @@ fn declare(
     };
     db.execute(
         "INSERT INTO actions(action_id,run_id,lead_session_key,native_turn_id,native_call_id,request_entry_id,
-            declaration_sha256,reviewed_sha,authenticated_actor_id,attention_receipt_id,intent,state,
-            approval_state,attempts,revision,authority_verified,due_at_ms,created_at_ms,updated_at_ms,
+            declaration_sha256,reviewed_sha,authenticated_actor_id,intent,state,
+            approval_state,attempts,revision,due_at_ms,created_at_ms,updated_at_ms,
             source_generation,source_position,settings_revision)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,0,1,1,?14,?15,?15,?16,?17,?18)",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,1,?13,?14,?14,?15,?16,?17)",
         params![
             id, run, session, call.turn_id.as_str(), call.call_id, request.as_str(), digest.as_str(),
-            input.reviewed_sha.as_str(), observed.authenticated_actor.to_string(), attention,
+            input.reviewed_sha.as_str(), observed.authenticated_actor.to_string(),
             input.intent.to_string(), state.to_string(), approval.to_string(),
-            (state != State::Cancelled).then_some(time.saturating_add(10_000)), time,
+            (state != ActionState::Cancelled).then_some(time.saturating_add(10_000)), time,
             call.source_generation, position, settings.as_sqlite_integer(),
         ],
     )?;
     let mut prior = db.prepare_cached(
         "SELECT t.note_id,t.observed_at_ms FROM action_targets t JOIN actions a USING(action_id)
-         WHERE a.run_id=?1 AND a.reviewed_sha=?2 AND a.authenticated_actor_id=?3 AND a.authority_verified=1
+         WHERE a.run_id=?1 AND a.reviewed_sha=?2 AND a.authenticated_actor_id=?3
            AND t.body_sha256=?4 AND t.discussion_id IS ?5 AND t.evidence_state='confirmed'
            AND t.note_id IS NOT NULL ORDER BY t.observed_at_ms DESC LIMIT 1",
     )?;
@@ -350,7 +338,10 @@ pub(super) fn record_evidence(
     {
         return Err(Error::StaleRevision);
     }
-    if matches!(action.state, State::Completed | State::Cancelled) {
+    if matches!(
+        action.state,
+        ActionState::Completed | ActionState::Cancelled
+    ) {
         return snapshot(db, action);
     }
     let id = action.id.as_str();
@@ -377,7 +368,7 @@ pub(super) fn record_evidence(
     });
     let (state, reason, notify) = if !valid_head {
         (
-            State::Cancelled,
+            ActionState::Cancelled,
             Some("publication_head_or_scope_changed"),
             false,
         )
@@ -412,22 +403,22 @@ pub(super) fn record_evidence(
                 Approval::Confirmed | Approval::NotRequested
             ));
         if complete {
-            (State::Completed, None, false)
+            (ActionState::Completed, None, false)
         } else if superseded {
-            (State::Cancelled, Some("new_native_input"), false)
+            (ActionState::Cancelled, Some("new_native_input"), false)
         } else if retry_allowed {
-            (State::RetryWait, None, false)
+            (ActionState::RetryWait, None, false)
         } else {
             (
-                State::NeedsInput,
+                ActionState::NeedsInput,
                 Some("publication_outcome_unconfirmed"),
-                action.state != State::NeedsInput,
+                action.state != ActionState::NeedsInput,
             )
         }
     };
     // Asking the reviewer acts on the lead being absent, so it waits while the lead's Claude
     // companion is neither live nor gone; the publication stays due and is checked again.
-    if state == State::NeedsInput && companion_unknown(db, &work.target)? {
+    if state == ActionState::NeedsInput && companion_unknown(db, &work.target)? {
         return Err(Error::Busy);
     }
     let unknown = evidence.approval == Approval::Unknown
@@ -440,12 +431,12 @@ pub(super) fn record_evidence(
         [id],
         |row| row.get(0),
     )?;
-    let next_uncertainty = if state == State::NeedsInput && unknown {
+    let next_uncertainty = if state == ActionState::NeedsInput && unknown {
         uncertainty.saturating_add(1).min(4)
     } else {
         0
     };
-    let next = if state == State::NeedsInput {
+    let next = if state == ActionState::NeedsInput {
         Some(checked.saturating_add(if unknown {
             10_000_i64 << uncertainty.min(3)
         } else {
@@ -454,7 +445,7 @@ pub(super) fn record_evidence(
     } else {
         None
     };
-    let submission: Option<SubmissionId> = if state == State::RetryWait {
+    let submission: Option<SubmissionId> = if state == ActionState::RetryWait {
         Some(parse(&Uuid::new_v4().to_string())?)
     } else {
         None

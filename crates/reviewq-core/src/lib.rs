@@ -56,8 +56,6 @@ const SQLITE_STEPS: &[&str] = &[concat!(
     "\n\n",
     include_str!("sqlite/schema/decisions.sql"),
     "\n",
-    include_str!("sqlite/schema/actions.sql"),
-    "\n",
     include_str!("sqlite/schema/followups.sql"),
     "\n",
     include_str!("sqlite/schema/workflow_receipts.sql"),
@@ -158,8 +156,8 @@ pub struct Options {
 }
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
-/// carry their SQL functions; a connection that only inspects a file needs none. `settings`
-/// runs before `sqlite`: no index or trigger of either is made on the other's tables.
+/// carry their SQL functions; a connection that only inspects a file needs none. `settings` and
+/// `actions` run before `sqlite`: no index or trigger of either is made on the other's tables.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let sqlite = Schema::new("sqlite", SQLITE_STEPS);
     let sqlite = match companions {
@@ -172,5 +170,108 @@ fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
         }
         None => sqlite,
     };
-    vec![settings::SCHEMA, sqlite]
+    vec![settings::SCHEMA, actions::SCHEMA, sqlite]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use reviewq_protocol::api::actions::{ActionState, Approval, Evidence, Intent};
+    use reviewq_utils::fs::AbsolutePath;
+
+    use super::{Core, Error, Options};
+
+    /// A schema step's text is fixed, so each value list it repeats in a check or a partial index
+    /// is compared with the one list the code reads and writes: the object, its column, and the
+    /// values the `IN (...)` after that column must hold, in any order.
+    #[test]
+    fn schema_value_lists_match_their_enums() {
+        let lists: Vec<(&str, &str, Vec<&str>)> = vec![
+            ("actions", "intent", texts(Intent::ALL, Intent::as_str)),
+            (
+                "actions",
+                "state",
+                texts(ActionState::ALL, ActionState::as_str),
+            ),
+            (
+                "actions",
+                "approval_state",
+                texts(Approval::ALL, Approval::as_str),
+            ),
+            (
+                "action_due",
+                "state",
+                texts(ActionState::OPEN, ActionState::as_str),
+            ),
+            (
+                "action_targets",
+                "evidence_state",
+                texts(Evidence::ALL, Evidence::as_str),
+            ),
+        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = AbsolutePath::from_canonical(temp.path().join("lists.sqlite3")).unwrap();
+        let schema = runtime.block_on(async {
+            let core = Core::open(Options {
+                database: path,
+                cursor_key: [0; 32],
+            })
+            .await
+            .unwrap();
+            let names: Vec<String> = lists
+                .iter()
+                .map(|(name, _, _)| (*name).to_owned())
+                .collect();
+            let schema = core
+                .store()
+                .read(move |db| {
+                    names
+                        .iter()
+                        .map(|name| {
+                            db.query_row(
+                                "SELECT sql FROM sqlite_schema WHERE name=?1",
+                                [name],
+                                |row| row.get::<_, String>(0),
+                            )
+                            .map_err(Error::from)
+                        })
+                        .collect::<Result<Vec<_>, Error>>()
+                })
+                .await
+                .unwrap();
+            core.close().await.unwrap();
+            schema
+        });
+        for ((name, column, expected), sql) in lists.into_iter().zip(schema) {
+            let mut expected = expected;
+            expected.sort_unstable();
+            assert_eq!(listed(&sql, column), Some(expected), "{name}.{column}");
+        }
+    }
+
+    fn texts<T: Copy>(values: &[T], text: fn(T) -> &'static str) -> Vec<&'static str> {
+        values.iter().map(|value| text(*value)).collect()
+    }
+
+    /// The sorted values of the `IN (...)` that follows `column` as a whole word in `sql`.
+    fn listed<'sql>(sql: &'sql str, column: &str) -> Option<Vec<&'sql str>> {
+        let pattern = format!("{column} IN (");
+        let start = sql.match_indices(&pattern).find_map(|(at, _)| {
+            let before = sql[..at].chars().next_back();
+            (!before.is_some_and(|c| c.is_alphanumeric() || c == '_')).then_some(at + pattern.len())
+        })?;
+        let end = start + sql[start..].find(')')?;
+        let mut values: Vec<&str> = sql[start..end]
+            .split(',')
+            .map(|value| value.trim().trim_matches('\''))
+            .collect();
+        values.sort_unstable();
+        Some(values)
+    }
 }

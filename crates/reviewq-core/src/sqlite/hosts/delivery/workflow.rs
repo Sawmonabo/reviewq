@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{emit_delivery, find_receipt, insert_intent, request_digest, validate_target};
 use crate::Error;
+use crate::actions::apply_retry_delivery;
 use crate::actor::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
@@ -213,7 +214,7 @@ pub(super) fn current(
             "SELECT EXISTS(SELECT 1 FROM action_heads h JOIN actions a USING(run_id,action_id)
              WHERE h.run_id=?1 AND a.action_id=?2 AND a.lead_session_key=?3
                AND a.pending_submission_id=?4 AND a.reviewed_sha=?5 AND a.request_entry_id=?6
-               AND a.native_turn_id=?7 AND a.settings_revision=?8 AND a.authority_verified=1
+               AND a.native_turn_id=?7 AND a.settings_revision=?8
                AND a.state='retry_wait')",
             params![target.run_id().as_str(),action.as_str(),target.session_key().as_str(),
                 submission.as_str(),guard.head.as_str(),
@@ -247,7 +248,7 @@ fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revi
             auth.episode.as_str(),
         ),
         WorkflowBinding::Action(id) => (
-            "SELECT revision FROM actions WHERE action_id=?1 AND authority_verified=1",
+            "SELECT revision FROM actions WHERE action_id=?1",
             id.as_str(),
         ),
         WorkflowBinding::Followup(id) => (
@@ -410,18 +411,8 @@ pub(super) fn advance(
             (changed != 0).then_some(ResourceKey::Followup(Some(target.review_id().clone())))
         }
         WorkflowBinding::Action(action) => {
-            let changed = tx.execute(
-                "UPDATE actions SET pending_submission_id=NULL,
-                   state=CASE WHEN state IN ('cancelled','completed') THEN state WHEN ?3 IS NULL THEN 'needs_input' ELSE 'checking' END,
-                   last_executed_submission_id=CASE WHEN ?3 IS NULL THEN last_executed_submission_id ELSE ?2 END,
-                   last_executed_turn_id=coalesce(?3,last_executed_turn_id),
-                   due_at_ms=CASE WHEN state IN ('cancelled','completed') THEN NULL ELSE ?4 END,
-                   reason=CASE WHEN state IN ('cancelled','completed') THEN reason WHEN ?3 IS NULL THEN 'publication_delivery_rejected' ELSE NULL END,
-                   revision=revision+1,updated_at_ms=max(updated_at_ms,?5)
-                 WHERE action_id=?1 AND pending_submission_id=?2 AND authority_verified=1",
-                params![action.as_str(),submission.as_str(),turn,timestamp.saturating_add(10_000),timestamp],
-            )?;
-            (changed != 0).then_some(ResourceKey::Action(Some(target.run_id().clone())))
+            apply_retry_delivery(tx, action, submission, outcome, timestamp)?
+                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
         }
     };
     if let Some(resource) = resource {
@@ -457,14 +448,8 @@ fn uncertain(
             );
         }
         WorkflowBinding::Action(action) => {
-            let changed=tx.execute(
-                "UPDATE actions SET state='needs_input',reason='publication_delivery_uncertain',due_at_ms=?3,
-                    revision=revision+1,updated_at_ms=max(updated_at_ms,?4)
-                 WHERE action_id=?1 AND pending_submission_id=?2 AND authority_verified=1
-                   AND state NOT IN ('cancelled','completed') AND reason IS NOT 'publication_delivery_uncertain'",
-                params![action.as_str(),submission.as_str(),time.saturating_add(60_000),time],
-            )?;
-            (changed != 0).then_some(ResourceKey::Action(Some(target.run_id().clone())))
+            apply_retry_delivery(tx, action, submission, &DeliveryOutcome::Uncertain, time)?
+                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
         }
         WorkflowBinding::Followup(batch) => {
             let changed=tx.execute(

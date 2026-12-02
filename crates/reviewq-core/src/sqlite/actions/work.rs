@@ -30,7 +30,7 @@ impl PublicationWorkerStore for Core {
                 let when=unix_millis().ok_or(Error::Internal)?;
                 let (previous,uncertainty):(Option<String>,u8)=tx.query_row(
                     "SELECT reason,uncertainty_checks FROM actions WHERE action_id=?1 AND revision=?2
-                     AND authority_verified=1 AND state IN ('working','checking','retry_wait','needs_input')",
+                     AND state IN ('working','checking','retry_wait','needs_input')",
                     params![work.action.id.as_str(),work.action.revision.as_sqlite_integer()],
                     |row|Ok((row.get(0)?,row.get(1)?)),
                 ).map_err(|_|Error::StaleRevision)?;
@@ -67,11 +67,11 @@ impl PublicationWorkerStore for Core {
 }
 
 fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, Error> {
-    let mut statement=db.prepare_cached(
+    let mut statement = db.prepare_cached(
         "SELECT a.run_id FROM actions a JOIN action_heads h USING(run_id,action_id)
          JOIN runs q ON q.run_id=a.run_id JOIN reviews r ON r.review_id=q.review_id
          JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
-         WHERE a.authority_verified=1 AND a.state IN ('working','checking','retry_wait','needs_input')
+         WHERE a.state IN ('working','checking','retry_wait','needs_input')
            AND a.due_at_ms<=?1
          ORDER BY a.due_at_ms,a.action_id LIMIT ?2",
     )?;

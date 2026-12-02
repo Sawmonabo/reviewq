@@ -14,6 +14,6 @@ mod ledger;
 mod notifications;
 pub(crate) mod queue;
 mod refresh;
-mod reports;
+pub(crate) mod reports;
 pub(crate) mod settings;
 pub(crate) mod workspace;
