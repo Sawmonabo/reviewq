@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, TurnId};
 use reviewq_protocol::tools::Tool;
 
 use super::MonitoredReview;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::hosts::MessageBody;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::readback::{PRIVATE_WORK, append_rule};
@@ -51,25 +52,29 @@ pub struct ExecutingCheck {
 }
 
 pub trait FollowupWorkerStore: Send + Sync {
-    fn checks_awaiting_idle(&self) -> AppFuture<'_, Vec<ExecutingCheck>>;
-    fn observe_check_idle(&self, check: ExecutingCheck) -> AppFuture<'_, ()>;
-    fn due_checks(&self, limit: u16) -> AppFuture<'_, Vec<PendingCheck>>;
-    fn hold_check(&self, check: PendingCheck, reason: &'static str) -> AppFuture<'_, ()>;
-    fn reserve_check(&self, check: PreparedCheck) -> AppFuture<'_, ()>;
+    fn checks_awaiting_idle(&self) -> BoxFuture<'_, Result<Vec<ExecutingCheck>, Error>>;
+    fn observe_check_idle(&self, check: ExecutingCheck) -> BoxFuture<'_, Result<(), Error>>;
+    fn due_checks(&self, limit: u16) -> BoxFuture<'_, Result<Vec<PendingCheck>, Error>>;
+    fn hold_check(
+        &self,
+        check: PendingCheck,
+        reason: &'static str,
+    ) -> BoxFuture<'_, Result<(), Error>>;
+    fn reserve_check(&self, check: PreparedCheck) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub async fn run_due_followups(
     store: &dyn FollowupWorkerStore,
     source: &dyn ReviewSourceReader,
     native: &dyn NativeWorkflowProof,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     for check in store.checks_awaiting_idle().await? {
         if native
             .ended_and_idle(check.lead.clone(), check.turn.clone())
             .await
             == Ok(true)
             && let Err(error) = store.observe_check_idle(check).await
-            && !matches!(error, AppError::StaleRevision | AppError::Conflict)
+            && !matches!(error, Error::StaleRevision | Error::Conflict)
         {
             return Err(error);
         }
@@ -86,10 +91,7 @@ pub async fn run_due_followups(
                     })
                     .await;
                 if let Err(error) = result
-                    && !matches!(
-                        error,
-                        AppError::StaleRevision | AppError::Conflict | AppError::Busy
-                    )
+                    && !matches!(error, Error::StaleRevision | Error::Conflict | Error::Busy)
                 {
                     return Err(error);
                 }
@@ -97,7 +99,7 @@ pub async fn run_due_followups(
             Err(reason) => {
                 let result = store.hold_check(pending, reason).await;
                 if let Err(error) = result
-                    && !matches!(error, AppError::StaleRevision | AppError::Conflict)
+                    && !matches!(error, Error::StaleRevision | Error::Conflict)
                 {
                     return Err(error);
                 }

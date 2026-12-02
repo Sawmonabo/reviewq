@@ -3,7 +3,7 @@ use reviewq_protocol::tools::Tool;
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::Core;
-use crate::access::AppError;
+use crate::Error;
 use crate::ledger::{
     CallBinding, FindingFields, HostSession, LedgerRead, LedgerSelection, LedgerStore, NoteKey,
     NoteWrite, RecordWrite,
@@ -69,7 +69,7 @@ async fn open(path: AbsolutePath) -> Core {
                  INSERT OR IGNORE INTO sessions(session_key,run_id,provider,profile,native_id,cwd,host_activity)
                    VALUES('claude:lead','run','claude',CAST('/claude' AS BLOB),'lead',CAST('/work' AS BLOB),'idle');",
             )?;
-            Ok::<_, AppError>(())
+            Ok::<_, Error>(())
         })
         .await
         .unwrap();

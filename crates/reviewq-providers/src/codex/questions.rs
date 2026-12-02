@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
@@ -60,12 +61,12 @@ impl QuestionsPort for Codex {
         &self,
         access: QuestionAccess,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionForm>> {
+    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>> {
         Box::pin(async move {
             let session = access.session();
             let native = session.binding.identity();
             if native.profile() != &self.profile || native.provider() != HostProvider::Codex {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             let mut forms = self
                 .connection
@@ -146,7 +147,10 @@ impl QuestionsPort for Codex {
         })
     }
 
-    fn answer_question(&self, answer: QuestionAnswer) -> AppFuture<'_, QuestionForm> {
+    fn answer_question(
+        &self,
+        answer: QuestionAnswer,
+    ) -> BoxFuture<'_, Result<QuestionForm, Error>> {
         // One deadline for the whole answer: the answer must be written by then, the waits for
         // a place, for the reservation and for its check included.
         let write_by = tokio::time::Instant::now() + LONG;
@@ -154,7 +158,7 @@ impl QuestionsPort for Codex {
             if answer.identity().profile() != &self.profile
                 || answer.identity().provider() != HostProvider::Codex
             {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             let digest = answer.digest()?;
             if let Some(mut saved) = answer.replay(digest).await? {
@@ -173,7 +177,7 @@ impl QuestionsPort for Codex {
                 Some(&answer.request),
             )?;
             let Some(form) = forms.into_iter().next() else {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             };
             answer.check_address(&form.request, &form.turn, &form.item)?;
             if form.state != QuestionStatus::Pending {
@@ -189,16 +193,16 @@ impl QuestionsPort for Codex {
             let thread = self.question_thread(session, true).await?;
             if form.blocking {
                 if !matches!(thread.status, ThreadStatus::Active { .. }) {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 let page = self.turns(&thread.id, None, false, 1, false).await?;
                 if !page.data.first().is_some_and(|turn| {
                     turn.id == form.turn.as_str() && turn.status == "inProgress"
                 }) {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
             }
-            let path = thread.path.ok_or(AppError::Unavailable)?;
+            let path = thread.path.ok_or(Error::Unavailable)?;
             // An earlier answer left uncertain may have arrived although Codex still shows the
             // question waiting. Its transcript proof runs first, so one that arrived is
             // recorded answered, and the store then refuses to reserve this one.
@@ -219,7 +223,7 @@ impl QuestionsPort for Codex {
                 attempt_id: uuid::Uuid::new_v4()
                     .to_string()
                     .parse()
-                    .map_err(|_| AppError::Internal)?,
+                    .map_err(|_| Error::Internal)?,
                 key: QuestionKey {
                     request: form.request.clone(),
                     turn: form.turn.clone(),
@@ -236,7 +240,7 @@ impl QuestionsPort for Codex {
             // caller that stops waiting never leaves a reserved answer unsettled.
             let slot = self.connection.answer_slot(write_by).await?;
             let answered = tokio::spawn(answer_in_slot(slot, answer, form, attempted));
-            match answered.await.map_err(|_| AppError::Unavailable)?? {
+            match answered.await.map_err(|_| Error::Unavailable)?? {
                 Answered::Existing(existing) => {
                     let (access, receipt) = *existing;
                     self.receipt_form(&access, receipt)
@@ -262,7 +266,7 @@ async fn answer_in_slot(
     answer: QuestionAnswer,
     form: QuestionForm,
     attempted: QuestionReceipt,
-) -> Result<Answered, AppError> {
+) -> Result<Answered, Error> {
     let receipt = match answer.reserve(attempted).await? {
         QuestionAdmission::Existing(receipt) => {
             return Ok(Answered::Existing(Box::new((
@@ -302,7 +306,7 @@ impl Codex {
         &self,
         session: &HistorySession,
         active: bool,
-    ) -> Result<Thread, AppError> {
+    ) -> Result<Thread, Error> {
         let thread = self
             .read_thread(session.binding.identity().native_id())
             .await?;
@@ -318,7 +322,7 @@ impl Codex {
                     .as_ref()
                     .map(|parent| parent.native_id.as_str())
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(thread)
     }
@@ -337,7 +341,7 @@ impl Codex {
         &self,
         access: &QuestionAccess,
         receipt: QuestionReceipt,
-    ) -> Result<QuestionForm, AppError> {
+    ) -> Result<QuestionForm, Error> {
         let forms = self.connection.questions(
             access.session().binding.identity().native_id().as_str(),
             Some(&receipt.key.request),
@@ -355,7 +359,7 @@ impl Codex {
         access: &QuestionAccess,
         receipt: &mut QuestionReceipt,
         path: PathBuf,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         if let Ok(Some(state)) = crate::history::codex_question_answered(
             access.session().clone(),
             path,
@@ -541,18 +545,18 @@ impl Questions {
         &mut self,
         answer: QuestionAnswer,
         expected: QuestionForm,
-    ) -> Result<(QuestionForm, Option<Value>), AppError> {
+    ) -> Result<(QuestionForm, Option<Value>), Error> {
         self.prune();
         let live = self
             .0
             .get_mut(&answer.request)
             .filter(|live| live.thread == answer.identity().native_id().as_str())
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         if live.form.state != QuestionStatus::Pending {
             return Ok((live.form.clone(), None));
         }
         if live.form != expected || live.submission.is_some() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         answer.validate(&live.form)?;
         live.submission = Some(Submission {

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -87,7 +87,7 @@ pub(crate) async fn claude_job(
     command: Command,
     cwd: &Path,
     session_id: &str,
-) -> Result<Option<Job>, AppError> {
+) -> Result<Option<Job>, Error> {
     let rows = jobs(command, cwd).await?;
     select(
         rows,
@@ -104,7 +104,7 @@ pub(super) async fn claude_launch_job(
     job_id: Option<&str>,
     session_id: Option<&str>,
     name: Option<&str>,
-) -> Result<Option<Job>, AppError> {
+) -> Result<Option<Job>, Error> {
     let rows = jobs(command, cwd).await?;
     let job = select(
         rows,
@@ -125,36 +125,36 @@ pub(super) async fn claude_launch_job(
             || session_id.is_some_and(|id| job.session_id.as_deref() != Some(id))
             || (session_id.is_none() && name.is_some_and(|name| job.name.as_deref() != Some(name)))
     }) {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(job)
 }
 
-async fn jobs(mut command: Command, cwd: &Path) -> Result<Vec<Job>, AppError> {
+async fn jobs(mut command: Command, cwd: &Path) -> Result<Vec<Job>, Error> {
     let mut child = command
         .args(["agents", "--json", "--all", "--cwd"])
         .arg(cwd)
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|_| AppError::Unavailable)?;
-    let output = child.stdout.take().ok_or(AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
+    let output = child.stdout.take().ok_or(Error::Unavailable)?;
     tokio::time::timeout(Duration::from_secs(4), async move {
         let mut body = Vec::new();
         output
             .take(256 * 1024 + 1)
             .read_to_end(&mut body)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if body.len() > 256 * 1024 {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         if !child.wait().await.is_ok_and(|value| value.success()) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        serde_json::from_slice::<Vec<Job>>(&body).map_err(|_| AppError::Unavailable)
+        serde_json::from_slice::<Vec<Job>>(&body).map_err(|_| Error::Unavailable)
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 fn select(
@@ -162,7 +162,7 @@ fn select(
     cwd: &Path,
     matches: impl Fn(&Job) -> bool,
     verify_aliases: bool,
-) -> Result<Option<Job>, AppError> {
+) -> Result<Option<Job>, Error> {
     let Some(index) = rows.iter().position(&matches) else {
         return Ok(None);
     };
@@ -177,13 +177,13 @@ fn select(
             id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if matches!(job.kind, JobKind::Unknown | JobKind::Background)
         && job.pid.is_some()
         && job.id.is_none()
     {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(Some(job))
 }

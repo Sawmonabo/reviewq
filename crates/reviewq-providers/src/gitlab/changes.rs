@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use reviewq_core::access::{AppError, AppFuture, Service};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
+use reviewq_core::access::GITLAB;
 use reviewq_core::changes::{
     ApprovalView, ChangeSource, DiscussionDrafts, DiscussionPage, DiscussionPageRequest,
     DiscussionScope, DiscussionTarget, NoteAddress, PatchBytes, PatchFile, PatchFileSelection,
@@ -42,7 +44,7 @@ pub(super) struct DiffRefs {
 }
 
 impl ChangeSource for GitLab {
-    fn revision(&self, source: MrIdentity) -> AppFuture<'_, PatchRevision> {
+    fn revision(&self, source: MrIdentity) -> BoxFuture<'_, Result<PatchRevision, Error>> {
         Box::pin(async move { self.patch_revision(&source, None).await })
     }
 
@@ -51,7 +53,7 @@ impl ChangeSource for GitLab {
         source: MrIdentity,
         expected_head: Option<GitSha>,
         additional_reviewers: Vec<u64>,
-    ) -> AppFuture<'_, ApprovalView> {
+    ) -> BoxFuture<'_, Result<ApprovalView, Error>> {
         Box::pin(self.approval_view(source, expected_head, additional_reviewers))
     }
 
@@ -63,14 +65,14 @@ impl ChangeSource for GitLab {
         limit: u16,
         selected_file: Option<PatchFileSelection>,
         preview: Option<PatchPagePreview>,
-    ) -> AppFuture<'_, SourcePage<PatchFile>> {
+    ) -> BoxFuture<'_, Result<SourcePage<PatchFile>, Error>> {
         Box::pin(async move {
             if !(1..=10).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let selected = selected_file.as_ref().map(PatchFileSelection::key);
             let first_choice = selected
-                .map(|id| ordinal(id).ok_or(AppError::InvalidRequest))
+                .map(|id| ordinal(id).ok_or(Error::InvalidRequest))
                 .transpose()?;
             let page = if page == 1 {
                 first_choice.map_or(page, |ordinal| 1 + (ordinal - 1) / u32::from(limit))
@@ -108,7 +110,7 @@ impl ChangeSource for GitLab {
                         !scan.files.iter().any(|candidate| candidate.id == file)
                     }) {
                         let Some(PatchFileSelection::PathHint(hint)) = &selected_file else {
-                            return Err(AppError::NotFound);
+                            return Err(Error::NotFound);
                         };
                         // Catalog order can differ from REST order. Only a REST file ID may
                         // address patch bytes or determine the selected file's position.
@@ -123,7 +125,7 @@ impl ChangeSource for GitLab {
                         selection.default = false;
                         (scan, next) = self.scan_diffs(page, limit, &selection).await?;
                         if !scan.files.iter().any(|candidate| candidate.id == file) {
-                            return Err(AppError::NotFound);
+                            return Err(Error::NotFound);
                         }
                     }
                     self.patch_revision(&source, Some(&current.id)).await?;
@@ -178,7 +180,7 @@ impl ChangeSource for GitLab {
         revision: String,
         ordinal: u32,
         hint: Option<String>,
-    ) -> AppFuture<'_, reviewq_core::changes::SelectedPatch> {
+    ) -> BoxFuture<'_, Result<reviewq_core::changes::SelectedPatch, Error>> {
         Box::pin(self.selected_patch(source, revision, ordinal, hint))
     }
 
@@ -188,7 +190,7 @@ impl ChangeSource for GitLab {
         project_path: String,
         revision: String,
         cursor: Option<PatchPathCursor>,
-    ) -> AppFuture<'_, PatchPathPage> {
+    ) -> BoxFuture<'_, Result<PatchPathPage, Error>> {
         Box::pin(self.path_page(source, project_path, revision, cursor))
     }
 
@@ -198,7 +200,7 @@ impl ChangeSource for GitLab {
         revision: String,
         file: String,
         read: PatchRead,
-    ) -> AppFuture<'_, PatchBytes> {
+    ) -> BoxFuture<'_, Result<PatchBytes, Error>> {
         Box::pin(self.read_patch(source, revision, file, read))
     }
 
@@ -206,7 +208,7 @@ impl ChangeSource for GitLab {
         &self,
         source: MrIdentity,
         request: PatchSourceRequest,
-    ) -> AppFuture<'_, PatchSourcePage> {
+    ) -> BoxFuture<'_, Result<PatchSourcePage, Error>> {
         Box::pin(self.read_source_window(source, request))
     }
 
@@ -214,7 +216,7 @@ impl ChangeSource for GitLab {
         &self,
         source: MrIdentity,
         request: DiscussionPageRequest,
-    ) -> AppFuture<'_, DiscussionPage> {
+    ) -> BoxFuture<'_, Result<DiscussionPage, Error>> {
         Box::pin(self.discussion_page(source, request))
     }
 
@@ -222,7 +224,7 @@ impl ChangeSource for GitLab {
         &self,
         source: MrIdentity,
         scope: DiscussionScope,
-    ) -> AppFuture<'_, DiscussionDrafts> {
+    ) -> BoxFuture<'_, Result<DiscussionDrafts, Error>> {
         Box::pin(self.read_discussion_drafts(source, scope))
     }
 
@@ -231,7 +233,7 @@ impl ChangeSource for GitLab {
         source: MrIdentity,
         scope: DiscussionScope,
         address: NoteAddress,
-    ) -> AppFuture<'_, DiscussionTarget> {
+    ) -> BoxFuture<'_, Result<DiscussionTarget, Error>> {
         Box::pin(self.read_discussion_target(source, scope, address))
     }
 
@@ -239,7 +241,7 @@ impl ChangeSource for GitLab {
         &self,
         source: MrIdentity,
         request: PatchSearchRequest,
-    ) -> AppFuture<'_, PatchSearchPage> {
+    ) -> BoxFuture<'_, Result<PatchSearchPage, Error>> {
         Box::pin(self.search_patches(source, request))
     }
 }
@@ -249,7 +251,7 @@ impl GitLab {
         &self,
         source: &MrIdentity,
         expected: Option<&str>,
-    ) -> Result<PatchRevision, AppError> {
+    ) -> Result<PatchRevision, Error> {
         self.diff_state(source, expected)
             .await
             .map(|(revision, _)| revision)
@@ -259,15 +261,15 @@ impl GitLab {
         &self,
         source: &MrIdentity,
         expected: Option<&str>,
-    ) -> Result<(PatchRevision, Option<u32>), AppError> {
+    ) -> Result<(PatchRevision, Option<u32>), Error> {
         if source.origin() != &self.identity {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let row = self
             .merge_request(source.project_id(), source.iid())
             .await?;
         let source_head = row.head_sha()?;
-        let refs = row.diff_refs.ok_or(AppError::Unavailable)?;
+        let refs = row.diff_refs.ok_or(Error::Unavailable)?;
         let count = row.changes_count.and_then(|value| {
             if let Some(raw) = value.as_str() {
                 let count: u32 = raw.strip_suffix('+').unwrap_or(raw).parse().ok()?;
@@ -289,12 +291,12 @@ impl GitLab {
         page: u32,
         limit: u16,
         byte_limit: usize,
-    ) -> Result<(Vec<T>, Option<u32>), AppError> {
+    ) -> Result<(Vec<T>, Option<u32>), Error> {
         let url = self.page_url(source, leaf, page, limit)?;
         let (headers, bytes) = self.get(url, byte_limit).await?;
-        let rows: Vec<T> = serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+        let rows: Vec<T> = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if rows.len() > usize::from(limit) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok((rows, next_page(&headers, page)?))
     }
@@ -304,7 +306,7 @@ impl GitLab {
         page: u32,
         limit: u16,
         selection: &wire::Selection,
-    ) -> Result<(wire::DiffPage, Option<u32>), AppError> {
+    ) -> Result<(wire::DiffPage, Option<u32>), Error> {
         let first = first_ordinal(page, limit)?;
         let profile = self.patches.profile.clone();
         let source = &selection.source;
@@ -317,7 +319,7 @@ impl GitLab {
             .await?;
         let scanned = scanned?;
         if next.is_some() && scanned.files.len() != usize::from(limit) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok((scanned, next))
     }
@@ -327,16 +329,11 @@ impl GitLab {
         source: &MrIdentity,
         page: u32,
         limit: u16,
-    ) -> Result<(Response, Option<u32>), AppError> {
+    ) -> Result<(Response, Option<u32>), Error> {
         let url = self.page_url(source, "diffs", page, limit)?;
         let response = self
             .http
-            .get(
-                Service::GitLab,
-                url,
-                self.headers.clone(),
-                self.lease.as_ref(),
-            )
+            .get(&GITLAB, url, self.headers.clone(), self.lease.as_ref())
             .await?;
         let next = next_page(response.headers(), page)?;
         Ok((response, next))
@@ -348,7 +345,7 @@ impl GitLab {
         leaf: &str,
         page: u32,
         limit: u16,
-    ) -> Result<url::Url, AppError> {
+    ) -> Result<url::Url, Error> {
         let mut url = self.url(&format!(
             "api/v4/projects/{}/merge_requests/{}/{leaf}",
             source.project_id(),
@@ -364,12 +361,12 @@ impl GitLab {
     }
 }
 
-fn first_ordinal(page: u32, limit: u16) -> Result<u32, AppError> {
+fn first_ordinal(page: u32, limit: u16) -> Result<u32, Error> {
     page.checked_sub(1)
         .and_then(|page| page.checked_mul(u32::from(limit)))
         .and_then(|offset| offset.checked_add(1))
         .filter(|first| *first <= MAX_PATCH_FILES)
-        .ok_or(AppError::PayloadTooLarge)
+        .ok_or(Error::PayloadTooLarge)
 }
 
 fn revision_from_refs(
@@ -377,12 +374,12 @@ fn revision_from_refs(
     refs: DiffRefs,
     source_head: GitSha,
     expected: Option<&str>,
-) -> Result<PatchRevision, AppError> {
+) -> Result<PatchRevision, Error> {
     let base = git_sha(&refs.base_sha)?;
     let start = git_sha(&refs.start_sha)?;
     let head = git_sha(&refs.head_sha)?;
     if head != source_head {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let id = fingerprint(&[
         source.origin().as_str(),
@@ -393,7 +390,7 @@ fn revision_from_refs(
         head.as_str(),
     ]);
     if expected.is_some_and(|value| value != id) {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(PatchRevision {
         id,
@@ -421,8 +418,8 @@ fn safe_path(path: &str) -> bool {
     !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
 }
 
-fn git_sha(raw: &str) -> Result<GitSha, AppError> {
-    raw.parse().map_err(|_| AppError::Unavailable)
+fn git_sha(raw: &str) -> Result<GitSha, Error> {
+    raw.parse().map_err(|_| Error::Unavailable)
 }
 
 fn fingerprint(values: &[&str]) -> String {

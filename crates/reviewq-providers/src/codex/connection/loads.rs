@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::FollowupResume;
 use reviewq_core::launch::LaunchProgress;
 use serde::de::DeserializeOwned;
@@ -91,7 +91,7 @@ impl Connection {
         thread: &str,
         followup: Option<FollowupResume>,
         by: Instant,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         let params = json!({"threadId":thread,"excludeTurns":true});
         let effect = followup.map(Effect::FollowupResume);
         let (resumed, tools) = self
@@ -122,7 +122,7 @@ impl Connection {
                     left.insert(thread.to_owned(), Instant::now());
                 }
                 self.let_go(thread).await;
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
         }
         Ok(resumed)
@@ -178,10 +178,10 @@ impl Connection {
         let place = match by {
             Some(by) => timeout_at(by, self.loads.places.acquire())
                 .await
-                .map_err(|_| CallError::BeforeSend(AppError::Busy))?,
+                .map_err(|_| CallError::BeforeSend(Error::Busy))?,
             None => self.loads.places.acquire().await,
         };
-        let _place = place.map_err(|_| CallError::BeforeSend(AppError::Unavailable))?;
+        let _place = place.map_err(|_| CallError::BeforeSend(Error::Unavailable))?;
         if let (Some(thread), Some(session)) = (known, self.served()) {
             session.tools.forget(thread);
         }

@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::history::search::rpc::{
     RpcSearchEntry, RpcSearchPage, RpcSearchPoint, RpcSearchQuery,
 };
@@ -66,9 +67,9 @@ impl Target {
         }
     }
 
-    fn require(&self, run: &RunId, session: &SessionKey) -> Result<(), AppError> {
+    fn require(&self, run: &RunId, session: &SessionKey) -> Result<(), Error> {
         if self.run != run.as_str() || self.session != session.as_str() {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok(())
     }
@@ -111,7 +112,7 @@ struct RpcEntryAnchor {
 }
 
 impl RpcEntryAnchor {
-    fn open(self) -> Result<RpcSearchEntry, AppError> {
+    fn open(self) -> Result<RpcSearchEntry, Error> {
         Ok(RpcSearchEntry {
             id: parse(&self.id)?,
             hash: parse(&self.hash)?,
@@ -170,7 +171,7 @@ struct SearchScope<'a> {
 }
 
 impl SearchScope<'_> {
-    fn cursor(&self, position: Position, reverse: bool) -> Result<TranscriptCursor, AppError> {
+    fn cursor(&self, position: Position, reverse: bool) -> Result<TranscriptCursor, Error> {
         seal(
             self.endpoint,
             PAGE_TOKEN,
@@ -202,11 +203,11 @@ impl SearchScope<'_> {
         Cursor::new(self.run, self.session, generation, (32, 64 * 1024), page)
     }
 
-    fn open(&self, input: &str) -> Result<Position, AppError> {
+    fn open(&self, input: &str) -> Result<Position, Error> {
         let saved: Continuation = self.endpoint.decode_cursor(PAGE_TOKEN, input)?;
         saved.target.require(self.run, self.session)?;
         if saved.query != self.query || saved.reverse != self.reverse {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok(saved.position)
     }
@@ -217,12 +218,12 @@ impl SearchScope<'_> {
         availability: TranscriptAvailability,
         hits: Vec<TranscriptSearchHit>,
         next_cursor: Option<TranscriptCursor>,
-    ) -> Result<TranscriptSearchPage, AppError> {
+    ) -> Result<TranscriptSearchPage, Error> {
         Ok(TranscriptSearchPage {
             run_id: self.run.clone(),
             session_key: self.session.clone(),
             generation: generation
-                .map(|value| TranscriptGeneration::new(&value).map_err(|_| AppError::Internal))
+                .map(|value| TranscriptGeneration::new(&value).map_err(|_| Error::Internal))
                 .transpose()?,
             availability,
             hits,
@@ -235,7 +236,7 @@ impl SearchScope<'_> {
         found: SearchHit<R, P>,
         origin: HitIdentity,
         cursors: (TranscriptCursor, TranscriptCursor),
-    ) -> Result<TranscriptSearchHit, AppError> {
+    ) -> Result<TranscriptSearchHit, Error> {
         let signed = Hit {
             target: Target::new(self.run, self.session),
             generation: origin.generation,
@@ -263,7 +264,7 @@ impl SearchScope<'_> {
         };
         Ok(TranscriptSearchHit {
             hit: seal(self.endpoint, HIT_TOKEN, &signed)?,
-            entry_id: TranscriptItemId::new(&signed.entry).map_err(|_| AppError::Internal)?,
+            entry_id: TranscriptItemId::new(&signed.entry).map_err(|_| Error::Internal)?,
             before: text(found.before)?,
             matched: text(found.matched)?,
             after: text(found.after)?,
@@ -272,7 +273,7 @@ impl SearchScope<'_> {
         })
     }
 
-    fn file(&self, page: SearchPage) -> Result<TranscriptSearchPage, AppError> {
+    fn file(&self, page: SearchPage) -> Result<TranscriptSearchPage, Error> {
         let wire = |point: SearchPoint, reverse| {
             self.cursor(
                 Position::File {
@@ -324,7 +325,7 @@ impl SearchScope<'_> {
         )
     }
 
-    fn rpc(&self, page: RpcSearchPage) -> Result<TranscriptSearchPage, AppError> {
+    fn rpc(&self, page: RpcSearchPage) -> Result<TranscriptSearchPage, Error> {
         let stamp = &page.observation;
         let wire =
             |point: RpcSearchPoint, reverse| self.cursor(self.rpc_position(point, stamp), reverse);
@@ -404,8 +405,8 @@ pub(in crate::entry) async fn search(
     query: &str,
     cursor: Option<&str>,
     reverse: bool,
-) -> Result<(TranscriptSearchPage, EventCursor), AppError> {
-    let literal = Literal::new(query).ok_or(AppError::InvalidRequest)?;
+) -> Result<(TranscriptSearchPage, EventCursor), Error> {
+    let literal = Literal::new(query).ok_or(Error::InvalidRequest)?;
     let scope = SearchScope {
         endpoint: &entry.auth.endpoint,
         run: &run,
@@ -424,7 +425,7 @@ pub(in crate::entry) async fn search(
         .history_session(actor, run.clone(), session.clone())
         .await?;
     if current.value != confirmed.value {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok((page, current.cursor))
 }
@@ -435,7 +436,7 @@ async fn read_authorized(
     target: HistorySession,
     literal: Literal,
     from: Option<Position>,
-) -> Result<TranscriptSearchPage, AppError> {
+) -> Result<TranscriptSearchPage, Error> {
     let reverse = scope.reverse;
     let rpc = match from {
         Some(Position::File {
@@ -469,7 +470,7 @@ async fn read_authorized(
                     },
                 )
                 .await?
-                .ok_or(AppError::CursorExpired)?;
+                .ok_or(Error::CursorExpired)?;
             return scope.file(page);
         }
         Some(Position::Rpc {
@@ -486,7 +487,7 @@ async fn read_authorized(
                 .await?
                 .is_some()
             {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             Some((
                 NativeRpcStamp {
@@ -534,12 +535,12 @@ async fn read_authorized(
             .await
         {
             Ok(page) => return scope.rpc(page),
-            Err(AppError::Unavailable | AppError::NotFound) if !from_rpc => (),
+            Err(Error::Unavailable | Error::NotFound) if !from_rpc => (),
             Err(error) => return Err(error),
         }
     }
     if from_rpc {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     scope.page(None, TranscriptAvailability::Unavailable, Vec::new(), None)
 }
@@ -566,7 +567,7 @@ pub(super) async fn locate(
         .history_session(actor, run.clone(), session.clone())
         .await?;
     if current.value != confirmed.value {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let locator = explore::entry_locator(
         endpoint,
@@ -594,9 +595,8 @@ pub(super) async fn locate(
         TranscriptSearchDestination {
             run_id: run.clone(),
             session_key: session.clone(),
-            entry_id: TranscriptItemId::new(&hit.entry).map_err(|_| AppError::Internal)?,
-            generation: TranscriptGeneration::new(&hit.generation)
-                .map_err(|_| AppError::Internal)?,
+            entry_id: TranscriptItemId::new(&hit.entry).map_err(|_| Error::Internal)?,
+            generation: TranscriptGeneration::new(&hit.generation).map_err(|_| Error::Internal)?,
             locator,
             content_ref,
             content_cursor,
@@ -604,15 +604,15 @@ pub(super) async fn locate(
             native_index: hit.part.map(|index| count(u64::from(index))).transpose()?,
             tool_call_id: hit
                 .tool
-                .map(|tool| TranscriptItemId::new(&tool).map_err(|_| AppError::Internal))
+                .map(|tool| TranscriptItemId::new(&tool).map_err(|_| Error::Internal))
                 .transpose()?,
             offset: count(hit.offset)?,
             output_bytes: hit.output_bytes.map(count).transpose()?,
             document: hit
                 .document
                 .map(|doc| {
-                    Ok::<_, AppError>(TranscriptSearchDocument {
-                        sha256: ReportHash::new(&doc.sha256).map_err(|_| AppError::Internal)?,
+                    Ok::<_, Error>(TranscriptSearchDocument {
+                        sha256: ReportHash::new(&doc.sha256).map_err(|_| Error::Internal)?,
                         byte_start: count(doc.byte_start)?,
                         mode: doc.mode,
                     })
@@ -632,7 +632,7 @@ async fn verify_hit(
     entry: &Entry,
     target: HistorySession,
     hit: &Hit,
-) -> Result<(ContentReference, HistoryBookmark), AppError> {
+) -> Result<(ContentReference, HistoryBookmark), Error> {
     match &hit.source {
         HitSource::File { version, point } => {
             let observation = SourceObservation {
@@ -664,15 +664,15 @@ async fn verify_hit(
                 .await?
                 .is_some()
             {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
-            let host = entry.host.as_ref().ok_or(AppError::Unavailable)?;
+            let host = entry.host.as_ref().ok_or(Error::Unavailable)?;
             let expected = NativeRpcStamp {
                 generation: hit.generation.clone(),
                 tail: tail.clone(),
             };
             if host.history_search_stamp(target.clone()).await? != expected {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             let reference = RpcContentRef {
                 generation: hit.generation.clone(),
@@ -684,7 +684,7 @@ async fn verify_hit(
             host.history_content(target.clone(), reference.clone(), hit.offset, 4)
                 .await?;
             if host.history_search_stamp(target).await? != expected {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             Ok((
                 ContentReference::Rpc(reference),
@@ -706,14 +706,14 @@ fn seal(
     endpoint: &ServiceEndpoint,
     purpose: &[u8],
     value: &impl Serialize,
-) -> Result<TranscriptCursor, AppError> {
-    TranscriptCursor::new(&endpoint.encode_cursor(purpose, value)?).map_err(|_| AppError::Internal)
+) -> Result<TranscriptCursor, Error> {
+    TranscriptCursor::new(&endpoint.encode_cursor(purpose, value)?).map_err(|_| Error::Internal)
 }
 
-fn count(count: u64) -> Result<SafeCount, AppError> {
-    SafeCount::new(count).ok_or(AppError::Internal)
+fn count(count: u64) -> Result<SafeCount, Error> {
+    SafeCount::new(count).ok_or(Error::Internal)
 }
 
-fn text(text: String) -> Result<TranscriptText, AppError> {
-    TranscriptText::new(text).ok_or(AppError::Internal)
+fn text(text: String) -> Result<TranscriptText, Error> {
+    TranscriptText::new(text).ok_or(Error::Internal)
 }

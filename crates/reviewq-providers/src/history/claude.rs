@@ -2,7 +2,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, VisibleKind};
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{ClaudeAnchor, MessageBody};
@@ -16,20 +16,20 @@ const MAX_NATIVE_PROMPT_BYTES: usize = 48_000;
 pub(crate) fn claude_anchor(
     session: &HistorySession,
     cancelled: &AtomicBool,
-) -> Result<ClaudeAnchor, AppError> {
+) -> Result<ClaudeAnchor, Error> {
     if session.parent.is_some() || session.binding.identity().provider() != HostProvider::Claude {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
-    let source = locator::locate(session, cancelled)?.ok_or(AppError::NotFound)?;
+    let source = locator::locate(session, cancelled)?.ok_or(Error::NotFound)?;
     let length = source
         .file
         .metadata()
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
         .len();
     let mut budget = OBSERVATION_BYTES;
     let complete = file::end_of_line(&source.file, length, &mut budget, cancelled)?;
     if complete == 0 || complete != length {
-        return Err(AppError::Busy);
+        return Err(Error::Busy);
     }
     Ok(ClaudeAnchor {
         source_generation: file::generation(&source)?,
@@ -43,27 +43,27 @@ pub(crate) fn claude_confirm_prompt(
     entry: &InputId,
     text: &MessageBody,
     cancelled: &AtomicBool,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if session.parent.is_some() || session.binding.identity().provider() != HostProvider::Claude {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
-    let source = locator::locate(session, cancelled)?.ok_or(AppError::NotFound)?;
+    let source = locator::locate(session, cancelled)?.ok_or(Error::NotFound)?;
     let length = source
         .file
         .metadata()
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
         .len();
     if file::generation(&source)? != anchor.source_generation {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let mut budget = OBSERVATION_BYTES;
     let complete = file::end_of_line(&source.file, length, &mut budget, cancelled)?;
-    file::verify_position(&source.file, &anchor.file, complete).map_err(|_| AppError::Conflict)?;
+    file::verify_position(&source.file, &anchor.file, complete).map_err(|_| Error::Conflict)?;
     let mut offset = anchor.file.offset;
     while offset < complete {
         let next = file::next_line(&source.file, offset, complete, &mut budget, cancelled)?;
         if next <= offset {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         if let Some(item) = records::project(
             HostProvider::Claude,
@@ -78,11 +78,11 @@ pub(crate) fn claude_confirm_prompt(
                 || item.bytes as usize != text.as_str().len()
                 || item.text.as_slice() != text.as_str().as_bytes()
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             return Ok(());
         }
         offset = next;
     }
-    Err(AppError::Busy)
+    Err(Error::Busy)
 }

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use aho_corasick::AhoCorasick;
 use futures_util::future::try_join;
 use futures_util::stream::{self, StreamExt};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::sources::{
     HistoryCandidate, MAX_PUBLICATION_REVIEWS, MatchedReview, OpenListing, ProjectHistoryPage,
     ProjectHistoryRow, UpdateSeek,
@@ -32,7 +32,7 @@ pub(super) fn candidate_keys(
     title: &str,
     branch: &str,
     limit: usize,
-) -> Result<Vec<TicketKey>, AppError> {
+) -> Result<Vec<TicketKey>, Error> {
     let mut keys = BTreeSet::new();
     for key in [title, branch].into_iter().flat_map(named_keys) {
         if keys.len() == limit {
@@ -41,7 +41,7 @@ pub(super) fn candidate_keys(
         keys.insert(key);
     }
     keys.into_iter()
-        .map(|key| key.parse().map_err(|_| AppError::InvalidRequest))
+        .map(|key| key.parse().map_err(|_| Error::InvalidRequest))
         .collect()
 }
 
@@ -92,14 +92,14 @@ impl GitLab {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> Result<OpenListing, AppError> {
+    ) -> Result<OpenListing, Error> {
         if project.origin != self.identity || keys.is_empty() {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let matcher = AhoCorasick::builder()
             .ascii_case_insensitive(true)
             .build(keys.iter().map(TicketKey::as_str))
-            .map_err(|_| AppError::PayloadTooLarge)?;
+            .map_err(|_| Error::PayloadTooLarge)?;
         let id = project.project_id;
         let path = self.project(id).await?.path_with_namespace;
         // While GitLab merges a merge request it lists it as `locked`, in neither the open
@@ -120,7 +120,7 @@ impl GitLab {
             }
         }
         if matches.len() > MAX_PUBLICATION_REVIEWS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         Ok(OpenListing {
             reviews: matches,
@@ -144,7 +144,7 @@ impl GitLab {
         state: &str,
         matcher: &AhoCorasick,
         keys: &[TicketKey],
-    ) -> Result<(Vec<MatchedReview>, Option<i64>), AppError> {
+    ) -> Result<(Vec<MatchedReview>, Option<i64>), Error> {
         let mut matches = BTreeMap::new();
         let mut seek = UpdateSeek::new(None);
         let mut first_answer = None;
@@ -154,7 +154,7 @@ impl GitLab {
             first_answer.get_or_insert(page.answered_at_ms);
             for row in page.rows {
                 if merge_request_state(&row.state)? != MergeRequestState::Open {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 let mut matching = HashSet::new();
                 for field in [&row.title, &row.source_branch] {
@@ -180,31 +180,31 @@ impl GitLab {
                 };
                 matches.insert(iid, matched);
                 if matches.len() > MAX_PUBLICATION_REVIEWS {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
             }
             if !page.more {
                 return Ok((matches.into_values().collect(), first_answer.flatten()));
             }
         }
-        Err(AppError::PayloadTooLarge)
+        Err(Error::PayloadTooLarge)
     }
 
     pub(super) async fn history_page(
         &self,
         project: ConfiguredProject,
         seek: UpdateSeek,
-    ) -> Result<ProjectHistoryPage, AppError> {
+    ) -> Result<ProjectHistoryPage, Error> {
         if project.origin != self.identity {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let (page, next) = self.seek_rows(project.project_id, "all", seek).await?;
         let rows = page
             .rows
             .into_iter()
             .map(|row| {
-                Ok::<_, AppError>(ProjectHistoryRow {
-                    iid: row.iid.try_into().map_err(|_| AppError::Unavailable)?,
+                Ok::<_, Error>(ProjectHistoryRow {
+                    iid: row.iid.try_into().map_err(|_| Error::Unavailable)?,
                     closed: merge_request_state(&row.state)? != MergeRequestState::Open,
                     updated_at_ms: row.updated_at_ms()?,
                     // An open one's keys too, so a lookup sees one its open pass missed.
@@ -225,9 +225,9 @@ impl GitLab {
         &self,
         project: ConfiguredProject,
         candidates: Vec<HistoryCandidate>,
-    ) -> Result<Vec<MatchedReview>, AppError> {
+    ) -> Result<Vec<MatchedReview>, Error> {
         if project.origin != self.identity || candidates.len() > MAX_PUBLICATION_REVIEWS {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let id = project.project_id;
         // Read as many at a time as GitLab requests are sent at once, in their order. Built
@@ -243,7 +243,7 @@ impl GitLab {
         while let Some((row, candidate)) = rows.next().await {
             let row = match row {
                 Ok(row) => row,
-                Err(AppError::NotFound) => continue,
+                Err(Error::NotFound) => continue,
                 // The first failure answers at once and drops the reads not started yet.
                 Err(error) => return Err(error),
             };

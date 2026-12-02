@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_platform::desktop::DesktopOutcome;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_store::WriteTransaction;
@@ -6,21 +7,21 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::Core;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::notifications::{DesktopClaim, DesktopStore};
 use crate::sqlite::queue::{parse, text};
 
 const MAX_GROUP: u16 = 25;
 
 impl DesktopStore for Core {
-    fn recover_desktop_claims(&self) -> AppFuture<'_, ()> {
+    fn recover_desktop_claims(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(|tx| {
                     let count = tx.execute(
                         "UPDATE desktop_receipts SET state='uncertain', finished_at_ms=?1,
                        reason='service_interrupted' WHERE state='claimed'",
-                        [unix_millis().ok_or(AppError::Internal)?],
+                        [unix_millis().ok_or(Error::Internal)?],
                     )?;
                     if count != 0 {
                         crate::events::record(tx, &[ResourceKey::Notification(None)])?;
@@ -31,15 +32,22 @@ impl DesktopStore for Core {
         })
     }
 
-    fn claim_desktop(&self) -> AppFuture<'_, Option<DesktopClaim>> {
+    fn claim_desktop(&self) -> BoxFuture<'_, Result<Option<DesktopClaim>, Error>> {
         Box::pin(async move { self.store().write(claim).await })
     }
 
-    fn refresh_desktop_claim(&self, claim: DesktopClaim) -> AppFuture<'_, Option<DesktopClaim>> {
+    fn refresh_desktop_claim(
+        &self,
+        claim: DesktopClaim,
+    ) -> BoxFuture<'_, Result<Option<DesktopClaim>, Error>> {
         Box::pin(async move { self.store().write(move |tx| refresh_claim(tx, claim)).await })
     }
 
-    fn finish_desktop(&self, claim: DesktopClaim, result: DesktopOutcome) -> AppFuture<'_, ()> {
+    fn finish_desktop(
+        &self,
+        claim: DesktopClaim,
+        result: DesktopOutcome,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| finish(tx, claim, result))
@@ -47,7 +55,7 @@ impl DesktopStore for Core {
         })
     }
 
-    fn next_desktop_due(&self) -> AppFuture<'_, Option<i64>> {
+    fn next_desktop_due(&self) -> BoxFuture<'_, Result<Option<i64>, Error>> {
         Box::pin(async move {
             self.store().read(|db| {
                 Ok(db.query_row(
@@ -66,8 +74,8 @@ const UNREAD_ELIGIBLE_MEMBER: &str = "
     WHERE m.receipt_id=d.receipt_id AND n.desktop_eligible=1 AND n.read_at_ms IS NULL
       AND n.dismissed_at_ms IS NULL AND n.notified_at_ms IS NULL";
 
-fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopClaim>, AppError> {
-    let fence = i64::try_from(claim.fence).map_err(|_| AppError::Internal)?;
+fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopClaim>, Error> {
+    let fence = i64::try_from(claim.fence).map_err(|_| Error::Internal)?;
     let sql = format!(
         "SELECT (SELECT n.notification_id {UNREAD_ELIGIBLE_MEMBER}
                  ORDER BY (n.notification_id=d.notification_id) DESC, n.ordinal LIMIT 1)
@@ -77,7 +85,7 @@ fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopC
         .prepare_cached(&sql)?
         .query_row(params![claim.id, fence], |row| row.get(0))
         .optional()?
-        .ok_or(AppError::Conflict)?;
+        .ok_or(Error::Conflict)?;
     let Some(item) = representative else {
         return Ok(None);
     };
@@ -90,9 +98,9 @@ fn refresh_claim(db: &Connection, claim: DesktopClaim) -> Result<Option<DesktopC
     read_claim(db, &claim.id).map(Some)
 }
 
-fn claim(tx: &mut WriteTransaction<'_>) -> Result<Option<DesktopClaim>, AppError> {
+fn claim(tx: &mut WriteTransaction<'_>) -> Result<Option<DesktopClaim>, Error> {
     let db = &**tx;
-    let now = unix_millis().ok_or(AppError::Internal)?;
+    let now = unix_millis().ok_or(Error::Internal)?;
     let retry_sql = format!(
         "SELECT d.receipt_id FROM desktop_receipts d
          WHERE d.state='failed' AND d.due_at_ms<=?1 AND d.attempts<3
@@ -143,7 +151,7 @@ fn claim(tx: &mut WriteTransaction<'_>) -> Result<Option<DesktopClaim>, AppError
     read_claim(db, &id).map(Some)
 }
 
-fn read_claim(db: &Connection, id: &str) -> Result<DesktopClaim, AppError> {
+fn read_claim(db: &Connection, id: &str) -> Result<DesktopClaim, Error> {
     let sql = format!(
         "SELECT d.fence,n.notification_id,n.review_id,n.run_id,n.session_key,n.kind,n.label,
            (SELECT count(*) {UNREAD_ELIGIBLE_MEMBER})
@@ -151,10 +159,10 @@ fn read_claim(db: &Connection, id: &str) -> Result<DesktopClaim, AppError> {
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query([id])?;
-    let row = rows.next()?.ok_or(AppError::Internal)?;
+    let row = rows.next()?.ok_or(Error::Internal)?;
     Ok(DesktopClaim {
         id: id.to_owned(),
-        fence: u64::try_from(row.get::<_, i64>(0)?).map_err(|_| AppError::Internal)?,
+        fence: u64::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?,
         notification: parse(text(row, 1)?)?,
         review: parse(text(row, 2)?)?,
         run: row
@@ -177,14 +185,14 @@ fn finish(
     tx: &mut WriteTransaction<'_>,
     claim: DesktopClaim,
     result: DesktopOutcome,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let db = &**tx;
-    let fence = i64::try_from(claim.fence).map_err(|_| AppError::Conflict)?;
+    let fence = i64::try_from(claim.fence).map_err(|_| Error::Conflict)?;
     let attempts: i64 = db.query_row(
         "SELECT attempts FROM desktop_receipts WHERE receipt_id=?1 AND state='claimed' AND fence=?2",
         params![claim.id,fence], |row| row.get(0),
-    ).optional()?.ok_or(AppError::Conflict)?;
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    ).optional()?.ok_or(Error::Conflict)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let (state, reason, due) = match result {
         DesktopOutcome::Delivered => ("delivered", None, None),
         DesktopOutcome::NotStarted(reason) => (

@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::decisions::{
     Decision, DecisionRequest, DecisionResult, Disposition, execute_decision,
 };
@@ -25,7 +26,7 @@ pub(super) async fn save(
 ) -> Result<Json<Success<dto::DecisionResult>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::DecisionRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let disposition = domain_disposition(request.disposition);
     respond(
         &entry,
@@ -52,7 +53,7 @@ pub(super) async fn checkpoint(
 ) -> Result<Json<Success<dto::DecisionResult>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::CheckpointRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     respond(
         &entry,
         actor,
@@ -82,7 +83,7 @@ pub(in crate::entry) async fn execute(
     entry: &Entry,
     actor: Actor,
     request: DecisionRequest,
-) -> Result<Snapshot<DecisionResult>, AppError> {
+) -> Result<Snapshot<DecisionResult>, Error> {
     let source = entry.active_source().await?.reader;
     execute_decision(
         entry.store.as_ref(),
@@ -96,7 +97,7 @@ pub(in crate::entry) async fn execute(
 
 pub(in crate::entry) fn project_result(
     stored: Snapshot<DecisionResult>,
-) -> Result<Success<dto::DecisionResult>, AppError> {
+) -> Result<Success<dto::DecisionResult>, Error> {
     let result = stored.value;
     let data = dto::DecisionResult {
         review_id: result.review.clone(),
@@ -104,7 +105,7 @@ pub(in crate::entry) fn project_result(
         decision: project(&result.decision)?,
         checkpoint_id: result
             .checkpoint_id
-            .map(|value| CheckpointId::new(&value).map_err(|_| AppError::Internal))
+            .map(|value| CheckpointId::new(&value).map_err(|_| Error::Internal))
             .transpose()?,
     };
     success(data, stored.cursor)
@@ -118,13 +119,13 @@ pub(in crate::entry) fn domain_disposition(value: dto::Disposition) -> Dispositi
     }
 }
 
-pub(in crate::entry) fn project(value: &Decision) -> Result<dto::DecisionView, AppError> {
+pub(in crate::entry) fn project(value: &Decision) -> Result<dto::DecisionView, Error> {
     Ok(dto::DecisionView {
         disposition: value.disposition.map(project_disposition),
         reviewed_sha: value.reviewed_sha.clone(),
         reviewed_at: value
             .reviewed_at_ms
-            .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(AppError::Internal))
+            .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(Error::Internal))
             .transpose()?,
     })
 }
@@ -139,13 +140,13 @@ pub(in crate::entry) fn project_disposition(value: Disposition) -> dto::Disposit
 
 pub(in crate::entry) fn project_attention(
     frontier: &reviewq_core::decisions::Frontier,
-) -> Result<dto::Attention, AppError> {
+) -> Result<dto::Attention, Error> {
     use reviewq_core::decisions::ObservedAttention;
     use reviewq_protocol::ids::{ResourceId, RunId};
 
-    let resource = |value: &str| ResourceId::new(value).map_err(|_| AppError::Internal);
-    let run = |value: &str| RunId::new(value).map_err(|_| AppError::Internal);
-    let occurrence = |event: &ObservedAttention| -> Result<dto::ObservedAttention, AppError> {
+    let resource = |value: &str| ResourceId::new(value).map_err(|_| Error::Internal);
+    let run = |value: &str| RunId::new(value).map_err(|_| Error::Internal);
+    let occurrence = |event: &ObservedAttention| -> Result<dto::ObservedAttention, Error> {
         Ok(dto::ObservedAttention {
             event_id: resource(event.id.as_str())?,
             kind: event.kind.to_string(),
@@ -161,7 +162,7 @@ pub(in crate::entry) fn project_attention(
         .reports
         .iter()
         .map(|report| {
-            Ok::<_, AppError>(dto::ReportAttention {
+            Ok::<_, Error>(dto::ReportAttention {
                 run_id: run(report.run.as_str())?,
                 receipt_id: resource(report.receipt.as_str())?,
                 attention_receipt_id: resource(report.attention.as_str())?,
@@ -172,7 +173,7 @@ pub(in crate::entry) fn project_attention(
         .sessions
         .iter()
         .map(|session| {
-            Ok::<_, AppError>(dto::SessionAttention {
+            Ok::<_, Error>(dto::SessionAttention {
                 run_id: run(session.run.as_str())?,
                 session_key: session.session.clone(),
                 event: occurrence(&session.event)?,
@@ -183,7 +184,7 @@ pub(in crate::entry) fn project_attention(
         .followups
         .iter()
         .map(|followup| {
-            Ok::<_, AppError>(dto::FollowupAttention {
+            Ok::<_, Error>(dto::FollowupAttention {
                 run_id: run(followup.run.as_str())?,
                 batch_id: resource(&followup.batch_id)?,
                 receipt_id: followup
@@ -192,7 +193,7 @@ pub(in crate::entry) fn project_attention(
                     .map(|id| resource(id.as_str()))
                     .transpose()?,
                 completed_at: Timestamp::from_unix_milliseconds(followup.completed_at_ms)
-                    .ok_or(AppError::Internal)?,
+                    .ok_or(Error::Internal)?,
             })
         })
         .collect::<Result<_, _>>()?;

@@ -2,7 +2,8 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::{HostProvider, NativeIdentity};
 use reviewq_core::hosts::{
@@ -44,30 +45,30 @@ impl Claude {
         session: HistorySession,
         address: ClaudeQuestionAddress,
         input: &[u8],
-    ) -> Result<oneshot::Receiver<ClaudeQuestionAnswers>, AppError> {
+    ) -> Result<oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
         if session.parent.is_some() || !self.supports_questions(session.binding.identity()) {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
-        let questions = claude::project(input).ok_or(AppError::Unavailable)?;
+        let questions = claude::project(input).ok_or(Error::Unavailable)?;
         let mut prompts = HashSet::new();
         if questions
             .iter()
             .any(|question| question.secret || !prompts.insert(&question.prompt))
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let request = request_id(
             session.binding.identity().native_id().as_str(),
             address.assistant.as_str(),
             address.call.as_str(),
         );
-        let mut live = self.questions.0.lock().map_err(|_| AppError::Internal)?;
+        let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
         retain_current(&mut live);
         if live
             .iter()
             .any(|entry| entry.matches(&session, Some(&request)))
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         if live.len() >= MAX_FORMS
             || live
@@ -76,7 +77,7 @@ impl Claude {
                 .count()
                 >= MAX_SESSION_FORMS
         {
-            return Err(AppError::Busy);
+            return Err(Error::Busy);
         }
         let (callback, receiver) = oneshot::channel();
         live.push(LiveQuestion {
@@ -146,9 +147,9 @@ impl QuestionsPort for Claude {
         &self,
         access: QuestionAccess,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionForm>> {
+    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>> {
         Box::pin(async move {
-            let mut live = self.questions.0.lock().map_err(|_| AppError::Internal)?;
+            let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
             retain_current(&mut live);
             Ok(live
                 .iter()
@@ -158,19 +159,22 @@ impl QuestionsPort for Claude {
         })
     }
 
-    fn answer_question(&self, answer: QuestionAnswer) -> AppFuture<'_, QuestionForm> {
+    fn answer_question(
+        &self,
+        answer: QuestionAnswer,
+    ) -> BoxFuture<'_, Result<QuestionForm, Error>> {
         Box::pin(async move {
             answer.check().await?;
-            let mut live = self.questions.0.lock().map_err(|_| AppError::Internal)?;
+            let mut live = self.questions.0.lock().map_err(|_| Error::Internal)?;
             retain_current(&mut live);
             let entry = live
                 .iter_mut()
                 .find(|entry| entry.matches(answer.session(), Some(&answer.request)))
-                .ok_or(AppError::NotFound)?;
+                .ok_or(Error::NotFound)?;
             answer.require_address()?;
             answer.validate(&entry.form)?;
             let digest = Sha256::digest(
-                serde_json::to_vec(&answer.answers).map_err(|_| AppError::InvalidRequest)?,
+                serde_json::to_vec(&answer.answers).map_err(|_| Error::InvalidRequest)?,
             )
             .into();
             if let Some(submission) = &entry.submission {
@@ -180,11 +184,11 @@ impl QuestionsPort for Claude {
                 {
                     Ok(entry.form.clone())
                 } else {
-                    Err(AppError::Conflict)
+                    Err(Error::Conflict)
                 };
             }
             if entry.form.state != QuestionStatus::Pending {
-                return Err(AppError::StaleRevision);
+                return Err(Error::StaleRevision);
             }
             let answers = entry
                 .form
@@ -197,12 +201,12 @@ impl QuestionsPort for Claude {
                     )
                 })
                 .collect();
-            let native = claude_answer_digest(&answers).ok_or(AppError::InvalidRequest)?;
-            let callback = entry.callback.take().ok_or(AppError::Unavailable)?;
+            let native = claude_answer_digest(&answers).ok_or(Error::InvalidRequest)?;
+            let callback = entry.callback.take().ok_or(Error::Unavailable)?;
             if callback.send(answers).is_err() {
                 entry.form.state = QuestionStatus::Unavailable;
                 entry.expires = Some(Instant::now() + RETAIN_FOR);
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             entry.submission = Some(Submission {
                 id: answer.submission,

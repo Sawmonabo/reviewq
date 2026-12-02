@@ -5,7 +5,9 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
+use reviewq_core::access::{GITLAB, provider_texts};
+use reviewq_core::error::ProblemKind;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::HostPhase;
 use reviewq_core::hosts::identity::HostProvider;
@@ -71,11 +73,13 @@ pub(super) struct Context {
 
 /// The queue's sentence for the failure a refresh recorded.
 pub(super) fn source_failure(failure: SourceFailure) -> ErrorBody {
+    if let SourceFailure::Source { provider, kind } = failure
+        && let Some(texts) = provider_texts(provider)
+    {
+        return ErrorBody::from(&Error::Provider(texts.problem(kind, None)));
+    }
     let (code, message, retryable) = match failure {
-        SourceFailure::Source(problem) => {
-            return super::error::failure(AppError::Source(problem)).1.error;
-        }
-        SourceFailure::Unavailable => (
+        SourceFailure::Unavailable | SourceFailure::Source { .. } => (
             ErrorCode::Unavailable,
             "Could not reach the configured review source. Test the connections in Settings to see why.",
             true,
@@ -90,11 +94,11 @@ pub(super) fn source_failure(failure: SourceFailure) -> ErrorBody {
             "The previous refresh was interrupted.",
             true,
         ),
-        SourceFailure::CatchingUp => (
-            ErrorCode::Unavailable,
-            "Still catching up on project history from GitLab. What was read is saved, and the next refresh goes on from there.",
-            true,
-        ),
+        SourceFailure::CatchingUp => {
+            return ErrorBody::from(&Error::Provider(
+                GITLAB.problem(ProblemKind::CatchingUp, None),
+            ));
+        }
     };
     ErrorBody {
         code,
@@ -149,7 +153,7 @@ pub(super) async fn overview(
             started_at_ms,
             run_id: parse(&run_id)?,
         }),
-        _ => return Err(AppError::CursorExpired.into()),
+        _ => return Err(Error::CursorExpired.into()),
     };
     let Snapshot { value, cursor } = entry
         .store
@@ -167,7 +171,7 @@ pub(super) async fn overview(
                 lead_name: row.lead_name.clone(),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     let next = value
         .next_run
         .map(|pos| {
@@ -193,7 +197,7 @@ pub(super) async fn overview(
         our_discussions: value
             .our_discussions
             .map(|value| {
-                Ok::<_, AppError>(reviewq_protocol::api::queue::DiscussionCounts {
+                Ok::<_, Error>(reviewq_protocol::api::queue::DiscussionCounts {
                     total: count(u64::from(value.total))?,
                     open: value.open.map(|n| count(u64::from(n))).transpose()?,
                 })
@@ -204,8 +208,8 @@ pub(super) async fn overview(
         decision: Some(super::features::decisions::project(&value.item.decision)?),
         attention: Some(attention),
         settings_revision: value.settings_revision,
-        checkpoint_id: Some(CheckpointId::new(&checkpoint).map_err(|_| AppError::Internal)?),
-        runs: Page::new(runs, next).ok_or(AppError::Internal)?,
+        checkpoint_id: Some(CheckpointId::new(&checkpoint).map_err(|_| Error::Internal)?),
+        runs: Page::new(runs, next).ok_or(Error::Internal)?,
     };
     Ok(Json(success(data, cursor)?))
 }
@@ -225,7 +229,7 @@ pub(super) async fn read_run(
     actor: reviewq_core::access::Actor,
     id: RunId,
     query: PageQuery,
-) -> Result<RunDetailResponse, AppError> {
+) -> Result<RunDetailResponse, Error> {
     let limit = query.limit()?;
     let endpoint = &entry.auth.endpoint;
     let after = match query.position(endpoint)? {
@@ -239,7 +243,7 @@ pub(super) async fn read_run(
             run_id: parse(&run_id)?,
             session_key: parse(&session_key)?,
         }),
-        _ => return Err(AppError::CursorExpired),
+        _ => return Err(Error::CursorExpired),
     };
     let Snapshot { value, cursor } = entry.store.read_run(actor, id, after, limit).await?;
     let sessions = value
@@ -250,13 +254,12 @@ pub(super) async fn read_run(
                 session_key: row.session_key.clone(),
                 parent_session_key: row.parent.clone(),
                 provider: provider(row.provider),
-                native_id: ResourceId::new(row.native_id.as_str())
-                    .map_err(|_| AppError::Internal)?,
+                native_id: ResourceId::new(row.native_id.as_str()).map_err(|_| Error::Internal)?,
                 cwd: row.cwd.as_path().display().to_string(),
                 metadata: session_metadata(&row.metadata),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     let next = value
         .next_session
         .map(|pos| {
@@ -272,10 +275,10 @@ pub(super) async fn read_run(
         run_id: value.lead.run_id().clone(),
         lead_session_key: value.lead.session_key().clone(),
         lead_native_id: ResourceId::new(value.lead.binding().identity().native_id().as_str())
-            .map_err(|_| AppError::Internal)?,
+            .map_err(|_| Error::Internal)?,
         lead_cwd: value.lead.binding().cwd().as_path().display().to_string(),
         lead_metadata: session_metadata(&value.lead_metadata),
-        sessions: Page::new(sessions, next).ok_or(AppError::Internal)?,
+        sessions: Page::new(sessions, next).ok_or(Error::Internal)?,
         request_evidence: value
             .request_evidence
             .map(super::launch::project_request_evidence)
@@ -329,11 +332,11 @@ pub(super) async fn resolve(
     Ok(Json(success(data, cursor)?))
 }
 
-pub(super) fn success<T>(data: T, cursor: EventCursor) -> Result<Success<T>, AppError> {
+pub(super) fn success<T>(data: T, cursor: EventCursor) -> Result<Success<T>, Error> {
     Ok(Success { data, cursor })
 }
 
-pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppError> {
+pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, Error> {
     let source = &item.source;
     let mr_state = source.state;
     let signals = &item.signals;
@@ -348,11 +351,9 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
                 "working" => RunStage::Working,
                 "waiting" => RunStage::Waiting,
                 "needs_input" => RunStage::NeedsInput,
-                _ => return Err(AppError::Internal),
+                _ => return Err(Error::Internal),
             };
-            let reason = reason
-                .parse::<StageReason>()
-                .map_err(|_| AppError::Internal)?;
+            let reason = reason.parse::<StageReason>().map_err(|_| Error::Internal)?;
             (Some(stage), Some(reason))
         }
         None => (None, None),
@@ -372,13 +373,13 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
                     title: ticket.title.clone(),
                 })
             })
-            .collect::<Result<_, AppError>>()?,
+            .collect::<Result<_, Error>>()?,
         author: source
             .author
             .as_ref()
             .map(|author| {
-                Ok::<_, AppError>(reviewq_protocol::api::queue::NamedUpstreamId {
-                    id: UpstreamIdDto::try_from(author.id).map_err(|_| AppError::Internal)?,
+                Ok::<_, Error>(reviewq_protocol::api::queue::NamedUpstreamId {
+                    id: UpstreamIdDto::try_from(author.id).map_err(|_| Error::Internal)?,
                     label: author.username.clone(),
                 })
             })
@@ -391,10 +392,10 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
             "followup" => QueueStatus::Followup,
             "reviewed" => QueueStatus::Reviewed,
             "waiting_author" => QueueStatus::WaitingAuthor,
-            _ => return Err(AppError::Internal),
+            _ => return Err(Error::Internal),
         },
         updated_at: Timestamp::from_unix_milliseconds(source.updated_at_ms)
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
         draft: source.draft,
         own: signals.own,
         our_comments: count(signals.our_comments)?,
@@ -440,7 +441,7 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
                 Some(reviewq_protocol::api::reports::Coverage::SelectedThreads)
             }
             None => None,
-            _ => return Err(AppError::Internal),
+            _ => return Err(Error::Internal),
         },
         last_activity_at: signals
             .run
@@ -449,8 +450,8 @@ pub(super) fn project_review(item: &QueueItem) -> Result<MergeRequestRow, AppErr
     })
 }
 
-pub(super) fn parse<T: std::str::FromStr>(value: &str) -> Result<T, AppError> {
-    value.parse().map_err(|_| AppError::InvalidRequest)
+pub(super) fn parse<T: std::str::FromStr>(value: &str) -> Result<T, Error> {
+    value.parse().map_err(|_| Error::InvalidRequest)
 }
 
 fn provider(value: HostProvider) -> HostProviderDto {
@@ -460,20 +461,20 @@ fn provider(value: HostProvider) -> HostProviderDto {
     }
 }
 
-pub(super) fn count(value: u64) -> Result<SafeCount, AppError> {
-    SafeCount::new(value).ok_or(AppError::Internal)
+pub(super) fn count(value: u64) -> Result<SafeCount, Error> {
+    SafeCount::new(value).ok_or(Error::Internal)
 }
 
 impl PageQuery {
-    fn limit(&self) -> Result<u16, AppError> {
+    fn limit(&self) -> Result<u16, Error> {
         let limit = self.limit.unwrap_or(50);
         (1..=MAX_QUEUE_PAGE)
             .contains(&limit)
             .then_some(limit)
-            .ok_or(AppError::InvalidRequest)
+            .ok_or(Error::InvalidRequest)
     }
 
-    fn position(&self, endpoint: &ServiceEndpoint) -> Result<Option<PagePosition>, AppError> {
+    fn position(&self, endpoint: &ServiceEndpoint) -> Result<Option<PagePosition>, Error> {
         self.cursor
             .as_deref()
             .map(|value| endpoint.decode_page(value))
@@ -482,12 +483,12 @@ impl PageQuery {
 }
 
 impl ServiceEndpoint {
-    fn encode_page(&self, position: PagePosition) -> Result<PageCursor, AppError> {
+    fn encode_page(&self, position: PagePosition) -> Result<PageCursor, Error> {
         PageCursor::new(&self.encode_cursor(b"reviewq-page-v1", &position)?)
-            .map_err(|_| AppError::Internal)
+            .map_err(|_| Error::Internal)
     }
 
-    fn decode_page(&self, value: &str) -> Result<PagePosition, AppError> {
+    fn decode_page(&self, value: &str) -> Result<PagePosition, Error> {
         self.decode_cursor(b"reviewq-page-v1", value)
     }
 }
@@ -504,14 +505,14 @@ impl From<PageContext> for Context {
 }
 
 impl TryFrom<Context> for PageContext {
-    type Error = AppError;
+    type Error = Error;
 
-    fn try_from(context: Context) -> Result<Self, AppError> {
+    fn try_from(context: Context) -> Result<Self, Error> {
         Ok(Self {
             generation: context
                 .generation
                 .try_into()
-                .map_err(|_| AppError::CursorExpired)?,
+                .map_err(|_| Error::CursorExpired)?,
             authority: context.authority,
             limit: context.limit,
             projection: context.projection,

@@ -6,7 +6,7 @@ use reviewq_protocol::ids::{NotificationId, ReviewId};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::FailureRecord;
 use crate::notifications::Observation;
@@ -30,7 +30,7 @@ pub(crate) fn note(
     lead: &LeadTarget,
     failure: &FailureRecord,
     time: i64,
-) -> Result<Noted, AppError> {
+) -> Result<Noted, Error> {
     let run = failure.run.as_str();
     let pass = failure.pass.map(|pass| pass.get());
     let kind = failure.kind.as_str();
@@ -106,7 +106,7 @@ pub(crate) fn resolve(
     run: &str,
     receipt: &str,
     time: i64,
-) -> Result<Vec<NotificationId>, AppError> {
+) -> Result<Vec<NotificationId>, Error> {
     let mut statement = db.prepare_cached(
         "UPDATE report_delivery_failures SET resolved_at_ms=?3, resolved_by_receipt_id=?2
          WHERE run_id=?1 AND resolved_at_ms IS NULL RETURNING notification_id",
@@ -125,7 +125,7 @@ pub(crate) fn unresolved_alerts(
     db: &Connection,
     review: &ReviewId,
     before: Option<&str>,
-) -> Result<Vec<NotificationId>, AppError> {
+) -> Result<Vec<NotificationId>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT f.notification_id FROM report_delivery_failures f JOIN runs r USING(run_id)
          WHERE r.review_id=?1 AND f.resolved_at_ms IS NULL AND f.notification_id IS NOT NULL

@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::access::AppError;
+use crate::Error;
 
 /// The first pause before trying a busy store again; each later pause doubles, up to
 /// `LAST_PAUSE`.
@@ -17,16 +17,16 @@ const LAST_PAUSE: Duration = Duration::from_secs(2);
 /// answer; the caller may wait for it or leave, and the write goes on either way.
 pub fn until_recorded<T, F>(
     mut write: impl FnMut() -> F + Send + 'static,
-) -> impl Future<Output = Result<T, AppError>> + Send
+) -> impl Future<Output = Result<T, Error>> + Send
 where
     T: Send + 'static,
-    F: Future<Output = Result<T, AppError>> + Send + 'static,
+    F: Future<Output = Result<T, Error>> + Send + 'static,
 {
     let task = tokio::spawn(async move {
         let mut pause = FIRST_PAUSE;
         loop {
             match write().await {
-                Err(AppError::Busy) => {
+                Err(Error::Busy) => {
                     tokio::time::sleep(pause).await;
                     pause = (pause * 2).min(LAST_PAUSE);
                 }
@@ -34,5 +34,5 @@ where
             }
         }
     });
-    async move { task.await.unwrap_or(Err(AppError::Unavailable)) }
+    async move { task.await.unwrap_or(Err(Error::Unavailable)) }
 }

@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
@@ -10,7 +11,7 @@ use uuid::Uuid;
 
 use super::{by_id, current};
 use crate::Core;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::actions::{
     Action, ActionCommandStore, ActionDeclaration, ActionWork, Approval, Evidence, Intent,
     PublicationEvidence, PublicationRetry, State, confirms_prior_target,
@@ -29,7 +30,7 @@ use crate::sqlite::workspace::{advance_queue, configured, settings_revision};
 use crate::workflow::{NativeCall, WorkflowAdmission, WorkflowBinding};
 
 impl ActionCommandStore for Core {
-    fn run_lead(&self, session: SessionKey) -> AppFuture<'_, LeadTarget> {
+    fn run_lead(&self, session: SessionKey) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| crate::sqlite::reports::authority::run_lead(db, &session))
@@ -37,7 +38,10 @@ impl ActionCommandStore for Core {
         })
     }
 
-    fn action_source(&self, lead: LeadTarget) -> AppFuture<'_, (MrIdentity, Revision)> {
+    fn action_source(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<(MrIdentity, Revision), Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -52,7 +56,7 @@ impl ActionCommandStore for Core {
         &self,
         call: NativeCall,
         digest: ReportHash,
-    ) -> AppFuture<'_, Option<Snapshot<Action>>> {
+    ) -> BoxFuture<'_, Result<Option<Snapshot<Action>>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -72,7 +76,7 @@ impl ActionCommandStore for Core {
         digest: ReportHash,
         observed: WorkflowSnapshot,
         settings: Revision,
-    ) -> AppFuture<'_, Snapshot<Action>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Action>, Error>> {
         Box::pin(async move {
             input.validate()?;
             self.store()
@@ -81,7 +85,10 @@ impl ActionCommandStore for Core {
         })
     }
 
-    fn current_action_work(&self, lead: LeadTarget) -> AppFuture<'_, Option<ActionWork>> {
+    fn current_action_work(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<Option<ActionWork>, Error>> {
         Box::pin(async move { self.store().read(move |db| work_for_lead(db, lead)).await })
     }
 
@@ -90,7 +97,7 @@ impl ActionCommandStore for Core {
         work: ActionWork,
         evidence: PublicationEvidence,
         superseded_request: bool,
-    ) -> AppFuture<'_, Snapshot<Action>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Action>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| record_evidence(tx, work, evidence, superseded_request, None))
@@ -102,7 +109,7 @@ impl ActionCommandStore for Core {
 pub(super) fn work_for_lead(
     db: &Connection,
     lead: LeadTarget,
-) -> Result<Option<ActionWork>, AppError> {
+) -> Result<Option<ActionWork>, Error> {
     let identity = verified_lead(db, &lead)?;
     let Some(action) = current(db, lead.run_id())? else {
         return Ok(None);
@@ -118,19 +125,19 @@ pub(super) fn work_for_lead(
         target: lead,
         identity,
         action,
-        authenticated_actor: actor.parse().map_err(|_| AppError::Internal)?,
-        settings: Revision::try_from(settings).map_err(|_| AppError::Internal)?,
+        authenticated_actor: actor.parse().map_err(|_| Error::Internal)?,
+        settings: Revision::try_from(settings).map_err(|_| Error::Internal)?,
         declared_at_ms,
     }))
 }
 
-fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, AppError> {
+fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, Error> {
     if lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     let identity = identity_for_review(db, lead.review_id())?;
     if !configured(db, &identity)? {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(identity)
 }
@@ -139,7 +146,7 @@ fn replay(
     db: &Connection,
     call: &NativeCall,
     digest: &ReportHash,
-) -> Result<Option<Action>, AppError> {
+) -> Result<Option<Action>, Error> {
     let previous = db.query_row(
         "SELECT action_id, declaration_sha256, request_entry_id, source_generation, source_position
          FROM actions WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3 AND native_call_id=?4
@@ -156,7 +163,7 @@ fn replay(
         || call.source_generation != generation
         || i64::try_from(call.source_position).ok() != Some(position)
     {
-        return Err(AppError::IdempotencyConflict);
+        return Err(Error::IdempotencyConflict);
     }
     by_id(db, call.lead.run_id(), &id)
 }
@@ -168,7 +175,7 @@ fn declare(
     digest: ReportHash,
     observed: WorkflowSnapshot,
     settings: Revision,
-) -> Result<Snapshot<Action>, AppError> {
+) -> Result<Snapshot<Action>, Error> {
     let db = &**tx;
     let identity = verified_lead(db, &call.lead)?;
     if let Some(previous) = replay(db, &call, &digest)? {
@@ -179,9 +186,9 @@ fn declare(
         || call.call_id.is_empty()
         || call.call_id.len() > 512
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
-    let request = call.request_entry_id.as_ref().ok_or(AppError::Conflict)?;
+    let request = call.request_entry_id.as_ref().ok_or(Error::Conflict)?;
     if settings != settings_revision(db)?
         || observed.review.identity != identity
         || observed.authenticated_actor == 0
@@ -189,7 +196,7 @@ fn declare(
         || observed.review.state != MergeRequestState::Open
         || !at_open_head(db, &call.lead, input.reviewed_sha.as_str())?
     {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let run = call.lead.run_id().as_str();
     let session = call.lead.session_key().as_str();
@@ -205,9 +212,9 @@ fn declare(
         params![run, session, call.turn_id.as_str(), request.as_str()], |row| row.get(0),
     )?;
     if invalid {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
-    let position = i64::try_from(call.source_position).map_err(|_| AppError::InvalidRequest)?;
+    let position = i64::try_from(call.source_position).map_err(|_| Error::InvalidRequest)?;
     // A declaration answers a later input than the head's, or the same one: calls under one
     // input share its position, and the later to arrive here replaces the head.
     let current_order: Option<(String, i64, String)> = db.query_row(
@@ -220,10 +227,10 @@ fn declare(
             || prior > position
             || (prior == position && input != request.as_str())
     }) {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let id = Uuid::new_v4().to_string();
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     db.execute(
         "UPDATE actions SET state='cancelled', reason='new_native_declaration', due_at_ms=NULL,
             revision=revision+1, updated_at_ms=max(updated_at_ms,?2)
@@ -298,11 +305,11 @@ fn declare(
         params![run, id],
     )?;
     emit(tx, &call.lead, None)?;
-    let action = by_id(tx, call.lead.run_id(), &id)?.ok_or(AppError::Internal)?;
+    let action = by_id(tx, call.lead.run_id(), &id)?.ok_or(Error::Internal)?;
     snapshot(tx, action)
 }
 
-fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool, AppError> {
+fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool, Error> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews WHERE review_id=?1 AND head_sha=?2 AND state='open')",
         params![target.review_id().as_str(), head],
@@ -311,7 +318,7 @@ fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool
 }
 
 /// Whether `lead`'s Claude companion is neither live nor gone.
-fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, AppError> {
+fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, Error> {
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND {})",
         watch::unknown("seen_at_ms")
@@ -327,19 +334,19 @@ pub(super) fn record_evidence(
     evidence: PublicationEvidence,
     superseded: bool,
     retry: Option<PublicationRetry>,
-) -> Result<Snapshot<Action>, AppError> {
+) -> Result<Snapshot<Action>, Error> {
     let db = &**tx;
     if verified_lead(db, &work.target)? != work.identity
         || evidence.actor != work.authenticated_actor
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
-    let action = current(db, work.target.run_id())?.ok_or(AppError::NotFound)?;
+    let action = current(db, work.target.run_id())?.ok_or(Error::NotFound)?;
     if action.id != work.action.id
         || action.revision != work.action.revision
         || evidence.targets.len() != action.targets.len()
     {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if matches!(action.state, State::Completed | State::Cancelled) {
         return snapshot(db, action);
@@ -349,7 +356,7 @@ pub(super) fn record_evidence(
     let revision = action
         .revision
         .checked_add(1)
-        .ok_or(AppError::Internal)?
+        .ok_or(Error::Internal)?
         .as_sqlite_integer();
     let valid_head = work.settings == settings_revision(db)?
         && action.reviewed_sha.as_ref() == Some(&evidence.auth_head)
@@ -419,7 +426,7 @@ pub(super) fn record_evidence(
     // Asking the reviewer acts on the lead being absent, so it waits while the lead's Claude
     // companion is neither live nor gone; the publication stays due and is checked again.
     if state == State::NeedsInput && companion_unknown(db, &work.target)? {
-        return Err(AppError::Busy);
+        return Err(Error::Busy);
     }
     let unknown = evidence.approval == Approval::Unknown
         || evidence
@@ -473,7 +480,7 @@ pub(super) fn record_evidence(
         )?;
     }
     emit(tx, &work.target, notify.then_some(id))?;
-    let result = by_id(tx, work.target.run_id(), id)?.ok_or(AppError::Internal)?;
+    let result = by_id(tx, work.target.run_id(), id)?.ok_or(Error::Internal)?;
     snapshot(tx, result)
 }
 
@@ -481,7 +488,7 @@ fn emit(
     tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     notify: Option<&str>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let mut keys = vec![
         ResourceKey::Action(Some(target.run_id().clone())),
         ResourceKey::Run(Some(target.run_id().clone())),
@@ -500,7 +507,7 @@ fn emit(
                 session: Some(target.session_key().clone()),
                 event_ref: Some(action.to_owned()),
                 label: "Publication outcome needs verification".to_owned(),
-                occurred_at_ms: unix_millis().ok_or(AppError::Internal)?,
+                occurred_at_ms: unix_millis().ok_or(Error::Internal)?,
                 desktop_episode: None,
             },
         )?

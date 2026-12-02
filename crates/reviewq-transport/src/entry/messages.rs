@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::{DeliveryOutcome, DeliveryReceipt, MessageBody, receipt, send_message};
 use reviewq_protocol::api::sessions::{
@@ -29,10 +29,10 @@ pub(super) async fn send(
 ) -> Result<(StatusCode, Json<DeliveryReceiptResponse>), ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     if !entry.sends_allowed {
-        return Err(AppError::Forbidden.into());
+        return Err(Error::Forbidden.into());
     }
     let input: SendMessageRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let result = send_message(
         entry.store.as_ref(),
         actor,
@@ -64,7 +64,7 @@ pub(super) async fn get(
 
 pub(in crate::entry) fn project(
     stored: Snapshot<DeliveryReceipt>,
-) -> Result<DeliveryReceiptResponse, AppError> {
+) -> Result<DeliveryReceiptResponse, Error> {
     let row = stored.value;
     let state = match row.outcome {
         DeliveryOutcome::Queued => DeliveryReceiptState::Queued { observed_input: () },
@@ -73,7 +73,7 @@ pub(in crate::entry) fn project(
             observed_input: ObservedInputDto {
                 turn_id: input.turn_id.clone(),
                 entry_id: TranscriptItemId::new(input.entry_id.as_str())
-                    .map_err(|_| AppError::Internal)?,
+                    .map_err(|_| Error::Internal)?,
             },
         },
         DeliveryOutcome::Rejected => DeliveryReceiptState::Rejected { observed_input: () },
@@ -83,9 +83,9 @@ pub(in crate::entry) fn project(
         .report_ref
         .map(|reference| {
             let resource = |id: &ReceiptId| {
-                reviewq_protocol::ids::ResourceId::new(id.as_str()).map_err(|_| AppError::Internal)
+                reviewq_protocol::ids::ResourceId::new(id.as_str()).map_err(|_| Error::Internal)
             };
-            Ok::<_, AppError>(reviewq_protocol::api::sessions::DeliveryReportRef {
+            Ok::<_, Error>(reviewq_protocol::api::sessions::DeliveryReportRef {
                 receipt_id: resource(&reference.receipt_id)?,
                 report_hash: reference.report_hash.clone(),
                 current_receipt_id: reference
@@ -105,9 +105,9 @@ pub(in crate::entry) fn project(
             state,
             report_ref,
             created_at: Timestamp::from_unix_milliseconds(row.created_at_ms)
-                .ok_or(AppError::Internal)?,
+                .ok_or(Error::Internal)?,
             updated_at: Timestamp::from_unix_milliseconds(row.updated_at_ms)
-                .ok_or(AppError::Internal)?,
+                .ok_or(Error::Internal)?,
         },
     })
 }
@@ -138,7 +138,7 @@ pub(super) async fn list(
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
     let scope = serde_json::to_vec(&("browser-messages-v2", run.as_str(), session.as_str(), limit))
-        .map_err(|_| AppError::Internal)?;
+        .map_err(|_| Error::Internal)?;
     let endpoint = &entry.auth.endpoint;
     let cursor: Option<MessageCursor> = query
         .cursor
@@ -160,9 +160,9 @@ pub(super) async fn list(
             .value
             .cursor_message_id
             .as_ref()
-            .ok_or(AppError::CursorExpired)?;
+            .ok_or(Error::CursorExpired)?;
         if display_message_id(&run, &session, found.as_str())? != expected {
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
     }
     let mut budget: usize = 512 * 1024 - 4096;
@@ -174,7 +174,7 @@ pub(super) async fn list(
         let row_id = message.position.row_id;
         let item = project_message(&run, &session, message)?;
         let charge = serde_json::to_vec(&item)
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .len()
             + 1;
         let Some(remaining) = budget.checked_sub(charge) else {
@@ -187,11 +187,11 @@ pub(super) async fn list(
     }
     let next_cursor = has_more
         .then(|| {
-            let last = last.ok_or(AppError::PayloadTooLarge)?;
-            PageCursor::new(&endpoint.encode_cursor(&scope, &last)?).map_err(|_| AppError::Internal)
+            let last = last.ok_or(Error::PayloadTooLarge)?;
+            PageCursor::new(&endpoint.encode_cursor(&scope, &last)?).map_err(|_| Error::Internal)
         })
         .transpose()?;
-    let page = Page::new(items, next_cursor).ok_or(AppError::Internal)?;
+    let page = Page::new(items, next_cursor).ok_or(Error::Internal)?;
     Ok(Json(super::pages::success(page, stored.cursor)?))
 }
 
@@ -199,18 +199,17 @@ fn project_message(
     run: &RunId,
     session: &SessionKey,
     value: reviewq_core::hosts::RecordedMessage,
-) -> Result<reviewq_protocol::api::sessions::messages::MessageHistoryItem, AppError> {
+) -> Result<reviewq_protocol::api::sessions::messages::MessageHistoryItem, Error> {
     use reviewq_core::hosts::RecordedPurpose as Purpose;
     use reviewq_protocol::api::sessions::RecordedPurpose;
     use reviewq_protocol::api::sessions::messages::{MessageAttachment, MessageHistoryItem};
 
     use super::pages::count;
 
-    let resource =
-        |value: ReceiptId| ResourceId::new(value.as_str()).map_err(|_| AppError::Internal);
+    let resource = |value: ReceiptId| ResourceId::new(value.as_str()).map_err(|_| Error::Internal);
     let attachment = value
         .attachment
-        .map(|value| -> Result<_, AppError> {
+        .map(|value| -> Result<_, Error> {
             Ok(MessageAttachment {
                 receipt_id: value.receipt_id.map(resource).transpose()?,
                 report_hash: value.report_hash,
@@ -234,20 +233,20 @@ fn project_message(
         outcome_detail: value.outcome_detail,
         followup_batch_id: value
             .followup_batch_id
-            .map(|id| ResourceId::new(&id).map_err(|_| AppError::Internal))
+            .map(|id| ResourceId::new(&id).map_err(|_| Error::Internal))
             .transpose()?,
         text: value.text,
         attachment,
         native_turn_id: value.native_turn_id,
         native_entry_id: value
             .native_entry_id
-            .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| AppError::Internal))
+            .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal))
             .transpose()?,
         service_admitted: value.service_admitted,
         created_at: Timestamp::from_unix_milliseconds(value.position.created_at_ms)
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
         updated_at: Timestamp::from_unix_milliseconds(value.updated_at_ms)
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
     })
 }
 
@@ -255,14 +254,14 @@ pub(super) fn display_message_id(
     run: &RunId,
     session: &SessionKey,
     native_correlation: &str,
-) -> Result<ResourceId, AppError> {
+) -> Result<ResourceId, Error> {
     let mut hash = Sha256::new();
     hash.update(b"reviewq-message-display-v1");
     for value in [run.as_str(), session.as_str(), native_correlation] {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value.as_bytes());
     }
-    ResourceId::new(&URL_SAFE_NO_PAD.encode(hash.finalize())).map_err(|_| AppError::Internal)
+    ResourceId::new(&URL_SAFE_NO_PAD.encode(hash.finalize())).map_err(|_| Error::Internal)
 }
 
 pub(in crate::entry) fn recorded_state(

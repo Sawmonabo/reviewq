@@ -1,7 +1,8 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::hosts::HostProof;
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
 use reviewq_core::launch::{
@@ -28,7 +29,7 @@ impl NativeLauncher for ClaudeCli {
             // Nothing is started before the spawn: a busy ReviewQ leaves the launch to be
             // started again, and any other refusal ends it.
             let unstarted = |error| match error {
-                AppError::Busy => NativeLaunchResult::NotStarted,
+                Error::Busy => NativeLaunchResult::NotStarted,
                 _ => NativeLaunchResult::Rejected,
             };
             if let Err(error) = self.launch_ready(&input, &progress).await {
@@ -108,7 +109,7 @@ impl NativeLauncher for ClaudeCli {
                         observed_job = Some(found);
                         break;
                     }
-                    Err(AppError::Conflict) => return NativeLaunchResult::Uncertain,
+                    Err(Error::Conflict) => return NativeLaunchResult::Uncertain,
                     _ => {}
                 }
             }
@@ -134,7 +135,7 @@ impl NativeLauncher for ClaudeCli {
         &self,
         locator: ClaudeLaunchLocator,
         created_at_ms: i64,
-    ) -> AppFuture<'_, Option<(HostProof, String)>> {
+    ) -> BoxFuture<'_, Result<Option<(HostProof, String)>, Error>> {
         Box::pin(async move { self.observe_launch_job(&locator, created_at_ms).await })
     }
 }
@@ -144,9 +145,9 @@ impl ClaudeCli {
         &self,
         locator: &ClaudeLaunchLocator,
         attempt_started_at_ms: i64,
-    ) -> Result<Option<(HostProof, String)>, AppError> {
+    ) -> Result<Option<(HostProof, String)>, Error> {
         if locator.profile != self.profile {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         self.verify_checkout(&locator.checkout).await?;
         let cwd = locator.checkout.as_path();
@@ -166,12 +167,12 @@ impl ClaudeCli {
             && locator.native.is_none()
             && job_started_at_ms.is_none_or(|started| started < attempt_started_at_ms)
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let (Some(job_id), Some(native)) = (job.id, job.session_id) else {
             return Ok(None);
         };
-        let native = native.parse().map_err(|_| AppError::Conflict)?;
+        let native = native.parse().map_err(|_| Error::Conflict)?;
         validate_id(&native)?;
         let identity = NativeIdentity::new(HostProvider::Claude, self.profile.clone(), native);
         let binding = NativeBinding::new(identity, locator.checkout.clone());
@@ -210,13 +211,13 @@ impl ClaudeCli {
         &self,
         input: &LaunchInput,
         progress: &LaunchProgress,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         if input.provider != HostProvider::Claude {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let (checkout, _) = verify_checkout(&input.checkout.root).await?;
         if checkout != input.checkout {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         if let Invocation::Skill { skill, .. } = &input.invocation {
             use reviewq_core::settings::NativeSkillReader;
@@ -226,7 +227,7 @@ impl ClaudeCli {
                 .iter()
                 .any(|option| &option.skill == skill)
             {
-                return Err(AppError::StaleRevision);
+                return Err(Error::StaleRevision);
             }
         }
         if input.model.is_some() || input.effort.is_some() {
@@ -239,13 +240,13 @@ impl ClaudeCli {
                         .as_ref()
                         .map_or(model.is_default, |value| value == &model.id)
                 })
-                .ok_or(AppError::StaleRevision)?;
+                .ok_or(Error::StaleRevision)?;
             if input
                 .effort
                 .as_ref()
                 .is_some_and(|value| !current.efforts.contains(value))
             {
-                return Err(AppError::StaleRevision);
+                return Err(Error::StaleRevision);
             }
         }
         progress.check().await

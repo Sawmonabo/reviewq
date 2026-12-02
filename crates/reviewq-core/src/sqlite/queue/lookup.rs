@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -7,7 +8,8 @@ use super::{
     parse, scope, settings_revision, snapshot, source_for_review, text,
 };
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::SessionTarget;
@@ -25,7 +27,7 @@ impl ReviewLookup for Core {
         search: String,
         offset: u32,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ManagementReviews>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ManagementReviews>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
@@ -43,7 +45,7 @@ impl ReviewLookup for Core {
         review: ReviewId,
         offset: u32,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ManagementRuns>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ManagementRuns>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
@@ -52,12 +54,12 @@ impl ReviewLookup for Core {
         })
     }
 
-    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> AppFuture<'_, ReviewId> {
+    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> BoxFuture<'_, Result<ReviewId, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |connection| {
                     let access = scope(connection, &actor)?;
-                    let id = find_review_id(connection, &mr)?.ok_or(AppError::NotFound)?;
+                    let id = find_review_id(connection, &mr)?.ok_or(Error::NotFound)?;
                     allow_review(connection, access, &id, &mr)?;
                     Ok(id)
                 })
@@ -65,7 +67,10 @@ impl ReviewLookup for Core {
         })
     }
 
-    fn known_review(&self, address: MergeRequestAddress) -> AppFuture<'_, Option<ReviewSource>> {
+    fn known_review(
+        &self,
+        address: MergeRequestAddress,
+    ) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| known_review(db, &address))
@@ -77,7 +82,7 @@ impl ReviewLookup for Core {
         &self,
         actor: Actor,
         review: ReviewId,
-    ) -> AppFuture<'_, Snapshot<(Revision, ReviewSource)>> {
+    ) -> BoxFuture<'_, Result<Snapshot<(Revision, ReviewSource)>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -93,7 +98,7 @@ impl ReviewLookup for Core {
         &self,
         actor: Actor,
         session: SessionKey,
-    ) -> AppFuture<'_, Option<SessionTarget>> {
+    ) -> BoxFuture<'_, Result<Option<SessionTarget>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -123,7 +128,7 @@ impl ReviewLookup for Core {
         actor: Actor,
         review: ReviewId,
         session: SessionKey,
-    ) -> AppFuture<'_, RunId> {
+    ) -> BoxFuture<'_, Result<RunId, Error>> {
         Box::pin(async move {
             self.store().read(move |connection| {
                 let access = scope(connection, &actor)?;
@@ -133,7 +138,7 @@ impl ReviewLookup for Core {
                     "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
                     params![review.as_str(), session.as_str()],
                     |row| row.get::<_, String>(0),
-                ).optional()?.ok_or(AppError::NotFound)?;
+                ).optional()?.ok_or(Error::NotFound)?;
                 parse(&id)
             }).await
         })
@@ -144,7 +149,7 @@ impl ReviewLookup for Core {
         actor: Actor,
         review_id: ReviewId,
         run_id: Option<RunId>,
-    ) -> AppFuture<'_, Snapshot<SelectedLead>> {
+    ) -> BoxFuture<'_, Result<Snapshot<SelectedLead>, Error>> {
         Box::pin(async move {
             self.store().read(move |tx| {
                 let access = scope(tx, &actor)?;
@@ -152,9 +157,9 @@ impl ReviewLookup for Core {
                 allow_review(tx, access, &review_id, &identity)?;
                 let chosen = match run_id {
                     Some(id) => {
-                        let lead = lead_for_run(tx, &id)?.ok_or(AppError::NotFound)?;
+                        let lead = lead_for_run(tx, &id)?.ok_or(Error::NotFound)?;
                         if lead.review_id() != &review_id {
-                            return Err(AppError::NotFound);
+                            return Err(Error::NotFound);
                         }
                         Some(lead)
                     }
@@ -175,7 +180,7 @@ impl ReviewLookup for Core {
 fn known_review(
     db: &Connection,
     address: &MergeRequestAddress,
-) -> Result<Option<ReviewSource>, AppError> {
+) -> Result<Option<ReviewSource>, Error> {
     let sync = read_sync(db, settings_revision(db)?)?;
     if sync.last_success_at_ms.is_none() || sync.error.is_some() {
         return Ok(None);
@@ -205,7 +210,7 @@ fn known_review(
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::access::AppError;
+    use crate::Error;
     use crate::git_hosting::GitLabOrigin;
     use crate::queue::ReviewLookup;
     use crate::sources::MergeRequestAddress;
@@ -244,7 +249,7 @@ mod tests {
                          INSERT INTO review_discoveries VALUES('current'),('foreign'),('merged'),('renamed');
                          INSERT INTO review_tracking VALUES('tracked');",
                     )?;
-                    Ok::<_, AppError>(())
+                    Ok::<_, Error>(())
                 })
                 .await
                 .unwrap();
@@ -267,7 +272,7 @@ mod tests {
                 .write(|tx| {
                     tx
                         .execute("UPDATE source_refresh SET error='unavailable'", [])?;
-                    Ok::<_, AppError>(())
+                    Ok::<_, Error>(())
                 })
                 .await
                 .unwrap();

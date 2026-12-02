@@ -8,6 +8,7 @@
 use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::layout::{FixedSection, repeated_fixed_section};
 use super::markdown::{FieldProblem, MarkdownField, check_field};
@@ -17,7 +18,7 @@ use super::{
     LedgerStore, MAX_ACTIVE_FINDINGS, MAX_EXTRA_NOTES, NoteKey, NoteWrite, RecordField,
     RecordWrite, Recorded, WriteRefusal, required,
 };
-use crate::access::{AppError, FieldError};
+use crate::Error;
 
 /// `save_finding`'s input: a new finding, or a change to one already saved.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,7 +46,7 @@ pub async fn save_finding(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     input: FindingInput,
-) -> Result<Recorded, AppError> {
+) -> Result<Recorded, Error> {
     let (subject, write) = match input {
         FindingInput::New(mut fields) => {
             let body = &mut fields.body;
@@ -91,7 +92,7 @@ pub async fn set_finding_outcome(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     assessment: FindingAssessment,
-) -> Result<Recorded, AppError> {
+) -> Result<Recorded, Error> {
     let subject = Subject::Finding(assessment.id);
     write_record(
         store,
@@ -115,7 +116,7 @@ pub async fn save_section(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     mut note: NoteWrite,
-) -> Result<Recorded, AppError> {
+) -> Result<Recorded, Error> {
     if blank(&note.body) {
         note.body.clear();
     }
@@ -162,10 +163,10 @@ pub async fn read_draft(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     read: LedgerRead,
-) -> Result<LedgerPage, AppError> {
+) -> Result<LedgerPage, Error> {
     match store.read_ledger(binding.session.clone(), read).await {
         Ok(page) => Ok(page),
-        Err(AppError::CursorExpired) => Err(AppError::InvalidFields(vec![FieldError::new(
+        Err(Error::CursorExpired) => Err(Error::InvalidFields(vec![FieldError::new(
             "/cursor",
             "A finding or section was saved or changed after this cursor was issued. Read again without cursor to start from the first page.",
         )])),
@@ -202,14 +203,13 @@ async fn write_record(
     binding: CallBinding,
     subject: Subject,
     write: RecordWrite,
-) -> Result<Recorded, AppError> {
+) -> Result<Recorded, Error> {
     let session = binding.session.clone();
     let tool = write.tool();
     let sent = sent_revision(&write);
     match store.write_record(binding, write).await {
-        Ok(written) => written.map_err(|refusal| {
-            AppError::InvalidFields(vec![refusal_error(&refusal, &subject, sent)])
-        }),
+        Ok(written) => written
+            .map_err(|refusal| Error::InvalidFields(vec![refusal_error(&refusal, &subject, sent)])),
         Err(error) => Err(for_agent(store, &session, tool, error).await),
     }
 }
@@ -232,11 +232,11 @@ fn blank(text: &str) -> bool {
 }
 
 /// `Ok` when no field broke a rule, otherwise every error at once.
-fn checked(errors: Vec<FieldError>) -> Result<(), AppError> {
+fn checked(errors: Vec<FieldError>) -> Result<(), Error> {
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(AppError::InvalidFields(errors))
+        Err(Error::InvalidFields(errors))
     }
 }
 

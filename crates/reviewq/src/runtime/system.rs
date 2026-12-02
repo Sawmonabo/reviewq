@@ -6,7 +6,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::system::{SystemControl, SystemFacts, SystemMode, SystemRefusal};
 use reviewq_platform::systemd;
 use tokio::sync::watch;
@@ -61,7 +62,7 @@ impl System {
     }
 
     /// The installation's paths under the installation lock, or why the change is refused.
-    fn hold(&self) -> Result<Result<(&Paths, File), SystemRefusal>, AppError> {
+    fn hold(&self) -> Result<Result<(&Paths, File), SystemRefusal>, Error> {
         let Some(paths) = &self.installed else {
             return Ok(Err(SystemRefusal::NotInstalled));
         };
@@ -77,7 +78,7 @@ impl SystemControl for System {
         self.mode
     }
 
-    fn facts(&self) -> AppFuture<'_, SystemFacts> {
+    fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>> {
         Box::pin(async move {
             let folders = self.folders.clone();
             let data_bytes = tokio::task::spawn_blocking(move || folders.size())
@@ -97,7 +98,10 @@ impl SystemControl for System {
         })
     }
 
-    fn set_start_at_login(&self, enabled: bool) -> AppFuture<'_, Result<bool, SystemRefusal>> {
+    fn set_start_at_login(
+        &self,
+        enabled: bool,
+    ) -> BoxFuture<'_, Result<Result<bool, SystemRefusal>, Error>> {
         Box::pin(async move {
             let _lock = match self.hold()? {
                 Ok((_, lock)) => lock,
@@ -110,7 +114,7 @@ impl SystemControl for System {
         })
     }
 
-    fn quit(&self) -> AppFuture<'_, Result<(), SystemRefusal>> {
+    fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
         Box::pin(async move {
             let lock = match self.hold()? {
                 Ok((_, lock)) => lock,
@@ -123,7 +127,10 @@ impl SystemControl for System {
         })
     }
 
-    fn uninstall(&self, delete_data: bool) -> AppFuture<'_, Result<(), SystemRefusal>> {
+    fn uninstall(
+        &self,
+        delete_data: bool,
+    ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
         Box::pin(async move {
             let (paths, lock) = match self.hold()? {
                 Ok(held) => held,
@@ -176,9 +183,9 @@ async fn signalled(shutdown: &mut watch::Receiver<bool>) {
 }
 
 /// Logs a lifecycle failure and reports it as the internal error it is.
-fn failed(error: install::Failure) -> AppError {
+fn failed(error: install::Failure) -> Error {
     eprintln!("ReviewQ could not complete a System page change: {error}");
-    AppError::Internal
+    Error::Internal
 }
 
 /// `path` for display, with the home folder shortened to `~`.

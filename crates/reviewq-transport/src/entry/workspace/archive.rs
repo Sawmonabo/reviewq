@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::queue::{
     ArchiveDate, ArchiveFilter, ArchiveMetadata, ArchivePosition, ArchiveScope, MAX_QUEUE_PAGE,
     read_archive_metadata,
@@ -74,7 +75,7 @@ pub(in crate::entry) async fn list(
         .map(|token| {
             let cursor: Cursor = endpoint.decode_cursor(CURSOR, token)?;
             if cursor.fingerprint != fingerprint || cursor.metadata != generation {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             Ok(ArchivePosition {
                 context: cursor.context.try_into()?,
@@ -102,7 +103,7 @@ pub(in crate::entry) async fn list(
                     review: position.review.to_string(),
                 },
             )?;
-            PageCursor::new(&token).map_err(|_| AppError::Internal)
+            PageCursor::new(&token).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let items = page
@@ -137,21 +138,21 @@ pub(in crate::entry) async fn list(
                 membership,
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     let boards = metadata
         .boards
         .iter()
         .map(|board| {
             Ok(dto::archive::ArchiveBoard {
-                id: UpstreamIdDto::try_from(board.id).map_err(|_| AppError::Internal)?,
+                id: UpstreamIdDto::try_from(board.id).map_err(|_| Error::Internal)?,
                 label: board.label.clone(),
                 available: board.available && !limited,
             })
         })
-        .collect::<Result<_, AppError>>()?;
+        .collect::<Result<_, Error>>()?;
     Ok(Json(success(
         dto::archive::ArchivePage {
-            page: Page::new(items, next).ok_or(AppError::Internal)?,
+            page: Page::new(items, next).ok_or(Error::Internal)?,
             total_archived: count(page.value.total)?,
             total_matching: count(page.value.matching)?,
             boards,
@@ -163,17 +164,17 @@ pub(in crate::entry) async fn list(
 async fn metadata(
     entry: &Entry,
     actor: &Actor,
-) -> Result<(Arc<ArchiveScope>, Arc<ArchiveMetadata>, [u8; 16]), AppError> {
+) -> Result<(Arc<ArchiveScope>, Arc<ArchiveMetadata>, [u8; 16]), Error> {
     let mut cache = tokio::time::timeout(
         Duration::from_secs(30),
         entry.archive_metadata.current.lock(),
     )
     .await
-    .map_err(|_| AppError::Busy)?;
+    .map_err(|_| Error::Busy)?;
     let scope = entry.store.archive_scope(actor.clone()).await?.value;
     let active = entry.active_source().await?;
     if scope.settings != active.revision {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if let Some(cached) = cache
         .as_ref()
@@ -199,7 +200,7 @@ async fn metadata(
         previous.generation
     } else {
         let mut next = [0; 16];
-        getrandom::fill(&mut next).map_err(|_| AppError::Internal)?;
+        getrandom::fill(&mut next).map_err(|_| Error::Internal)?;
         next
     };
     let scope = Arc::new(scope);
@@ -213,9 +214,9 @@ async fn metadata(
     Ok((scope, membership, generation))
 }
 
-fn parse_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), AppError> {
+fn parse_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), Error> {
     if raw.len() > 8192 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let mut query = ArchiveFilter {
         search: String::new(),
@@ -228,26 +229,26 @@ fn parse_query(raw: &str) -> Result<(ArchiveFilter, u16, Option<String>), AppErr
     let mut seen = BTreeSet::new();
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         if name != "sprintPair" && !seen.insert(name.to_string()) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         match name.as_ref() {
             "q" if value.chars().count() <= 200 => query.search = value.to_lowercase(),
             "fromInclusive" => {
-                query.from = Some(parse_archive_bound(&value).ok_or(AppError::InvalidRequest)?)
+                query.from = Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
             }
             "untilExclusive" => {
-                query.until = Some(parse_archive_bound(&value).ok_or(AppError::InvalidRequest)?)
+                query.until = Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
             }
             "sprintPair" if query.pairs.len() < 32 => query.pairs.push(queue::pair(&value)?),
-            "limit" => limit = value.parse().map_err(|_| AppError::InvalidRequest)?,
+            "limit" => limit = value.parse().map_err(|_| Error::InvalidRequest)?,
             "cursor" => cursor = Some(value.to_string()),
-            _ => return Err(AppError::InvalidRequest),
+            _ => return Err(Error::InvalidRequest),
         }
     }
     if !(1..=MAX_QUEUE_PAGE).contains(&limit)
         || matches!((query.from,query.until),(Some(a),Some(b)) if a>=b)
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     query.pairs.sort_unstable();
     query.pairs.dedup();

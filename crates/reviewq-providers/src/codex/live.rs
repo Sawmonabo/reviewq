@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, NativeLiveSignal, SourceAnchor};
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_protocol::ids::{InputId, TurnId};
@@ -35,7 +35,7 @@ impl Codex {
         source: HistorySession,
         file: Option<(AbsolutePath, SourceAnchor)>,
         generation: String,
-    ) -> Result<Option<broadcast::Receiver<NativeLiveSignal>>, AppError> {
+    ) -> Result<Option<broadcast::Receiver<NativeLiveSignal>>, Error> {
         let identity = source.binding.identity();
         if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
             return Ok(None);
@@ -43,18 +43,13 @@ impl Codex {
         let thread = self.bound_history_thread(&source).await?;
         if let Some((path, anchor)) = file {
             if thread.path.as_deref() != Some(path.as_path()) || anchor.generation != generation {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             crate::history::verify_codex_live_source(source, path, anchor).await?;
         } else if self.history_generation(&thread).await? != generation {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
-        let mut live = self
-            .connection
-            .live
-            .0
-            .lock()
-            .map_err(|_| AppError::Internal)?;
+        let mut live = self.connection.live.0.lock().map_err(|_| Error::Internal)?;
         live.retain(|_, source| source.send.receiver_count() > 0);
         if live
             .get(&thread.id)

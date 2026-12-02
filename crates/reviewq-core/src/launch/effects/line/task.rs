@@ -7,12 +7,14 @@
 use std::sync::Arc;
 use std::task::Poll;
 
+use reviewq_utils::text::with_full_stop;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::Instant;
 
 use super::gate::{Gate, Probe, own_pause};
-use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait, passing};
-use crate::access::{Actor, AppError};
+use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait};
+use crate::Error;
+use crate::access::Actor;
 use crate::hosts::identity::HostProvider;
 use crate::launch::effects::{
     LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,
@@ -32,13 +34,13 @@ pub(in crate::launch::effects) struct Launch {
 /// service began to stop before it was claimed.
 enum Failure {
     Unstarted(Blocked),
-    Reached(AppError),
+    Reached(Error),
     Stopped,
 }
 
 /// How a launch's task left it.
 enum Outcome {
-    Ended(Box<Result<LaunchStart, AppError>>),
+    Ended(Box<Result<LaunchStart, Error>>),
     Withdrawn,
     /// Not started while the service stops, waiting out this cause if any: it keeps its saved
     /// place for the next start.
@@ -57,7 +59,7 @@ impl Halt {
         match self {
             Self::Stopping => Outcome::Stopped(cause),
             Self::Withdrawn => Outcome::Withdrawn,
-            Self::Expired => Outcome::Ended(Box::new(Err(AppError::NotStartedInTime))),
+            Self::Expired => Outcome::Ended(Box::new(Err(Error::NotStartedInTime))),
         }
     }
 }
@@ -131,7 +133,7 @@ pub(super) async fn run<F>(
         Outcome::Stopped(cause) => return end.keep(cause),
         Outcome::Ended(result) => *result,
     };
-    if matches!(result, Err(AppError::NotStartedInTime)) {
+    if matches!(result, Err(Error::NotStartedInTime)) {
         eprintln!("Launch {submission} did not start within a day, so it left the line.");
     } else if waited && !*line.stopping.borrow() {
         eprintln!("Launch {submission} no longer waits.");
@@ -178,11 +180,11 @@ where
     loop {
         let permit = match slot {
             Slot::Held(permit) => permit,
-            Slot::Closed => return (Outcome::Ended(Box::new(Err(AppError::Unavailable))), waited),
+            Slot::Closed => return (Outcome::Ended(Box::new(Err(Error::Unavailable))), waited),
             Slot::Waiting(waiting) => match watch.hold(waiting).await {
                 Ok(Ok(permit)) => permit,
                 Ok(Err(_)) => {
-                    return (Outcome::Ended(Box::new(Err(AppError::Unavailable))), waited);
+                    return (Outcome::Ended(Box::new(Err(Error::Unavailable))), waited);
                 }
                 Err(halt) => return (halt.outcome(cause), waited),
             },
@@ -221,7 +223,7 @@ where
         }
         if Instant::now() >= watch.expires {
             return (
-                Outcome::Ended(Box::new(Err(AppError::NotStartedInTime))),
+                Outcome::Ended(Box::new(Err(Error::NotStartedInTime))),
                 waited,
             );
         }
@@ -234,7 +236,7 @@ where
         let tried = try_once(permit, launch, prepare, &watch.stopping, &gate, &mut probe).await;
         let blocked = match tried {
             Err(Failure::Stopped) => return (Outcome::Stopped(cause), waited),
-            Err(Failure::Unstarted(blocked)) if passing(&blocked.error) => blocked,
+            Err(Failure::Unstarted(blocked)) if blocked.error.retryable() => blocked,
             result => {
                 // Only a try that reached the host shows the failure gone; one that ended for
                 // another reason lets the next launch try, as its probe is dropped.
@@ -248,7 +250,7 @@ where
                     Outcome::Ended(Box::new(result.map_err(|failure| match failure {
                         Failure::Unstarted(blocked) => blocked.error,
                         Failure::Reached(error) => error,
-                        Failure::Stopped => AppError::Unavailable,
+                        Failure::Stopped => Error::Unavailable,
                     }))),
                     waited,
                 );
@@ -262,8 +264,9 @@ where
         }
         if !waited {
             eprintln!(
-                "Launch {} could not start yet ({}); it waits in line and tries again by itself.",
-                launch.request.submission, blocked.error
+                "Launch {} could not start yet. {} It waits in line and tries again by itself.",
+                launch.request.submission,
+                with_full_stop(&blocked.error.to_string())
             );
             waited = true;
         }
@@ -322,7 +325,7 @@ where
                     // `Busy` is how it answers an attempt the host never started, which it
                     // withdrew; any other failure may have reached it.
                     .map_err(|error| match error {
-                        AppError::Busy => Failure::Unstarted(Blocked {
+                        Error::Busy => Failure::Unstarted(Blocked {
                             error,
                             on: Cause::Host(launch.provider),
                         }),

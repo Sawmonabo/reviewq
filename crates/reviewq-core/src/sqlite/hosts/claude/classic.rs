@@ -6,7 +6,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::workflow::ensure_lead;
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::ClaudeClassicEvent;
 use crate::hosts::identity::LeadTarget;
 use crate::sqlite::workspace::advance_queue;
@@ -15,7 +15,7 @@ pub(super) fn record(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     event: ClaudeClassicEvent,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let db = &**tx;
     ensure_lead(db, &lead)?;
     let key = lead.session_key().as_str();
@@ -38,7 +38,7 @@ pub(super) fn record(
         )
         .optional()?;
     let Some((live, active)) = companion else {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     };
     if !live && matches!(event, ClaudeClassicEvent::PermissionPending) {
         // Stored unbound and shown as blocked now; the companion's next report binds it to the
@@ -62,7 +62,7 @@ pub(super) fn record(
         return Ok(());
     }
     let Some(active) = active else {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     };
     match event {
         ClaudeClassicEvent::PermissionPending => {
@@ -81,7 +81,7 @@ pub(super) fn record(
                 affected(tx, &lead)?;
             }
         }
-        _ => return Err(AppError::Conflict),
+        _ => return Err(Error::Conflict),
     }
     Ok(())
 }
@@ -91,11 +91,11 @@ pub(super) fn permission_alert(
     db: &Connection,
     lead: &LeadTarget,
     turn: String,
-) -> Result<Option<NotificationId>, AppError> {
+) -> Result<Option<NotificationId>, Error> {
     let occurrence = crate::notifications::NativeOccurrence {
         kind: NotificationKind::AgentPermission,
         native_ref: turn,
-        at_ms: Some(unix_millis().ok_or(AppError::Internal)?),
+        at_ms: Some(unix_millis().ok_or(Error::Internal)?),
         desktop_episode: None,
     };
     crate::sqlite::notifications::native::insert(
@@ -117,7 +117,7 @@ pub(super) fn store_ended(
     session: &SessionKey,
     generation: &str,
     if_silent: bool,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let changed = tx.execute(
         "UPDATE claude_companions SET seen_at_ms=0 WHERE session_key=?1 AND generation=?2
            AND seen_at_ms<>0 AND (?3=0 OR reviewq_companion_gone(seen_at_ms))",
@@ -129,15 +129,11 @@ pub(super) fn store_ended(
     Ok(())
 }
 
-fn affected(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), AppError> {
+fn affected(tx: &mut WriteTransaction<'_>, lead: &LeadTarget) -> Result<(), Error> {
     announce(tx, lead.run_id(), lead.session_key())
 }
 
-fn announce(
-    tx: &mut WriteTransaction<'_>,
-    run: &RunId,
-    session: &SessionKey,
-) -> Result<(), AppError> {
+fn announce(tx: &mut WriteTransaction<'_>, run: &RunId, session: &SessionKey) -> Result<(), Error> {
     advance_queue(tx)?;
     crate::events::record(
         tx,

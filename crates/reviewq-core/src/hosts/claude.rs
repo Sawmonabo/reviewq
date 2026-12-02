@@ -2,13 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::DeliveryFence;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, ReportHash, SessionKey, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
 use super::{ClaudeContext, DeliveryClaim, HostActivity, ObservedInput};
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::history::{FilePosition, HistorySession};
 use crate::hosts::identity::{LeadTarget, NativeBinding, SessionTarget};
@@ -37,7 +39,7 @@ pub struct ClaudeHeartbeat {
 }
 
 impl ClaudeHeartbeat {
-    pub fn validate(&self) -> Result<(), AppError> {
+    pub fn validate(&self) -> Result<(), Error> {
         if self.generation.len() != 32
             || !self
                 .generation
@@ -56,7 +58,7 @@ impl ClaudeHeartbeat {
                 .is_some_and(|value| !setting(value, 64))
             || self.host.as_ref().is_some_and(|host| !host.is_valid())
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(())
     }
@@ -136,9 +138,13 @@ pub trait ClaudeWorkflowStore: Send + Sync {
         &self,
         lead: LeadTarget,
         turn: Option<TurnId>,
-    ) -> AppFuture<'_, ClaudeWorkflowContext>;
+    ) -> BoxFuture<'_, Result<ClaudeWorkflowContext, Error>>;
 
-    fn record_claude_turn(&self, lead: LeadTarget, result: ClaudeTurnResult) -> AppFuture<'_, ()>;
+    fn record_claude_turn(
+        &self,
+        lead: LeadTarget,
+        result: ClaudeTurnResult,
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub struct ClaudeChild {
@@ -176,31 +182,39 @@ pub trait ClaudeStore: Send + Sync {
         lead: LeadTarget,
         address: ClaudeQuestionAddress,
         invalidate: bool,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn claude_companion_available(
         &self,
         actor: Actor,
         target: SessionTarget,
-    ) -> AppFuture<'_, Option<bool>>;
+    ) -> BoxFuture<'_, Result<Option<bool>, Error>>;
 
-    fn pending_claude_launch(&self, context: ClaudeContext) -> AppFuture<'_, bool>;
+    fn pending_claude_launch(&self, context: ClaudeContext) -> BoxFuture<'_, Result<bool, Error>>;
 
     fn record_claude_classic(
         &self,
         lead: LeadTarget,
         event: ClaudeClassicEvent,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn record_claude_child(&self, lead: LeadTarget, child: ProvenClaudeChild) -> AppFuture<'_, ()>;
+    fn record_claude_child(
+        &self,
+        lead: LeadTarget,
+        child: ProvenClaudeChild,
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn offer_claude_delivery(
         &self,
         lead: LeadTarget,
         generation: String,
-    ) -> AppFuture<'_, Option<ClaudeOffer>>;
+    ) -> BoxFuture<'_, Result<Option<ClaudeOffer>, Error>>;
 
-    fn claude_delivery(&self, lead: LeadTarget, offer: ClaudeOffer) -> AppFuture<'_, ClaudeSend>;
+    fn claude_delivery(
+        &self,
+        lead: LeadTarget,
+        offer: ClaudeOffer,
+    ) -> BoxFuture<'_, Result<ClaudeSend, Error>>;
 
     fn authorize_claude_delivery(
         &self,
@@ -208,27 +222,27 @@ pub trait ClaudeStore: Send + Sync {
         offer: ClaudeOffer,
         anchor: ClaudeAnchor,
         checked_workflow: Option<ReadyWorkflow>,
-    ) -> AppFuture<'_, DeliveryClaim>;
+    ) -> BoxFuture<'_, Result<DeliveryClaim, Error>>;
 
     fn replay_claude_delivery(
         &self,
         lead: LeadTarget,
         offer: ClaudeOffer,
         outcome: ClaudeDeliveryAck,
-    ) -> AppFuture<'_, bool>;
+    ) -> BoxFuture<'_, Result<bool, Error>>;
 
     fn finish_claude_delivery(
         &self,
         lead: LeadTarget,
         offer: ClaudeOffer,
         result: ClaudeDeliveryResult,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn record_claude_heartbeat(
         &self,
         lead: LeadTarget,
         observation: ClaudeHeartbeat,
-    ) -> AppFuture<'_, Snapshot<ClaudeHeartbeatResult>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ClaudeHeartbeatResult>, Error>>;
 
     /// Admits a request of the Claude plugin for `session` when `proof`, the SHA-256 of the
     /// proof it carried, is the one the session's companion registered. A session ReviewQ does
@@ -240,7 +254,7 @@ pub trait ClaudeStore: Send + Sync {
         session: SessionKey,
         proof: Option<[u8; 32]>,
         admit_gone: bool,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub enum ClaudeDeliveryAck {

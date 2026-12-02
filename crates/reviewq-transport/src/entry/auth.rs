@@ -6,7 +6,8 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Uri, header};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
 
@@ -41,7 +42,7 @@ impl FromRequestParts<Arc<Entry>> for Bridge {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.split(';').next() == Some("application/json"));
         if !json {
-            return Err(AppError::InvalidRequest.into());
+            return Err(Error::InvalidRequest.into());
         }
         Ok(Self { arrived })
     }
@@ -54,11 +55,11 @@ impl Bridge {
         &self,
         body: &[u8],
         limit: usize,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         if body.len() > limit {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
-        serde_json::from_slice(body).map_err(|_| AppError::InvalidRequest)
+        serde_json::from_slice(body).map_err(|_| Error::InvalidRequest)
     }
 }
 
@@ -72,7 +73,7 @@ pub(super) struct Auth {
 }
 
 impl Auth {
-    pub(super) fn new(endpoint: ServiceEndpoint) -> Result<Self, AppError> {
+    pub(super) fn new(endpoint: ServiceEndpoint) -> Result<Self, Error> {
         let browser_host = endpoint.browser().to_string();
         Ok(Self {
             origin: format!("http://{browser_host}"),
@@ -128,16 +129,16 @@ impl Auth {
         url: &'a str,
         headers: &HeaderMap,
         bytes: &[u8],
-    ) -> Result<ControlRequest<'a>, AppError> {
+    ) -> Result<ControlRequest<'a>, Error> {
         let request = self.endpoint.verify_request(method, url, headers, bytes)?;
-        let mut nonces = self.nonces.lock().map_err(|_| AppError::Internal)?;
+        let mut nonces = self.nonces.lock().map_err(|_| Error::Internal)?;
         let now = Instant::now();
         nonces.retain(|_, deadline| *deadline > now);
         if nonces.contains_key(&request.nonce()) {
-            return Err(AppError::Unauthorized);
+            return Err(Error::Unauthorized);
         }
         if nonces.len() >= MAX_NONCES {
-            return Err(AppError::Busy);
+            return Err(Error::Busy);
         }
         nonces.insert(
             request.nonce(),
@@ -165,12 +166,12 @@ impl Auth {
         Ok(Actor::local_operator())
     }
 
-    pub(super) fn require_browser_origin(&self, headers: &HeaderMap) -> Result<(), AppError> {
+    pub(super) fn require_browser_origin(&self, headers: &HeaderMap) -> Result<(), Error> {
         self.check_browser(headers)?;
         if value(headers, "origin") != Some(&self.origin)
             || headers.get_all(header::ORIGIN).iter().count() != 1
         {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(())
     }
@@ -179,7 +180,7 @@ impl Auth {
         decode(supplied).is_some_and(|bytes| bool::from(self.csrf.ct_eq(&bytes)))
     }
 
-    pub(super) fn csrf(&self, headers: &HeaderMap) -> Result<String, AppError> {
+    pub(super) fn csrf(&self, headers: &HeaderMap) -> Result<String, Error> {
         self.check_browser(headers)?;
         let same_origin = if headers.contains_key(FETCH_SITE) {
             value(headers, FETCH_SITE) == Some("same-origin")
@@ -191,12 +192,12 @@ impl Auth {
                     .is_some_and(|path| path.starts_with('/'))
         };
         if !same_origin {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(URL_SAFE_NO_PAD.encode(self.csrf))
     }
 
-    fn check_browser(&self, headers: &HeaderMap) -> Result<(), AppError> {
+    fn check_browser(&self, headers: &HeaderMap) -> Result<(), Error> {
         let mut sites = headers.get_all(FETCH_SITE).iter();
         let origin_allowed = sites
             .next()
@@ -205,7 +206,7 @@ impl Auth {
             || !origin_allowed
             || sites.next().is_some()
         {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(())
     }

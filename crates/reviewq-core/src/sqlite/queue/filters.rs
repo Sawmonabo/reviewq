@@ -2,7 +2,8 @@ use rusqlite::{Connection, ToSql, named_params};
 
 use super::workspace::{MR_SEARCH, read_scope};
 use super::{ITEM_COLUMNS, SCOPE_PREDICATE, cached, make_context, parse, queue_item, text};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::queue::{
     CompactTicket, QueueFacet, QueueFacets, QueueFilter, QueueListItem, QueueOrder, QueueOwnership,
     QueuePage, QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,
@@ -16,13 +17,13 @@ pub(super) fn queue(
     filter: QueueFilter,
     after: Option<QueuePosition>,
     limit: u16,
-) -> Result<QueuePage, AppError> {
+) -> Result<QueuePage, Error> {
     if filter.boards.len() > MAX_CONFIGURED_BOARDS
         || filter.projects.len() > MAX_CONFIGURED_REPOSITORIES
         || filter.pairs.len() > 32
         || filter.search.chars().count() > 200
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let access = scope(db, &actor)?;
     let (scope_code, scope_id) = read_scope(&access);
@@ -34,20 +35,20 @@ pub(super) fn queue(
         after.as_ref().map(|row| &row.context),
         Some(projection),
     )?;
-    let boards = serde_json::to_string(&filter.boards).map_err(|_| AppError::Internal)?;
-    let projects = serde_json::to_string(&filter.projects).map_err(|_| AppError::Internal)?;
+    let boards = serde_json::to_string(&filter.boards).map_err(|_| Error::Internal)?;
+    let projects = serde_json::to_string(&filter.projects).map_err(|_| Error::Internal)?;
     let sprint_pairs = filter
         .pairs
         .iter()
         .map(|pair| [pair.board, pair.sprint])
         .collect::<Vec<_>>();
-    let pairs = serde_json::to_string(&sprint_pairs).map_err(|_| AppError::Internal)?;
+    let pairs = serde_json::to_string(&sprint_pairs).map_err(|_| Error::Internal)?;
     let default_scope = filter.boards.is_empty();
     let author = filter
         .author
         .map(i64::try_from)
         .transpose()
-        .map_err(|_| AppError::InvalidRequest)?;
+        .map_err(|_| Error::InvalidRequest)?;
     let search = filter.search.to_lowercase();
     let sprint = match filter.sprint {
         SprintFilter::Active => "active",
@@ -200,7 +201,7 @@ fn read_facets(
     args: &[(&str, &dyn ToSql)],
     hide_reviewed: u64,
     hide_in_progress: u64,
-) -> Result<QueueFacets, AppError> {
+) -> Result<QueueFacets, Error> {
     let boards = facets(
         db,
         "SELECT board_id,label FROM settings_boards WHERE enabled=1 ORDER BY label,board_id",
@@ -244,7 +245,7 @@ fn facets(
     db: &Connection,
     sql: &str,
     args: &[(&str, &dyn ToSql)],
-) -> Result<Vec<QueueFacet>, AppError> {
+) -> Result<Vec<QueueFacet>, Error> {
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query(args)?;
     let mut values = Vec::new();
@@ -257,6 +258,6 @@ fn facets(
     Ok(values)
 }
 
-fn positive(value: i64) -> Result<u64, AppError> {
-    value.try_into().map_err(|_| AppError::Internal)
+fn positive(value: i64) -> Result<u64, Error> {
+    value.try_into().map_err(|_| Error::Internal)
 }

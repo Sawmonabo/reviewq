@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_protocol::api::transcripts::{TranscriptPartPage, TranscriptPartPageResponse};
 use reviewq_protocol::ids::{RunId, SessionKey, TranscriptCursor, TranscriptItemId};
@@ -38,7 +38,7 @@ pub(super) fn cursor(
     session: &SessionKey,
     reference: &FileContentRef,
     first: u16,
-) -> Result<TranscriptCursor, AppError> {
+) -> Result<TranscriptCursor, Error> {
     let value = Address {
         run: run.to_string(),
         session: session.to_string(),
@@ -47,7 +47,7 @@ pub(super) fn cursor(
         point: reference.position.clone().into(),
         first,
     };
-    TranscriptCursor::new(&endpoint.encode_cursor(KIND, &value)?).map_err(|_| AppError::Internal)
+    TranscriptCursor::new(&endpoint.encode_cursor(KIND, &value)?).map_err(|_| Error::Internal)
 }
 
 pub(in crate::entry) async fn read(
@@ -62,7 +62,7 @@ pub(in crate::entry) async fn read(
     let endpoint = &entry.auth.endpoint;
     let address: Address = endpoint.decode_cursor(KIND, &request.cursor)?;
     if address.run != run.as_str() || address.session != session.as_str() {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let source = entry
         .store
@@ -85,7 +85,7 @@ pub(in crate::entry) async fn read(
         .value
         != source.value
     {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let next_cursor = viewed
         .next
@@ -104,13 +104,13 @@ pub(in crate::entry) async fn read(
         .map(|part| {
             let mut projected = visible_part(endpoint, &run, &session, part)?;
             display.part(&mut projected, &reference, part);
-            Ok::<_, AppError>(projected)
+            Ok::<_, Error>(projected)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(success(
         TranscriptPartPage {
             entry_id: TranscriptItemId::new(reference.entry.as_str())
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             parts,
             next_cursor,
         },

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::queue::{
     MAX_QUEUE_PAGE, QueueFacet, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePhase,
     QueuePosition, QueueSortKey, SprintFilter, SprintPair,
@@ -60,7 +60,7 @@ pub(in crate::entry) async fn list(
         .map(|cursor| {
             let pos: Position = endpoint.decode_cursor(CURSOR, cursor)?;
             if pos.filter != filter {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             let (group, time, label, digits, number, id) = pos.key;
             Ok(QueuePosition {
@@ -79,7 +79,7 @@ pub(in crate::entry) async fn list(
     let page = entry.store.read_queue(actor, query, after, limit).await?;
     let active = entry.active_source().await?;
     if active.revision != page.value.settings_revision {
-        return Err(AppError::StaleRevision.into());
+        return Err(Error::StaleRevision.into());
     }
     let next = page
         .value
@@ -96,7 +96,7 @@ pub(in crate::entry) async fn list(
                     ),
                 },
             )?;
-            PageCursor::new(&token).map_err(|_| AppError::Internal)
+            PageCursor::new(&token).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let items = page
@@ -129,10 +129,10 @@ pub(in crate::entry) async fn list(
                 label,
             })
         })
-        .collect::<Result<_, AppError>>()?;
+        .collect::<Result<_, Error>>()?;
     Ok(Json(success(
         dto::QueuePage {
-            page: Page::new(items, next).ok_or(AppError::Internal)?,
+            page: Page::new(items, next).ok_or(Error::Internal)?,
             total_rows: count(page.value.total)?,
             total_mrs: count(page.value.total_mrs)?,
             facets: dto::QueueFacets {
@@ -150,7 +150,7 @@ pub(in crate::entry) async fn list(
     )?))
 }
 
-fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, AppError> {
+fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, Error> {
     values
         .into_iter()
         .map(|item| {
@@ -162,14 +162,14 @@ fn labels(values: Vec<QueueFacet>) -> Result<Vec<dto::NamedUpstreamId>, AppError
         .collect()
 }
 
-fn upstream(value: u64) -> Result<UpstreamIdDto, AppError> {
-    UpstreamIdDto::try_from(value).map_err(|_| AppError::Internal)
+fn upstream(value: u64) -> Result<UpstreamIdDto, Error> {
+    UpstreamIdDto::try_from(value).map_err(|_| Error::Internal)
 }
 
-fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError> {
+fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), Error> {
     // Permit every configured ID, the encoded search and a full-length page cursor together.
     if raw.len() > 24 * 1024 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let mut filter = QueueFilter::default();
     let mut limit = 50;
@@ -180,7 +180,7 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
         if !matches!(field.as_ref(), "boardId" | "projectId" | "sprintPair")
             && !seen.insert(field.to_string())
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         match field.as_ref() {
             "boardId" if filter.boards.len() < MAX_CONFIGURED_BOARDS => {
@@ -197,7 +197,7 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
                     "active" => SprintFilter::Active,
                     "none" => SprintFilter::None,
                     "selected" => SprintFilter::Selected,
-                    _ => return Err(AppError::InvalidRequest),
+                    _ => return Err(Error::InvalidRequest),
                 }
             }
             "ownership" => {
@@ -205,7 +205,7 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
                     "all" => QueueOwnership::All,
                     "others" => QueueOwnership::Others,
                     "mine" => QueueOwnership::Mine,
-                    _ => return Err(AppError::InvalidRequest),
+                    _ => return Err(Error::InvalidRequest),
                 }
             }
             "state" => {
@@ -216,7 +216,7 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
                     "waiting_author" => QueuePhase::WaitingAuthor,
                     "reviewed" => QueuePhase::Reviewed,
                     "archive" => QueuePhase::Archive,
-                    _ => return Err(AppError::InvalidRequest),
+                    _ => return Err(Error::InvalidRequest),
                 }
             }
             "sort" => {
@@ -225,20 +225,20 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
                     "oldest" => QueueOrder::Oldest,
                     "author" => QueueOrder::Author,
                     "ticket" => QueueOrder::Ticket,
-                    _ => return Err(AppError::InvalidRequest),
+                    _ => return Err(Error::InvalidRequest),
                 }
             }
             "authorId" => filter.author = Some(number(value)?),
             "hideReviewed" => {
-                filter.hide_reviewed = value.parse().map_err(|_| AppError::InvalidRequest)?
+                filter.hide_reviewed = value.parse().map_err(|_| Error::InvalidRequest)?
             }
             "hideInProgress" => {
-                filter.hide_in_progress = value.parse().map_err(|_| AppError::InvalidRequest)?
+                filter.hide_in_progress = value.parse().map_err(|_| Error::InvalidRequest)?
             }
             "q" if value.chars().count() <= 200 => filter.search = value.to_lowercase(),
-            "limit" => limit = value.parse().map_err(|_| AppError::InvalidRequest)?,
+            "limit" => limit = value.parse().map_err(|_| Error::InvalidRequest)?,
             "cursor" => cursor = Some(value.to_owned()),
-            _ => return Err(AppError::InvalidRequest),
+            _ => return Err(Error::InvalidRequest),
         }
     }
     if !filter.pairs.is_empty() && !seen.contains("sprint") {
@@ -247,7 +247,7 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
     if !(1..=MAX_QUEUE_PAGE).contains(&limit)
         || (filter.sprint == SprintFilter::Selected) != !filter.pairs.is_empty()
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     filter.boards.sort_unstable();
     filter.boards.dedup();
@@ -258,18 +258,18 @@ fn parse_query(raw: &str) -> Result<(QueueFilter, u16, Option<String>), AppError
     Ok((filter, limit, cursor))
 }
 
-pub(super) fn pair(value: &str) -> Result<SprintPair, AppError> {
-    let (board, sprint) = value.split_once(':').ok_or(AppError::InvalidRequest)?;
+pub(super) fn pair(value: &str) -> Result<SprintPair, Error> {
+    let (board, sprint) = value.split_once(':').ok_or(Error::InvalidRequest)?;
     Ok(SprintPair {
         board: number(board)?,
         sprint: number(sprint)?,
     })
 }
 
-fn number(value: &str) -> Result<u64, AppError> {
-    let number = value.parse::<u64>().map_err(|_| AppError::InvalidRequest)?;
+fn number(value: &str) -> Result<u64, Error> {
+    let number = value.parse::<u64>().map_err(|_| Error::InvalidRequest)?;
     if !(1..=i64::MAX as u64).contains(&number) || value != number.to_string() {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(number)
 }

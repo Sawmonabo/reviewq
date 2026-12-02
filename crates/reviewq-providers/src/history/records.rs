@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{ToolState, VisibleKind, VisiblePartKind};
 use reviewq_core::hosts::Question;
 use reviewq_core::hosts::identity::HostProvider;
@@ -259,7 +259,7 @@ pub(super) fn project_search(
     input: impl Read,
     native: &AgentSessionId,
     root_session: Option<&AgentSessionId>,
-) -> Result<Option<Record>, AppError> {
+) -> Result<Option<Record>, Error> {
     project_to(
         provider,
         input,
@@ -288,7 +288,7 @@ pub(super) fn project_document(
     native: &AgentSessionId,
     root_session: Option<&AgentSessionId>,
     part: Option<u16>,
-) -> Result<Option<Record>, AppError> {
+) -> Result<Option<Record>, Error> {
     project_to(
         provider,
         input,
@@ -316,7 +316,7 @@ fn project_to(
     root_session: Option<&AgentSessionId>,
     window: Window,
     output: &mut BodySink<'_>,
-) -> Result<Option<Record>, AppError> {
+) -> Result<Option<Record>, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let result = match provider {
         HostProvider::Codex => codex(&mut reader, native, window, output),
@@ -328,7 +328,7 @@ fn project_to(
     reader.consume_trailing_whitespace().map_err(invalid)?;
     let id = item
         .id
-        .ok_or(AppError::Unavailable)?
+        .ok_or(Error::Unavailable)?
         .parse()
         .map_err(invalid)?;
     if item.text.bytes == 0
@@ -385,7 +385,7 @@ fn codex<R: Read>(
     native: &AgentSessionId,
     window: Window,
     output: &mut BodySink<'_>,
-) -> Result<Projection, AppError> {
+) -> Result<Projection, Error> {
     let mut event = Event::default();
     let mut record_type = None;
     let mut stamp = None;
@@ -512,7 +512,7 @@ fn codex_item<R: Read>(
     reader: &mut JsonStreamReader<R>,
     window: Window,
     output: &mut BodySink<'_>,
-) -> Result<Message, AppError> {
+) -> Result<Message, Error> {
     let mut item = Message::default();
     object(reader, |name, reader| match name {
         "type" => string(reader, ID_BYTES).map(|value| item.kind = value),
@@ -576,7 +576,7 @@ fn contents<R: Read>(
     window: Window,
     item: &mut Message,
     output: &mut BodySink<'_>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     match reader.peek().map_err(invalid)? {
         ValueType::String => {
             item.text = capture(reader, window, 0, output.for_field(BodyField::Text))?;
@@ -587,7 +587,7 @@ fn contents<R: Read>(
             let mut index = 0_u16;
             while reader.has_next().map_err(invalid)? {
                 if index >= MAX_CONTENT_BLOCKS {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
                 block(reader, window, index, item, output)?;
                 index = index.saturating_add(1);
@@ -604,7 +604,7 @@ fn block<R: Read>(
     index: u16,
     item: &mut Message,
     output: &mut BodySink<'_>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if reader.peek().map_err(invalid)? != ValueType::Object {
         return reader.skip_value().map_err(invalid);
     }
@@ -692,7 +692,7 @@ fn block<R: Read>(
                 .text
                 .bytes
                 .checked_add(plain.bytes)
-                .ok_or(AppError::PayloadTooLarge)?;
+                .ok_or(Error::PayloadTooLarge)?;
             if window.part.is_none() {
                 item.text.picked.extend_from_slice(&plain.picked);
             }
@@ -760,7 +760,7 @@ pub(super) fn capture<R: Read>(
     window: Window,
     origin: u64,
     mut output: Option<&mut dyn Write>,
-) -> Result<Text, AppError> {
+) -> Result<Text, Error> {
     reader.peek().map_err(invalid)?;
     let quoted_start = reader.current_position(false).data_pos;
     let mut stream = reader.next_string_reader().map_err(invalid)?;
@@ -769,7 +769,7 @@ pub(super) fn capture<R: Read>(
     let wanted_end = window
         .start
         .checked_add(window.limit as u64)
-        .ok_or(AppError::InvalidRequest)?;
+        .ok_or(Error::InvalidRequest)?;
     loop {
         let size = stream.read(&mut buffer).map_err(invalid)?;
         if size == 0 {
@@ -780,10 +780,10 @@ pub(super) fn capture<R: Read>(
         }
         let first = origin
             .checked_add(result.bytes)
-            .ok_or(AppError::PayloadTooLarge)?;
+            .ok_or(Error::PayloadTooLarge)?;
         let end = first
             .checked_add(size as u64)
-            .ok_or(AppError::PayloadTooLarge)?;
+            .ok_or(Error::PayloadTooLarge)?;
         let low = window.start.max(first);
         let high = wanted_end.min(end);
         if low < high {
@@ -806,7 +806,7 @@ pub(super) fn capture<R: Read>(
 pub(super) fn string<R: Read>(
     reader: &mut JsonStreamReader<R>,
     limit: u64,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, Error> {
     if reader.peek().map_err(invalid)? != ValueType::String {
         reader.skip_value().map_err(invalid)?;
         return Ok(None);
@@ -819,26 +819,26 @@ pub(super) fn string<R: Read>(
         .read_to_end(&mut bytes)
         .map_err(invalid)?;
     if bytes.len() as u64 > limit {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     String::from_utf8(bytes).map(Some).map_err(invalid)
 }
 
 pub(super) fn object<R: Read>(
     reader: &mut JsonStreamReader<R>,
-    mut field: impl FnMut(&str, &mut JsonStreamReader<R>) -> Result<(), AppError>,
-) -> Result<(), AppError> {
+    mut field: impl FnMut(&str, &mut JsonStreamReader<R>) -> Result<(), Error>,
+) -> Result<(), Error> {
     reader.begin_object().map_err(invalid)?;
     let mut count = 0;
     let mut seen = std::collections::HashSet::new();
     while reader.has_next().map_err(invalid)? {
         let name = reader.next_name_owned().map_err(invalid)?;
         if !seen.insert(name.clone()) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         count += 1;
         if name.len() > 256 || count > 256 {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         field(&name, reader)?;
     }
@@ -851,6 +851,6 @@ pub(super) fn date(raw: Option<String>) -> Option<i64> {
         .map(|stamp| stamp.as_millisecond())
 }
 
-pub(super) fn invalid<T>(_: T) -> AppError {
-    AppError::Unavailable
+pub(super) fn invalid<T>(_: T) -> Error {
+    Error::Unavailable
 }

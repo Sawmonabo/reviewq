@@ -2,13 +2,15 @@
 
 use std::collections::HashSet;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection as Database, OptionalExtension, params};
 
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::ReviewAuthor;
@@ -27,11 +29,14 @@ const REVIEWER_SUGGESTIONS: usize = 20;
 const RECENT_REVIEWS: u32 = 256;
 
 impl SettingsStore for Core {
-    fn preference_revision(&self) -> AppFuture<'_, Revision> {
+    fn preference_revision(&self) -> BoxFuture<'_, Result<Revision, Error>> {
         Box::pin(async move { self.store().read(|db| settings_revision(db)).await })
     }
 
-    fn read_credentials(&self, actor: Actor) -> AppFuture<'_, Snapshot<SavedCredentials>> {
+    fn read_credentials(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<SavedCredentials>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
@@ -51,7 +56,7 @@ impl SettingsStore for Core {
         })
     }
 
-    fn settings(&self, actor: Actor) -> AppFuture<'_, Snapshot<Connections>> {
+    fn settings(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store().read(|db| snapshot(db, view(db)?)).await
@@ -63,7 +68,7 @@ impl SettingsStore for Core {
         actor: Actor,
         expected: Revision,
         origin: String,
-    ) -> AppFuture<'_, Vec<ReviewAuthor>> {
+    ) -> BoxFuture<'_, Result<Vec<ReviewAuthor>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store().read(move |db| {
@@ -84,7 +89,7 @@ impl SettingsStore for Core {
                 let mut authors = Vec::new();
                 while authors.len() < REVIEWER_SUGGESTIONS {
                     let Some(row) = rows.next()? else { break };
-                    let id = u64::try_from(row.get::<_, i64>(0)?).map_err(|_| AppError::Internal)?;
+                    let id = u64::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?;
                     if seen.insert(id) {
                         authors.push(ReviewAuthor { id, username: row.get(1)? });
                     }
@@ -102,7 +107,7 @@ impl SettingsStore for Core {
         gitlab: SavedConnection,
         jira: SavedConnection,
         scope: WorkspaceScope,
-    ) -> AppFuture<'_, Snapshot<Connections>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
@@ -111,7 +116,7 @@ impl SettingsStore for Core {
                     if gitlab.account.connection.provider() != Provider::GitLab
                         || jira.account.connection.provider() != Provider::Jira
                     {
-                        return Err(AppError::InvalidRequest);
+                        return Err(Error::InvalidRequest);
                     }
                     let origin = gitlab.account.connection.origin().to_owned();
                     let pinned = pinned(tx)?;
@@ -123,9 +128,9 @@ impl SettingsStore for Core {
                             .as_ref()
                             .is_some_and(|prior| prior.same_authority(&connection.account));
                         if pinned && prior.is_some() && !same {
-                            return Err(AppError::Conflict);
+                            return Err(Error::Conflict);
                         }
-                        let secret = connection.token.as_ref().ok_or(AppError::InvalidRequest)?;
+                        let secret = connection.token.as_ref().ok_or(Error::InvalidRequest)?;
                         let same_access = same && tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM credentials WHERE provider=?1 AND token=?2)",
                         params![label(provider), secret.expose()],
@@ -148,14 +153,13 @@ impl SettingsStore for Core {
         actor: Actor,
         expected: Revision,
         reduced: ReducedWorkspace,
-    ) -> AppFuture<'_, Snapshot<Connections>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
                 .write(move |tx| {
                     recheck(tx, expected)?;
-                    let gitlab =
-                        account(tx, Provider::GitLab)?.ok_or(AppError::PreconditionFailed)?;
+                    let gitlab = account(tx, Provider::GitLab)?.ok_or(Error::PreconditionFailed)?;
                     let scope = reduced.into_scope();
                     let changed = scope::discovery_changed(tx, &scope)?;
                     commit_scope(tx, expected, gitlab.connection.origin(), scope, changed)
@@ -169,7 +173,7 @@ impl SettingsStore for Core {
         actor: Actor,
         expected: Revision,
         provider: Provider,
-    ) -> AppFuture<'_, Snapshot<Connections>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
@@ -192,7 +196,7 @@ impl SettingsStore for Core {
     }
 }
 
-fn invalidate_history(db: &Database) -> Result<(), AppError> {
+fn invalidate_history(db: &Database) -> Result<(), Error> {
     db.execute(
         "UPDATE source_history_projects SET valid=0 WHERE valid<>0",
         [],
@@ -206,7 +210,7 @@ fn commit_scope(
     origin: &str,
     scope: WorkspaceScope,
     changed: bool,
-) -> Result<Snapshot<Connections>, AppError> {
+) -> Result<Snapshot<Connections>, Error> {
     if changed {
         crate::sqlite::queue::tracking::retain_current_tickets(tx, None)?;
         tx.execute_batch("DELETE FROM review_discoveries; DELETE FROM scoped_issues; DELETE FROM scoped_sprints;")?;
@@ -216,7 +220,7 @@ fn commit_scope(
     advance(tx, expected)
 }
 
-fn account(db: &Database, provider: Provider) -> Result<Option<VerifiedAccount>, AppError> {
+fn account(db: &Database, provider: Provider) -> Result<Option<VerifiedAccount>, Error> {
     let mut query = db.prepare_cached("SELECT origin,email,token_type,cloud_id,identity_id,identity_label FROM settings WHERE provider=?1")?;
     let mut rows = query.query([label(provider)])?;
     let Some(row) = rows.next()? else {
@@ -231,7 +235,7 @@ fn account(db: &Database, provider: Provider) -> Result<Option<VerifiedAccount>,
             token_type: match row.get::<_, String>(2)?.as_str() {
                 "scoped" => JiraTokenType::Scoped,
                 "unscoped" => JiraTokenType::Unscoped,
-                _ => return Err(AppError::Internal),
+                _ => return Err(Error::Internal),
             },
         },
     };
@@ -245,7 +249,7 @@ fn account(db: &Database, provider: Provider) -> Result<Option<VerifiedAccount>,
     }))
 }
 
-fn saved(db: &Database, provider: Provider) -> Result<Option<SavedConnection>, AppError> {
+fn saved(db: &Database, provider: Provider) -> Result<Option<SavedConnection>, Error> {
     let Some(account) = account(db, provider)? else {
         return Ok(None);
     };
@@ -258,11 +262,11 @@ fn saved(db: &Database, provider: Provider) -> Result<Option<SavedConnection>, A
         .optional()?
         .map(SecretToken::new)
         .transpose()
-        .map_err(|_| AppError::Internal)?;
+        .map_err(|_| Error::Internal)?;
     Ok(Some(SavedConnection { account, token }))
 }
 
-fn summary(db: &Database, provider: Provider) -> Result<Option<ConnectionSummary>, AppError> {
+fn summary(db: &Database, provider: Provider) -> Result<Option<ConnectionSummary>, Error> {
     let Some(account) = account(db, provider)? else {
         return Ok(None);
     };
@@ -277,7 +281,7 @@ fn summary(db: &Database, provider: Provider) -> Result<Option<ConnectionSummary
     }))
 }
 
-fn view(db: &Database) -> Result<Connections, AppError> {
+fn view(db: &Database) -> Result<Connections, Error> {
     Ok(Connections {
         revision: settings_revision(db)?,
         gitlab: summary(db, Provider::GitLab)?,
@@ -286,9 +290,9 @@ fn view(db: &Database) -> Result<Connections, AppError> {
     })
 }
 
-fn save(db: &Database, connection: SavedConnection) -> Result<(), AppError> {
+fn save(db: &Database, connection: SavedConnection) -> Result<(), Error> {
     let account = connection.account;
-    let token = connection.token.ok_or(AppError::InvalidRequest)?;
+    let token = connection.token.ok_or(Error::InvalidRequest)?;
     let provider = label(account.connection.provider());
     let (email, token_type) = match &account.connection {
         Connection::GitLab { .. } => (None, None),
@@ -315,14 +319,14 @@ fn save(db: &Database, connection: SavedConnection) -> Result<(), AppError> {
     Ok(())
 }
 
-fn recheck(db: &Database, expected: Revision) -> Result<(), AppError> {
+fn recheck(db: &Database, expected: Revision) -> Result<(), Error> {
     if settings_revision(db)? != expected {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(())
 }
 
-fn pinned(db: &Database) -> Result<bool, AppError> {
+fn pinned(db: &Database) -> Result<bool, Error> {
     Ok(
         db.query_row("SELECT EXISTS(SELECT 1 FROM retained_reviews)", [], |row| {
             row.get(0)
@@ -340,8 +344,8 @@ fn label(provider: Provider) -> &'static str {
 fn advance(
     tx: &mut WriteTransaction<'_>,
     expected: Revision,
-) -> Result<Snapshot<Connections>, AppError> {
-    let next = expected.checked_add(1).ok_or(AppError::Internal)?;
+) -> Result<Snapshot<Connections>, Error> {
+    let next = expected.checked_add(1).ok_or(Error::Internal)?;
     tx.execute(
         "UPDATE service_state SET settings_revision=?1 WHERE singleton=1",
         [next.as_sqlite_integer()],

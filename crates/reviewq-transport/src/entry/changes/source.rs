@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     PATCH_SOURCE_BYTES, PatchSourceRequest, PatchSourceRow, PatchSourceTarget,
 };
@@ -41,7 +41,7 @@ enum Side {
 }
 
 impl SourceQuery {
-    fn target(&self) -> Result<PatchSourceTarget, AppError> {
+    fn target(&self) -> Result<PatchSourceTarget, Error> {
         match (
             self.row,
             self.byte,
@@ -61,7 +61,7 @@ impl SourceQuery {
             }
             (None, None, None, None, Some(before), None) => Ok(PatchSourceTarget::Before(before)),
             (None, None, None, None, None, Some(1)) => Ok(PatchSourceTarget::End),
-            _ => Err(AppError::InvalidRequest),
+            _ => Err(Error::InvalidRequest),
         }
     }
 }
@@ -75,7 +75,7 @@ pub(in crate::entry) async fn source(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     if !valid_revision(&query.revision) || FileId::new(query.file_id.as_str()).is_err() {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let target = query.target()?;
     let mut matches = headers.get_all(header::IF_MATCH).iter();
@@ -84,13 +84,9 @@ pub(in crate::entry) async fn source(
         .and_then(|value| value.to_str().ok())
         .filter(|_| matches.next().is_none())
         .and_then(|value| PatchETag::new(value).ok())
-        .ok_or(AppError::PreconditionFailed)?;
+        .ok_or(Error::PreconditionFailed)?;
     let selected = read_source(&entry, &actor, &review_id).await?;
-    let provider = selected
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+    let provider = selected.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let page = provider
         .patch_source(
             selected.value.identity.clone(),
@@ -106,16 +102,14 @@ pub(in crate::entry) async fn source(
     let response = PatchSourceResponse {
         cursor: selected.cursor,
         data: PatchSourcePage {
-            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| Error::Internal)?,
             revision: patch_revision(&page.revision.id)?,
-            file_id: FileId::new(&page.file_id).map_err(|_| AppError::Internal)?,
-            base_sha: GitSha::new(&page.revision.base.to_string())
-                .map_err(|_| AppError::Internal)?,
+            file_id: FileId::new(&page.file_id).map_err(|_| Error::Internal)?,
+            base_sha: GitSha::new(&page.revision.base.to_string()).map_err(|_| Error::Internal)?,
             start_sha: GitSha::new(&page.revision.start.to_string())
-                .map_err(|_| AppError::Internal)?,
-            head_sha: GitSha::new(&page.revision.head.to_string())
-                .map_err(|_| AppError::Internal)?,
-            patch_etag: PatchETag::new(page.etag.as_str()).map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
+            head_sha: GitSha::new(&page.revision.head.to_string()).map_err(|_| Error::Internal)?,
+            patch_etag: PatchETag::new(page.etag.as_str()).map_err(|_| Error::Internal)?,
             total_bytes: count(page.window.total.byte)?,
             total_rows: count(page.window.total.row)?,
             rows: page
@@ -128,7 +122,7 @@ pub(in crate::entry) async fn source(
                 .window
                 .next
                 .map(|next| {
-                    Ok::<_, AppError>(PatchSourceCursor {
+                    Ok::<_, Error>(PatchSourceCursor {
                         row: count(next.row)?,
                         byte: count(next.byte)?,
                     })
@@ -136,9 +130,9 @@ pub(in crate::entry) async fn source(
                 .transpose()?,
         },
     };
-    let bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
+    let bytes = serde_json::to_vec(&response).map_err(|_| Error::Internal)?;
     if bytes.len() > PATCH_SOURCE_BYTES {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
     let mut response = bytes.into_response();
     response.headers_mut().insert(
@@ -147,14 +141,14 @@ pub(in crate::entry) async fn source(
     );
     response.headers_mut().insert(
         header::ETAG,
-        HeaderValue::from_str(&page.etag).map_err(|_| AppError::Internal)?,
+        HeaderValue::from_str(&page.etag).map_err(|_| Error::Internal)?,
     );
     Ok(response)
 }
 
 fn source_row(
     row: PatchSourceRow,
-) -> Result<reviewq_protocol::api::changes::source::PatchSourceRow, AppError> {
+) -> Result<reviewq_protocol::api::changes::source::PatchSourceRow, Error> {
     Ok(reviewq_protocol::api::changes::source::PatchSourceRow {
         row: count(row.row)?,
         hunk: row.hunk.map(count).transpose()?,
@@ -174,6 +168,6 @@ fn source_row(
     })
 }
 
-fn count(value: usize) -> Result<SafeCount, AppError> {
-    SafeCount::new(value as u64).ok_or(AppError::Internal)
+fn count(value: usize) -> Result<SafeCount, Error> {
+    SafeCount::new(value as u64).ok_or(Error::Internal)
 }

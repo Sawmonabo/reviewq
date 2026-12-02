@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::QuestionStatus;
 use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::hosts::recovery::{InterruptState, RecoveryAuthorization, RecoveryKind};
@@ -26,7 +26,7 @@ pub(super) fn classify(error: &Value) -> Option<RecoveryKind> {
 }
 
 impl Codex {
-    pub(super) async fn capacity(&self, fresh: bool) -> Result<Usage, AppError> {
+    pub(super) async fn capacity(&self, fresh: bool) -> Result<Usage, Error> {
         let mut cached = self.capacity.lock().await;
         if !fresh
             && let Some((at, usage)) = cached.as_ref()
@@ -57,19 +57,19 @@ impl Codex {
         kind: RecoveryKind,
         (account, provider): (Option<ReportHash>, Option<String>),
         fresh: bool,
-    ) -> Result<(RecoveryAuthorization, ReadyWorkflow), AppError> {
-        let account = account.ok_or(AppError::Unavailable)?;
+    ) -> Result<(RecoveryAuthorization, ReadyWorkflow), Error> {
+        let account = account.ok_or(Error::Unavailable)?;
         let model_provider = provider
             .filter(|value| value == "openai")
-            .ok_or(AppError::Unavailable)?;
+            .ok_or(Error::Unavailable)?;
         let thread = self.verified_thread(lead).await?;
         if thread.model_provider.as_ref() != Some(&model_provider) {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         let mut page = self.turns(&thread.id, None, false, 1, false).await?;
-        let turn = page.data.pop().ok_or(AppError::Unavailable)?;
+        let turn = page.data.pop().ok_or(Error::Unavailable)?;
         if turn.id != failed_turn.as_str() || turn.status != "failed" {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         if turn
             .error
@@ -77,14 +77,14 @@ impl Codex {
             .and_then(|error| classify(error.codex_error_info.as_ref()?))
             != Some(kind)
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         let root_turn = turn
             .root_turn_id
             .as_deref()
-            .ok_or(AppError::Unavailable)?
+            .ok_or(Error::Unavailable)?
             .parse()
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if self
             .connection
             .questions(&thread.id, None)?
@@ -98,18 +98,18 @@ impl Codex {
                 )
             })
         {
-            return Err(AppError::Busy);
+            return Err(Error::Busy);
         }
         let WorkflowReadiness::Ready(ready) = self
             .workflow_readiness(lead, &thread, Some(&failed_turn))
             .await?
         else {
-            return Err(AppError::Busy);
+            return Err(Error::Busy);
         };
         if ready.latest_user_turn_id.as_ref() != Some(&failed_turn)
             || ready.latest_user_entry_id.is_none()
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         if thread
             .model
@@ -120,13 +120,13 @@ impl Codex {
                 .as_ref()
                 .is_some_and(|current| current != &ready.effort)
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         let usage = self.capacity(fresh).await?;
         if usage.account_hash().as_ref() != Some(&account) {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
-        let capacity = usage.allowance(&ready.model).ok_or(AppError::Busy)?;
+        let capacity = usage.allowance(&ready.model).ok_or(Error::Busy)?;
         Ok((
             RecoveryAuthorization {
                 episode,
@@ -145,7 +145,7 @@ impl Codex {
         &self,
         lead: LeadTarget,
         id: TurnId,
-    ) -> Result<bool, AppError> {
+    ) -> Result<bool, Error> {
         let thread = self.retained_thread(&lead).await?;
         Ok(self
             .original_turn(&thread, &id)
@@ -156,19 +156,19 @@ impl Codex {
     pub(super) async fn active_managed_turn(
         &self,
         lead: &LeadTarget,
-    ) -> Result<Option<TurnId>, AppError> {
+    ) -> Result<Option<TurnId>, Error> {
         let thread = self.verified_thread(lead).await?;
         match thread.status {
             ThreadStatus::Active { .. } => {}
             ThreadStatus::Idle => return Ok(None),
-            _ => return Err(AppError::Unavailable),
+            _ => return Err(Error::Unavailable),
         }
         let latest = self.turns(&thread.id, None, false, 1, false).await?;
         latest
             .data
             .first()
             .filter(|turn| turn.status == "inProgress")
-            .map(|turn| turn.id.parse().map_err(|_| AppError::Unavailable))
+            .map(|turn| turn.id.parse().map_err(|_| Error::Unavailable))
             .transpose()
     }
 
@@ -176,10 +176,10 @@ impl Codex {
         &self,
         lead: LeadTarget,
         id: TurnId,
-    ) -> Result<InterruptState, AppError> {
+    ) -> Result<InterruptState, Error> {
         match self.active_managed_turn(&lead).await {
             Ok(Some(current)) if current == id => {}
-            Ok(_) | Err(AppError::Conflict | AppError::Forbidden | AppError::NotFound) => {
+            Ok(_) | Err(Error::Conflict | Error::Forbidden | Error::NotFound) => {
                 return Ok(InterruptState::Rejected);
             }
             Err(_) => return Ok(InterruptState::Deferred),

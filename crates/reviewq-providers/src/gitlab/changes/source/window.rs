@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     PATCH_SOURCE_BYTES, PATCH_SOURCE_ROWS, PatchSourceCursor, PatchSourceRow, PatchSourceTarget,
     PatchSourceWindow,
@@ -17,7 +17,7 @@ impl SourceIndex {
         &self,
         body: &mut impl SourceRead,
         target: PatchSourceTarget,
-    ) -> Result<PatchSourceWindow, AppError> {
+    ) -> Result<PatchSourceWindow, Error> {
         match target {
             PatchSourceTarget::Before(end) => self.before(body, end).await,
             PatchSourceTarget::End => {
@@ -46,7 +46,7 @@ impl SourceIndex {
                         if !(row.at.byte..row.end().byte).contains(&byte)
                             || self.floor(body, byte).await? != byte
                         {
-                            return Err(AppError::RangeNotSatisfiable);
+                            return Err(Error::RangeNotSatisfiable);
                         }
                         byte
                     }
@@ -62,7 +62,7 @@ impl SourceIndex {
         body: &mut impl SourceRead,
         row: Row,
         first: usize,
-    ) -> Result<PatchSourceWindow, AppError> {
+    ) -> Result<PatchSourceWindow, Error> {
         let end = self.byte_at_or_after_row(row.at.row + PATCH_SOURCE_ROWS);
         let length = (end - first).min(PATCH_SOURCE_BYTES);
         let bytes = body.read(first, length).await?;
@@ -71,7 +71,7 @@ impl SourceIndex {
             Err(error) if error.error_len().is_none() && first + length < self.total.byte => {
                 exact_text(&bytes[..error.valid_up_to()])?
             }
-            Err(_) => return Err(AppError::Unavailable),
+            Err(_) => return Err(Error::Unavailable),
         };
         self.rows(body, row, first, text).await
     }
@@ -80,9 +80,9 @@ impl SourceIndex {
         &self,
         body: &mut impl SourceRead,
         end: usize,
-    ) -> Result<PatchSourceWindow, AppError> {
+    ) -> Result<PatchSourceWindow, Error> {
         if end == 0 || end > self.total.byte {
-            return Err(AppError::RangeNotSatisfiable);
+            return Err(Error::RangeNotSatisfiable);
         }
         let lower = self
             .floor(body, end.saturating_sub(PATCH_SOURCE_BYTES))
@@ -92,7 +92,7 @@ impl SourceIndex {
         let bytes = body.read(lower, read_end - lower).await?;
         let end = end - lower;
         if continuation(bytes.get(end)) || crlf(&bytes, end) {
-            return Err(AppError::RangeNotSatisfiable);
+            return Err(Error::RangeNotSatisfiable);
         }
         let text = exact_text(&bytes[..end])?;
         let mut first = reverse_start(text);
@@ -104,7 +104,7 @@ impl SourceIndex {
             .await?;
         let page = self.rows(body, row, lower + first, &text[first..]).await?;
         if page.rows.last().map(|row| row.source_end) != Some(lower + end) {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         Ok(page)
     }
@@ -115,7 +115,7 @@ impl SourceIndex {
         mut row: Row,
         mut start: usize,
         text: &str,
-    ) -> Result<PatchSourceWindow, AppError> {
+    ) -> Result<PatchSourceWindow, Error> {
         let mut rows = Vec::new();
         let mut budget = PATCH_SOURCE_BYTES - ENVELOPE_BYTES;
         let mut next = row.at;
@@ -165,7 +165,7 @@ impl SourceIndex {
             start = end;
         }
         if rows.is_empty() {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         Ok(PatchSourceWindow {
             total: self.total,
@@ -174,9 +174,9 @@ impl SourceIndex {
         })
     }
 
-    async fn floor(&self, body: &mut impl SourceRead, byte: usize) -> Result<usize, AppError> {
+    async fn floor(&self, body: &mut impl SourceRead, byte: usize) -> Result<usize, Error> {
         if byte > self.total.byte {
-            return Err(AppError::RangeNotSatisfiable);
+            return Err(Error::RangeNotSatisfiable);
         }
         if byte == 0 || byte == self.total.byte {
             return Ok(byte);
@@ -202,8 +202,8 @@ impl SourceIndex {
     }
 }
 
-fn exact_text(bytes: &[u8]) -> Result<&str, AppError> {
-    std::str::from_utf8(bytes).map_err(|_| AppError::Unavailable)
+fn exact_text(bytes: &[u8]) -> Result<&str, Error> {
+    std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)
 }
 
 fn continuation(byte: Option<&u8>) -> bool {

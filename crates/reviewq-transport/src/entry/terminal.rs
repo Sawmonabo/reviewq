@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{TerminalHandoff, TerminalInstruction};
 use reviewq_protocol::api::sessions::{
@@ -48,8 +48,7 @@ async fn resolve(
         HostProvider::Codex => HostProviderDto::Codex,
         HostProvider::Claude => HostProviderDto::Claude,
     };
-    let native_id =
-        ResourceId::new(identity.native_id().as_str()).map_err(|_| AppError::Internal)?;
+    let native_id = ResourceId::new(identity.native_id().as_str()).map_err(|_| Error::Internal)?;
     let handoff = match entry.terminal.terminal(found.value, open).await? {
         TerminalHandoff::Command { command, opened } => HandoffDto::Command { command, opened },
         TerminalHandoff::Instruction(instruction) => match instruction {
@@ -61,8 +60,8 @@ async fn resolve(
     };
     Ok(Json(success(
         TerminalResult {
-            run_id: RunId::new(&run).map_err(|_| AppError::Internal)?,
-            session_key: SessionKey::new(&session).map_err(|_| AppError::Internal)?,
+            run_id: RunId::new(&run).map_err(|_| Error::Internal)?,
+            session_key: SessionKey::new(&session).map_err(|_| Error::Internal)?,
             provider,
             native_id,
             handoff,

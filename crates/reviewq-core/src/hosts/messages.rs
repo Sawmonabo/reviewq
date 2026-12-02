@@ -1,9 +1,11 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{
     InputId, MessageId, ReceiptId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
 };
 
 use super::DeliveryState;
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 
 pub const MAX_MESSAGE_HISTORY_PAGE: u16 = 20;
@@ -62,5 +64,5 @@ pub trait MessageHistoryStore: Send + Sync {
         session: SessionKey,
         after: Option<MessagePosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<MessageHistory>>;
+    ) -> BoxFuture<'_, Result<Snapshot<MessageHistory>, Error>>;
 }

@@ -3,10 +3,11 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::changes::{PatchAvailability, PatchSide};
 use reviewq_protocol::ids::GitSha;
 
-use crate::access::AppFuture;
+use crate::Error;
 use crate::git_hosting::MrIdentity;
 
 mod notes;
@@ -177,9 +178,12 @@ pub trait PatchContent: Send + Sync {
 
     fn covers(&self, offset: usize, length: usize) -> bool;
 
-    fn read(&self, offset: usize, length: usize) -> AppFuture<'_, Vec<u8>>;
+    fn read(&self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>>;
 
-    fn source_window(&self, target: PatchSourceTarget) -> AppFuture<'_, PatchSourceWindow>;
+    fn source_window(
+        &self,
+        target: PatchSourceTarget,
+    ) -> BoxFuture<'_, Result<PatchSourceWindow, Error>>;
 }
 
 #[derive(Clone, Copy)]
@@ -297,14 +301,14 @@ pub struct ApprovalRule {
 }
 
 pub trait ChangeSource: Send + Sync {
-    fn revision(&self, source: MrIdentity) -> AppFuture<'_, PatchRevision>;
+    fn revision(&self, source: MrIdentity) -> BoxFuture<'_, Result<PatchRevision, Error>>;
 
     fn approvals(
         &self,
         source: MrIdentity,
         expected_head: Option<GitSha>,
         additional_reviewers: Vec<u64>,
-    ) -> AppFuture<'_, ApprovalView>;
+    ) -> BoxFuture<'_, Result<ApprovalView, Error>>;
 
     fn files(
         &self,
@@ -314,7 +318,7 @@ pub trait ChangeSource: Send + Sync {
         limit: u16,
         selected_file: Option<PatchFileSelection>,
         preview: Option<PatchPagePreview>,
-    ) -> AppFuture<'_, SourcePage<PatchFile>>;
+    ) -> BoxFuture<'_, Result<SourcePage<PatchFile>, Error>>;
 
     fn selected(
         &self,
@@ -322,7 +326,7 @@ pub trait ChangeSource: Send + Sync {
         revision: String,
         ordinal: u32,
         hint: Option<String>,
-    ) -> AppFuture<'_, SelectedPatch>;
+    ) -> BoxFuture<'_, Result<SelectedPatch, Error>>;
 
     fn paths(
         &self,
@@ -330,7 +334,7 @@ pub trait ChangeSource: Send + Sync {
         project_path: String,
         revision: String,
         cursor: Option<PatchPathCursor>,
-    ) -> AppFuture<'_, PatchPathPage>;
+    ) -> BoxFuture<'_, Result<PatchPathPage, Error>>;
 
     fn patch(
         &self,
@@ -338,36 +342,36 @@ pub trait ChangeSource: Send + Sync {
         revision: String,
         file: String,
         read: PatchRead,
-    ) -> AppFuture<'_, PatchBytes>;
+    ) -> BoxFuture<'_, Result<PatchBytes, Error>>;
 
     fn patch_source(
         &self,
         source: MrIdentity,
         request: PatchSourceRequest,
-    ) -> AppFuture<'_, PatchSourcePage>;
+    ) -> BoxFuture<'_, Result<PatchSourcePage, Error>>;
 
     fn search(
         &self,
         source: MrIdentity,
         request: PatchSearchRequest,
-    ) -> AppFuture<'_, PatchSearchPage>;
+    ) -> BoxFuture<'_, Result<PatchSearchPage, Error>>;
 
     fn discussions(
         &self,
         source: MrIdentity,
         request: DiscussionPageRequest,
-    ) -> AppFuture<'_, DiscussionPage>;
+    ) -> BoxFuture<'_, Result<DiscussionPage, Error>>;
 
     fn discussion_drafts(
         &self,
         source: MrIdentity,
         scope: DiscussionScope,
-    ) -> AppFuture<'_, DiscussionDrafts>;
+    ) -> BoxFuture<'_, Result<DiscussionDrafts, Error>>;
 
     fn discussion_target(
         &self,
         source: MrIdentity,
         scope: DiscussionScope,
         address: NoteAddress,
-    ) -> AppFuture<'_, DiscussionTarget>;
+    ) -> BoxFuture<'_, Result<DiscussionTarget, Error>>;
 }

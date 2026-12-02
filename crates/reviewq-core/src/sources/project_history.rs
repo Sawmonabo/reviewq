@@ -2,13 +2,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_utils::text::with_full_stop;
 
 use super::{MatchedReview, ReviewSourceReader};
-use crate::access::{AppError, AppFuture};
+use crate::Error;
+use crate::access::GITLAB;
+use crate::error::ProblemKind;
 use crate::workspace::ConfiguredProject;
 
 /// As many pages as one read of what changed takes. Each page of a saved scan is saved as it
@@ -101,7 +105,7 @@ impl UpdateSeek {
         rows: impl IntoIterator<Item = (i64, u64)>,
         at_boundary: Option<u64>,
         smaller: Option<(u32, u32)>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let mut newest = None;
         let mut last = None;
         let mut read = 0_u32;
@@ -110,7 +114,7 @@ impl UpdateSeek {
         let mut fresh = 0_u32;
         for (at, iid) in rows {
             if at < newest.or(self.since).unwrap_or(i64::MIN) {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             newest = Some(at);
             last = Some(iid);
@@ -205,7 +209,10 @@ pub struct HistoryPage {
 /// cut off by its caller's deadline, never undo each other's pages.
 pub trait ProjectHistoryStore: Send + Sync {
     /// Where `project`'s stored history stands. It only reads.
-    fn project_history_start(&self, project: ConfiguredProject) -> AppFuture<'_, HistoryStart>;
+    fn project_history_start(
+        &self,
+        project: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<HistoryStart, Error>>;
 
     /// Saves one page and where the scan would resume in one write, and makes no write when the
     /// page changes nothing stored. The watermark moves forward to the page's only when the
@@ -218,7 +225,7 @@ pub trait ProjectHistoryStore: Send + Sync {
         &self,
         project: ConfiguredProject,
         page: HistoryPage,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     /// The closed and merged merge requests the stored history of `project` holds that name
     /// one of `keys`, in IID order, or `None` while it holds no valid history. It only reads.
@@ -226,7 +233,7 @@ pub trait ProjectHistoryStore: Send + Sync {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Option<Vec<HistoryCandidate>>>;
+    ) -> BoxFuture<'_, Result<Option<Vec<HistoryCandidate>>, Error>>;
 }
 
 /// The open merge requests of `project` that name one of `keys`, for a ticket lookup and the
@@ -240,7 +247,7 @@ pub(super) async fn open_matches(
     source: &dyn ReviewSourceReader,
     project: &ConfiguredProject,
     keys: Vec<TicketKey>,
-) -> Result<Vec<MatchedReview>, AppError> {
+) -> Result<Vec<MatchedReview>, Error> {
     let watch: HashSet<_> = keys.iter().cloned().collect();
     let listing = source.ticket_reviews(project.clone(), keys).await?;
     let mut open = listing.reviews;
@@ -267,12 +274,12 @@ pub(super) async fn open_matches(
         }
     }
     // Nothing of this read is kept, so asking again would read as much: past the limit.
-    Err(AppError::PayloadTooLarge)
+    Err(Error::PayloadTooLarge)
 }
 
 /// ReviewQ's own clock, which stands in for GitLab's when its answer has no `Date`. That is
 /// written to the service log once.
-fn local_now_ms() -> Result<i64, AppError> {
+fn local_now_ms() -> Result<i64, Error> {
     static TOLD: AtomicBool = AtomicBool::new(false);
     if !TOLD.swap(true, Ordering::Relaxed) {
         eprintln!(
@@ -282,8 +289,8 @@ fn local_now_ms() -> Result<i64, AppError> {
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| AppError::Internal)?;
-    i64::try_from(now.as_millis()).map_err(|_| AppError::Internal)
+        .map_err(|_| Error::Internal)?;
+    i64::try_from(now.as_millis()).map_err(|_| Error::Internal)
 }
 
 /// The refresh's closed pass for the `keys` its open pass matched none of: the merge requests
@@ -298,7 +305,7 @@ pub(super) async fn closed_matches(
     project: &ConfiguredProject,
     keys: Vec<TicketKey>,
     settings: Revision,
-) -> Result<Vec<MatchedReview>, AppError> {
+) -> Result<Vec<MatchedReview>, Error> {
     if keys.is_empty() {
         let read = catch_up(
             store,
@@ -311,11 +318,12 @@ pub(super) async fn closed_matches(
         )
         .await;
         if let Err(error) = read
-            && !matches!(error, AppError::Unfinished)
+            && error.kind() != Some(ProblemKind::Unfinished)
         {
             eprintln!(
-                "The refresh left the history of GitLab project {} as it stood: {error}",
-                project.project_id.get()
+                "The refresh left the history of GitLab project {} as it stood. {}",
+                project.project_id.get(),
+                with_full_stop(&error.to_string())
             );
         }
         return Ok(Vec::new());
@@ -333,7 +341,7 @@ pub(super) async fn closed_matches(
     let candidates = store
         .project_history_candidates(project.clone(), keys)
         .await?
-        .ok_or(AppError::StaleRevision)?
+        .ok_or(Error::StaleRevision)?
         .into_iter()
         .filter(|candidate| {
             found
@@ -383,10 +391,10 @@ pub(super) async fn catch_up(
     keys: &[TicketKey],
     pages: u32,
     saved: &AtomicBool,
-) -> Result<Vec<MatchedReview>, AppError> {
+) -> Result<Vec<MatchedReview>, Error> {
     let start = store.project_history_start(project.clone()).await?;
     if settings.is_some_and(|settings| settings != start.settings) {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let from = start.watermark.map(|watermark| {
         start
@@ -439,7 +447,9 @@ pub(super) async fn catch_up(
             saved.store(true, Ordering::Relaxed);
         }
     }
-    Err(AppError::Unfinished)
+    Err(Error::Provider(
+        GITLAB.problem(ProblemKind::Unfinished, None),
+    ))
 }
 
 /// What a read of a project's changes found of the watched tickets: the open merge requests
@@ -463,7 +473,7 @@ impl<'a> Changes<'a> {
         source: &dyn ReviewSourceReader,
         project: &ConfiguredProject,
         seek: &mut UpdateSeek,
-    ) -> Result<ProjectHistoryPage, AppError> {
+    ) -> Result<ProjectHistoryPage, Error> {
         let observed = source.project_history_page(project.clone(), *seek).await?;
         *seek = observed.next;
         for row in &observed.rows {
@@ -495,7 +505,7 @@ impl<'a> Changes<'a> {
         self,
         source: &dyn ReviewSourceReader,
         project: &ConfiguredProject,
-    ) -> Result<Vec<MatchedReview>, AppError> {
+    ) -> Result<Vec<MatchedReview>, Error> {
         if self.open.is_empty() {
             return Ok(Vec::new());
         }

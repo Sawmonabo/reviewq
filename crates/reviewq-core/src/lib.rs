@@ -8,9 +8,9 @@ use reviewq_store::events::{Subscription, Topic};
 use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
 use reviewq_utils::fs::AbsolutePath;
 
+pub use error::{Error, Result};
 pub use sqlite::WATCH_TICK;
 
-use crate::access::AppError;
 use crate::sqlite::connection::{Builds, DISPLAY_CACHE};
 use crate::sqlite::hosts::claude::watch::{self, CompanionWatch};
 
@@ -18,6 +18,7 @@ pub mod access;
 pub mod actions;
 pub mod changes;
 pub mod decisions;
+pub mod error;
 pub mod events;
 pub mod followups;
 pub mod git_hosting;
@@ -26,6 +27,7 @@ pub mod hosts;
 pub mod launch;
 pub mod ledger;
 pub mod notifications;
+pub mod providers;
 pub mod queue;
 pub mod reading;
 pub mod record;
@@ -120,7 +122,7 @@ impl Core {
     }
 
     /// Refuses new work, drains what the store accepted and joins its workers.
-    pub async fn close(&self) -> Result<(), AppError> {
+    pub async fn close(&self) -> Result<(), Error> {
         Ok(self.0.store.close(Store::CLOSE_DEADLINE).await?)
     }
 }

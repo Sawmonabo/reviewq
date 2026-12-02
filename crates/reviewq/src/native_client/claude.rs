@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey, TurnId};
@@ -15,6 +15,7 @@ use reviewq_protocol::tools::reviewing::MAX_TOOL_INPUT_BYTES;
 use reviewq_protocol::tools::validate::oversized_input;
 use reviewq_protocol::tools::{MAX_LEDGER_RESULT_BYTES, Tool, ToolGroup};
 use reviewq_transport::{ServiceEndpoint, field_error_text, refusal_text, tool_refusal_text};
+use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 
 use super::hook::{Answer, GateHost, INPUT_LIMIT, forward};
@@ -208,7 +209,7 @@ fn refused(what: &str, reply: &[u8]) -> String {
     }
     let reason = serde_json::from_slice::<Refusal>(reply).map(|refusal| refusal.error.message);
     match reason {
-        Ok(reason) => format!("{what}: {reason}"),
+        Ok(reason) => format!("{what}. {}", with_full_stop(&reason)),
         Err(_) => format!("{what}."),
     }
 }
@@ -359,7 +360,7 @@ struct ManageCall {
 /// refused without a request.
 async fn manage(profile: &Path) -> Result<(), Failure> {
     let Some(call) = read_within(MANAGE_CALL_LIMIT)? else {
-        return print_refusal(&refusal_text(AppError::PayloadTooLarge));
+        return print_refusal(&refusal_text(Error::PayloadTooLarge));
     };
     let call: ManageCall = serde_json::from_slice(&call)?;
     let managing = Tool::from_name(&call.tool).filter(|tool| tool.group() == ToolGroup::Managing);

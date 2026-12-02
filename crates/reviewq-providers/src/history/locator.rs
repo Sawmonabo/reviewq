@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession, SourceAnchor};
 use reviewq_core::hosts::HostProof;
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
@@ -31,7 +31,7 @@ pub(crate) async fn verified_codex_source(
     binding: NativeBinding,
     path: PathBuf,
     parent: Option<HistoryParent>,
-) -> Result<Option<AbsolutePath>, AppError> {
+) -> Result<Option<AbsolutePath>, Error> {
     tokio::task::spawn_blocking(move || {
         let cancelled = AtomicBool::new(false);
         if verify(&binding, parent.as_ref(), &path, &cancelled)?.is_none() {
@@ -39,17 +39,17 @@ pub(crate) async fn verified_codex_source(
         }
         AbsolutePath::from_canonical(path)
             .map(Some)
-            .map_err(|_| AppError::Forbidden)
+            .map_err(|_| Error::Forbidden)
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 pub(crate) async fn verify_codex_live_source(
     session: HistorySession,
     path: AbsolutePath,
     anchor: SourceAnchor,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || {
         let stopped = AtomicBool::new(false);
         let source = verify(
@@ -58,27 +58,27 @@ pub(crate) async fn verify_codex_live_source(
             path.as_path(),
             &stopped,
         )?
-        .ok_or(AppError::NotFound)?;
+        .ok_or(Error::NotFound)?;
         let length = source.file.metadata().map_err(fs_error)?.len();
         if file::generation(&source)? != anchor.generation {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         file::verify_position(&source.file, &anchor.file, length)
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 pub(super) fn locate(
     session: &HistorySession,
     cancelled: &AtomicBool,
-) -> Result<Option<Source>, AppError> {
+) -> Result<Option<Source>, Error> {
     let (binding, parent) = (&session.binding, session.parent.as_ref());
     let Some(path) = &session.source else {
         return discover(binding, parent, cancelled);
     };
     verify(binding, parent, path.as_path(), cancelled)?
-        .ok_or(AppError::NotFound)
+        .ok_or(Error::NotFound)
         .map(Some)
 }
 
@@ -86,13 +86,13 @@ pub(crate) fn verified_claude_source(
     binding: &NativeBinding,
     path: Option<&AbsolutePath>,
     cancelled: &AtomicBool,
-) -> Result<Option<AbsolutePath>, AppError> {
+) -> Result<Option<AbsolutePath>, Error> {
     let source = match path {
         Some(path) => verify(binding, None, path.as_path(), cancelled)?,
         None => discover(binding, None, cancelled)?,
     };
     source
-        .map(|source| AbsolutePath::from_canonical(source.path).map_err(|_| AppError::Forbidden))
+        .map(|source| AbsolutePath::from_canonical(source.path).map_err(|_| Error::Forbidden))
         .transpose()
 }
 
@@ -107,7 +107,7 @@ pub(crate) fn claude_lead_source(
     binding: &NativeBinding,
     path: Option<&AbsolutePath>,
     cancelled: &AtomicBool,
-) -> Result<Option<AbsolutePath>, AppError> {
+) -> Result<Option<AbsolutePath>, Error> {
     let Some(path) = path else {
         return verified_claude_source(binding, None, cancelled);
     };
@@ -127,23 +127,23 @@ pub(crate) fn inspect_claude_lead(
     profile: AbsolutePath,
     native: AgentSessionId,
     cancelled: &AtomicBool,
-) -> Result<HostProof, AppError> {
+) -> Result<HostProof, Error> {
     let identity = NativeIdentity::new(HostProvider::Claude, profile, native);
     let profile_root = identity.profile().as_path();
     let projects = profile_root.join("projects");
     let directory = match fs::symlink_metadata(&projects) {
         Ok(metadata) if metadata.is_dir() => fs::read_dir(&projects).map_err(fs_error)?,
-        Ok(_) => return Err(AppError::Forbidden),
+        Ok(_) => return Err(Error::Forbidden),
         Err(error) => return Err(fs_error(error)),
     };
     let filename = format!("{}.jsonl", identity.native_id());
     let mut found = None;
     for (index, directory) in directory.enumerate() {
         if cancelled.load(Ordering::Relaxed) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         if index >= MAX_DISCOVERY_ENTRIES {
-            return Err(AppError::SessionFolderTooLarge);
+            return Err(Error::SessionFolderTooLarge);
         }
         let directory = directory.map_err(fs_error)?;
         if !directory.file_type().map_err(fs_error)?.is_dir() {
@@ -152,7 +152,7 @@ pub(crate) fn inspect_claude_lead(
         let candidate = directory.path().join(&filename);
         let rel = candidate
             .strip_prefix(profile_root)
-            .map_err(|_| AppError::Forbidden)?;
+            .map_err(|_| Error::Forbidden)?;
         let Some(file) = source_file(profile_root, rel)? else {
             continue;
         };
@@ -181,20 +181,20 @@ pub(crate) fn inspect_claude_lead(
             };
             let cwd = cwd.canonicalize().map_err(fs_error)?;
             if !cwd.is_dir() {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             let binding = NativeBinding::new(
                 identity.clone(),
-                AbsolutePath::from_canonical(cwd).map_err(|_| AppError::Forbidden)?,
+                AbsolutePath::from_canonical(cwd).map_err(|_| Error::Forbidden)?,
             );
             let source = verified_claude_source(
                 &binding,
-                Some(&AbsolutePath::from_canonical(candidate).map_err(|_| AppError::Forbidden)?),
+                Some(&AbsolutePath::from_canonical(candidate).map_err(|_| Error::Forbidden)?),
                 cancelled,
             )?
-            .ok_or(AppError::Conflict)?;
+            .ok_or(Error::Conflict)?;
             if found.is_some() {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             found = Some(HostProof {
                 binding,
@@ -205,14 +205,14 @@ pub(crate) fn inspect_claude_lead(
             break;
         }
     }
-    found.ok_or(AppError::NotFound)
+    found.ok_or(Error::NotFound)
 }
 
 fn discover(
     binding: &NativeBinding,
     child: Option<&HistoryParent>,
     cancelled: &AtomicBool,
-) -> Result<Option<Source>, AppError> {
+) -> Result<Option<Source>, Error> {
     let identity = binding.identity();
     let profile = identity.profile().as_path();
     let native = identity.native_id().as_str();
@@ -241,7 +241,7 @@ fn discover(
             };
             if named && let Some(source) = verify(binding, child, path, cancelled)? {
                 if match_source.is_some() {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 match_source = Some(source);
             }
@@ -256,21 +256,19 @@ fn visit(
     depth: usize,
     budget: &mut usize,
     cancelled: &AtomicBool,
-    observe: &mut impl FnMut(&Path) -> Result<(), AppError>,
-) -> Result<(), AppError> {
+    observe: &mut impl FnMut(&Path) -> Result<(), Error>,
+) -> Result<(), Error> {
     let directory = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => fs::read_dir(path).map_err(fs_error)?,
-        Ok(_) => return Err(AppError::Forbidden),
+        Ok(_) => return Err(Error::Forbidden),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(fs_error(error)),
     };
     for item in directory {
         if cancelled.load(Ordering::Relaxed) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        *budget = budget
-            .checked_sub(1)
-            .ok_or(AppError::SessionFolderTooLarge)?;
+        *budget = budget.checked_sub(1).ok_or(Error::SessionFolderTooLarge)?;
         let item = item.map_err(fs_error)?;
         let class = item.file_type().map_err(fs_error)?;
         if depth > 0 && class.is_dir() {
@@ -287,7 +285,7 @@ pub(super) fn verify(
     parent: Option<&HistoryParent>,
     candidate: &Path,
     cancelled: &AtomicBool,
-) -> Result<Option<Source>, AppError> {
+) -> Result<Option<Source>, Error> {
     Ok(match check(binding, parent, candidate, cancelled)? {
         Check::Proven(source) => Some(source),
         Check::Unwritten | Check::Other => None,
@@ -311,12 +309,10 @@ fn check(
     parent: Option<&HistoryParent>,
     candidate: &Path,
     cancelled: &AtomicBool,
-) -> Result<Check, AppError> {
+) -> Result<Check, Error> {
     let identity = binding.identity();
     let root = identity.profile().as_path();
-    let rel = candidate
-        .strip_prefix(root)
-        .map_err(|_| AppError::Forbidden)?;
+    let rel = candidate.strip_prefix(root).map_err(|_| Error::Forbidden)?;
     let mut components = rel.components();
     let first = components.next();
     let expected_folder = match identity.provider() {
@@ -332,7 +328,7 @@ fn check(
             .clone()
             .all(|part| matches!(part, Component::Normal(_)))
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if identity.provider() == HostProvider::Claude
         && let Some(parent) = parent
@@ -342,7 +338,7 @@ fn check(
             identity.native_id().as_str(),
         )
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if identity.provider() == HostProvider::Claude
         && parent.is_none()
@@ -350,7 +346,7 @@ fn check(
             || candidate.file_name().and_then(|name| name.to_str())
                 != Some(&format!("{}.jsonl", identity.native_id())))
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let Some(file) = source_file(root, rel)? else {
         return Ok(Check::Unwritten);
@@ -416,7 +412,7 @@ fn check(
     })
 }
 
-fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, AppError> {
+fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, Error> {
     let root = secure::openat2(
         secure::CWD,
         root,
@@ -443,7 +439,7 @@ fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, AppError> {
         || metadata.uid() != owner
         || root.metadata().map_err(fs_error)?.uid() != owner
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     Ok(Some(file))
 }
@@ -495,7 +491,7 @@ pub(crate) fn verified_claude_child(
     root: &HistorySession,
     child: &NativeBinding,
     cancelled: &AtomicBool,
-) -> Result<AbsolutePath, AppError> {
+) -> Result<AbsolutePath, Error> {
     let parent = root.binding.identity();
     let child_identity = child.identity();
     if root.parent.is_some()
@@ -504,7 +500,7 @@ pub(crate) fn verified_claude_child(
         || parent.profile() != child_identity.profile()
         || parent.native_id() == child_identity.native_id()
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let id = child_identity.native_id().as_str();
     if id.is_empty()
@@ -513,9 +509,9 @@ pub(crate) fn verified_claude_child(
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
-    let path = root.source.as_ref().ok_or(AppError::NotFound)?.as_path();
+    let path = root.source.as_ref().ok_or(Error::NotFound)?.as_path();
     let candidate = path
         .with_extension("")
         .join("subagents")
@@ -526,9 +522,8 @@ pub(crate) fn verified_claude_child(
         root_native_id: None,
         source: root.source.clone(),
     };
-    let source =
-        verify(child, Some(&relation), &candidate, cancelled)?.ok_or(AppError::NotFound)?;
-    AbsolutePath::from_canonical(source.path).map_err(|_| AppError::Forbidden)
+    let source = verify(child, Some(&relation), &candidate, cancelled)?.ok_or(Error::NotFound)?;
+    AbsolutePath::from_canonical(source.path).map_err(|_| Error::Forbidden)
 }
 
 fn claude_child_location(path: &Path, parent: &str, id: &str) -> bool {
@@ -544,13 +539,13 @@ fn claude_child_location(path: &Path, parent: &str, id: &str) -> bool {
             .is_some_and(|name| name == parent)
 }
 
-fn fs_error(error: io::Error) -> AppError {
+fn fs_error(error: io::Error) -> Error {
     match error.raw_os_error() {
-        Some(18 | 40) => AppError::Forbidden,
+        Some(18 | 40) => Error::Forbidden,
         _ => match error.kind() {
-            io::ErrorKind::NotFound => AppError::NotFound,
-            io::ErrorKind::PermissionDenied => AppError::Forbidden,
-            _ => AppError::Unavailable,
+            io::ErrorKind::NotFound => Error::NotFound,
+            io::ErrorKind::PermissionDenied => Error::Forbidden,
+            _ => Error::Unavailable,
         },
     }
 }

@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 
 use super::{BLOCK, FileInput, block_size, check_read_cancelled, io_error};
 
@@ -32,7 +32,7 @@ impl<'a> Lines<'a> {
         mut start: u64,
         end: u64,
         budget: &mut u64,
-    ) -> Result<u64, AppError> {
+    ) -> Result<u64, Error> {
         while start < end {
             let limit = block_size(end - start, budget, self.cancel)?;
             if !self.contains(start) {
@@ -56,7 +56,7 @@ impl<'a> Lines<'a> {
         &mut self,
         mut end: u64,
         budget: &mut u64,
-    ) -> Result<u64, AppError> {
+    ) -> Result<u64, Error> {
         while end != 0 {
             let limit = block_size(end, budget, self.cancel)?;
             if !self.contains(end - 1) {
@@ -92,7 +92,7 @@ impl<'a> Lines<'a> {
         byte >= self.at && byte - self.at < self.length as u64
     }
 
-    fn load(&mut self, at: u64, length: usize) -> Result<(), AppError> {
+    fn load(&mut self, at: u64, length: usize) -> Result<(), Error> {
         self.file
             .read_exact_at(&mut self.buffer[..length], at)
             .map_err(io_error)?;

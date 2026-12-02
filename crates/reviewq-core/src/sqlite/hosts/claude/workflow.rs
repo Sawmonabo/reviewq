@@ -1,10 +1,12 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::TurnId;
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::delivery::fresh;
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext, ClaudeWorkflowStore};
 use crate::sqlite::history::history_session;
@@ -16,11 +18,15 @@ impl ClaudeWorkflowStore for Core {
         &self,
         lead: LeadTarget,
         turn: Option<TurnId>,
-    ) -> AppFuture<'_, ClaudeWorkflowContext> {
+    ) -> BoxFuture<'_, Result<ClaudeWorkflowContext, Error>> {
         Box::pin(async move { self.store().read(move |db| context(db, lead, turn)).await })
     }
 
-    fn record_claude_turn(&self, lead: LeadTarget, result: ClaudeTurnResult) -> AppFuture<'_, ()> {
+    fn record_claude_turn(
+        &self,
+        lead: LeadTarget,
+        result: ClaudeTurnResult,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| finish_turn(tx, &lead, result))
@@ -33,7 +39,7 @@ fn context(
     db: &Connection,
     lead: LeadTarget,
     turn: Option<TurnId>,
-) -> Result<ClaudeWorkflowContext, AppError> {
+) -> Result<ClaudeWorkflowContext, Error> {
     ensure_lead(db, &lead)?;
     let session = history_session(
         db,
@@ -111,7 +117,7 @@ fn finish_turn(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     result: ClaudeTurnResult,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let db = &**tx;
     ensure_lead(db, lead)?;
     let key = lead.session_key().as_str();
@@ -121,7 +127,7 @@ fn finish_turn(
         params![key,id,result.generation], |row| row.get(0),
     )?;
     if !live {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let written = db.execute(
         "INSERT INTO claude_turns(session_key,turn_id,companion_generation,normal)
@@ -137,7 +143,7 @@ fn finish_turn(
             |row| row.get(0),
         )?;
         if !same {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
     }
     // The turn's permission prompt ends with it, bound or not: a prompt stored unbound while
@@ -150,12 +156,12 @@ fn finish_turn(
     Ok(())
 }
 
-pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), AppError> {
+pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
         || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
     {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     allow_target(db, &Actor::native_session(native.clone()), lead)
 }

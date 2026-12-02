@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use rusqlite::{Connection, params};
 
 use crate::Core;
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::history::{
@@ -21,7 +23,7 @@ impl HistoryStore for Core {
         &self,
         source: HistorySession,
         start_offset: u64,
-    ) -> AppFuture<'_, Option<PromptOverviewCheckpoint>> {
+    ) -> BoxFuture<'_, Result<Option<PromptOverviewCheckpoint>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| index::read(db, &source, start_offset))
@@ -34,7 +36,7 @@ impl HistoryStore for Core {
         source: HistorySession,
         expected: Option<SourceAnchor>,
         checkpoint: PromptOverviewCheckpoint,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| index::remember(tx, &source, expected, checkpoint))
@@ -47,19 +49,19 @@ impl HistoryStore for Core {
         actor: Actor,
         source: HistorySession,
         entries: Vec<InputId>,
-    ) -> AppFuture<'_, BTreeMap<InputId, TurnId>> {
+    ) -> BoxFuture<'_, Result<BTreeMap<InputId, TurnId>, Error>> {
         Box::pin(async move {
             if entries.len() > 100 {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store().read(move |db| {
                 let run=source.target.run_id().clone();
                 let session=source.target.session_key().clone();
                 if history_session(db,&actor,run.clone(),session.clone())?!=source {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 let ids=serde_json::to_string(&entries.iter().map(|value|value.as_str()).collect::<Vec<_>>())
-                    .map_err(|_|AppError::Internal)?;
+                    .map_err(|_|Error::Internal)?;
                 let mut result=BTreeMap::new();
                 let mut select=db.prepare_cached(
                     "SELECT m.native_input_id,m.native_turn_id FROM json_each(?3) j JOIN messages m ON m.native_input_id=j.value
@@ -70,7 +72,7 @@ impl HistoryStore for Core {
                     let entry=parse(text(row,0)?)?;
                     let turn=parse(text(row,1)?)?;
                     if result.insert(entry,turn).is_some() {
-                        return Err(AppError::Conflict);
+                        return Err(Error::Conflict);
                     }
                 }
                 Ok(result)
@@ -83,7 +85,7 @@ impl HistoryStore for Core {
         actor: Actor,
         run: RunId,
         session: SessionKey,
-    ) -> AppFuture<'_, Snapshot<HistorySession>> {
+    ) -> BoxFuture<'_, Result<Snapshot<HistorySession>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |connection| {
@@ -100,7 +102,7 @@ pub(crate) fn history_session(
     actor: &Actor,
     run: RunId,
     session: SessionKey,
-) -> Result<HistorySession, AppError> {
+) -> Result<HistorySession, Error> {
     let access = scope(connection, actor)?;
     let mut query = connection.prepare_cached(
         "SELECT r.review_id,s.provider,s.profile,s.native_id,s.cwd,s.source_path,
@@ -112,7 +114,7 @@ pub(crate) fn history_session(
          (s.parent_session_key IS NULL OR p.provider=s.provider AND p.profile=s.profile)",
     )?;
     let mut rows = query.query(params![run.as_str(), session.as_str()])?;
-    let row = rows.next()?.ok_or(AppError::NotFound)?;
+    let row = rows.next()?.ok_or(Error::NotFound)?;
     let review = parse(text(row, 0)?)?;
     let source = identity_for_review(connection, &review)?;
     allow_review(connection, access, &review, &source)?;
@@ -122,7 +124,7 @@ pub(crate) fn history_session(
         parse(text(row, 3)?)?,
     );
     if matches!(actor.scope(), ActorScope::NativeSession(owner) if *owner != identity) {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     let parent = match row.get::<_, Option<String>>(6)? {
         None => None,

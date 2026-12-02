@@ -4,7 +4,7 @@ use rusqlite::{Connection, Row, params};
 use sha2::{Digest, Sha256};
 
 use super::Failure;
-use crate::access::AppError;
+use crate::Error;
 use crate::reports::{DisplayBlock, DisplayBlockKind, MAX_DISPLAY_HEADING_BYTES};
 
 pub(super) const WINDOW_BYTES: u32 = 64 * 1024;
@@ -67,12 +67,12 @@ pub(super) fn read_span(row: &Row<'_>, report_hash: &str) -> Result<DisplayBlock
         (_, Some(markdown))
             if markdown.is_empty() || markdown.len() > MAX_DISPLAY_HEADING_BYTES =>
         {
-            return Err(AppError::Internal.into());
+            return Err(Error::Internal.into());
         }
         (DisplayBlockKind::Heading(1..=3), Some(markdown)) => (Some(markdown), None),
         (DisplayBlockKind::Paragraph, card) => (None, card),
         (DisplayBlockKind::Heading(1..=3), None) | (_, Some(_)) => {
-            return Err(AppError::Internal.into());
+            return Err(Error::Internal.into());
         }
         _ => (None, None),
     };
@@ -92,7 +92,7 @@ pub(super) fn read_span(row: &Row<'_>, report_hash: &str) -> Result<DisplayBlock
         || checksum(report_hash, &span).as_slice()
             != row.get_ref(7)?.as_blob().map_err(rusqlite::Error::from)?
     {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
     Ok(span)
 }
@@ -142,6 +142,6 @@ fn parse_kind(kind: &str, level: Option<u8>) -> Result<DisplayBlockKind, Failure
         ("list", None) => DisplayBlockKind::List,
         ("rule", None) => DisplayBlockKind::Rule,
         ("table", None) => DisplayBlockKind::Table,
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(Error::Internal.into()),
     })
 }

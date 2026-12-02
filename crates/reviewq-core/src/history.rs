@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, InputId, ReportHash, RunId, SessionKey, TurnId,
 };
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::{NativeBinding, SessionTarget};
 use crate::hosts::{ObservedAsyncQuestion, Question, QuestionForm};
@@ -36,27 +38,27 @@ pub trait HistoryStore: Send + Sync {
         &self,
         source: HistorySession,
         start_offset: u64,
-    ) -> AppFuture<'_, Option<PromptOverviewCheckpoint>>;
+    ) -> BoxFuture<'_, Result<Option<PromptOverviewCheckpoint>, Error>>;
     fn remember_prompt_overview(
         &self,
         source: HistorySession,
         expected: Option<SourceAnchor>,
         checkpoint: PromptOverviewCheckpoint,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn verified_history_turns(
         &self,
         actor: Actor,
         source: HistorySession,
         entries: Vec<InputId>,
-    ) -> AppFuture<'_, BTreeMap<InputId, TurnId>>;
+    ) -> BoxFuture<'_, Result<BTreeMap<InputId, TurnId>, Error>>;
 
     fn history_session(
         &self,
         actor: Actor,
         run: RunId,
         session: SessionKey,
-    ) -> AppFuture<'_, Snapshot<HistorySession>>;
+    ) -> BoxFuture<'_, Result<Snapshot<HistorySession>, Error>>;
 }
 
 pub trait NativeHistoryReader: Send + Sync {
@@ -65,7 +67,7 @@ pub trait NativeHistoryReader: Send + Sync {
         session: HistorySession,
         position: NativePosition,
         limit: u16,
-    ) -> AppFuture<'_, Option<NativeHistoryPage>>;
+    ) -> BoxFuture<'_, Result<Option<NativeHistoryPage>, Error>>;
 
     fn around(
         &self,
@@ -73,43 +75,45 @@ pub trait NativeHistoryReader: Send + Sync {
         id: InputId,
         anchor: Option<SourceAnchor>,
         limit: u16,
-    ) -> AppFuture<'_, Option<NativeHistoryPage>>;
+    ) -> BoxFuture<'_, Result<Option<NativeHistoryPage>, Error>>;
 
     fn navigation(
         &self,
         session: HistorySession,
         query: NavigationQuery,
-    ) -> AppFuture<'_, Option<NativeNavigation>>;
+    ) -> BoxFuture<'_, Result<Option<NativeNavigation>, Error>>;
 
     fn extend_overview(
         &self,
         session: HistorySession,
         checkpoint: PromptOverviewCheckpoint,
         pinned_start: Option<FilePosition>,
-    ) -> AppFuture<'_, Option<PromptOverviewCheckpoint>>;
+    ) -> BoxFuture<'_, Result<Option<PromptOverviewCheckpoint>, Error>>;
 
-    fn plan(&self, session: HistorySession) -> AppFuture<'_, Option<NativePlan>>;
+    fn plan(&self, session: HistorySession) -> BoxFuture<'_, Result<Option<NativePlan>, Error>>;
 
-    fn final_response(&self, session: HistorySession)
-    -> AppFuture<'_, Option<NativeFinalResponse>>;
+    fn final_response(
+        &self,
+        session: HistorySession,
+    ) -> BoxFuture<'_, Result<Option<NativeFinalResponse>, Error>>;
 
     fn async_questions(
         &self,
         session: HistorySession,
         known: Vec<ObservedAsyncQuestion>,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionForm>>;
+    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>>;
 
     fn prove_async_question(
         &self,
         session: HistorySession,
         evidence: ObservedAsyncQuestion,
-    ) -> AppFuture<'_, Option<QuestionForm>>;
+    ) -> BoxFuture<'_, Result<Option<QuestionForm>, Error>>;
 
     fn watch(
         &self,
         _session: HistorySession,
-    ) -> AppFuture<'_, Option<Box<dyn NativeHistoryWatch>>> {
+    ) -> BoxFuture<'_, Result<Option<Box<dyn NativeHistoryWatch>>, Error>> {
         Box::pin(async { Ok(None) })
     }
 
@@ -117,7 +121,7 @@ pub trait NativeHistoryReader: Send + Sync {
         &self,
         session: HistorySession,
         previous: Option<SourceAnchor>,
-    ) -> AppFuture<'_, Option<NativeHead>>;
+    ) -> BoxFuture<'_, Result<Option<NativeHead>, Error>>;
 
     /// `head` for a live stream's periodic check, which skips a turn with `Busy` when every
     /// read slot is taken rather than waiting for one.
@@ -125,14 +129,14 @@ pub trait NativeHistoryReader: Send + Sync {
         &self,
         session: HistorySession,
         previous: Option<SourceAnchor>,
-    ) -> AppFuture<'_, Option<NativeHead>>;
+    ) -> BoxFuture<'_, Result<Option<NativeHead>, Error>>;
 
     fn parts(
         &self,
         session: HistorySession,
         reference: FileContentRef,
         first: u16,
-    ) -> AppFuture<'_, NativeParts>;
+    ) -> BoxFuture<'_, Result<NativeParts, Error>>;
 
     fn content(
         &self,
@@ -140,27 +144,27 @@ pub trait NativeHistoryReader: Send + Sync {
         reference: FileContentRef,
         offset: u64,
         limit: u32,
-    ) -> AppFuture<'_, NativeContent>;
+    ) -> BoxFuture<'_, Result<NativeContent, Error>>;
 
     fn document(
         &self,
         session: HistorySession,
         reference: FileContentRef,
         query: document::Query,
-    ) -> AppFuture<'_, document::Window>;
+    ) -> BoxFuture<'_, Result<document::Window, Error>>;
 
     fn search(
         &self,
         session: HistorySession,
         query: search::HistorySearch,
-    ) -> AppFuture<'_, Option<search::SearchPage>>;
+    ) -> BoxFuture<'_, Result<Option<search::SearchPage>, Error>>;
 
     fn confirm_search_hit(
         &self,
         session: HistorySession,
         observation: search::SourceObservation,
         reference: FileContentRef,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 /// Read-only live evidence for a selected native source. Durable pages remain authoritative.
@@ -177,7 +181,7 @@ pub enum NativeLiveSignal {
 }
 
 pub trait NativeHistoryWatch: Send {
-    fn changed(&mut self) -> AppFuture<'_, bool>;
+    fn changed(&mut self) -> BoxFuture<'_, Result<bool, Error>>;
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -217,10 +221,10 @@ pub enum HistoryBookmark {
 }
 
 impl HistoryBookmark {
-    pub fn into_file(self) -> Result<FilePosition, crate::access::AppError> {
+    pub fn into_file(self) -> Result<FilePosition, crate::Error> {
         match self {
             Self::File(file) => Ok(file),
-            Self::Rpc(_) => Err(crate::access::AppError::CursorExpired),
+            Self::Rpc(_) => Err(crate::Error::CursorExpired),
         }
     }
 }

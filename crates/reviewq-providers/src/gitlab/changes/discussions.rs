@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     Discussion, DiscussionAnchor, DiscussionLine, DiscussionNote, DiscussionPage,
     DiscussionPageRequest, DiscussionPosition, DiscussionRange, PatchRevision, discussion_page_at,
@@ -133,7 +133,7 @@ impl GitLab {
         &self,
         source: MrIdentity,
         request: DiscussionPageRequest,
-    ) -> Result<DiscussionPage, AppError> {
+    ) -> Result<DiscussionPage, Error> {
         let DiscussionPageRequest {
             scope,
             page,
@@ -141,7 +141,7 @@ impl GitLab {
             allow_partial,
         } = request;
         if page == 0 || page > 1000 || !(1..=50).contains(&limit) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let (current, mr_id) = self.discussion_context(&source, &scope.revision).await?;
         // One deadline for both waits for a place, so together they wait at most `LONG`.
@@ -166,7 +166,7 @@ impl GitLab {
                     )
                     .await;
                 let (rows, next) = match raw {
-                    Err(AppError::PayloadTooLarge) => return Ok(None),
+                    Err(Error::PayloadTooLarge) => return Ok(None),
                     result => result?,
                 };
                 let mut items = Vec::with_capacity(rows.len());
@@ -184,7 +184,7 @@ impl GitLab {
                     + fingerprint.capacity() * size_of::<Option<[u8; 32]>>();
                 let limited = items.iter().any(|thread| thread.limited);
                 items.retain(|thread| !thread.notes.is_empty());
-                Ok::<_, AppError>(Some(cache::Page {
+                Ok::<_, Error>(Some(cache::Page {
                     items: Arc::from(items),
                     next,
                     weight,
@@ -199,7 +199,7 @@ impl GitLab {
         if cached.as_ref().map_or(!allow_partial || limit > 1, |page| {
             !allow_partial && page.limited
         }) {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         Ok(DiscussionPage {
             revision: current,
@@ -218,15 +218,15 @@ impl GitLab {
         &self,
         source: &MrIdentity,
         revision: &str,
-    ) -> Result<(PatchRevision, Option<u64>), AppError> {
+    ) -> Result<(PatchRevision, Option<u64>), Error> {
         if source.origin() != &self.identity {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let row = self
             .merge_request(source.project_id(), source.iid())
             .await?;
         let head = row.head_sha()?;
-        let refs = row.diff_refs.ok_or(AppError::Unavailable)?;
+        let refs = row.diff_refs.ok_or(Error::Unavailable)?;
         let revision = revision_from_refs(source, refs, head, Some(revision))?;
         Ok((revision, row.id))
     }
@@ -236,10 +236,10 @@ impl GitLab {
         source: &MrIdentity,
         revision: &str,
         expected_id: Option<u64>,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let (_, id) = self.discussion_context(source, revision).await?;
         if id != expected_id {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(())
     }
@@ -249,9 +249,9 @@ fn project(
     row: UpstreamDiscussion,
     source: &MrIdentity,
     revision: &PatchRevision,
-) -> Result<Option<Discussion>, AppError> {
+) -> Result<Option<Discussion>, Error> {
     if row.id.is_empty() || row.id.len() > 256 || row.id.chars().any(char::is_control) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let Some(fingerprint) = row.fingerprint()? else {
         return Ok(None);
@@ -281,7 +281,7 @@ fn project(
                     .is_some_and(|iid| iid != source.iid().get())
                 || note.author.username.len() > 256
             {
-                return Some(Err(AppError::Unavailable));
+                return Some(Err(Error::Unavailable));
             }
             if note.body.len() > 64 * 1024 {
                 limited = true;
@@ -303,7 +303,7 @@ fn project(
                 resolved_by: note.resolved_by.map(|user| user.id),
             }))
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     Ok(Some(Discussion {
         id: row.id,
         fingerprint,
@@ -315,7 +315,7 @@ fn project(
 }
 
 impl UpstreamDiscussion {
-    fn fingerprint(&self) -> Result<Option<[u8; 32]>, AppError> {
+    fn fingerprint(&self) -> Result<Option<[u8; 32]>, Error> {
         let visible = self
             .notes
             .iter()
@@ -328,7 +328,7 @@ impl UpstreamDiscussion {
     }
 }
 
-fn content_fingerprint(value: &impl Serialize) -> Result<[u8; 32], AppError> {
+fn content_fingerprint(value: &impl Serialize) -> Result<[u8; 32], Error> {
     struct Sink(Sha256);
     impl std::io::Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -340,7 +340,7 @@ fn content_fingerprint(value: &impl Serialize) -> Result<[u8; 32], AppError> {
         }
     }
     let mut sink = Sink(Sha256::new());
-    serde_json::to_writer(&mut sink, value).map_err(|_| AppError::Internal)?;
+    serde_json::to_writer(&mut sink, value).map_err(|_| Error::Internal)?;
     Ok(sink.0.finalize().into())
 }
 
@@ -356,7 +356,7 @@ impl GitLab {
     pub(in crate::gitlab) async fn read_discovery_evidence(
         &self,
         identity: MrIdentity,
-    ) -> Result<DiscoveryEvidence, AppError> {
+    ) -> Result<DiscoveryEvidence, Error> {
         let before = ReviewSourceReader::review(self, identity.clone()).await?;
         let authenticated_actor = self.approval_account().await?;
         let (facts, discussions) = tokio::join!(
@@ -378,12 +378,12 @@ impl GitLab {
                 ),
                 Some(fingerprint),
             ),
-            Err(AppError::StaleRevision) => return Err(AppError::StaleRevision),
+            Err(Error::StaleRevision) => return Err(Error::StaleRevision),
             Err(_) => (None, None),
         };
         let review = ReviewSourceReader::review(self, identity).await?;
         if before != review {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(DiscoveryEvidence {
             review,
@@ -398,7 +398,7 @@ impl GitLab {
     async fn workflow_discussions(
         &self,
         identity: &MrIdentity,
-    ) -> Result<(Vec<WorkflowDiscussion>, [u8; 32]), AppError> {
+    ) -> Result<(Vec<WorkflowDiscussion>, [u8; 32]), Error> {
         let started = Instant::now();
         let mut discussions = Vec::new();
         let mut fingerprints = Vec::new();
@@ -416,7 +416,7 @@ impl GitLab {
                 )
                 .await;
             let (rows, next_page) = match result {
-                Err(AppError::PayloadTooLarge) if limit > 1 => {
+                Err(Error::PayloadTooLarge) if limit > 1 => {
                     (page, limit) = discussion_page_at((page - 1) * u32::from(limit), limit - 1);
                     continue;
                 }
@@ -428,10 +428,10 @@ impl GitLab {
                     || discussion.id.chars().any(char::is_control)
                     || !discussion_ids.insert(discussion.id.clone())
                 {
-                    return Err(AppError::Unavailable);
+                    return Err(Error::Unavailable);
                 }
                 if discussion_ids.len() > MAX_WORKFLOW_DISCUSSIONS {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
                 fingerprints.push(discussion.fingerprint()?);
                 let root_note_id = discussion
@@ -473,11 +473,11 @@ impl GitLab {
                         .author
                         .id
                         .filter(|id| *id > 0)
-                        .ok_or(AppError::Unavailable)?;
+                        .ok_or(Error::Unavailable)?;
                     let created = note
                         .created_at
                         .parse::<jiff::Timestamp>()
-                        .map_err(|_| AppError::Unavailable)?;
+                        .map_err(|_| Error::Unavailable)?;
                     if note.id == 0
                         || note.project_id != identity.project_id().get()
                         || note
@@ -485,16 +485,16 @@ impl GitLab {
                             .is_some_and(|iid| iid != identity.iid().get())
                         || !note_ids.insert(note.id)
                     {
-                        return Err(AppError::Unavailable);
+                        return Err(Error::Unavailable);
                     }
                     if note_ids.len() > MAX_WORKFLOW_NOTES {
-                        return Err(AppError::PayloadTooLarge);
+                        return Err(Error::PayloadTooLarge);
                     }
                     let positioned_head = note
                         .position
                         .map(|position| position.refs.head_sha.parse())
                         .transpose()
-                        .map_err(|_| AppError::Unavailable)?;
+                        .map_err(|_| Error::Unavailable)?;
                     notes.push(WorkflowNote {
                         id: note.id,
                         author: actor,
@@ -518,7 +518,7 @@ impl GitLab {
             let Some(next) = next_page else { break };
             let offset = (next - 1) * u32::from(limit);
             if offset as usize >= MAX_WORKFLOW_DISCUSSIONS {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             (page, limit) = discussion_page_at(offset, 40);
         }
@@ -539,7 +539,7 @@ impl GitLab {
     pub(in crate::gitlab) async fn read_workflow_snapshot(
         &self,
         identity: MrIdentity,
-    ) -> Result<WorkflowSnapshot, AppError> {
+    ) -> Result<WorkflowSnapshot, Error> {
         let before = ReviewSourceReader::review(self, identity.clone()).await?;
         let user = self.approval_account().await?;
         let (discussions, discussion_fingerprint) = self.workflow_discussions(&identity).await?;
@@ -552,7 +552,7 @@ impl GitLab {
         });
         let after = ReviewSourceReader::review(self, identity.clone()).await?;
         if before != after || after.identity != identity {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(WorkflowSnapshot {
             review: after,

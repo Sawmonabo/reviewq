@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::changes::{
     Discussion, DiscussionAnchor, DiscussionInvalidation, DiscussionLine, DiscussionPage,
     DiscussionPageRequest, DiscussionPosition, DiscussionTarget, NoteAddress, PatchFile,
@@ -79,10 +80,10 @@ struct DiscussionPagePosition {
 }
 
 impl DiscussionPagePosition {
-    fn page(self) -> Result<u32, AppError> {
+    fn page(self) -> Result<u32, Error> {
         (self.offset / u32::from(self.limit))
             .checked_add(1)
-            .ok_or(AppError::InvalidRequest)
+            .ok_or(Error::InvalidRequest)
     }
 
     fn number(self) -> u64 {
@@ -154,17 +155,13 @@ pub(super) async fn revision(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     let source = read_source(&entry, &actor, &review_id).await?;
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let current = provider.revision(source.value.identity.clone()).await?;
     check_source(&entry, &actor, &review_id, &source).await?;
     Ok(Json(Success {
         cursor: source.cursor,
         data: dto::CurrentPatchRevision {
-            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| Error::Internal)?,
             revision: patch_revision(&current.id)?,
             settings_revision: Some(source.context.revision),
         },
@@ -183,7 +180,7 @@ pub(super) async fn files(
     if query.file_path_hint.is_some()
         && (query.preferred_file_id.is_some() || query.cursor.is_some() || query.revision.is_none())
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let selected = query
         .file_path_hint
@@ -199,7 +196,7 @@ pub(super) async fn files(
         .as_ref()
         .is_some_and(|file| file.key().is_empty() || file.key().len() > 80)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let preview = match (
         query.preview_edge.as_deref(),
@@ -209,7 +206,7 @@ pub(super) async fn files(
         (None, Some(1)) if query.cursor.is_none() => Some(PatchPagePreview::Selected),
         (Some("start"), None) if query.cursor.is_some() => Some(PatchPagePreview::Start),
         (Some("end"), None) if query.cursor.is_some() => Some(PatchPagePreview::End),
-        _ => return Err(AppError::InvalidRequest.into()),
+        _ => return Err(Error::InvalidRequest.into()),
     };
     let (limit, page, revision) = query.position(
         &entry.auth.endpoint,
@@ -218,11 +215,7 @@ pub(super) async fn files(
         source.context.revision.get(),
         10,
     )?;
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let response = provider
         .files(
             source.value.identity.clone(),
@@ -262,9 +255,9 @@ pub(super) async fn files(
             base_sha: response.revision.base.clone(),
             start_sha: response.revision.start.clone(),
             head_sha: response.revision.head.clone(),
-            page_number: SafeCount::new(u64::from(response.page)).ok_or(AppError::Internal)?,
+            page_number: SafeCount::new(u64::from(response.page)).ok_or(Error::Internal)?,
             previous_cursor,
-            page: Page::new(items, next).ok_or(AppError::Internal)?,
+            page: Page::new(items, next).ok_or(Error::Internal)?,
         },
     }))
 }
@@ -281,7 +274,7 @@ pub(super) async fn discussions(
             !query.recheck || id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)
         })
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
@@ -297,7 +290,7 @@ pub(super) async fn discussions(
         .cursor;
     let requested = query.limit.unwrap_or(DISCUSSION_LIMIT);
     if !(1..=DISCUSSION_LIMIT).contains(&requested) {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let mut scope = notes::Scope::new(&review_id, &source, query.revision, epoch);
     let position = if let Some(cursor) = query.cursor {
@@ -314,7 +307,7 @@ pub(super) async fn discussions(
         if saved.position.limit != requested
             && !(query.limit.is_none() && saved.position.limit == DISCUSSION_SMALL_LIMIT)
         {
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
         saved.position
     } else {
@@ -385,11 +378,11 @@ pub(super) async fn discussions(
     Ok(Json(Success {
         cursor: source.cursor,
         data: dto::PatchDiscussions {
-            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| Error::Internal)?,
             revision: patch_revision(&response.revision.id)?,
-            page_number: SafeCount::new(position.number()).ok_or(AppError::Internal)?,
+            page_number: SafeCount::new(position.number()).ok_or(Error::Internal)?,
             previous_cursor,
-            page: Page::new(items, next).ok_or(AppError::Internal)?,
+            page: Page::new(items, next).ok_or(Error::Internal)?,
             text_projections,
         },
     }))
@@ -399,12 +392,8 @@ async fn recover_visible_discussion(
     source: &SelectedSource,
     scope: &notes::Scope,
     id: String,
-) -> Result<Option<Discussion>, AppError> {
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+) -> Result<Option<Discussion>, Error> {
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let result = provider
         .discussion_target(
             source.value.identity.clone(),
@@ -414,9 +403,9 @@ async fn recover_visible_discussion(
         .await;
     match result {
         Ok(DiscussionTarget::Published(thread)) => Ok(Some(thread)),
-        Err(AppError::NotFound | AppError::PayloadTooLarge) => Ok(None),
+        Err(Error::NotFound | Error::PayloadTooLarge) => Ok(None),
         Err(error) => Err(error),
-        Ok(DiscussionTarget::Draft(_)) => Err(AppError::Internal),
+        Ok(DiscussionTarget::Draft(_)) => Err(Error::Internal),
     }
 }
 
@@ -426,14 +415,10 @@ async fn read_discussion_page(
     page: u32,
     limit: u16,
     adaptive: bool,
-) -> Result<(DiscussionPage, u16), AppError> {
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+) -> Result<(DiscussionPage, u16), Error> {
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let identity = &source.value.identity;
-    let request = |page, limit| -> Result<DiscussionPageRequest, AppError> {
+    let request = |page, limit| -> Result<DiscussionPageRequest, Error> {
         Ok(DiscussionPageRequest {
             scope: scope.provider()?,
             page,
@@ -445,14 +430,14 @@ async fn read_discussion_page(
         .discussions(identity.clone(), request(page, limit)?)
         .await
     {
-        Err(AppError::PayloadTooLarge) if adaptive && limit == DISCUSSION_LIMIT => {
+        Err(Error::PayloadTooLarge) if adaptive && limit == DISCUSSION_LIMIT => {
             // Both limits divide the same upstream offset, including after a cursor.
             let factor = u32::from(DISCUSSION_LIMIT / DISCUSSION_SMALL_LIMIT);
             let page = page
                 .checked_sub(1)
                 .and_then(|offset| offset.checked_mul(factor))
                 .and_then(|offset| offset.checked_add(1))
-                .ok_or(AppError::InvalidRequest)?;
+                .ok_or(Error::InvalidRequest)?;
             let response = provider
                 .discussions(identity.clone(), request(page, DISCUSSION_SMALL_LIMIT)?)
                 .await?;
@@ -468,14 +453,14 @@ async fn check_discussions(
     review: &ReviewId,
     source: &SelectedSource,
     epoch: EventCursor,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     check_source(entry, actor, review, source).await?;
     let current = entry
         .store
         .discussion_epoch(review.clone(), source.context.revision)
         .await?;
     if current.cursor != epoch {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     if current.denied {
         entry
@@ -487,24 +472,23 @@ async fn check_discussions(
                 DiscussionInvalidation::Restored,
             )
             .await?;
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(())
 }
 
-fn loses_access(error: &AppError) -> bool {
-    error.refuses_access() || *error == AppError::NotFound
+fn loses_access(error: &Error) -> bool {
+    error.refuses_access() || *error == Error::NotFound
 }
 
 fn encode(
     endpoint: &ServiceEndpoint,
     scope: &[u8],
     position: Option<impl Serialize>,
-) -> Result<Option<PageCursor>, AppError> {
+) -> Result<Option<PageCursor>, Error> {
     position
         .map(|position| {
-            PageCursor::new(&endpoint.encode_cursor(scope, &position)?)
-                .map_err(|_| AppError::Internal)
+            PageCursor::new(&endpoint.encode_cursor(scope, &position)?).map_err(|_| Error::Internal)
         })
         .transpose()
 }
@@ -517,17 +501,17 @@ impl ChangeQuery {
         review: &ReviewId,
         settings: u64,
         max_limit: u16,
-    ) -> Result<(u16, u32, Option<String>), AppError> {
+    ) -> Result<(u16, u32, Option<String>), Error> {
         let limit = self.limit.unwrap_or(max_limit);
         if !(1..=max_limit).contains(&limit) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         if self
             .revision
             .as_deref()
             .is_some_and(|value| !valid_revision(value))
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let Some(cursor) = self.cursor.as_deref() else {
             return Ok((limit, 1, self.revision));
@@ -539,7 +523,7 @@ impl ChangeQuery {
             || position.limit != limit
             || self.revision.as_deref() != Some(&position.revision)
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok((position.limit, position.page, Some(position.revision)))
     }
@@ -555,7 +539,7 @@ async fn read_source(
     entry: &Entry,
     actor: &Actor,
     review: &ReviewId,
-) -> Result<SelectedSource, AppError> {
+) -> Result<SelectedSource, Error> {
     let context = entry.active_source().await?;
     let snapshot = entry
         .store
@@ -563,7 +547,7 @@ async fn read_source(
         .await?;
     let (settings, identity) = snapshot.value;
     if context.revision != settings {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(SelectedSource {
         value: identity,
@@ -577,22 +561,22 @@ async fn check_source(
     actor: &Actor,
     review: &ReviewId,
     source: &SelectedSource,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let current = read_source(entry, actor, review).await?;
     if current.context.revision != source.context.revision {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if current.value.identity != source.value.identity {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     if current.value.project_path != source.value.project_path {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(())
 }
 
-fn parse_review(value: &str) -> Result<ReviewId, AppError> {
-    value.parse().map_err(|_| AppError::InvalidRequest)
+fn parse_review(value: &str) -> Result<ReviewId, Error> {
+    value.parse().map_err(|_| Error::InvalidRequest)
 }
 
 fn valid_revision(value: &str) -> bool {
@@ -602,15 +586,15 @@ fn valid_revision(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn patch_revision(value: &str) -> Result<PatchRevision, AppError> {
-    PatchRevision::new(value).map_err(|_| AppError::Internal)
+fn patch_revision(value: &str) -> Result<PatchRevision, Error> {
+    PatchRevision::new(value).map_err(|_| Error::Internal)
 }
 
 fn file_metadata(
     review: &str,
     revision: &PatchRevision,
     file: PatchFile,
-) -> Result<dto::PatchFile, AppError> {
+) -> Result<dto::PatchFile, Error> {
     let availability = file.availability;
     let (byte_length, line_count, max_line_bytes, line_changes, patch_etag) = match file.metrics {
         Some(data) => (
@@ -623,9 +607,9 @@ fn file_metadata(
         None => (None, None, None, None, None),
     };
     Ok(dto::PatchFile {
-        review_id: ReviewId::new(review).map_err(|_| AppError::Internal)?,
+        review_id: ReviewId::new(review).map_err(|_| Error::Internal)?,
         revision: revision.clone(),
-        file_id: FileId::new(&file.id).map_err(|_| AppError::Internal)?,
+        file_id: FileId::new(&file.id).map_err(|_| Error::Internal)?,
         old_path: file.old_path,
         new_path: file.new_path,
         renamed: file.renamed,
@@ -646,7 +630,7 @@ fn discussion(
     discussion: &Discussion,
     mr_web_url: &str,
     context: &ActiveSource,
-) -> Result<dto::PatchDiscussion, AppError> {
+) -> Result<dto::PatchDiscussion, Error> {
     let web_url = discussion.notes.first().map_or_else(
         || mr_web_url.to_string(),
         |first| format!("{mr_web_url}#note_{}", first.id),
@@ -697,7 +681,7 @@ fn discussion(
     })
 }
 
-fn project_anchor(anchor: &DiscussionAnchor) -> Result<dto::PatchDiscussionAnchor, AppError> {
+fn project_anchor(anchor: &DiscussionAnchor) -> Result<dto::PatchDiscussionAnchor, Error> {
     let position_type = match anchor.position_type {
         DiscussionPosition::Text => dto::DiscussionPosition::Text,
         DiscussionPosition::File => dto::DiscussionPosition::File,

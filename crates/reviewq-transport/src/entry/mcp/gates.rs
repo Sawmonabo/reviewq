@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// How many tool calls run at once.
@@ -26,13 +26,13 @@ impl Default for Gates {
 }
 
 impl Gates {
-    pub(super) async fn enter(&self) -> Result<Permit, AppError> {
+    pub(super) async fn enter(&self) -> Result<Permit, Error> {
         let overall = self
             .overall
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         Ok(Permit { _overall: overall })
     }
 }

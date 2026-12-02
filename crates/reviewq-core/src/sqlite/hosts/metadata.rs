@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, Row, params};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::NativeSessionMetadata;
 
 pub(crate) enum MetadataUpdate {
@@ -10,7 +10,7 @@ pub(crate) enum MetadataUpdate {
     Partial,
 }
 
-pub(crate) fn read(db: &Connection, session: &str) -> Result<NativeSessionMetadata, AppError> {
+pub(crate) fn read(db: &Connection, session: &str) -> Result<NativeSessionMetadata, Error> {
     Ok(db.query_row(
         "SELECT s.native_name, coalesce(s.native_status, s.host_activity), s.native_started_at_ms,
                 coalesce(s.native_model, c.model), coalesce(s.native_effort, c.effort)
@@ -39,7 +39,7 @@ pub(crate) fn record(
     session: &str,
     value: &NativeSessionMetadata,
     update: MetadataUpdate,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let observed = (
         value.name.as_deref(),
         value.status.as_deref(),

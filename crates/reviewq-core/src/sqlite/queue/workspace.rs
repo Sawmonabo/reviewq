@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::RunStage;
 use reviewq_protocol::ids::RunId;
 use rusqlite::{Connection, params};
@@ -7,7 +8,8 @@ use super::{
     queue_item, text,
 };
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{
@@ -32,7 +34,7 @@ impl WorkspaceQueue for Core {
         filter: RunCardsFilter,
         after: Option<RunCardsPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<RunCards>> {
+    ) -> BoxFuture<'_, Result<Snapshot<RunCards>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
@@ -48,7 +50,7 @@ fn cards(
     filter: RunCardsFilter,
     after: Option<RunCardsPosition>,
     limit: u16,
-) -> Result<RunCards, AppError> {
+) -> Result<RunCards, Error> {
     if filter.search.chars().count() > 200
         || filter.reason.as_ref().is_some_and(|value| {
             value.is_empty()
@@ -58,7 +60,7 @@ fn cards(
                     .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
         })
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
@@ -85,7 +87,7 @@ fn cards(
             "working" => counts.working = count,
             "waiting" => counts.waiting = count,
             "archived" => counts.archived = count,
-            _ => return Err(AppError::Internal),
+            _ => return Err(Error::Internal),
         }
     }
     let stage = filter.stage.map(RunStage::as_str);
@@ -154,9 +156,9 @@ fn cards(
     })
 }
 
-pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, AppError> {
+pub(super) fn run_ids(value: &str) -> Result<Vec<RunId>, Error> {
     serde_json::from_str::<Vec<String>>(value)
-        .map_err(|_| AppError::Internal)?
+        .map_err(|_| Error::Internal)?
         .iter()
         .map(|id| parse(id))
         .collect()
@@ -170,6 +172,6 @@ pub(super) fn read_scope(access: &ReadScope) -> (i64, Option<&str>) {
     }
 }
 
-fn positive(value: i64) -> Result<u64, AppError> {
-    value.try_into().map_err(|_| AppError::Internal)
+fn positive(value: i64) -> Result<u64, Error> {
+    value.try_into().map_err(|_| Error::Internal)
 }

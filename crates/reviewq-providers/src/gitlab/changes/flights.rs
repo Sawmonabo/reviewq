@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 use std::sync::{Arc, Mutex, Weak};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::git_hosting::MrIdentity;
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -31,7 +31,7 @@ struct PageKey {
 }
 
 type Chunk = Arc<[u8]>;
-type End = Result<(Result<(), AppError>, Option<u32>), AppError>;
+type End = Result<(Result<(), Error>, Option<u32>), Error>;
 
 struct Flight {
     state: Mutex<FlightState>,
@@ -74,8 +74,8 @@ impl GitLab {
         revision: &str,
         page: u32,
         limit: u16,
-        decode: impl FnOnce(ResponseReader) -> Result<T, AppError> + Send + 'static,
-    ) -> Result<(Result<T, AppError>, Option<u32>), AppError> {
+        decode: impl FnOnce(ResponseReader) -> Result<T, Error> + Send + 'static,
+    ) -> Result<(Result<T, Error>, Option<u32>), Error> {
         let key = PageKey {
             source: source.clone(),
             revision: revision.to_owned(),
@@ -101,8 +101,8 @@ impl GitLab {
 }
 
 impl Flights {
-    fn join(&self, key: PageKey) -> Result<Option<Joined>, AppError> {
-        let mut flights = self.0.lock().map_err(|_| AppError::Internal)?;
+    fn join(&self, key: PageKey) -> Result<Option<Joined>, Error> {
+        let mut flights = self.0.lock().map_err(|_| Error::Internal)?;
         flights.retain(|entry| entry.flight.strong_count() != 0);
         if let Some(flight) = flights
             .iter()
@@ -126,7 +126,7 @@ impl Flights {
             idle: Notify::new(),
             ended: watch::channel(None).0,
         });
-        let listener = flight.listen()?.ok_or(AppError::Internal)?;
+        let listener = flight.listen()?.ok_or(Error::Internal)?;
         flights.push(FlightEntry {
             key,
             flight: Arc::downgrade(&flight),
@@ -139,8 +139,8 @@ impl Flights {
 }
 
 impl Flight {
-    fn listen(self: &Arc<Self>) -> Result<Option<Listener>, AppError> {
-        let mut state = self.state.lock().map_err(|_| AppError::Internal)?;
+    fn listen(self: &Arc<Self>) -> Result<Option<Listener>, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Internal)?;
         let Some(replay) = state.replay.clone() else {
             return Ok(None);
         };
@@ -167,11 +167,11 @@ impl Flight {
 
     async fn run(
         self: Arc<Self>,
-        open: impl Future<Output = Result<(Response, Option<u32>), AppError>>,
+        open: impl Future<Output = Result<(Response, Option<u32>), Error>>,
     ) {
         let end = tokio::select! {
             biased;
-            _ = self.idle.notified() => Err(AppError::Unavailable),
+            _ = self.idle.notified() => Err(Error::Unavailable),
             end = async {
                 let (response, next) = open.await?;
                 Ok((self.pump(response).await, next))
@@ -185,7 +185,7 @@ impl Flight {
         }
     }
 
-    async fn pump(&self, mut response: Response) -> Result<(), AppError> {
+    async fn pump(&self, mut response: Response) -> Result<(), Error> {
         response.check_body_length()?;
         while let Some(chunk) = response.chunk().await? {
             for bytes in chunk.chunks(CHUNK_BYTES) {
@@ -198,8 +198,8 @@ impl Flight {
         Ok(())
     }
 
-    fn publish(&self, chunk: &Chunk) -> Result<Vec<mpsc::Sender<Chunk>>, AppError> {
-        let mut state = self.state.lock().map_err(|_| AppError::Internal)?;
+    fn publish(&self, chunk: &Chunk) -> Result<Vec<mpsc::Sender<Chunk>>, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Internal)?;
         if let Some(replay) = &mut state.replay {
             if replay.len() < REPLAY_CHUNKS {
                 replay.push_back(chunk.clone());
@@ -218,8 +218,8 @@ impl Flight {
 impl Listener {
     async fn decode<T: Send + 'static>(
         self,
-        decode: impl FnOnce(ResponseReader) -> Result<T, AppError> + Send + 'static,
-    ) -> Result<(Result<T, AppError>, Option<u32>), AppError> {
+        decode: impl FnOnce(ResponseReader) -> Result<T, Error> + Send + 'static,
+    ) -> Result<(Result<T, Error>, Option<u32>), Error> {
         let Self {
             _interest,
             input,
@@ -227,7 +227,7 @@ impl Listener {
         } = self;
         let value = tokio::task::spawn_blocking(move || decode(Box::new(input)))
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if let Some(end) = ended.borrow().clone() {
             return with_end(value, end);
         }
@@ -235,8 +235,8 @@ impl Listener {
         if let Err(error) = value {
             return Err(error);
         }
-        ended.changed().await.map_err(|_| AppError::Unavailable)?;
-        let end = ended.borrow().clone().ok_or(AppError::Internal)?;
+        ended.changed().await.map_err(|_| Error::Unavailable)?;
+        let end = ended.borrow().clone().ok_or(Error::Internal)?;
         with_end(value, end)
     }
 }
@@ -272,9 +272,9 @@ impl Read for Input {
 }
 
 fn with_end<T>(
-    value: Result<T, AppError>,
+    value: Result<T, Error>,
     end: End,
-) -> Result<(Result<T, AppError>, Option<u32>), AppError> {
+) -> Result<(Result<T, Error>, Option<u32>), Error> {
     let (transport, next) = end?;
     Ok((transport.and(value), next))
 }

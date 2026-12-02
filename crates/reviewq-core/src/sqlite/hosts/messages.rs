@@ -1,8 +1,10 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{MessageId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::{
@@ -20,10 +22,10 @@ impl MessageHistoryStore for Core {
         session: SessionKey,
         after: Option<MessagePosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<MessageHistory>> {
+    ) -> BoxFuture<'_, Result<Snapshot<MessageHistory>, Error>> {
         Box::pin(async move {
             if !(1..=MAX_MESSAGE_HISTORY_PAGE).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| {
@@ -34,7 +36,7 @@ impl MessageHistoryStore for Core {
                         |row| row.get(0),
                     )?;
                     if !exists {
-                        return Err(AppError::NotFound);
+                        return Err(Error::NotFound);
                     }
                     snapshot(tx, read_page(tx, &run, &session, after, limit)?)
                 })
@@ -49,7 +51,7 @@ fn read_page(
     session: &SessionKey,
     after: Option<MessagePosition>,
     limit: u16,
-) -> Result<MessageHistory, AppError> {
+) -> Result<MessageHistory, Error> {
     let cursor_message_id: Option<MessageId> = after
         .as_ref()
         .map(|position| {
@@ -68,7 +70,7 @@ fn read_page(
                     |row| row.get(0),
                 )
                 .optional()?
-                .ok_or(AppError::CursorExpired)?;
+                .ok_or(Error::CursorExpired)?;
             parse(&id)
         })
         .transpose()?;
@@ -104,7 +106,7 @@ fn read_page(
     })
 }
 
-fn decode(row: &Row<'_>) -> Result<RecordedMessage, AppError> {
+fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
     let attachment = MessageAttachment {
         receipt_id: optional(row, 5)?,
         report_hash: optional(row, 6)?,
@@ -114,7 +116,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, AppError> {
             .get::<_, Option<i64>>(9)?
             .map(u64::try_from)
             .transpose()
-            .map_err(|_| AppError::Internal)?,
+            .map_err(|_| Error::Internal)?,
     };
     let has_attachment = attachment.receipt_id.is_some()
         || attachment.report_hash.is_some()
@@ -126,7 +128,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, AppError> {
         "codex_recovery" => RecordedPurpose::CodexRecovery,
         "thread_followup" => RecordedPurpose::ThreadFollowup,
         "publication" => RecordedPurpose::Publication,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     let state = match text(row, 3)? {
         "queued" => DeliveryState::Queued,
@@ -134,7 +136,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, AppError> {
         "started" => DeliveryState::Started,
         "rejected" => DeliveryState::Rejected,
         "uncertain" => DeliveryState::Uncertain,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     Ok(RecordedMessage {
         position: MessagePosition {
@@ -158,7 +160,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, AppError> {
     })
 }
 
-fn optional<T: std::str::FromStr>(row: &Row<'_>, index: usize) -> Result<Option<T>, AppError> {
+fn optional<T: std::str::FromStr>(row: &Row<'_>, index: usize) -> Result<Option<T>, Error> {
     let value: Option<String> = row.get(index)?;
     value.as_deref().map(parse).transpose()
 }

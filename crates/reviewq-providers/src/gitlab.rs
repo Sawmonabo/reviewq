@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reqwest::header;
-use reviewq_core::access::{AppError, AppFuture, Service};
+use reviewq_core::Error;
+use reviewq_core::access::GITLAB;
 use reviewq_core::git_hosting::{GitLabOrigin, MrIdentity};
 use reviewq_core::queue::{ReviewAuthor, ReviewSource};
 use reviewq_core::settings::SourceLease;
@@ -54,7 +56,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         remote: String,
-    ) -> AppFuture<'_, ConfiguredProject> {
+    ) -> BoxFuture<'_, Result<ConfiguredProject, Error>> {
         Box::pin(self.verify_checkout_remote(project, remote))
     }
 
@@ -62,26 +64,26 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         checkout: reviewq_core::settings::scope::CheckoutBinding,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             // Git not answering in time is told apart from GitLab not answering.
             let (observed, remote) = crate::checkout::verify_checkout(&checkout.root)
                 .await
                 .map_err(|error| match error {
-                    AppError::Unavailable => AppError::GitUnanswered,
+                    Error::Unavailable => Error::GitUnanswered,
                     error => error,
                 })?;
             if observed != checkout {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             self.verify_checkout_remote(project, remote).await?;
             Ok(())
         })
     }
-    fn review(&self, identity: MrIdentity) -> AppFuture<'_, ReviewSource> {
+    fn review(&self, identity: MrIdentity) -> BoxFuture<'_, Result<ReviewSource, Error>> {
         Box::pin(async move {
             if identity.origin() != &self.identity {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             let mr = self
                 .merge_request(identity.project_id(), identity.iid())
@@ -91,21 +93,24 @@ impl ReviewSourceReader for GitLab {
         })
     }
 
-    fn workflow_snapshot(&self, identity: MrIdentity) -> AppFuture<'_, WorkflowSnapshot> {
+    fn workflow_snapshot(
+        &self,
+        identity: MrIdentity,
+    ) -> BoxFuture<'_, Result<WorkflowSnapshot, Error>> {
         Box::pin(self.read_workflow_snapshot(identity))
     }
 
     fn authenticated_review_head(
         &self,
         identity: MrIdentity,
-    ) -> AppFuture<'_, AuthenticatedReviewHead> {
+    ) -> BoxFuture<'_, Result<AuthenticatedReviewHead, Error>> {
         Box::pin(self.read_authenticated_review_head(identity))
     }
 
     fn discovery_evidence(
         &self,
         identity: MrIdentity,
-    ) -> AppFuture<'_, reviewq_core::sources::DiscoveryEvidence> {
+    ) -> BoxFuture<'_, Result<reviewq_core::sources::DiscoveryEvidence, Error>> {
         Box::pin(self.read_discovery_evidence(identity))
     }
 
@@ -113,14 +118,17 @@ impl ReviewSourceReader for GitLab {
         &self,
         projects: Vec<ConfiguredProject>,
         canonical_url: String,
-    ) -> AppFuture<'_, UnverifiedTrack> {
+    ) -> BoxFuture<'_, Result<UnverifiedTrack, Error>> {
         Box::pin(self.track_url(projects, canonical_url))
     }
 
-    fn reviews(&self, project: ConfiguredProject) -> AppFuture<'_, Vec<ReviewSource>> {
+    fn reviews(
+        &self,
+        project: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<Vec<ReviewSource>, Error>> {
         Box::pin(async move {
             if project.origin != self.identity {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             self.list_reviews(project.project_id).await
         })
@@ -130,7 +138,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, reviewq_core::sources::OpenListing> {
+    ) -> BoxFuture<'_, Result<reviewq_core::sources::OpenListing, Error>> {
         Box::pin(self.match_open_reviews(project, keys))
     }
 
@@ -138,14 +146,17 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         seek: UpdateSeek,
-    ) -> AppFuture<'_, reviewq_core::sources::ProjectHistoryPage> {
+    ) -> BoxFuture<'_, Result<reviewq_core::sources::ProjectHistoryPage, Error>> {
         Box::pin(self.history_page(project, seek))
     }
 
-    fn project_latest_update(&self, project: ConfiguredProject) -> AppFuture<'_, Option<i64>> {
+    fn project_latest_update(
+        &self,
+        project: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<Option<i64>, Error>> {
         Box::pin(async move {
             if project.origin != self.identity {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let page = self
                 .merge_request_page(project.project_id, 1, 1, "all", Listing::Updated)
@@ -161,7 +172,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         candidates: Vec<reviewq_core::sources::HistoryCandidate>,
-    ) -> AppFuture<'_, Vec<MatchedReview>> {
+    ) -> BoxFuture<'_, Result<Vec<MatchedReview>, Error>> {
         Box::pin(self.history_candidates(project, candidates))
     }
 
@@ -169,11 +180,11 @@ impl ReviewSourceReader for GitLab {
         &self,
         projects: Vec<ConfiguredProject>,
         address: MergeRequestAddress,
-    ) -> AppFuture<'_, ReviewSource> {
+    ) -> BoxFuture<'_, Result<ReviewSource, Error>> {
         Box::pin(self.read_address(projects, address))
     }
 
-    fn named(&self, target: &str) -> Result<ReviewTarget, AppError> {
+    fn named(&self, target: &str) -> Result<ReviewTarget, Error> {
         self.named(target)
     }
 
@@ -269,19 +280,19 @@ struct References {
 }
 
 impl MergeRequest {
-    fn updated_at_ms(&self) -> Result<i64, AppError> {
+    fn updated_at_ms(&self) -> Result<i64, Error> {
         self.updated_at
             .parse::<jiff::Timestamp>()
             .map(|at| at.as_millisecond())
-            .map_err(|_| AppError::Unavailable)
+            .map_err(|_| Error::Unavailable)
     }
 
-    fn head_sha(&self) -> Result<GitSha, AppError> {
+    fn head_sha(&self) -> Result<GitSha, Error> {
         self.sha
             .as_deref()
-            .ok_or(AppError::Unavailable)?
+            .ok_or(Error::Unavailable)?
             .parse()
-            .map_err(|_| AppError::Unavailable)
+            .map_err(|_| Error::Unavailable)
     }
 }
 
@@ -298,7 +309,7 @@ impl GitLab {
         token: Option<&str>,
         profile: PathBuf,
         http: Arc<SourceNetwork>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         Self::authenticated(origin, token, profile, http, false)
     }
 
@@ -308,8 +319,8 @@ impl GitLab {
         profile: PathBuf,
         http: Arc<SourceNetwork>,
         fixture: bool,
-    ) -> Result<Self, AppError> {
-        let origin = Url::parse(origin).map_err(|_| AppError::InvalidRequest)?;
+    ) -> Result<Self, Error> {
+        let origin = Url::parse(origin).map_err(|_| Error::InvalidRequest)?;
         let local = match origin.host() {
             Some(Host::Ipv4(ip)) => ip.is_loopback(),
             Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -323,14 +334,14 @@ impl GitLab {
             || (origin.scheme() != "https"
                 && !(origin.scheme() == "http" && local && (token.is_none() || fixture)))
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let identity = GitLabOrigin::from_canonical(&origin.origin().ascii_serialization())
-            .map_err(|_| AppError::InvalidRequest)?;
+            .map_err(|_| Error::InvalidRequest)?;
         let mut headers = header::HeaderMap::new();
         if let Some(token) = token {
             let mut value =
-                header::HeaderValue::from_str(token).map_err(|_| AppError::InvalidRequest)?;
+                header::HeaderValue::from_str(token).map_err(|_| Error::InvalidRequest)?;
             value.set_sensitive(true);
             headers.insert(header::HeaderName::from_static("private-token"), value);
         }
@@ -364,12 +375,12 @@ impl GitLab {
     }
 
     /// Reads verified metadata for the configured project before store observation.
-    pub async fn list_reviews(&self, project_id: ProjectId) -> Result<Vec<ReviewSource>, AppError> {
+    pub async fn list_reviews(&self, project_id: ProjectId) -> Result<Vec<ReviewSource>, Error> {
         let project = self.project(project_id).await?;
         let mut reviews = Vec::new();
         let mut smaller = None;
         loop {
-            let skip = u32::try_from(reviews.len()).map_err(|_| AppError::PayloadTooLarge)?;
+            let skip = u32::try_from(reviews.len()).map_err(|_| Error::PayloadTooLarge)?;
             let page = self
                 .merge_request_rows(project_id, "all", Listing::Created, skip, smaller)
                 .await?;
@@ -384,7 +395,7 @@ impl GitLab {
                 return Ok(reviews);
             }
             if reviews.len() >= MAX_LISTED_REVIEWS {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
         }
     }
@@ -397,7 +408,7 @@ impl GitLab {
         project: ProjectId,
         state: &str,
         seek: UpdateSeek,
-    ) -> Result<(MergeRequestPage, UpdateSeek), AppError> {
+    ) -> Result<(MergeRequestPage, UpdateSeek), Error> {
         let order = Listing::UpdatedFrom(seek.since());
         let page = self
             .merge_request_rows(project, state, order, seek.skip(), seek.smaller())
@@ -415,7 +426,7 @@ impl GitLab {
             .rows
             .iter()
             .map(|row| Ok((row.updated_at_ms()?, row.iid)))
-            .collect::<Result<Vec<_>, AppError>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         let next = seek.next(rows, at_boundary, page.smaller)?;
         let more = page.more || seek.moved(at_boundary);
         Ok((MergeRequestPage { more, ..page }, next))
@@ -439,7 +450,7 @@ impl GitLab {
         order: Listing,
         skip: u32,
         smaller: Option<(u32, u32)>,
-    ) -> Result<MergeRequestPage, AppError> {
+    ) -> Result<MergeRequestPage, Error> {
         let mut smaller = match smaller {
             // Past what the page too large held: one size up, for the rest of what a page of
             // that size would hold from where the smaller one was refused.
@@ -460,13 +471,13 @@ impl GitLab {
                 .merge_request_page(project, skip / size + 1, size, state, order)
                 .await
             {
-                Err(AppError::PayloadTooLarge) if sizes.peek().is_some() => {
+                Err(Error::PayloadTooLarge) if sizes.peek().is_some() => {
                     smaller = Some((size, size));
                 }
                 read => return read.map(|page| MergeRequestPage { smaller, ..page }),
             }
         }
-        Err(AppError::PayloadTooLarge)
+        Err(Error::PayloadTooLarge)
     }
 
     async fn merge_request_page(
@@ -476,7 +487,7 @@ impl GitLab {
         size: u32,
         state: &str,
         order: Listing,
-    ) -> Result<MergeRequestPage, AppError> {
+    ) -> Result<MergeRequestPage, Error> {
         let mut url = self.url(&format!("api/v4/projects/{project}/merge_requests"))?;
         url.query_pairs_mut()
             .append_pair("page", &page.to_string())
@@ -493,20 +504,15 @@ impl GitLab {
                 .append_pair("order_by", "updated_at")
                 .append_pair("sort", "asc");
             if let Some(since) = since {
-                let time = jiff::Timestamp::from_millisecond(since)
-                    .map_err(|_| AppError::InvalidRequest)?;
+                let time =
+                    jiff::Timestamp::from_millisecond(since).map_err(|_| Error::InvalidRequest)?;
                 url.query_pairs_mut()
                     .append_pair("updated_after", &time.to_string());
             }
         }
         let response = self
             .http
-            .get(
-                Service::GitLab,
-                url,
-                self.headers.clone(),
-                self.lease.as_ref(),
-            )
+            .get(&GITLAB, url, self.headers.clone(), self.lease.as_ref())
             .await?;
         let more = next_page(response.headers(), page)?.is_some();
         let answered_at_ms = response
@@ -525,16 +531,16 @@ impl GitLab {
         let rows: Vec<MergeRequest> =
             tokio::task::spawn_blocking(move || serde_json::from_reader(body))
                 .await
-                .map_err(|_| AppError::Unavailable)?
-                .map_err(|_| AppError::Unavailable)?;
+                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| Error::Unavailable)?;
         if let Some(lease) = &self.lease {
             lease.check().await?;
         }
         if rows.len() > size as usize || rows.iter().any(|row| row.project_id != project.get()) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         if more && rows.is_empty() {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(MergeRequestPage {
             rows,
@@ -544,23 +550,23 @@ impl GitLab {
         })
     }
 
-    async fn project(&self, project_id: ProjectId) -> Result<Project, AppError> {
+    async fn project(&self, project_id: ProjectId) -> Result<Project, Error> {
         let url = self.url(&format!("api/v4/projects/{project_id}"))?;
         let project = self.project_metadata(url).await?;
         if project.id != project_id.get() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(project)
     }
 
-    async fn project_metadata(&self, url: Url) -> Result<Project, AppError> {
+    async fn project_metadata(&self, url: Url) -> Result<Project, Error> {
         let (_, bytes) = self.get(url, METADATA_LIMIT).await?;
-        let project: Project = serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+        let project: Project = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if project.path_with_namespace.is_empty()
             || project.path_with_namespace.len() > 512
             || project.path_with_namespace.chars().any(char::is_control)
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(project)
     }
@@ -570,9 +576,9 @@ impl GitLab {
         project_id: ProjectId,
         project_path: &str,
         row: MergeRequest,
-    ) -> Result<ReviewSource, AppError> {
+    ) -> Result<ReviewSource, Error> {
         if row.project_id != project_id.get() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let head_sha = row.head_sha()?;
         let state = merge_request_state(&row.state)?;
@@ -581,7 +587,7 @@ impl GitLab {
             identity: MrIdentity::new(
                 self.identity.clone(),
                 project_id,
-                row.iid.try_into().map_err(|_| AppError::Unavailable)?,
+                row.iid.try_into().map_err(|_| Error::Unavailable)?,
             ),
             project_path: project_path.into(),
             title: row.title,
@@ -589,7 +595,7 @@ impl GitLab {
                 .author
                 .map(|author| {
                     if !(1..=i64::MAX as u64).contains(&author.id) {
-                        return Err(AppError::Unavailable);
+                        return Err(Error::Unavailable);
                     }
                     Ok(ReviewAuthor {
                         id: author.id,
@@ -604,27 +610,21 @@ impl GitLab {
         })
     }
 
-    fn url(&self, path: &str) -> Result<Url, AppError> {
-        self.origin.join(path).map_err(|_| AppError::Internal)
+    fn url(&self, path: &str) -> Result<Url, Error> {
+        self.origin.join(path).map_err(|_| Error::Internal)
     }
 
-    async fn get(&self, url: Url, max: usize) -> Result<(header::HeaderMap, Vec<u8>), AppError> {
+    async fn get(&self, url: Url, max: usize) -> Result<(header::HeaderMap, Vec<u8>), Error> {
         if url.origin() != self.origin.origin() {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         self.http
-            .bounded_response(
-                Service::GitLab,
-                url,
-                self.headers.clone(),
-                max,
-                self.lease.as_ref(),
-            )
+            .bounded_response(&GITLAB, url, self.headers.clone(), max, self.lease.as_ref())
             .await
     }
 }
 
-fn next_page(headers: &header::HeaderMap, page: u32) -> Result<Option<u32>, AppError> {
+fn next_page(headers: &header::HeaderMap, page: u32) -> Result<Option<u32>, Error> {
     let Some(value) = headers.get("x-next-page").filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -632,21 +632,21 @@ fn next_page(headers: &header::HeaderMap, page: u32) -> Result<Option<u32>, AppE
         .to_str()
         .ok()
         .and_then(|raw| raw.parse().ok())
-        .ok_or(AppError::Unavailable)?;
+        .ok_or(Error::Unavailable)?;
     if page.checked_add(1) != Some(next) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(Some(next))
 }
 
-fn merge_request_state(state: &str) -> Result<MergeRequestState, AppError> {
+fn merge_request_state(state: &str) -> Result<MergeRequestState, Error> {
     match state {
         // GitLab locks a merge request for the moment it is being merged; until it is
         // merged it is still open.
         "opened" | "locked" => Ok(MergeRequestState::Open),
         "closed" => Ok(MergeRequestState::Closed),
         "merged" => Ok(MergeRequestState::Merged),
-        _ => Err(AppError::Unavailable),
+        _ => Err(Error::Unavailable),
     }
 }
 use std::path::PathBuf;

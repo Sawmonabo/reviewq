@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::document::{
     Index, MAX_INDEX_BYTES, Position, Query, SourcePages, Window, WindowResult,
 };
@@ -39,7 +39,7 @@ impl Codex {
         cursor: Option<&str>,
         anchor: Option<&InputId>,
         limit: u16,
-    ) -> Result<ItemPage, AppError> {
+    ) -> Result<ItemPage, Error> {
         self.read_item_window(
             thread,
             turn,
@@ -59,7 +59,7 @@ impl Codex {
         thread: &str,
         turn: &TurnId,
         window: ItemWindow<'_>,
-    ) -> Result<ItemPage, AppError> {
+    ) -> Result<ItemPage, Error> {
         let ItemWindow {
             forward,
             cursor,
@@ -68,7 +68,7 @@ impl Codex {
             defer,
         } = window;
         if cursor.is_some() && anchor.is_some() {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let cursor = cursor
             .map(|value| json!(value))
@@ -94,7 +94,7 @@ impl Codex {
                         .is_some_and(|value| value.is_empty() || value.len() > 2048)
                 })
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(page)
     }
@@ -105,14 +105,14 @@ impl Codex {
         reference: RpcContentRef,
         offset: u64,
         limit: u32,
-    ) -> Result<NativeContent, AppError> {
+    ) -> Result<NativeContent, Error> {
         if !(4..=65_536).contains(&limit) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let (generation, text) = self.read_item_text(session, reference, false).await?;
-        let start = usize::try_from(offset).map_err(|_| AppError::InvalidRequest)?;
+        let start = usize::try_from(offset).map_err(|_| Error::InvalidRequest)?;
         if start > text.len() || !text.is_char_boundary(start) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let end = text.floor_char_boundary(start.saturating_add(limit as usize).min(text.len()));
         Ok(NativeContent {
@@ -127,14 +127,14 @@ impl Codex {
         session: HistorySession,
         reference: RpcContentRef,
         query: Query,
-    ) -> Result<Window, AppError> {
+    ) -> Result<Window, Error> {
         let hash = reference.hash.clone();
         if query
             .expected
             .as_ref()
             .is_some_and(|expected| *expected != hash)
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let (_, text) = self.read_item_text(session, reference, true).await?;
         self.project_item_document(text, hash, query, false).await
@@ -146,7 +146,7 @@ impl Codex {
         hash: ReportHash,
         query: Query,
         include_context: bool,
-    ) -> Result<Window, AppError> {
+    ) -> Result<Window, Error> {
         let mut cache = self.document.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             if cache.as_ref().is_none_or(|cached| {
@@ -164,13 +164,13 @@ impl Codex {
                     touched: Instant::now(),
                 });
             }
-            let cached = cache.as_mut().ok_or(AppError::Internal)?;
+            let cached = cache.as_mut().ok_or(Error::Internal)?;
             cached.touched = Instant::now();
             let source = |range: std::ops::Range<u64>| {
                 Ok(text
                     .as_bytes()
                     .get(range.start as usize..range.end as usize)
-                    .ok_or(AppError::CursorExpired)?
+                    .ok_or(Error::CursorExpired)?
                     .to_vec())
             };
             let window = cached.index.read(query, source)?;
@@ -194,7 +194,7 @@ impl Codex {
             Ok(window)
         })
         .await
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
     }
 
     async fn read_item_text(
@@ -202,11 +202,11 @@ impl Codex {
         session: HistorySession,
         reference: RpcContentRef,
         settled: bool,
-    ) -> Result<(String, String), AppError> {
+    ) -> Result<(String, String), Error> {
         let thread = self.bound_history_thread(&session).await?;
         let generation = self.history_generation(&thread).await?;
         if generation != reference.generation {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let item = self
             .exact_item(&thread.id, &reference.turn, &reference.entry)
@@ -215,7 +215,7 @@ impl Codex {
             && item.completed_at_ms.is_none()
             && !matches!(item.item, Item::UserMessage { .. })
         {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let mut entry = visible(
             item.item,
@@ -226,26 +226,26 @@ impl Codex {
         )
         .transpose()?
         .filter(|entry| entry.id == reference.entry)
-        .ok_or(AppError::CursorExpired)?;
+        .ok_or(Error::CursorExpired)?;
         let text = if let Some(index) = reference.part {
             let part = entry
                 .parts
                 .get_mut(usize::from(index))
-                .ok_or(AppError::CursorExpired)?;
+                .ok_or(Error::CursorExpired)?;
             if settled
                 && !matches!(
                     part.kind,
                     VisiblePartKind::Text(_) | VisiblePartKind::Plan | VisiblePartKind::Assignment
                 )
             {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             std::mem::take(&mut part.text)
         } else {
             entry.text
         };
         if digest(&text) != reference.hash {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok((generation, text))
     }
@@ -255,7 +255,7 @@ impl Codex {
         thread: &str,
         turn: &TurnId,
         entry: &InputId,
-    ) -> Result<ItemEntry, AppError> {
+    ) -> Result<ItemEntry, Error> {
         let response: ItemResponse = self
             .connection
             .read(
@@ -266,9 +266,9 @@ impl Codex {
                 None,
             )
             .await?;
-        let [item]: [ItemEntry; 1] = response.data.try_into().map_err(|_| AppError::NotFound)?;
+        let [item]: [ItemEntry; 1] = response.data.try_into().map_err(|_| Error::NotFound)?;
         if item.turn_id != turn.as_str() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(item)
     }
@@ -279,7 +279,7 @@ impl Codex {
         id: InputId,
         anchor: Option<(NativePosition, String)>,
         limit: u16,
-    ) -> Result<NativeHistoryPage, AppError> {
+    ) -> Result<NativeHistoryPage, Error> {
         if let Some((position, generation)) = anchor {
             let mut limit_in = 32;
             let mut page = loop {
@@ -287,7 +287,7 @@ impl Codex {
                     .read_history(session.clone(), position.clone(), limit_in)
                     .await
                 {
-                    Err(AppError::Unavailable) if limit_in > 1 => limit_in /= 2,
+                    Err(Error::Unavailable) if limit_in > 1 => limit_in /= 2,
                     result => break result?,
                 }
             };
@@ -296,7 +296,7 @@ impl Codex {
                 .iter()
                 .position(|entry| entry.id == id)
                 .filter(|_| page.generation == generation)
-                .ok_or(AppError::CursorExpired)?;
+                .ok_or(Error::CursorExpired)?;
             let first = index.saturating_sub(usize::from(limit / 2));
             let end = first
                 .saturating_add(usize::from(limit))
@@ -320,18 +320,18 @@ impl Codex {
                 return Ok(page);
             }
             let Some(next) = page.older.filter(|next| next != &position) else {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             };
             position = next;
         }
-        Err(AppError::Unavailable)
+        Err(Error::Unavailable)
     }
 
     pub(super) async fn read_history_stamp(
         &self,
         session: HistorySession,
         find: bool,
-    ) -> Result<reviewq_core::history::NativeRpcStamp, AppError> {
+    ) -> Result<reviewq_core::history::NativeRpcStamp, Error> {
         let thread = self.bound_history_thread(&session).await?;
         let generation = self.history_generation(&thread).await?;
         let page = self.turns(&thread.id, None, false, 1, false).await?;
@@ -341,9 +341,9 @@ impl Codex {
                 tail: None,
             });
         };
-        let id = turn.id.parse().map_err(|_| AppError::Unavailable)?;
+        let id = turn.id.parse().map_err(|_| Error::Unavailable)?;
         let (latest, gap) = match self.item_page(&thread.id, &id, false, None, None, 1).await {
-            Err(AppError::Unavailable) if find => {
+            Err(Error::Unavailable) if find => {
                 let window = ItemWindow {
                     forward: false,
                     cursor: None,
@@ -353,7 +353,7 @@ impl Codex {
                 };
                 match self.read_item_window(&thread.id, &id, window).await {
                     Ok(page) => (Some(page), true),
-                    Err(AppError::Unavailable | AppError::NotFound) => (None, true),
+                    Err(Error::Unavailable | Error::NotFound) => (None, true),
                     Err(error) => return Err(error),
                 }
             }
@@ -411,7 +411,7 @@ impl Codex {
     pub(super) async fn read_current_plan(
         &self,
         session: HistorySession,
-    ) -> Result<NativePlan, AppError> {
+    ) -> Result<NativePlan, Error> {
         let mut position = NativePosition::default();
         for _ in 0..24 {
             let page = self
@@ -435,9 +435,9 @@ impl Codex {
             position = page
                 .older
                 .filter(|next| next != &position)
-                .ok_or(AppError::CursorExpired)?;
+                .ok_or(Error::CursorExpired)?;
         }
-        Err(AppError::Unavailable)
+        Err(Error::Unavailable)
     }
 }
 

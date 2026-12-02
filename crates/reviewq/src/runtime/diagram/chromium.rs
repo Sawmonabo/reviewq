@@ -16,7 +16,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::reports::{DrawingOutput, DrawingRenderer, MAX_DRAWING_BYTES};
 use reviewq_protocol::ids::ReportHash;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -61,19 +62,19 @@ impl Chromium {
         })
     }
 
-    async fn produce(&self, source: String) -> Result<DrawingOutput, AppError> {
-        let executable = self.executable.as_ref().ok_or(AppError::Unavailable)?;
+    async fn produce(&self, source: String) -> Result<DrawingOutput, Error> {
+        let executable = self.executable.as_ref().ok_or(Error::Unavailable)?;
         let jobs = super::disk::private_directory(self.profile.join(JOBS), true)
-            .ok_or(AppError::Unavailable)?;
+            .ok_or(Error::Unavailable)?;
         let profile = tempfile::Builder::new()
             .prefix("render-")
             .rand_bytes(12)
             .tempdir_in(jobs)
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
-            .map_err(|_| AppError::Unavailable)?;
-        let address = listener.local_addr().map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
+        let address = listener.local_addr().map_err(|_| Error::Unavailable)?;
         let input = token()?;
         let output = token()?;
         let (send, receive) = oneshot::channel();
@@ -133,7 +134,7 @@ impl Chromium {
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         let group = ProcessGroup(
             child
                 .id()
@@ -142,12 +143,12 @@ impl Chromium {
         );
         let outcome = tokio::time::timeout(DEADLINE, async {
             tokio::select! {
-                result = receive => result.unwrap_or(Err(AppError::Unavailable)),
-                _ = child.wait() => Err(AppError::Unavailable),
+                result = receive => result.unwrap_or(Err(Error::Unavailable)),
+                _ = child.wait() => Err(Error::Unavailable),
             }
         })
         .await
-        .unwrap_or(Err(AppError::Unavailable));
+        .unwrap_or(Err(Error::Unavailable));
         drop(server);
         if let Some(group) = group.0 {
             let _ = kill_process_group(group, Signal::TERM);
@@ -192,7 +193,7 @@ impl DrawingRenderer for Chromium {
                 })
             })
     }
-    fn draw(&self, source: String) -> AppFuture<'_, DrawingOutput> {
+    fn draw(&self, source: String) -> BoxFuture<'_, Result<DrawingOutput, Error>> {
         Box::pin(async move {
             let output = self.produce(source).await?;
             if let Ok(mut known) = self.font.lock() {
@@ -202,34 +203,38 @@ impl DrawingRenderer for Chromium {
         })
     }
 
-    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, AppError> {
+    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, Error> {
         self.disk.font(source)
     }
 
-    fn publish(&self, source: ReportHash, drawing: DrawingOutput) -> AppFuture<'_, ()> {
+    fn publish(
+        &self,
+        source: ReportHash,
+        drawing: DrawingOutput,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         let disk = self.disk.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || disk.publish(source, drawing))
                 .await
-                .map_err(|_| AppError::Unavailable)?
+                .map_err(|_| Error::Unavailable)?
         })
     }
 
-    fn read(&self, source: ReportHash, font: ReportHash) -> AppFuture<'_, String> {
+    fn read(&self, source: ReportHash, font: ReportHash) -> BoxFuture<'_, Result<String, Error>> {
         let disk = self.disk.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || disk.read(&source, &font))
                 .await
-                .map_err(|_| AppError::Unavailable)?
+                .map_err(|_| Error::Unavailable)?
         })
     }
 
-    fn expire(&self) -> AppFuture<'_, ()> {
+    fn expire(&self) -> BoxFuture<'_, Result<(), Error>> {
         let disk = self.disk.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || disk.expire())
                 .await
-                .map_err(|_| AppError::Unavailable)?
+                .map_err(|_| Error::Unavailable)?
         })
     }
 }
@@ -255,7 +260,7 @@ struct Job {
     input: String,
     output: String,
     source: Mutex<Option<Input>>,
-    send: Mutex<Option<oneshot::Sender<Result<DrawingOutput, AppError>>>>,
+    send: Mutex<Option<oneshot::Sender<Result<DrawingOutput, Error>>>>,
 }
 
 #[derive(Serialize)]
@@ -272,14 +277,14 @@ enum Output {
 }
 
 impl Output {
-    fn verify(self) -> Result<DrawingOutput, AppError> {
+    fn verify(self) -> Result<DrawingOutput, Error> {
         let Self::Ready { svg, font } = self else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         if svg.len() > MAX_DRAWING_BYTES {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
-        let font = font.parse().map_err(|_| AppError::InvalidRequest)?;
+        let font = font.parse().map_err(|_| Error::InvalidRequest)?;
         Ok(DrawingOutput { svg, font })
     }
 }
@@ -358,8 +363,8 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
         == Some(token)
 }
 
-fn token() -> Result<String, AppError> {
+fn token() -> Result<String, Error> {
     let mut value = [0; 32];
-    getrandom::fill(&mut value).map_err(|_| AppError::Unavailable)?;
+    getrandom::fill(&mut value).map_err(|_| Error::Unavailable)?;
     Ok(URL_SAFE_NO_PAD.encode(value))
 }

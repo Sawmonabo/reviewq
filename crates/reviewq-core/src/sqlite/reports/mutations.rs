@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::Publication;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
@@ -10,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use super::{authorize_run, optional};
 use crate::Core;
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::reports::{
@@ -28,14 +30,14 @@ impl ReportMutationStore for Core {
         &self,
         actor: Actor,
         edit: DispositionEdit,
-    ) -> AppFuture<'_, Snapshot<DispositionReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<DispositionReceipt>, Error>> {
         Box::pin(async move {
             if edit.finding_id.parse::<FindingId>().is_err()
                 || edit.reason.trim().is_empty()
                 || edit.reason.len() > 384
                 || (edit.blocking.is_none() && edit.publication.is_none())
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .write(move |tx| disposition(tx, actor, edit))
@@ -47,14 +49,14 @@ impl ReportMutationStore for Core {
         &self,
         actor: Actor,
         view: ViewedReport,
-    ) -> AppFuture<'_, Snapshot<ViewReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ViewReceipt>, Error>> {
         Box::pin(async move { self.store().write(move |tx| viewed(tx, actor, view)).await })
     }
 }
 
-fn authorize(db: &Connection, actor: &Actor, run: &RunId) -> Result<(), AppError> {
+fn authorize(db: &Connection, actor: &Actor, run: &RunId) -> Result<(), Error> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     authorize_run(db, actor, run)
 }
@@ -63,7 +65,7 @@ fn disposition(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     edit: DispositionEdit,
-) -> Result<Snapshot<DispositionReceipt>, AppError> {
+) -> Result<Snapshot<DispositionReceipt>, Error> {
     let db = &**tx;
     authorize(db, &actor, &edit.run)?;
     let digest = disposition_digest(&edit);
@@ -85,17 +87,17 @@ fn disposition(
         )
         .optional()?;
     let Some((receipt, revision)) = head else {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     };
     if receipt != edit.receipt.as_str() || revision != edit.expected_revision.as_sqlite_integer() {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM report_findings WHERE run_id=?1 AND receipt_id=?2 AND finding_id=?3)",
         params![edit.run.as_str(), edit.receipt.as_str(), edit.finding_id], |row| row.get(0),
     )?;
     if !exists {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     let previous: Option<(Option<bool>, Option<String>)> = db
         .query_row(
@@ -107,7 +109,7 @@ fn disposition(
         )
         .optional()?;
     let (prior_blocking, prior_publication) = previous.unwrap_or_default();
-    let next = revision.checked_add(1).ok_or(AppError::Internal)?;
+    let next = revision.checked_add(1).ok_or(Error::Internal)?;
     db.execute(
         "INSERT INTO finding_dispositions(run_id, disposition_version, receipt_id, finding_id,
              blocking, publication, reason, removed) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
@@ -166,18 +168,18 @@ fn report_disposition(
     receipt: ReceiptId,
     id: &str,
     revision: i64,
-) -> Result<Snapshot<DispositionReceipt>, AppError> {
+) -> Result<Snapshot<DispositionReceipt>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT blocking, publication, reason FROM finding_dispositions
          WHERE run_id=?1 AND disposition_version=?2 AND finding_id=?3",
     )?;
     let mut rows = statement.query(params![run.as_str(), revision, id])?;
-    let row = rows.next()?.ok_or(AppError::Internal)?;
+    let row = rows.next()?.ok_or(Error::Internal)?;
     snapshot(
         db,
         DispositionReceipt {
             receipt_id: receipt,
-            disposition_version: Revision::try_from(revision).map_err(|_| AppError::Internal)?,
+            disposition_version: Revision::try_from(revision).map_err(|_| Error::Internal)?,
             finding: Descriptor::Disposition {
                 id: id.to_owned(),
                 blocking: row.get(0)?,
@@ -192,7 +194,7 @@ fn viewed(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     view: ViewedReport,
-) -> Result<Snapshot<ViewReceipt>, AppError> {
+) -> Result<Snapshot<ViewReceipt>, Error> {
     let db = &**tx;
     authorize(db, &actor, &view.run)?;
     let mut hash = Sha256::new();
@@ -214,13 +216,13 @@ fn viewed(
          WHERE m.viewer_key=?1 AND m.run_id=?2 ORDER BY v.published_at_ms DESC, v.receipt_id DESC LIMIT 1",
         params![key.as_slice(), view.run.as_str()], |row| row.get::<_, String>(0),
     ).optional()?;
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let mut keys = Vec::new();
     if let Some(batch) = &view.rendered_batch_id {
         let review = db.query_row(
             "SELECT review_id FROM followup_results WHERE run_id=?1 AND receipt_id=?2 AND batch_id=?3",
             params![view.run.as_str(), view.receipt.as_str(), batch], |row| row.get::<_, String>(0),
-        ).optional()?.ok_or(AppError::NotFound)?;
+        ).optional()?.ok_or(Error::NotFound)?;
         let changed = db.execute(
             "INSERT INTO followup_result_reads(viewer_key, review_id, batch_id, viewed_at_ms)
              VALUES(?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
@@ -267,13 +269,13 @@ fn replay_viewed(
     db: &Connection,
     key: &[u8; 32],
     view: &ViewedReport,
-) -> Result<Snapshot<ViewReceipt>, AppError> {
+) -> Result<Snapshot<ViewReceipt>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT receipt_id, previous_receipt_id, rendered_batch_id FROM report_mutation_receipts
          WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
     )?;
     let mut rows = statement.query(params![key.as_slice(), VIEWED, view.submission.as_str()])?;
-    let row: &Row<'_> = rows.next()?.ok_or(AppError::Internal)?;
+    let row: &Row<'_> = rows.next()?.ok_or(Error::Internal)?;
     snapshot(
         db,
         ViewReceipt {

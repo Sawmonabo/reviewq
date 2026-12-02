@@ -15,7 +15,7 @@ use super::calls::{self, submit_from};
 use super::passes::{self, PassRow, RUN_TARGET};
 use super::rows::{self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, section_order};
 use super::{caller, sequence};
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::{
     CallBinding, ClosingRead, ClosingSnapshot, CoverFacts, LastClosing, LedgerSnapshot,
@@ -28,10 +28,10 @@ use crate::sqlite::reports::authority::for_project;
 
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
 /// the caller records.
-pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingRead, AppError> {
+pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingRead, Error> {
     let caller = caller::resolve(db, binding)?;
     if caller.role() != CallerRole::Lead {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if let Some((stored, _)) = calls::replay(db, &caller, Tool::SubmitReview, RUN_TARGET)? {
         return Ok(ClosingRead::Replayed(submit_from(&stored)?.0));
@@ -68,9 +68,9 @@ pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
     let last_closing = calls::last_closing(db, caller.lead.run_id().as_str())?
         .map(|(result, sequence, _)| {
             let (ack, assessments) = submit_from(&rows::from_json(&result)?)?;
-            Ok::<_, AppError>(LastClosing {
+            Ok::<_, Error>(LastClosing {
                 ack,
-                sequence: Revision::try_from(sequence).map_err(|_| AppError::Internal)?,
+                sequence: Revision::try_from(sequence).map_err(|_| Error::Internal)?,
                 assessments,
             })
         })
@@ -82,7 +82,7 @@ pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingR
     })))
 }
 
-fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<RefusedClosing, AppError> {
+fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<RefusedClosing, Error> {
     let pass = passes::current(db, run.as_str())?.map(|row| row.id);
     Ok(RefusedClosing {
         sequence: sequence(db, run.as_str())?,
@@ -93,13 +93,13 @@ fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<Refused
 }
 
 /// An update's snapshot. `NotFound` for an unknown run, `Conflict` without authority.
-pub(super) fn update(db: &Connection, run: &RunId) -> Result<LedgerSnapshot, AppError> {
-    let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
-    read(db, lead)?.ok_or(AppError::Conflict)
+pub(super) fn update(db: &Connection, run: &RunId) -> Result<LedgerSnapshot, Error> {
+    let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
+    read(db, lead)?.ok_or(Error::Conflict)
 }
 
 /// The snapshot of `lead`'s run, or `None` when its project no longer has authority.
-fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, AppError> {
+fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, Error> {
     let Some(authority) = for_project(db, &identity_for_review(db, lead.review_id())?)? else {
         return Ok(None);
     };
@@ -109,8 +109,8 @@ fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, App
         .prepare_cached("SELECT receipt_id, disposition_version FROM report_heads WHERE run_id=?1")?
         .query_row([run], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    let disposition_revision = Revision::try_from(head.as_ref().map_or(0, |head| head.1))
-        .map_err(|_| AppError::Internal)?;
+    let disposition_revision =
+        Revision::try_from(head.as_ref().map_or(0, |head| head.1)).map_err(|_| Error::Internal)?;
     let head = head.map(|(receipt, _)| parse(&receipt)).transpose()?;
     let parent = head
         .as_ref()
@@ -173,14 +173,14 @@ fn cover(
     lead: &LeadTarget,
     batch: Option<&crate::ledger::FrozenBatch>,
     findings: &[SnapshotFinding],
-) -> Result<CoverFacts, AppError> {
+) -> Result<CoverFacts, Error> {
     let review = lead.review_id().as_str();
     let (origin, project_path, iid, mr_title): (String, String, i64, String) = db
         .prepare_cached("SELECT origin, project_path, iid, title FROM reviews WHERE review_id=?1")?
         .query_row([review], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-    let iid = MergeRequestIid::try_from(iid).map_err(|_| AppError::Internal)?;
+    let iid = MergeRequestIid::try_from(iid).map_err(|_| Error::Internal)?;
     let jira: Option<String> = db
         .prepare_cached("SELECT origin FROM settings WHERE provider='jira'")?
         .query_row([], |row| row.get(0))
@@ -205,7 +205,7 @@ fn cover(
         thread_notes: thread_notes(db, review, findings)?,
         mr_title,
         target_sha: batch.and_then(|batch| batch.target_sha.clone()),
-        read_at_ms: unix_millis().ok_or(AppError::Internal)?,
+        read_at_ms: unix_millis().ok_or(Error::Internal)?,
     })
 }
 
@@ -216,7 +216,7 @@ fn thread_notes(
     db: &Connection,
     review: &str,
     findings: &[SnapshotFinding],
-) -> Result<HashMap<String, String>, AppError> {
+) -> Result<HashMap<String, String>, Error> {
     let named: BTreeSet<&str> = findings
         .iter()
         .flat_map(|finding| {
@@ -231,7 +231,7 @@ fn thread_notes(
     if named.is_empty() {
         return Ok(notes);
     }
-    let named = serde_json::to_string(&named).map_err(|_| AppError::Internal)?;
+    let named = serde_json::to_string(&named).map_err(|_| Error::Internal)?;
     let mut statement = db.prepare_cached(
         "SELECT discussion_id, original_note_id FROM followup_threads
          WHERE review_id=?1 AND discussion_id IN (SELECT value FROM json_each(?2))
@@ -285,7 +285,7 @@ fn findings(
     since: i64,
     touched: &Touched,
     disposition: Revision,
-) -> Result<Vec<SnapshotFinding>, AppError> {
+) -> Result<Vec<SnapshotFinding>, Error> {
     let run = lead.run_id().as_str();
     let mut parent: HashMap<u32, ParentFinding> = HashMap::new();
     if let Some(head) = head {
@@ -307,8 +307,8 @@ fn findings(
     }
     let mut dispositions = dispositions(db, run, disposition)?;
     let mut discussions = discussions(db, lead)?;
-    let parent_ids = serde_json::to_string(&parent.keys().collect::<Vec<_>>())
-        .map_err(|_| AppError::Internal)?;
+    let parent_ids =
+        serde_json::to_string(&parent.keys().collect::<Vec<_>>()).map_err(|_| Error::Internal)?;
     let by_subagents: HashSet<i64> = db
         .prepare_cached(
             "SELECT finding FROM ledger_changes WHERE run_id=?1 AND sequence>?2
@@ -358,7 +358,7 @@ fn dispositions(
     db: &Connection,
     run: &str,
     at: Revision,
-) -> Result<HashMap<u32, FindingDisposition>, AppError> {
+) -> Result<HashMap<u32, FindingDisposition>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT d.finding_id, d.blocking, d.publication, d.reason FROM finding_dispositions d
          WHERE d.run_id=?1 AND d.removed=0 AND d.disposition_version=(
@@ -382,7 +382,7 @@ fn dispositions(
 }
 
 /// The discussions the run's follow-up monitor links to each finding, by finding number.
-fn discussions(db: &Connection, lead: &LeadTarget) -> Result<HashMap<u32, Vec<String>>, AppError> {
+fn discussions(db: &Connection, lead: &LeadTarget) -> Result<HashMap<u32, Vec<String>>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT DISTINCT tf.finding_id, t.discussion_id FROM followup_monitors m
          JOIN followup_thread_findings tf ON tf.review_id=m.review_id AND tf.generation=m.generation
@@ -406,7 +406,7 @@ fn discussions(db: &Connection, lead: &LeadTarget) -> Result<HashMap<u32, Vec<St
 }
 
 /// The run's notes: fixed sections in their order, then extra notes in the order first saved.
-fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, AppError> {
+fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, Error> {
     let sql = format!(
         "SELECT {NOTE_COLUMNS}, n.first_sequence FROM ledger_notes n
          JOIN ledger_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence

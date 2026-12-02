@@ -1,7 +1,8 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::recovery::{
     InterruptClaim, InterruptGuard, InterruptState, NativeJobInterrupt,
@@ -11,7 +12,7 @@ use super::ClaudeCli;
 use crate::claude::jobs::{Job, JobKind, claude_job};
 
 impl NativeJobInterrupt for ClaudeCli {
-    fn interrupt_job(&self, guard: InterruptGuard) -> AppFuture<'_, InterruptState> {
+    fn interrupt_job(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
         Box::pin(async move {
             use InterruptState::{Deferred, Interrupted, Rejected, Uncertain};
             let claim = guard.claim();
@@ -58,7 +59,7 @@ impl NativeJobInterrupt for ClaudeCli {
         })
     }
 
-    fn observe_stopped_job(&self, claim: InterruptClaim) -> AppFuture<'_, bool> {
+    fn observe_stopped_job(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             Ok(self
                 .managed_job(&claim)
@@ -69,28 +70,25 @@ impl NativeJobInterrupt for ClaudeCli {
 }
 
 impl ClaudeCli {
-    async fn managed_job(&self, claim: &InterruptClaim) -> Result<Option<Job>, AppError> {
+    async fn managed_job(&self, claim: &InterruptClaim) -> Result<Option<Job>, Error> {
         let binding = claim.target.binding();
         let native = binding.identity();
         if native.provider() != HostProvider::Claude || native.profile() != &self.profile {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
-        let expected = claim
-            .claude_job
-            .as_deref()
-            .ok_or(AppError::InvalidRequest)?;
+        let expected = claim.claude_job.as_deref().ok_or(Error::InvalidRequest)?;
         if expected.is_empty()
             || expected.len() > 64
             || !expected.bytes().all(|byte| byte.is_ascii_alphanumeric())
         {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         let cwd = binding.cwd().as_path();
         let job = claude_job(self.command(cwd), cwd, native.native_id().as_str()).await?;
         if job.as_ref().is_some_and(|job| {
             !matches!(job.kind, JobKind::Background) || job.id.as_deref() != Some(expected)
         }) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(job)
     }

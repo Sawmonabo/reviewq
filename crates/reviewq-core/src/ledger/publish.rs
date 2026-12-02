@@ -10,6 +10,7 @@ use reviewq_protocol::api::reports::{Coverage, FailureKind, Verdict, VersionKind
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::compose::{self, checked_revision, recorded_outcome, state};
 use super::passes::findings_saved;
@@ -21,7 +22,7 @@ use super::{
     PublishOutcome, SettleCandidate, SnapshotGuard, SubmitReceipt, SubmitReview, VersionFacts,
     required,
 };
-use crate::access::{AppError, FieldError};
+use crate::Error;
 use crate::followups::ResultKind;
 use crate::ledger::rules::{
     ClosingError, ClosingFacts, Settlement, closing_kind, settle as settlement,
@@ -82,7 +83,7 @@ pub async fn submit_review(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     input: SubmitReview,
-) -> Result<SubmitReceipt, AppError> {
+) -> Result<SubmitReceipt, Error> {
     let session = binding.session.clone();
     match close(store, binding, &input).await {
         Err(error) => Err(for_agent(store, &session, Tool::SubmitReview, error).await),
@@ -96,7 +97,7 @@ async fn close(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     input: &SubmitReview,
-) -> Result<SubmitReceipt, AppError> {
+) -> Result<SubmitReceipt, Error> {
     for _ in 0..=MAX_RECOMPOSES {
         let closing = match store.closing_snapshot(binding.clone()).await? {
             ClosingRead::Replayed(ack) => return Ok(ack),
@@ -139,14 +140,14 @@ async fn close(
             }
             Ok(PublishOutcome::Unchanged) => {
                 return Ok(SubmitReceipt {
-                    receipt: prepared.current.ok_or(AppError::Internal)?,
+                    receipt: prepared.current.ok_or(Error::Internal)?,
                     sha256: prepared.sha256,
                     summary: prepared.summary,
                 });
             }
             Ok(PublishOutcome::Stale) => {}
-            Ok(PublishOutcome::Invalid(errors)) => return Err(AppError::InvalidFields(errors)),
-            Err(AppError::Conflict) => {
+            Ok(PublishOutcome::Invalid(errors)) => return Err(Error::InvalidFields(errors)),
+            Err(Error::Conflict) => {
                 store.record_failure(prepared.refusal).await?;
                 return Err(root(&closing_refused_for_agent()));
             }
@@ -161,7 +162,7 @@ async fn close(
 /// startup and on the periodic tick. A run already handled costs one read and no write, so
 /// calls may overlap. One run's error does not stop the others; the first is returned after
 /// all were tried.
-pub async fn settle_due(store: &(impl LedgerStore + ?Sized)) -> Result<(), AppError> {
+pub async fn settle_due(store: &(impl LedgerStore + ?Sized)) -> Result<(), Error> {
     let mut first = None;
     for candidate in store.runs_to_settle().await? {
         if let Err(error) = settle_run(store, candidate).await {
@@ -174,7 +175,7 @@ pub async fn settle_due(store: &(impl LedgerStore + ?Sized)) -> Result<(), AppEr
 async fn settle_run(
     store: &(impl LedgerStore + ?Sized),
     candidate: SettleCandidate,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     match settlement(candidate.facts) {
         Settlement::Nothing => Ok(()),
         Settlement::Unfinished => {
@@ -213,11 +214,11 @@ async fn publish_update(
     store: &(impl LedgerStore + ?Sized),
     run: RunId,
     mut sequence: Revision,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     for _ in 0..=MAX_RECOMPOSES {
         let snapshot = match store.update_snapshot(run.clone()).await {
             Ok(snapshot) => snapshot,
-            Err(AppError::Conflict) => {
+            Err(Error::Conflict) => {
                 return update_failed(store, run, sequence, UPDATE_REFUSED.to_owned()).await;
             }
             Err(error) => return Err(error),
@@ -250,9 +251,9 @@ async fn publish_update(
             }
             Ok(PublishOutcome::Stale) => {}
             Ok(PublishOutcome::Unchanged | PublishOutcome::Invalid(_)) => {
-                return Err(AppError::Internal);
+                return Err(Error::Internal);
             }
-            Err(AppError::Conflict) => {
+            Err(Error::Conflict) => {
                 return update_failed(store, run, sequence, UPDATE_REFUSED.to_owned()).await;
             }
             Err(error) => return Err(error),
@@ -266,7 +267,7 @@ async fn update_failed(
     run: RunId,
     sequence: Revision,
     reason: String,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     store
         .record_failure(FailureRecord {
             run,
@@ -409,7 +410,7 @@ fn prepare_closing(
     closing: ClosingSnapshot,
     input: &SubmitReview,
     uncommented: Option<FieldError>,
-) -> Result<PreparedClosing, AppError> {
+) -> Result<PreparedClosing, Error> {
     let ClosingSnapshot {
         caller, snapshot, ..
     } = closing;
@@ -427,7 +428,7 @@ fn prepare_closing(
         Ok(kind) => kind,
         Err(errors) => {
             let errors = errors.into_iter().map(closing_error).chain(uncommented);
-            return Err(AppError::InvalidFields(errors.collect()));
+            return Err(Error::InvalidFields(errors.collect()));
         }
     };
     // The order matches the transport's sort by message, which decides what its cap keeps:
@@ -446,7 +447,7 @@ fn prepare_closing(
         VersionKind::Update => uncommented.into_iter().collect(),
     };
     if !errors.is_empty() {
-        return Err(AppError::InvalidFields(errors));
+        return Err(Error::InvalidFields(errors));
     }
     let facts = match kind {
         VersionKind::FullReview => full_review_facts(&snapshot, input)?,
@@ -461,11 +462,11 @@ fn prepare_closing(
     let (result, version, sha256) = if unchanged {
         let hash = parent
             .map(|parent| parent.summary.reference.hash.clone())
-            .ok_or(AppError::Internal)?;
+            .ok_or(Error::Internal)?;
         (ResultKind::Unchanged, None, hash)
     } else {
         let version = new_version(&snapshot, facts)
-            .map_err(|too_large| AppError::InvalidFields(vec![too_large.field_error()]))?;
+            .map_err(|too_large| Error::InvalidFields(vec![too_large.field_error()]))?;
         let hash = version.composed.sha256.clone();
         (ResultKind::Final, Some(version), hash)
     };
@@ -561,12 +562,12 @@ fn revision_errors(snapshot: &LedgerSnapshot, input: &SubmitReview) -> Vec<Field
 fn full_review_facts(
     snapshot: &LedgerSnapshot,
     input: &SubmitReview,
-) -> Result<VersionFacts, AppError> {
-    let reviewed = input.revision.clone().ok_or(AppError::Internal)?;
+) -> Result<VersionFacts, Error> {
+    let reviewed = input.revision.clone().ok_or(Error::Internal)?;
     let exact = exact_sha(&reviewed);
     Ok(VersionFacts {
         kind: VersionKind::FullReview,
-        verdict: input.verdict.ok_or(AppError::Internal)?,
+        verdict: input.verdict.ok_or(Error::Internal)?,
         coverage: Coverage::FullMr,
         coverage_source_sha: exact.clone(),
         coverage_target_sha: snapshot.cover.target_sha.clone(),
@@ -580,13 +581,13 @@ fn full_review_facts(
 fn selected_threads_facts(
     snapshot: &LedgerSnapshot,
     input: &SubmitReview,
-) -> Result<VersionFacts, AppError> {
-    let parent = snapshot.parent.as_ref().ok_or(AppError::Internal)?;
+) -> Result<VersionFacts, Error> {
+    let parent = snapshot.parent.as_ref().ok_or(Error::Internal)?;
     let batch = snapshot
         .pass
         .as_ref()
         .and_then(|pass| pass.batch.as_ref())
-        .ok_or(AppError::Internal)?;
+        .ok_or(Error::Internal)?;
     Ok(VersionFacts {
         kind: VersionKind::SelectedThreads,
         verdict: input.verdict.unwrap_or(parent.summary.verdict),
@@ -608,8 +609,8 @@ fn update_facts(
     snapshot: &LedgerSnapshot,
     verdict: Option<Verdict>,
     revision: Option<RevisionEvidence>,
-) -> Result<VersionFacts, AppError> {
-    let parent = snapshot.parent.as_ref().ok_or(AppError::Internal)?;
+) -> Result<VersionFacts, Error> {
+    let parent = snapshot.parent.as_ref().ok_or(Error::Internal)?;
     let summary = &parent.summary;
     let verdict = verdict.unwrap_or(summary.verdict);
     let (reviewed, checked_at_ms) = match revision {

@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{
     ContentReference, FileContentRef, FilePosition, HistoryBookmark, NativeHead, NativeHistoryPage,
     NativeNavigation, NativePlan, NativePosition, NavigationQuery, PromptGroup,
@@ -21,9 +21,9 @@ pub(super) fn around(
     anchor: Option<SourceAnchor>,
     limit: u16,
     cancel: &AtomicBool,
-) -> Result<NativeHistoryPage, AppError> {
+) -> Result<NativeHistoryPage, Error> {
     if !(1..=100).contains(&limit) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let current = head(source, None, cancel)?.anchor;
     let complete = current.file.high_water;
@@ -43,13 +43,13 @@ pub(super) fn around(
     };
     let at = if let Some(anchor) = anchor {
         if anchor.generation != current.generation {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         file::verify_position(&source.file, &anchor.file, complete)?;
         let start = anchor.file.offset;
         let end = file::next_line(&source.file, start, complete, &mut budget, cancel)?;
         if !matches_entry(start, end, &mut question_budget) {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         anchor.file
     } else {
@@ -67,9 +67,9 @@ pub(super) fn around(
             offset = ending;
         }
         found.ok_or(if offset < complete {
-            AppError::Unavailable
+            Error::Unavailable
         } else {
-            AppError::NotFound
+            Error::NotFound
         })?
     };
     let before = limit / 2;
@@ -98,7 +98,7 @@ pub(super) fn around(
         cancel,
     )?;
     if !newer.entries.iter().any(|record| record.id == *entry) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     if let Some(mut older) = older {
         older.entries.append(&mut newer.entries);
@@ -112,11 +112,11 @@ pub(super) fn head(
     source: &Source,
     previous: Option<&SourceAnchor>,
     cancel: &AtomicBool,
-) -> Result<NativeHead, AppError> {
+) -> Result<NativeHead, Error> {
     let length = source
         .file
         .metadata()
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
         .len();
     let mut budget = READ_BUDGET;
     let complete = file::end_of_line(&source.file, length, &mut budget, cancel)?;
@@ -128,7 +128,7 @@ pub(super) fn head(
     let position = file::file_position(&source.file, complete, complete)?;
     Ok(NativeHead {
         path: reviewq_utils::fs::AbsolutePath::from_canonical(source.path.clone())
-            .map_err(|_| AppError::Forbidden)?,
+            .map_err(|_| Error::Forbidden)?,
         anchor: SourceAnchor {
             generation,
             file: position,
@@ -141,14 +141,14 @@ pub(super) fn read(
     source: &Source,
     query: NavigationQuery,
     cancel: &AtomicBool,
-) -> Result<NativeNavigation, AppError> {
+) -> Result<NativeNavigation, Error> {
     let anchor = head(source, None, cancel)?.anchor;
     let complete = anchor.file.high_water;
     match query {
         NavigationQuery::Overview { groups, start } => {
             let start = if let Some((start, generation)) = start {
                 if generation != anchor.generation {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 let point = start.bookmark.clone().into_file()?;
                 file::verify_position(&source.file, &point, complete)?;
@@ -175,7 +175,7 @@ pub(super) fn read(
                 || !(1..=50).contains(&limit)
                 || first < start.next_ordinal
             {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             let point = start.bookmark.clone().into_file()?;
             file::verify_position(&source.file, &point, complete)?;
@@ -189,16 +189,16 @@ pub(super) fn extend(
     mut checkpoint: PromptOverviewCheckpoint,
     pinned_start: Option<FilePosition>,
     cancel: &AtomicBool,
-) -> Result<PromptOverviewCheckpoint, AppError> {
+) -> Result<PromptOverviewCheckpoint, Error> {
     let observed = head(source, Some(&checkpoint.anchor), cancel)?;
     if observed.reset {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let file = &source.file;
     let complete = observed.anchor.file.high_water;
     let end = if let Some(point) = pinned_start {
         if point.offset != checkpoint.start_offset {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         file::verify_position(file, &point, complete)?;
         point.high_water
@@ -207,7 +207,7 @@ pub(super) fn extend(
     };
     let from = checkpoint.anchor.file.high_water;
     if end < from {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     for group in &checkpoint.groups {
         let point = group.start.bookmark.clone().into_file()?;
@@ -226,7 +226,7 @@ pub(super) fn extend(
         return Ok(checkpoint);
     }
     let resume = PromptPosition {
-        next_ordinal: checkpoint.total.checked_add(1).ok_or(AppError::Internal)?,
+        next_ordinal: checkpoint.total.checked_add(1).ok_or(Error::Internal)?,
         bookmark: HistoryBookmark::File(file::file_position(file, from, end)?),
     };
     let NativeNavigation::Overview {
@@ -242,7 +242,7 @@ pub(super) fn extend(
         cancel,
     )?
     else {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     };
     checkpoint.groups.extend(groups);
     checkpoint.total = total;
@@ -279,9 +279,9 @@ fn overview(
     groups: u16,
     start: PromptPosition,
     cancel: &AtomicBool,
-) -> Result<NativeNavigation, AppError> {
+) -> Result<NativeNavigation, Error> {
     if !(1..=64).contains(&groups) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let position = start.bookmark.into_file()?;
     let end = position.high_water;
@@ -289,7 +289,7 @@ fn overview(
     let previous = start
         .next_ordinal
         .checked_sub(1)
-        .ok_or(AppError::CursorExpired)?;
+        .ok_or(Error::CursorExpired)?;
     let mut cursor = previous;
     let mut stride = 1_u64;
     let mut checkpoints = Vec::<(u64, u64)>::new();
@@ -300,7 +300,7 @@ fn overview(
             break;
         }
         let next = match lines.next(offset, end, &mut budget) {
-            Err(AppError::PayloadTooLarge) if offset > position.offset => break,
+            Err(Error::PayloadTooLarge) if offset > position.offset => break,
             result => result?,
         };
         if project(source, lines.input(offset, next), 0)
@@ -321,11 +321,11 @@ fn overview(
     if cursor > previous {
         let width = (cursor - previous).div_ceil(u64::from(groups));
         let mut points = checkpoints.into_iter().peekable();
-        let mut sample = points.next().ok_or(AppError::Internal)?;
+        let mut sample = points.next().ok_or(Error::Internal)?;
         let mut first = start.next_ordinal;
         while first <= cursor {
             while points.peek().is_some_and(|(ordinal, _)| *ordinal <= first) {
-                sample = points.next().ok_or(AppError::Internal)?;
+                sample = points.next().ok_or(Error::Internal)?;
             }
             let last = (first + width - 1).min(cursor);
             output.push(PromptGroup {
@@ -355,7 +355,7 @@ fn overview(
         groups: output,
         next: (offset < end)
             .then(|| {
-                Ok::<_, AppError>(PromptPosition {
+                Ok::<_, Error>(PromptPosition {
                     next_ordinal: cursor + 1,
                     bookmark: HistoryBookmark::File(file::file_position(
                         &source.file,
@@ -375,7 +375,7 @@ fn previews(
     first: u64,
     limit: u16,
     cancel: &AtomicBool,
-) -> Result<NativeNavigation, AppError> {
+) -> Result<NativeNavigation, Error> {
     let position = start.bookmark.into_file()?;
     let end = position.high_water;
     let mut offset = position.offset;
@@ -420,7 +420,7 @@ fn previews(
     }
     let next = (offset < end)
         .then(|| {
-            Ok::<_, AppError>(PromptPosition {
+            Ok::<_, Error>(PromptPosition {
                 next_ordinal: ordinal,
                 bookmark: HistoryBookmark::File(file::file_position(&source.file, offset, end)?),
             })
@@ -434,7 +434,7 @@ fn previews(
     })
 }
 
-pub(super) fn plan(source: &Source, cancel: &AtomicBool) -> Result<NativePlan, AppError> {
+pub(super) fn plan(source: &Source, cancel: &AtomicBool) -> Result<NativePlan, Error> {
     let anchor = head(source, None, cancel)?.anchor;
     let complete = anchor.file.high_water;
     let mut offset = complete;
@@ -479,7 +479,7 @@ pub(super) fn plan(source: &Source, cancel: &AtomicBool) -> Result<NativePlan, A
         offset = start;
     }
     if offset != 0 {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(NativePlan {
         generation: anchor.generation,

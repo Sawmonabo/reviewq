@@ -1,4 +1,6 @@
-use crate::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+
+use crate::Error;
 use crate::hosts::MessageBody;
 use crate::sources::ReviewSourceReader;
 use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
@@ -12,28 +14,29 @@ pub struct PublicationRetry {
 }
 
 pub trait PublicationWorkerStore: ActionCommandStore {
-    fn due_publications(&self, limit: u16) -> AppFuture<'_, Vec<ActionWork>>;
-    fn defer_publication(&self, work: ActionWork, reason: &'static str) -> AppFuture<'_, ()>;
+    fn due_publications(&self, limit: u16) -> BoxFuture<'_, Result<Vec<ActionWork>, Error>>;
+    fn defer_publication(
+        &self,
+        work: ActionWork,
+        reason: &'static str,
+    ) -> BoxFuture<'_, Result<(), Error>>;
     fn reserve_publication(
         &self,
         work: ActionWork,
         evidence: PublicationEvidence,
         retry: PublicationRetry,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub async fn run_due_publications(
     store: &dyn PublicationWorkerStore,
     sources: &dyn ReviewSourceReader,
     native: &dyn NativeWorkflowProof,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     for work in store.due_publications(4).await? {
         let result = check(store, sources, native, work).await;
         if let Err(error) = result
-            && !matches!(
-                error,
-                AppError::StaleRevision | AppError::Conflict | AppError::Busy
-            )
+            && !matches!(error, Error::StaleRevision | Error::Conflict | Error::Busy)
         {
             return Err(error);
         }
@@ -46,7 +49,7 @@ async fn check(
     sources: &dyn ReviewSourceReader,
     native: &dyn NativeWorkflowProof,
     work: ActionWork,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let source = match sources.workflow_snapshot(work.identity.clone()).await {
         Ok(source) => source,
         Err(_) => {

@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::followups::{
     self as app, AssessmentPosition, AssessmentSelection, MAX_ASSESSMENTS, MAX_RESULTS,
     ResultPosition,
@@ -74,7 +74,7 @@ pub(super) async fn enrollment(
 
 pub(in crate::entry) fn project_enrollment(
     value: app::Enrollment,
-) -> Result<dto::Enrollment, AppError> {
+) -> Result<dto::Enrollment, Error> {
     Ok(dto::Enrollment {
         preferences: project_preferences(value.preferences)?,
         monitor: value.monitor.map(monitor).transpose()?,
@@ -103,7 +103,7 @@ pub(super) async fn results(
         .as_deref()
         .map(|token| {
             let ResultCursor(time, batch_id) = endpoint.decode_cursor(scope.as_bytes(), token)?;
-            Ok::<_, AppError>(ResultPosition {
+            Ok::<_, Error>(ResultPosition {
                 completed_at_ms: time,
                 batch_id,
             })
@@ -117,7 +117,7 @@ pub(super) async fn results(
         .value
         .has_more
         .then(|| {
-            let item = stored.value.items.last().ok_or(AppError::Internal)?;
+            let item = stored.value.items.last().ok_or(Error::Internal)?;
             let token = endpoint.encode_cursor(
                 scope.as_bytes(),
                 &ResultCursor(item.completed_at_ms, item.batch_id.clone()),
@@ -131,7 +131,7 @@ pub(super) async fn results(
         .into_iter()
         .map(result)
         .collect::<Result<_, _>>()?;
-    let page = Page::new(items, next).ok_or(AppError::Internal)?;
+    let page = Page::new(items, next).ok_or(Error::Internal)?;
     Ok(Json(success(page, stored.cursor)?))
 }
 
@@ -145,10 +145,10 @@ pub(super) async fn assessments(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let limit = query.limit.unwrap_or(50);
     if !(1..=MAX_ASSESSMENTS).contains(&limit) {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let (selection, scope) = match (query.batch_id, query.through_batch_id) {
-        (Some(_), Some(_)) => return Err(AppError::InvalidRequest.into()),
+        (Some(_), Some(_)) => return Err(Error::InvalidRequest.into()),
         (Some(batch), None) => (
             AssessmentSelection::Batch(batch.as_str().to_owned()),
             format!(
@@ -170,7 +170,7 @@ pub(super) async fn assessments(
         .map(|token| {
             let AssessmentCursor(through_batch_id, ordinal, discussion_id) =
                 endpoint.decode_cursor(scope.as_bytes(), token)?;
-            Ok::<_, AppError>(AssessmentPosition {
+            Ok::<_, Error>(AssessmentPosition {
                 through_batch_id,
                 ordinal,
                 discussion_id,
@@ -188,15 +188,15 @@ pub(super) async fn assessments(
         .into_iter()
         .map(|item| {
             let ordinal = item.ordinal;
-            Ok::<_, AppError>((assessment(item)?, ordinal))
+            Ok::<_, Error>((assessment(item)?, ordinal))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut len = items.len();
     loop {
         let prefix = &items[..len];
         let next_cursor = if stored.value.has_more || len < items.len() {
-            let (last, ordinal) = prefix.last().ok_or(AppError::PayloadTooLarge)?;
-            let id = through.as_ref().ok_or(AppError::Internal)?;
+            let (last, ordinal) = prefix.last().ok_or(Error::PayloadTooLarge)?;
+            let id = through.as_ref().ok_or(Error::Internal)?;
             let token = endpoint.encode_cursor(
                 scope.as_bytes(),
                 &AssessmentCursor(
@@ -217,21 +217,21 @@ pub(super) async fn assessments(
             },
             stored.cursor,
         )?;
-        let bytes = serde_json::to_vec(&value).map_err(|_| AppError::Internal)?;
+        let bytes = serde_json::to_vec(&value).map_err(|_| Error::Internal)?;
         if bytes.len() <= MAX_PAGE_BYTES {
             return Response::builder()
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(bytes))
-                .map_err(|_| AppError::Internal.into());
+                .map_err(|_| Error::Internal.into());
         }
         if len <= 1 {
-            return Err(AppError::PayloadTooLarge.into());
+            return Err(Error::PayloadTooLarge.into());
         }
         len /= 2;
     }
 }
 
-fn project_preferences(value: app::Preferences) -> Result<dto::FollowupPreferences, AppError> {
+fn project_preferences(value: app::Preferences) -> Result<dto::FollowupPreferences, Error> {
     Ok(dto::FollowupPreferences {
         automatic: value.automatic,
         auto_review_concurrency: value.concurrency,
@@ -239,12 +239,12 @@ fn project_preferences(value: app::Preferences) -> Result<dto::FollowupPreferenc
     })
 }
 
-fn monitor(value: app::Monitor) -> Result<dto::Monitor, AppError> {
+fn monitor(value: app::Monitor) -> Result<dto::Monitor, Error> {
     let selections = value
         .selections
         .into_iter()
         .map(|item| {
-            Ok::<_, AppError>(dto::SelectedThread {
+            Ok::<_, Error>(dto::SelectedThread {
                 original_note_id: resource(item.original_note_id)?,
                 discussion_id: item.discussion_id.map(resource).transpose()?,
                 reviewer_id: item.reviewer_id.map(resource).transpose()?,
@@ -275,7 +275,7 @@ fn monitor(value: app::Monitor) -> Result<dto::Monitor, AppError> {
     })
 }
 
-fn batch(value: app::Batch) -> Result<dto::Batch, AppError> {
+fn batch(value: app::Batch) -> Result<dto::Batch, Error> {
     Ok(dto::Batch {
         batch_id: resource(value.id)?,
         run_id: value.run,
@@ -301,7 +301,7 @@ fn batch(value: app::Batch) -> Result<dto::Batch, AppError> {
     })
 }
 
-fn result(value: app::ResultSummary) -> Result<dto::ResultSummary, AppError> {
+fn result(value: app::ResultSummary) -> Result<dto::ResultSummary, Error> {
     Ok(dto::ResultSummary {
         batch_id: resource(value.batch_id)?,
         run_id: value.run,
@@ -323,7 +323,7 @@ fn result(value: app::ResultSummary) -> Result<dto::ResultSummary, AppError> {
     })
 }
 
-fn assessment(value: app::Assessment) -> Result<dto::FollowupAssessment, AppError> {
+fn assessment(value: app::Assessment) -> Result<dto::FollowupAssessment, Error> {
     Ok(dto::FollowupAssessment {
         batch_id: resource(value.batch_id)?,
         receipt_id: value
@@ -352,12 +352,12 @@ pub(super) fn project_result_kind(value: app::ResultKind) -> dto::ResultKind {
     }
 }
 
-fn resource(value: impl AsRef<str>) -> Result<ResourceId, AppError> {
-    ResourceId::new(value.as_ref()).map_err(|_| AppError::Internal)
+fn resource(value: impl AsRef<str>) -> Result<ResourceId, Error> {
+    ResourceId::new(value.as_ref()).map_err(|_| Error::Internal)
 }
-fn cursor(value: String) -> Result<PageCursor, AppError> {
-    PageCursor::new(&value).map_err(|_| AppError::Internal)
+fn cursor(value: String) -> Result<PageCursor, Error> {
+    PageCursor::new(&value).map_err(|_| Error::Internal)
 }
-fn time(value: i64) -> Result<Timestamp, AppError> {
-    Timestamp::from_unix_milliseconds(value).ok_or(AppError::Internal)
+fn time(value: i64) -> Result<Timestamp, Error> {
+    Timestamp::from_unix_milliseconds(value).ok_or(Error::Internal)
 }

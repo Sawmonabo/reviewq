@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::settings::scope::{NativeSkill, WorkspaceScope};
 
@@ -27,7 +28,10 @@ impl NativeSkillOption {
 }
 
 pub trait NativeSkillReader: Send + Sync {
-    fn skills(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeSkillOption>>;
+    fn skills(
+        &self,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'_, Result<Vec<NativeSkillOption>, Error>>;
 }
 
 #[derive(Default)]
@@ -39,15 +43,15 @@ pub struct NativeSkills {
 impl NativeSkills {
     /// The skill reader of `provider`: `PreconditionFailed` when this installation has none
     /// set up, which no retry changes.
-    pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeSkillReader, AppError> {
+    pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeSkillReader, Error> {
         match provider {
             HostProvider::Codex => self.codex.as_deref(),
             HostProvider::Claude => self.claude.as_deref(),
         }
-        .ok_or(AppError::PreconditionFailed)
+        .ok_or(Error::PreconditionFailed)
     }
 
-    pub async fn verify(&self, scope: &WorkspaceScope) -> Result<(), AppError> {
+    pub async fn verify(&self, scope: &WorkspaceScope) -> Result<(), Error> {
         for repository in &scope.repositories {
             for (provider, skill) in [
                 (
@@ -60,13 +64,10 @@ impl NativeSkills {
                 ),
             ] {
                 if let Some(skill) = skill {
-                    let checkout = repository
-                        .checkout
-                        .as_ref()
-                        .ok_or(AppError::InvalidRequest)?;
+                    let checkout = repository.checkout.as_ref().ok_or(Error::InvalidRequest)?;
                     let skills = self.reader(provider)?.skills(checkout.root.clone()).await?;
                     if !skills.iter().any(|option| &option.skill == skill) {
-                        return Err(AppError::NotFound);
+                        return Err(Error::NotFound);
                     }
                 }
             }

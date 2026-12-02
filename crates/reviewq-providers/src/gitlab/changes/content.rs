@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     PatchBytes, PatchContent, PatchFile, PatchRange, PatchRead, PatchRevision, PatchSourcePage,
     PatchSourceRequest, PatchSourceTarget, PatchSourceWindow,
@@ -36,7 +37,7 @@ impl GitLab {
         &self,
         source: MrIdentity,
         request: PatchSourceRequest,
-    ) -> Result<PatchSourcePage, AppError> {
+    ) -> Result<PatchSourcePage, Error> {
         let _permit = reviewq_utils::wait::permit_until(
             &self.patches.source_reads,
             tokio::time::Instant::now() + LONG,
@@ -55,18 +56,18 @@ impl GitLab {
                 PatchRead::Source(request.target),
             )
             .await?;
-        let metrics = patch.file.metrics.ok_or(AppError::Unavailable)?;
+        let metrics = patch.file.metrics.ok_or(Error::Unavailable)?;
         if metrics.etag != request.etag {
             self.patches.discard_stale(&key, &request.etag).await;
-            return Err(AppError::PreconditionFailed);
+            return Err(Error::PreconditionFailed);
         }
         let window = patch.body.source_window(request.target).await;
-        if matches!(window, Err(AppError::PreconditionFailed)) {
+        if matches!(window, Err(Error::PreconditionFailed)) {
             self.patches.discard_stale(&key, &metrics.etag).await;
         }
         let window = window?;
         if window.total.byte != metrics.byte_length || window.total.row != metrics.line_count {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         Ok(PatchSourcePage {
             revision: patch.revision,
@@ -82,8 +83,8 @@ impl GitLab {
         revision: String,
         file: String,
         read: PatchRead,
-    ) -> Result<PatchBytes, AppError> {
-        let ordinal = ordinal(&file).ok_or(AppError::InvalidRequest)?;
+    ) -> Result<PatchBytes, Error> {
+        let ordinal = ordinal(&file).ok_or(Error::InvalidRequest)?;
         let current = self.patch_revision(&source, Some(&revision)).await?;
         let key = Key {
             source: source.clone(),
@@ -103,7 +104,7 @@ impl GitLab {
         };
         let slot = match self.patches.slot(key).await {
             Ok(slot) => slot,
-            Err(AppError::Busy) => {
+            Err(Error::Busy) => {
                 selection.policy = BodyPolicy::Uncached;
                 let (file, body) = self.read_selected(ordinal, &selection).await?;
                 return self.patch_bytes(current, file, Arc::new(body), selection);
@@ -122,7 +123,7 @@ impl GitLab {
         &self,
         ordinal: u32,
         selection: &Selection,
-    ) -> Result<(PatchFile, Body), AppError> {
+    ) -> Result<(PatchFile, Body), Error> {
         let (scan, _) = self.scan_diffs(ordinal, 1, selection).await?;
         self.patch_revision(&selection.source, Some(&selection.revision))
             .await?;
@@ -133,9 +134,9 @@ impl GitLab {
             .iter()
             .any(|row| Some(row.id.as_str()) == selection.preferred.as_deref())
         {
-            Err(AppError::Unavailable)
+            Err(Error::Unavailable)
         } else {
-            Err(AppError::NotFound)
+            Err(Error::NotFound)
         }
     }
 
@@ -145,14 +146,14 @@ impl GitLab {
         file: PatchFile,
         body: Arc<Body>,
         mut selection: Selection,
-    ) -> Result<PatchBytes, AppError> {
+    ) -> Result<PatchBytes, Error> {
         let body: Arc<dyn PatchContent> = if body.is_window() {
-            let metrics = file.metrics.as_ref().ok_or(AppError::Unavailable)?;
-            let ordinal = ordinal(&file.id).ok_or(AppError::Internal)?;
+            let metrics = file.metrics.as_ref().ok_or(Error::Unavailable)?;
+            let ordinal = ordinal(&file.id).ok_or(Error::Internal)?;
             selection.policy = BodyPolicy::ReadAhead;
             selection.preferred = Some(file.id.clone());
             selection.default = false;
-            let index = body.index().ok_or(AppError::Internal)?.clone();
+            let index = body.index().ok_or(Error::Internal)?.clone();
             let mut provider = self.clone();
             provider.patches = self.patches.refetch_only();
             Arc::new(RereadPatch {
@@ -184,14 +185,17 @@ impl PatchContent for RereadPatch {
         offset <= self.length && length <= self.length - offset
     }
 
-    fn read(&self, offset: usize, length: usize) -> AppFuture<'_, Vec<u8>> {
+    fn read(&self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         Box::pin(async move {
             let mut window = self.window.lock().await;
             self.read_cached(&mut window, offset, length).await
         })
     }
 
-    fn source_window(&self, target: PatchSourceTarget) -> AppFuture<'_, PatchSourceWindow> {
+    fn source_window(
+        &self,
+        target: PatchSourceTarget,
+    ) -> BoxFuture<'_, Result<PatchSourceWindow, Error>> {
         Box::pin(async move {
             let mut window = self.window.lock().await;
             let mut reader = RereadSource {
@@ -204,7 +208,7 @@ impl PatchContent for RereadPatch {
 }
 
 impl SourceRead for RereadSource<'_> {
-    fn read(&mut self, offset: usize, length: usize) -> AppFuture<'_, Vec<u8>> {
+    fn read(&mut self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         Box::pin(self.patch.read_cached(self.window, offset, length))
     }
 }
@@ -215,9 +219,9 @@ impl RereadPatch {
         window: &mut Arc<Body>,
         offset: usize,
         length: usize,
-    ) -> Result<Vec<u8>, AppError> {
+    ) -> Result<Vec<u8>, Error> {
         if !self.covers(offset, length) || length > READ_AHEAD_BYTES {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         if !window.covers(offset, length) {
             // The floor, checkpoint replay and packet all use this same verified
@@ -247,7 +251,7 @@ impl RereadPatch {
             if !file.metrics.is_some_and(|metrics| {
                 metrics.etag == self.etag && metrics.byte_length == self.length
             }) {
-                return Err(AppError::PreconditionFailed);
+                return Err(Error::PreconditionFailed);
             }
             *window = Arc::new(fresh);
         }

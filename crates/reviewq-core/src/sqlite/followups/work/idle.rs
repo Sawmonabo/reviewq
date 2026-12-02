@@ -3,7 +3,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
 use super::emit;
-use crate::access::AppError;
+use crate::Error;
 use crate::followups::ExecutingCheck;
 use crate::sqlite::queue::{lead_for_run, parse};
 
@@ -12,7 +12,7 @@ const AWAITING_IDLE: &str = "
     AND (r.state='open' AND b.holds_slot=1 AND b.hold_reason='followup_native_input_required'
          OR r.state IN ('closed','merged') OR b.hold_reason='followup_reconciliation_pending')";
 
-pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, AppError> {
+pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, Error> {
     let sql = format!(
         "SELECT b.batch_id,b.run_id,b.lead_session_key,coalesce(b.continuation_turn_id,b.native_turn_id)
            FROM followup_batches b JOIN reviews r USING(review_id)
@@ -45,13 +45,10 @@ pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, AppError> {
     Ok(output)
 }
 
-pub(super) fn observe(
-    tx: &mut WriteTransaction<'_>,
-    check: ExecutingCheck,
-) -> Result<(), AppError> {
+pub(super) fn observe(tx: &mut WriteTransaction<'_>, check: ExecutingCheck) -> Result<(), Error> {
     let lead = &check.lead;
     if lead_for_run(tx, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let sql = format!(
         "UPDATE followup_batches AS x SET holds_slot=0,
@@ -72,7 +69,7 @@ pub(super) fn observe(
             lead.run_id().as_str(),
             lead.session_key().as_str(),
             check.turn.as_str(),
-            unix_millis().ok_or(AppError::Internal)?
+            unix_millis().ok_or(Error::Internal)?
         ],
     )?;
     if updated != 0 {
@@ -80,7 +77,7 @@ pub(super) fn observe(
             tx,
             lead.review_id(),
             &check.batch_id,
-            unix_millis().ok_or(AppError::Internal)?,
+            unix_millis().ok_or(Error::Internal)?,
         )?;
         emit(tx, lead.review_id(), lead.run_id())?;
     }

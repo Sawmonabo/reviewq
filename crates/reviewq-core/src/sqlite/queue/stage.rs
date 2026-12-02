@@ -7,7 +7,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::queue::stage::{WorkspaceEvidence, classify_review, queue_state};
 use crate::sources::{DiscussionNoteTime, WorkflowSnapshot};
 use crate::sqlite::workspace::advance_queue;
@@ -68,7 +68,7 @@ pub(crate) fn observe_source(
     settings: Revision,
     source: &WorkflowSnapshot,
     reviewers: &BTreeSet<u64>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM notification_gitlab_observations n WHERE n.review_id=?1 AND n.observed_at_ms>?2)",
         params![review.as_str(), source.observed_at_ms],
@@ -153,7 +153,7 @@ pub(crate) fn observe_signals(
     observed_at: i64,
     approval: Option<bool>,
     comments: Option<ObservedComments>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let comments = comments.as_ref();
     let changed = tx.prepare_cached(
         "INSERT INTO review_source_signals
@@ -213,7 +213,7 @@ fn observe_reviewer_activity(
     head: &GitSha,
     observed_at: i64,
     latest_comment: Option<i64>,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let changed = db.prepare_cached(
         "INSERT INTO review_reviewer_activity VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(review_id) DO UPDATE SET settings_revision=?2,source_sha=?3,

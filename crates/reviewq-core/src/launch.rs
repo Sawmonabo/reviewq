@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, InputId, ReviewId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::ledger::readback::append_rule;
 use crate::queue::ReviewSource;
@@ -21,12 +22,12 @@ pub use effects::{
     Blocked, Cause, ClaudeLaunchLocator, Entered, InLine, LaunchClaim, LaunchDoor, LaunchLine,
     LaunchProgress, LaunchReadback, LaunchReceipt, LaunchRecord, LaunchRequest, LaunchStart,
     LaunchStore, NativeLaunchResult, NativeLauncher, NativeLaunchers, ObservedLaunchSettings,
-    QueuedCancel, QueuedLaunch, Stage as LaunchStage, passing,
+    QueuedCancel, QueuedLaunch, Stage as LaunchStage,
 };
 pub use readback::NeverStartedReads;
 
 pub trait NativeModelReader: Send + Sync {
-    fn models(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeModel>>;
+    fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>>;
 }
 
 #[derive(Default)]
@@ -38,12 +39,12 @@ pub struct NativeModels {
 impl NativeModels {
     /// The model reader of `provider`: `PreconditionFailed` when this installation has none
     /// set up, which no retry changes.
-    pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeModelReader, AppError> {
+    pub fn reader(&self, provider: HostProvider) -> Result<&dyn NativeModelReader, Error> {
         match provider {
             HostProvider::Codex => self.codex.as_deref(),
             HostProvider::Claude => self.claude.as_deref(),
         }
-        .ok_or(AppError::PreconditionFailed)
+        .ok_or(Error::PreconditionFailed)
     }
 }
 
@@ -182,9 +183,9 @@ pub struct LaunchPreparation {
 }
 
 impl LaunchPreparation {
-    pub fn select(self, selection: LaunchSelection) -> Result<LaunchInput, AppError> {
+    pub fn select(self, selection: LaunchSelection) -> Result<LaunchInput, Error> {
         if self.source.state != MergeRequestState::Open {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         validate_text(selection.context.as_deref(), 16 * 1024, true)?;
         validate_text(selection.model.as_deref(), 256, false)?;
@@ -205,15 +206,15 @@ impl LaunchPreparation {
                 let mut available = self.skills.iter().map(|option| &option.skill).filter(|skill| {
                     skill.name == name && path.as_ref().is_none_or(|path| *path == skill.path)
                 });
-                let skill = available.next().ok_or(AppError::NotFound)?.clone();
+                let skill = available.next().ok_or(Error::NotFound)?.clone();
                 if available.next().is_some() {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 Invocation::Skill { skill, args }
             }
             None => match self.default_skill {
                 Some(skill) if self.skills.iter().any(|option| option.skill == skill) => Invocation::Skill { skill, args: None },
-                Some(_) => return Err(AppError::StaleRevision),
+                Some(_) => return Err(Error::StaleRevision),
                 None => Invocation::Custom { prompt: "Review the selected merge request and explain the evidence for your findings.".into() },
             },
         };
@@ -236,22 +237,22 @@ fn select_model(
     models: &[NativeModel],
     requested: Option<&str>,
     effort: Option<&str>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let matches = |model: &&NativeModel| requested.map_or(model.is_default, |id| model.id == id);
     if requested.is_none() && effort.is_none() {
         return Ok(());
     }
     let mut choices = models.iter().filter(matches);
-    let model = choices.next().ok_or(AppError::NotFound)?;
+    let model = choices.next().ok_or(Error::NotFound)?;
     if choices.next().is_some()
         || effort.is_some_and(|wanted| !model.efforts.iter().any(|advertised| advertised == wanted))
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(())
 }
 
-fn validate_text(text: Option<&str>, limit: usize, multiline: bool) -> Result<(), AppError> {
+fn validate_text(text: Option<&str>, limit: usize, multiline: bool) -> Result<(), Error> {
     if text.is_some_and(|text| {
         text.trim().is_empty()
             || text.len() > limit
@@ -259,7 +260,7 @@ fn validate_text(text: Option<&str>, limit: usize, multiline: bool) -> Result<()
                 .chars()
                 .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\n' | '\r' | '\t')))
     }) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(())
 }

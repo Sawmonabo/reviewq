@@ -4,10 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::launch::{self as app, LaunchRecord};
 use reviewq_protocol::ids::{ReviewId, SubmissionId};
+use reviewq_utils::text::with_full_stop;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
@@ -30,7 +32,7 @@ pub(in crate::entry) enum Unsaved {
     /// Holding a slot, in line since then: being checked or claimed.
     Starting(i64),
     /// Ended with nothing saved, for this reason.
-    Refused(AppError),
+    Refused(Error),
     /// Never entered, or ended unsaved so long ago that the reason is gone.
     Unknown,
 }
@@ -61,7 +63,7 @@ pub(in crate::entry) async fn find(
     actor: Actor,
     review: &ReviewId,
     submission: &SubmissionId,
-) -> Result<Found, AppError> {
+) -> Result<Found, Error> {
     let record = entry
         .store
         .launch_record(actor.clone(), Some(review.clone()), submission.clone())
@@ -106,7 +108,7 @@ const LAST_PAUSE: Duration = Duration::from_secs(60);
 /// Once the service is operational, enters again, in the order they first entered, the
 /// launches a restart found saved in line, each rebuilt from its saved request as its door
 /// reads a new one. One refused for good leaves the saved line with one line in the journal:
-/// it cannot be rebuilt, or entering it failed as no retry changes (`app::passing` says which).
+/// it cannot be rebuilt, or entering it failed as no retry changes (`Error::retryable` says which).
 /// One refused for a passing reason, such as a busy store, stays saved and is entered in a
 /// later round, and so is the whole line when it cannot be read, until every one is in line.
 /// A launch entered already in an earlier round is joined, which starts nothing.
@@ -142,7 +144,8 @@ pub(in crate::entry) async fn resume_saved(
                     "{left} launches saved in line could not enter it again yet; ReviewQ tries again by itself."
                 ),
                 Err(error) => eprintln!(
-                    "ReviewQ could not read its saved line of launches yet ({error}); it tries again by itself."
+                    "ReviewQ could not read its saved line of launches yet. {} It tries again by itself.",
+                    with_full_stop(&error.to_string())
                 ),
             }
             waited = true;
@@ -174,14 +177,14 @@ async fn enter_saved(entry: &Entry, saved: Vec<app::QueuedLaunch>) -> usize {
         };
         let reason = match entered {
             Ok(Started::Lined(_)) => continue,
-            Ok(Started::Saved(_)) => "its attempt was saved already".to_owned(),
-            Err(error) if app::passing(&error) => {
+            Ok(Started::Saved(_)) => "Its attempt was saved already.".to_owned(),
+            Err(error) if error.retryable() => {
                 left += 1;
                 continue;
             }
-            Err(error) => error.to_string(),
+            Err(error) => with_full_stop(&error.to_string()),
         };
-        eprintln!("Launch {submission} saved in line was not entered again ({reason}).");
+        eprintln!("Launch {submission} saved in line was not entered again. {reason}");
         if entry.store.dequeue_launch(actor, submission).await.is_err() {
             left += 1;
         }
@@ -190,7 +193,7 @@ async fn enter_saved(entry: &Entry, saved: Vec<app::QueuedLaunch>) -> usize {
 }
 
 /// The command `request` was saved for, read as its door reads a new request.
-fn rebuild(request: &app::LaunchRequest) -> Result<LaunchCommand, AppError> {
+fn rebuild(request: &app::LaunchRequest) -> Result<LaunchCommand, Error> {
     let command = match request.door {
         app::LaunchDoor::Dashboard => dashboard_command(request.request.as_bytes())?,
         app::LaunchDoor::Agent => agent_command(&request.request, request.review.clone())?,
@@ -200,7 +203,7 @@ fn rebuild(request: &app::LaunchRequest) -> Result<LaunchCommand, AppError> {
         || command.review != request.review
         || command.submission != request.submission
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(command)
 }

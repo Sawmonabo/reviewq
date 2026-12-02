@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_store::WriteTransaction;
@@ -5,7 +6,9 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture, Service, SourceProblem};
+use crate::Error;
+use crate::access::{Actor, GITLAB, JIRA};
+use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::MrIdentity;
@@ -24,13 +27,13 @@ impl SourceRefreshStore for Core {
         &self,
         actor: Actor,
         settings: Revision,
-    ) -> AppFuture<'_, Snapshot<SourceSync>> {
+    ) -> BoxFuture<'_, Result<Snapshot<SourceSync>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
                 .read(move |db| {
                     if settings_revision(db)? != settings {
-                        return Err(AppError::StaleRevision);
+                        return Err(Error::StaleRevision);
                     }
                     snapshot(db, read_sync(db, settings)?)
                 })
@@ -38,12 +41,16 @@ impl SourceRefreshStore for Core {
         })
     }
 
-    fn begin_refresh(&self, actor: Actor, revision: Revision) -> AppFuture<'_, RefreshAdmission> {
+    fn begin_refresh(
+        &self,
+        actor: Actor,
+        revision: Revision,
+    ) -> BoxFuture<'_, Result<RefreshAdmission, Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
                 operator(&actor)?;
                 if settings_revision(tx)? != revision {
-                    return Err(AppError::StaleRevision);
+                    return Err(Error::StaleRevision);
                 }
                 let current = tx.query_row(
                     "SELECT attempt FROM source_refresh WHERE settings_revision=?1 AND active=1",
@@ -52,7 +59,7 @@ impl SourceRefreshStore for Core {
                 if let Some(id) = current {
                     return Ok(RefreshAdmission { receipt: receipt(tx,cursor(id)?)?, started:false });
                 }
-                let now = unix_millis().ok_or(AppError::Internal)?;
+                let now = unix_millis().ok_or(Error::Internal)?;
                 tx.execute(
                     "UPDATE source_refresh_receipts SET state='superseded',finished_at_ms=?1
                      WHERE state='running'", [now],
@@ -89,7 +96,7 @@ impl SourceRefreshStore for Core {
         &self,
         actor: Actor,
         id: EventCursor,
-    ) -> AppFuture<'_, Snapshot<RefreshReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<RefreshReceipt>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store().read(move |db| receipt(db, id)).await
@@ -100,7 +107,7 @@ impl SourceRefreshStore for Core {
         &self,
         attempt: RefreshAttempt,
         result: Result<SourceObservation, SourceFailure>,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write_prepared(
@@ -117,12 +124,15 @@ impl SourceRefreshStore for Core {
         })
     }
 
-    fn retained_reviews(&self, attempt: RefreshAttempt) -> AppFuture<'_, Vec<MrIdentity>> {
+    fn retained_reviews(
+        &self,
+        attempt: RefreshAttempt,
+    ) -> BoxFuture<'_, Result<Vec<MrIdentity>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
                     if settings_revision(db)? != attempt.settings_revision {
-                        return Err(AppError::StaleRevision);
+                        return Err(Error::StaleRevision);
                     }
                     let mut query = db.prepare_cached(
                         "SELECT origin,project_id,iid FROM reviews AS r
@@ -135,7 +145,7 @@ impl SourceRefreshStore for Core {
                     let mut retained = Vec::new();
                     while let Some(row) = rows.next()? {
                         if retained.len() >= MAX_PUBLICATION_REVIEWS {
-                            return Err(AppError::PayloadTooLarge);
+                            return Err(Error::PayloadTooLarge);
                         }
                         retained.push(identity(row, 0)?);
                     }
@@ -148,17 +158,17 @@ impl SourceRefreshStore for Core {
     fn loaded_sprint_catalog(
         &self,
         attempt: RefreshAttempt,
-    ) -> AppFuture<'_, Vec<crate::sources::ScopedSprint>> {
+    ) -> BoxFuture<'_, Result<Vec<crate::sources::ScopedSprint>, Error>> {
         Box::pin(async move {
             self.store().read(move |db|{
-                if settings_revision(db)?!=attempt.settings_revision { return Err(AppError::StaleRevision); }
+                if settings_revision(db)?!=attempt.settings_revision { return Err(Error::StaleRevision); }
                 let mut query=db.prepare_cached("SELECT board_id,sprint_id,label FROM loaded_sprints ORDER BY board_id,sprint_id")?;
                 let mut rows=query.query([])?;
                 let mut sprints=Vec::new();
                 while let Some(row)=rows.next()? {
                     sprints.push(crate::sources::ScopedSprint {
-                        board:row.get::<_,i64>(0)?.try_into().map_err(|_|AppError::Internal)?,
-                        id:row.get::<_,i64>(1)?.try_into().map_err(|_|AppError::Internal)?,
+                        board:row.get::<_,i64>(0)?.try_into().map_err(|_|Error::Internal)?,
+                        id:row.get::<_,i64>(1)?.try_into().map_err(|_|Error::Internal)?,
                         label:row.get(2)?,active:false,
                     });
                 }
@@ -167,7 +177,7 @@ impl SourceRefreshStore for Core {
         })
     }
 
-    fn recover_refresh(&self, actor: Actor) -> AppFuture<'_, ()> {
+    fn recover_refresh(&self, actor: Actor) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
                 operator(&actor)?;
@@ -177,7 +187,7 @@ impl SourceRefreshStore for Core {
                 )?;
                 tx.execute(
                     "UPDATE source_refresh_receipts SET state='failed',error='interrupted',finished_at_ms=?1
-                     WHERE state='running'",[unix_millis().ok_or(AppError::Internal)?],
+                     WHERE state='running'",[unix_millis().ok_or(Error::Internal)?],
                 )?;
                 if updated != 0 {
                     crate::events::record(tx, &[ResourceKey::QueueSync])?;
@@ -193,8 +203,8 @@ fn finish(
     tx: &mut WriteTransaction<'_>,
     attempt: RefreshAttempt,
     result: Result<SourceObservation, SourceFailure>,
-) -> Result<(), AppError> {
-    let now = unix_millis().ok_or(AppError::Internal)?;
+) -> Result<(), Error> {
+    let now = unix_millis().ok_or(Error::Internal)?;
     if settings_revision(tx)? != attempt.settings_revision {
         return supersede(tx, attempt, now);
     }
@@ -237,7 +247,7 @@ fn finish(
         ],
     )?;
     if written != 1 {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     }
     crate::events::record(tx, &[ResourceKey::QueueSync])?;
     Ok(())
@@ -247,7 +257,7 @@ fn supersede(
     tx: &mut WriteTransaction<'_>,
     attempt: RefreshAttempt,
     now: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let changed = tx.execute(
         "UPDATE source_refresh_receipts SET state='superseded',finished_at_ms=?2 WHERE id=?1 AND state='running'",
         params![attempt.id.as_sqlite_integer(),now],
@@ -262,45 +272,42 @@ fn supersede(
     Ok(())
 }
 
-fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>, AppError> {
+fn receipt(db: &Connection, id: EventCursor) -> Result<Snapshot<RefreshReceipt>, Error> {
     let value = db.query_row(
         "SELECT settings_revision,state,finished_at_ms,total_rows,error FROM source_refresh_receipts WHERE id=?1",
         [id.as_sqlite_integer()],|row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,
             row.get::<_,Option<i64>>(2)?,row.get::<_,Option<i64>>(3)?,row.get::<_,Option<String>>(4)?)),
-    ).optional()?.ok_or(AppError::NotFound)?;
+    ).optional()?.ok_or(Error::NotFound)?;
     let state = match value.1.as_str() {
         "running" => RefreshState::Running,
         "succeeded" => RefreshState::Succeeded,
         "failed" => RefreshState::Failed,
         "superseded" => RefreshState::Superseded,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     snapshot(
         db,
         RefreshReceipt {
             attempt: RefreshAttempt {
                 id,
-                settings_revision: Revision::try_from(value.0).map_err(|_| AppError::Internal)?,
+                settings_revision: Revision::try_from(value.0).map_err(|_| Error::Internal)?,
             },
             state,
             finished_at_ms: value.2,
             total_rows: value
                 .3
-                .map(|count| count.try_into().map_err(|_| AppError::Internal))
+                .map(|count| count.try_into().map_err(|_| Error::Internal))
                 .transpose()?,
             error: value.4.as_deref().map(parse_failure).transpose()?,
         },
     )
 }
 
-fn cursor(value: i64) -> Result<EventCursor, AppError> {
-    EventCursor::try_from(value).map_err(|_| AppError::Internal)
+fn cursor(value: i64) -> Result<EventCursor, Error> {
+    EventCursor::try_from(value).map_err(|_| Error::Internal)
 }
 
-pub(crate) fn read_sync(
-    connection: &Connection,
-    revision: Revision,
-) -> Result<SourceSync, AppError> {
+pub(crate) fn read_sync(connection: &Connection, revision: Revision) -> Result<SourceSync, Error> {
     let state = connection
         .query_row(
             "SELECT started_at_ms,last_success_at_ms,active,error FROM source_refresh
@@ -331,48 +338,51 @@ pub(crate) fn read_sync(
 /// The stored label of each failure, in the schema's `CHECK` lists. A Settings address
 /// refusal never comes from a refresh, so it stores as `unavailable`.
 fn failure_label(error: SourceFailure) -> &'static str {
-    use SourceProblem::{Address, BotCheck, GatewayPage, Refused, RefusedPage, Wait, WrongAddress};
+    use ProblemKind::{BotCheck, GatewayPage, RateLimited, Refused, RefusedPage, WrongAddress};
     match error {
-        SourceFailure::Unavailable | SourceFailure::Source(Address(_)) => "unavailable",
+        SourceFailure::Unavailable => "unavailable",
         SourceFailure::TooLarge => "too_large",
         SourceFailure::Interrupted => "interrupted",
         SourceFailure::CatchingUp => "catching_up",
-        SourceFailure::Source(problem) => match problem {
-            Refused(Service::GitLab) => "gitlab_refused",
-            Refused(Service::Jira) => "jira_refused",
-            WrongAddress(Service::GitLab) => "gitlab_wrong_address",
-            WrongAddress(Service::Jira) => "jira_wrong_address",
-            GatewayPage => "jira_gateway_page",
-            BotCheck(Service::GitLab) => "gitlab_bot_check",
-            BotCheck(Service::Jira) => "jira_bot_check",
-            RefusedPage(Service::GitLab) => "gitlab_refused_page",
-            RefusedPage(Service::Jira) => "jira_refused_page",
-            Wait(Service::GitLab, _) => "gitlab_wait",
-            Wait(Service::Jira, _) => "jira_wait",
-            Address(_) => "unavailable",
+        SourceFailure::Source { provider, kind } => match (provider, kind) {
+            ("gitlab", Refused) => "gitlab_refused",
+            ("jira", Refused) => "jira_refused",
+            ("gitlab", WrongAddress) => "gitlab_wrong_address",
+            ("jira", WrongAddress) => "jira_wrong_address",
+            ("jira", GatewayPage) => "jira_gateway_page",
+            ("gitlab", BotCheck) => "gitlab_bot_check",
+            ("jira", BotCheck) => "jira_bot_check",
+            ("gitlab", RefusedPage) => "gitlab_refused_page",
+            ("jira", RefusedPage) => "jira_refused_page",
+            ("gitlab", RateLimited) => "gitlab_wait",
+            ("jira", RateLimited) => "jira_wait",
+            _ => "unavailable",
         },
     }
 }
 
-fn parse_failure(value: &str) -> Result<SourceFailure, AppError> {
-    use SourceProblem::{BotCheck, GatewayPage, Refused, RefusedPage, Wait, WrongAddress};
-    let problem = match value {
+fn parse_failure(value: &str) -> Result<SourceFailure, Error> {
+    use ProblemKind::{BotCheck, GatewayPage, RateLimited, Refused, RefusedPage, WrongAddress};
+    let (texts, kind) = match value {
         "unavailable" => return Ok(SourceFailure::Unavailable),
         "too_large" => return Ok(SourceFailure::TooLarge),
         "interrupted" => return Ok(SourceFailure::Interrupted),
         "catching_up" => return Ok(SourceFailure::CatchingUp),
-        "gitlab_refused" => Refused(Service::GitLab),
-        "jira_refused" => Refused(Service::Jira),
-        "gitlab_wrong_address" => WrongAddress(Service::GitLab),
-        "jira_wrong_address" => WrongAddress(Service::Jira),
-        "jira_gateway_page" => GatewayPage,
-        "gitlab_bot_check" => BotCheck(Service::GitLab),
-        "jira_bot_check" => BotCheck(Service::Jira),
-        "gitlab_refused_page" => RefusedPage(Service::GitLab),
-        "jira_refused_page" => RefusedPage(Service::Jira),
-        "gitlab_wait" => Wait(Service::GitLab, None),
-        "jira_wait" => Wait(Service::Jira, None),
-        _ => return Err(AppError::Internal),
+        "gitlab_refused" => (&GITLAB, Refused),
+        "jira_refused" => (&JIRA, Refused),
+        "gitlab_wrong_address" => (&GITLAB, WrongAddress),
+        "jira_wrong_address" => (&JIRA, WrongAddress),
+        "jira_gateway_page" => (&JIRA, GatewayPage),
+        "gitlab_bot_check" => (&GITLAB, BotCheck),
+        "jira_bot_check" => (&JIRA, BotCheck),
+        "gitlab_refused_page" => (&GITLAB, RefusedPage),
+        "jira_refused_page" => (&JIRA, RefusedPage),
+        "gitlab_wait" => (&GITLAB, RateLimited),
+        "jira_wait" => (&JIRA, RateLimited),
+        _ => return Err(Error::Internal),
     };
-    Ok(SourceFailure::Source(problem))
+    Ok(SourceFailure::Source {
+        provider: texts.provider,
+        kind,
+    })
 }

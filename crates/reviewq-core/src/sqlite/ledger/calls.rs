@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::rows::{finding_id, from_json, note_key, note_title, revision};
-use crate::access::AppError;
+use crate::Error;
 use crate::followups::NextAction;
 use crate::ledger::{Caller, ClosingSummary, HoldReceipt, NoteKey, RecordReceipt, SubmitReceipt};
 use crate::reports::Assessment;
@@ -23,7 +23,7 @@ pub(super) fn replay(
     caller: &Caller,
     tool: Tool,
     target: &str,
-) -> Result<Option<(Value, Revision)>, AppError> {
+) -> Result<Option<(Value, Revision)>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT run_id, tool, target, result, sequence FROM ledger_calls
          WHERE provider=?1 AND native_session=?2 AND call_id=?3",
@@ -53,9 +53,9 @@ pub(super) fn replay(
         || stored_tool != tool.as_str()
         || stored_target != target
     {
-        return Err(AppError::IdempotencyConflict);
+        return Err(Error::IdempotencyConflict);
     }
-    let sequence = Revision::try_from(sequence).map_err(|_| AppError::Internal)?;
+    let sequence = Revision::try_from(sequence).map_err(|_| Error::Internal)?;
     Ok(Some((from_json(&result)?, sequence)))
 }
 
@@ -85,7 +85,7 @@ pub(super) fn store(
     target: &str,
     sequence: Revision,
     result: &Value,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     db.prepare_cached(&format!(
         "INSERT INTO ledger_calls(provider, native_session, call_id, run_id, tool, target,
            native_turn_id, sequence, ordinal, result)
@@ -112,7 +112,7 @@ pub(super) fn store(
 pub(super) fn last_closing(
     db: &Connection,
     run: &str,
-) -> Result<Option<(String, i64, i64)>, AppError> {
+) -> Result<Option<(String, i64, i64)>, Error> {
     // The name is written into the SQL, not bound, so SQLite uses `ledger_call_closing`.
     Ok(db
         .prepare_cached(&format!(
@@ -140,7 +140,7 @@ pub(super) fn receipt_json(receipt: &RecordReceipt) -> Value {
     }
 }
 
-pub(super) fn receipt_from(value: &Value) -> Result<RecordReceipt, AppError> {
+pub(super) fn receipt_from(value: &Value) -> Result<RecordReceipt, Error> {
     let revision = revision(integer(&value["revision"])?)?;
     let unpublished = count(&value["unpublished"])?;
     Ok(match value.get("id") {
@@ -164,14 +164,14 @@ pub(super) fn hold_json(receipt: Option<&HoldReceipt>) -> Value {
     )
 }
 
-pub(super) fn hold_from(value: &Value) -> Result<Option<HoldReceipt>, AppError> {
+pub(super) fn hold_from(value: &Value) -> Result<Option<HoldReceipt>, Error> {
     if value.is_null() {
         return Ok(None);
     }
     Ok(Some(HoldReceipt {
         pass: string(&value["pass"])?
             .parse::<PassKind>()
-            .map_err(|_| AppError::Internal)?,
+            .map_err(|_| Error::Internal)?,
         unpublished: count(&value["unpublished"])?,
     }))
 }
@@ -199,8 +199,8 @@ pub(super) fn submit_json(ack: &SubmitReceipt, assessments: &[Assessment]) -> Va
     })
 }
 
-pub(super) fn submit_from(value: &Value) -> Result<(SubmitReceipt, Vec<Assessment>), AppError> {
-    let ids = |value: &Value| -> Result<Vec<FindingId>, AppError> {
+pub(super) fn submit_from(value: &Value) -> Result<(SubmitReceipt, Vec<Assessment>), Error> {
+    let ids = |value: &Value| -> Result<Vec<FindingId>, Error> {
         list(value)?
             .iter()
             .map(|id| finding_id(integer(id)?))
@@ -228,26 +228,26 @@ pub(super) fn submit_from(value: &Value) -> Result<(SubmitReceipt, Vec<Assessmen
                 finding_ids: list(&item["findingIds"])?
                     .iter()
                     .map(|id| Ok(string(id)?.to_owned()))
-                    .collect::<Result<_, AppError>>()?,
+                    .collect::<Result<_, Error>>()?,
                 next_action: parse::<NextAction>(string(&item["nextAction"])?)?,
             })
         })
-        .collect::<Result<_, AppError>>()?;
+        .collect::<Result<_, Error>>()?;
     Ok((ack, assessments))
 }
 
-fn integer(value: &Value) -> Result<i64, AppError> {
-    value.as_i64().ok_or(AppError::Internal)
+fn integer(value: &Value) -> Result<i64, Error> {
+    value.as_i64().ok_or(Error::Internal)
 }
 
-fn count(value: &Value) -> Result<u32, AppError> {
-    u32::try_from(integer(value)?).map_err(|_| AppError::Internal)
+fn count(value: &Value) -> Result<u32, Error> {
+    u32::try_from(integer(value)?).map_err(|_| Error::Internal)
 }
 
-fn string(value: &Value) -> Result<&str, AppError> {
-    value.as_str().ok_or(AppError::Internal)
+fn string(value: &Value) -> Result<&str, Error> {
+    value.as_str().ok_or(Error::Internal)
 }
 
-fn list(value: &Value) -> Result<&Vec<Value>, AppError> {
-    value.as_array().ok_or(AppError::Internal)
+fn list(value: &Value) -> Result<&Vec<Value>, Error> {
+    value.as_array().ok_or(Error::Internal)
 }

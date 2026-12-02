@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{InputId, ReceiptId, ReportHash, SubmissionId, TurnId};
 use sha2::{Digest, Sha256};
 
 use super::MessageBody;
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::history::{HistorySession, HistoryStore, SourceAnchor};
 use crate::hosts::identity::NativeIdentity;
 
@@ -82,10 +84,7 @@ impl QuestionAccess {
         &self.session
     }
 
-    pub async fn attempts(
-        &self,
-        request: Option<String>,
-    ) -> Result<Vec<QuestionReceipt>, AppError> {
+    pub async fn attempts(&self, request: Option<String>) -> Result<Vec<QuestionReceipt>, Error> {
         self.store
             .question_attempts(self.actor.clone(), self.session.clone(), request)
             .await
@@ -95,7 +94,7 @@ impl QuestionAccess {
         &self,
         receipt: &QuestionReceipt,
         state: QuestionStatus,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         self.store
             .settle_question(
                 self.actor.clone(),
@@ -193,7 +192,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
         actor: Actor,
         session: HistorySession,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<ObservedAsyncQuestion>>;
+    ) -> BoxFuture<'_, Result<Vec<ObservedAsyncQuestion>, Error>>;
 
     fn admit_async_answer(
         &self,
@@ -203,7 +202,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
         question: ObservedAsyncQuestion,
         body: MessageBody,
         digest: [u8; 32],
-    ) -> AppFuture<'_, QuestionStatus>;
+    ) -> BoxFuture<'_, Result<QuestionStatus, Error>>;
 
     fn replay_async_answer(
         &self,
@@ -212,14 +211,14 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
         submission: SubmissionId,
         request: String,
         digest: [u8; 32],
-    ) -> AppFuture<'_, Option<QuestionStatus>>;
+    ) -> BoxFuture<'_, Result<Option<QuestionStatus>, Error>>;
 
     fn question_attempts(
         &self,
         actor: Actor,
         session: HistorySession,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionReceipt>>;
+    ) -> BoxFuture<'_, Result<Vec<QuestionReceipt>, Error>>;
 
     fn replay_question(
         &self,
@@ -228,7 +227,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
         request: String,
         submission: SubmissionId,
         digest: [u8; 32],
-    ) -> AppFuture<'_, Option<QuestionReceipt>>;
+    ) -> BoxFuture<'_, Result<Option<QuestionReceipt>, Error>>;
 
     fn reserve_question(
         &self,
@@ -236,7 +235,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
         session: HistorySession,
         submission: SubmissionId,
         receipt: QuestionReceipt,
-    ) -> AppFuture<'_, QuestionAdmission>;
+    ) -> BoxFuture<'_, Result<QuestionAdmission, Error>>;
 
     fn settle_question(
         &self,
@@ -245,7 +244,7 @@ pub trait QuestionStore: HistoryStore + Send + Sync {
         key: QuestionKey,
         attempt_id: ReceiptId,
         state: QuestionStatus,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub struct QuestionAnswer {
@@ -274,19 +273,14 @@ impl QuestionAnswer {
     }
 
     /// Native reply channels require a captured browser turn and item address.
-    pub fn require_address(&self) -> Result<(), AppError> {
+    pub fn require_address(&self) -> Result<(), Error> {
         self.address
             .as_ref()
             .map(|_| ())
-            .ok_or(AppError::InvalidRequest)
+            .ok_or(Error::InvalidRequest)
     }
 
-    pub fn check_address(
-        &self,
-        request: &str,
-        turn: &TurnId,
-        item: &InputId,
-    ) -> Result<(), AppError> {
+    pub fn check_address(&self, request: &str, turn: &TurnId, item: &InputId) -> Result<(), Error> {
         if self.request != request
             || self
                 .address
@@ -295,7 +289,7 @@ impl QuestionAnswer {
                     expected_turn != turn || expected_item != item
                 })
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(())
     }
@@ -312,15 +306,15 @@ impl QuestionAnswer {
         matches!(self.access.actor.scope(), ActorScope::LocalOperator)
     }
 
-    pub fn digest(&self) -> Result<[u8; 32], AppError> {
+    pub fn digest(&self) -> Result<[u8; 32], Error> {
         answer_digest(&self.answers)
     }
 
-    pub fn async_body(&self, form: &QuestionForm) -> Result<MessageBody, AppError> {
+    pub fn async_body(&self, form: &QuestionForm) -> Result<MessageBody, Error> {
         use std::fmt::Write as _;
 
         if form.mode != QuestionMode::Async || self.validate(form)? {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let mut text = format!("Answer to Codex question ({}:{}):", form.turn, form.item);
         for question in &form.questions {
@@ -329,22 +323,22 @@ impl QuestionAnswer {
                 "\n\n{}: {}",
                 question.id, self.answers[&question.id][0]
             )
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         }
         MessageBody::new(&text)
     }
 
-    pub fn validate(&self, form: &QuestionForm) -> Result<bool, AppError> {
+    pub fn validate(&self, form: &QuestionForm) -> Result<bool, Error> {
         self.check_address(&form.request, &form.turn, &form.item)?;
         let secret = form.questions.iter().any(|question| question.secret);
         if (secret && (!form.blocking || !self.allows_secret()))
             || self.answers.len() != form.questions.len()
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         for question in &form.questions {
             let Some(values) = self.answers.get(&question.id) else {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             };
             if values.is_empty()
                 || values.len()
@@ -365,13 +359,13 @@ impl QuestionAnswer {
                             && !question.options.iter().any(|option| &option.label == value))
                 })
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
         }
         Ok(secret)
     }
 
-    pub async fn replay(&self, digest: [u8; 32]) -> Result<Option<QuestionReceipt>, AppError> {
+    pub async fn replay(&self, digest: [u8; 32]) -> Result<Option<QuestionReceipt>, Error> {
         self.access
             .store
             .replay_question(
@@ -384,7 +378,7 @@ impl QuestionAnswer {
             .await
     }
 
-    pub async fn reserve(&self, receipt: QuestionReceipt) -> Result<QuestionAdmission, AppError> {
+    pub async fn reserve(&self, receipt: QuestionReceipt) -> Result<QuestionAdmission, Error> {
         self.access
             .store
             .reserve_question(
@@ -396,7 +390,7 @@ impl QuestionAnswer {
             .await
     }
 
-    pub async fn check(&self) -> Result<(), AppError> {
+    pub async fn check(&self) -> Result<(), Error> {
         let current = self
             .access
             .store
@@ -407,25 +401,25 @@ impl QuestionAnswer {
             )
             .await?;
         if current.value != self.access.session {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(())
     }
 }
 
 /// Canonical comparison shared by admission and exact native result observation.
-pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32], AppError> {
+pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32], Error> {
     if answers.len() > 16 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let mut total = 0;
     let mut digest = Sha256::new();
     for (id, values) in answers {
         let [value] = values.as_slice() else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         if id.len() > 256 || value.len() > 8_192 {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         total += id.len() + value.len();
         for field in [id, value] {
@@ -434,7 +428,7 @@ pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32]
         }
     }
     if total > 48 * 1024 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     Ok(digest.finalize().into())
 }
@@ -446,6 +440,7 @@ pub trait QuestionsPort: Send + Sync {
         &self,
         access: QuestionAccess,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionForm>>;
-    fn answer_question(&self, answer: QuestionAnswer) -> AppFuture<'_, QuestionForm>;
+    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>>;
+    fn answer_question(&self, answer: QuestionAnswer)
+    -> BoxFuture<'_, Result<QuestionForm, Error>>;
 }

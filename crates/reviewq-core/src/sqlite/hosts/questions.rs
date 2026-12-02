@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{ReceiptId, SubmissionId};
 use reviewq_store::WriteTransaction;
@@ -5,7 +6,8 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
 use crate::hosts::{
@@ -22,7 +24,7 @@ pub(crate) use async_answers::remember as remember_async;
 pub(crate) fn active_async(
     db: &Connection,
     session: &HistorySession,
-) -> Result<Vec<ObservedAsyncQuestion>, AppError> {
+) -> Result<Vec<ObservedAsyncQuestion>, Error> {
     async_answers::list(db, session, None, true)
 }
 
@@ -35,7 +37,7 @@ impl QuestionStore for Core {
         actor: Actor,
         session: HistorySession,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<ObservedAsyncQuestion>> {
+    ) -> BoxFuture<'_, Result<Vec<ObservedAsyncQuestion>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -54,7 +56,7 @@ impl QuestionStore for Core {
         question: ObservedAsyncQuestion,
         body: MessageBody,
         digest: [u8; 32],
-    ) -> AppFuture<'_, QuestionStatus> {
+    ) -> BoxFuture<'_, Result<QuestionStatus, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
@@ -71,7 +73,7 @@ impl QuestionStore for Core {
         submission: SubmissionId,
         request: String,
         digest: [u8; 32],
-    ) -> AppFuture<'_, Option<QuestionStatus>> {
+    ) -> BoxFuture<'_, Result<Option<QuestionStatus>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -95,7 +97,7 @@ impl QuestionStore for Core {
         actor: Actor,
         session: HistorySession,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionReceipt>> {
+    ) -> BoxFuture<'_, Result<Vec<QuestionReceipt>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -133,7 +135,7 @@ impl QuestionStore for Core {
         request: String,
         submission: SubmissionId,
         digest: [u8; 32],
-    ) -> AppFuture<'_, Option<QuestionReceipt>> {
+    ) -> BoxFuture<'_, Result<Option<QuestionReceipt>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -150,7 +152,7 @@ impl QuestionStore for Core {
         session: HistorySession,
         submission: SubmissionId,
         receipt: QuestionReceipt,
-    ) -> AppFuture<'_, QuestionAdmission> {
+    ) -> BoxFuture<'_, Result<QuestionAdmission, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| reserve(tx, actor, session, submission, receipt))
@@ -165,7 +167,7 @@ impl QuestionStore for Core {
         key: QuestionKey,
         attempt_id: ReceiptId,
         state: QuestionStatus,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
                 check(tx, &actor, &session)?;
@@ -174,7 +176,7 @@ impl QuestionStore for Core {
                     QuestionStatus::Closed => "closed",
                     QuestionStatus::Uncertain => "uncertain",
                     QuestionStatus::Unavailable => "unavailable",
-                    _ => return Err(AppError::InvalidRequest),
+                    _ => return Err(Error::InvalidRequest),
                 };
                 let changed = tx.execute(
                     "UPDATE question_attempts SET state=?7,updated_at_ms=?8
@@ -184,7 +186,7 @@ impl QuestionStore for Core {
                            OR (?7='closed' AND state IN ('submitting','uncertain'))
                            OR (?7 IN ('uncertain','unavailable') AND state='submitting'))",
                     params![session.target.session_key().as_str(),key.request,key.turn.as_str(),
-                        key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,state,unix_millis().ok_or(AppError::Internal)?,attempt_id.as_str()],
+                        key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,state,unix_millis().ok_or(Error::Internal)?,attempt_id.as_str()],
                 )?;
                 if changed != 0 {
                     emit(tx, &session)?;
@@ -195,7 +197,7 @@ impl QuestionStore for Core {
     }
 }
 
-fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(), AppError> {
+fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(), Error> {
     let current = history_session(
         db,
         actor,
@@ -203,7 +205,7 @@ fn check(db: &Connection, actor: &Actor, session: &HistorySession) -> Result<(),
         session.target.session_key().clone(),
     )?;
     if current != *session || current.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(())
 }
@@ -214,7 +216,7 @@ fn reserve(
     session: HistorySession,
     submission: SubmissionId,
     receipt: QuestionReceipt,
-) -> Result<QuestionAdmission, AppError> {
+) -> Result<QuestionAdmission, Error> {
     check(tx, &actor, &session)?;
     if let Some(existing) = replay(
         tx,
@@ -228,7 +230,7 @@ fn reserve(
     }
     let key = &receipt.key;
     if receipt.state != QuestionStatus::Submitting || key.anchor.generation.len() != 64 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     // One answer at a time is sent, and none once an answer is known to have arrived or the
     // question to have closed. An earlier answer left uncertain, as by a restart while it was
@@ -245,7 +247,7 @@ fn reserve(
         |row| row.get(0),
     )?;
     if settled {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let inserted = tx.execute(
         "INSERT INTO question_attempts(session_key,request_id,native_turn_id,native_item_id,
@@ -255,10 +257,10 @@ fn reserve(
         params![session.target.session_key().as_str(),key.request,key.turn.as_str(),
             key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,receipt.blocking,
             actor_key(&actor).as_slice(),submission.as_str(),receipt.digest.as_ref().map(|digest| digest.as_slice()),
-            unix_millis().ok_or(AppError::Internal)?,receipt.attempt_id.as_str()],
+            unix_millis().ok_or(Error::Internal)?,receipt.attempt_id.as_str()],
     )?;
     if inserted != 1 {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     tx.execute(
         "INSERT INTO question_receipt_heads VALUES(?1,?2,?3)
@@ -280,7 +282,7 @@ fn replay(
     request: &str,
     submission: &SubmissionId,
     digest: Option<[u8; 32]>,
-) -> Result<Option<QuestionReceipt>, AppError> {
+) -> Result<Option<QuestionReceipt>, Error> {
     let mut query = db.prepare_cached(&format!(
         "SELECT {FIELDS},session_key FROM question_attempts WHERE actor_key=?1 AND submission_id=?2"
     ))?;
@@ -294,16 +296,16 @@ fn replay(
         || found.digest.is_none()
         || digest != found.digest
     {
-        return Err(AppError::IdempotencyConflict);
+        return Err(Error::IdempotencyConflict);
     }
     Ok(Some(found))
 }
 
-fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, AppError> {
+fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, Error> {
     let position: i64 = row.get(4)?;
     let digest = row
         .get::<_, Option<Vec<u8>>>(6)?
-        .map(|bytes| bytes.try_into().map_err(|_| AppError::Internal))
+        .map(|bytes| bytes.try_into().map_err(|_| Error::Internal))
         .transpose()?;
     let state = question_state(text(row, 7)?)?;
     Ok(QuestionReceipt {
@@ -314,7 +316,7 @@ fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, AppError> {
             item: parse(text(row, 2)?)?,
             anchor: QuestionAnchor {
                 generation: row.get(3)?,
-                opening: u64::try_from(position).map_err(|_| AppError::Internal)?,
+                opening: u64::try_from(position).map_err(|_| Error::Internal)?,
             },
         },
         blocking: row.get(5)?,
@@ -323,7 +325,7 @@ fn receipt(row: &Row<'_>) -> Result<QuestionReceipt, AppError> {
     })
 }
 
-fn question_state(value: &str) -> Result<QuestionStatus, AppError> {
+fn question_state(value: &str) -> Result<QuestionStatus, Error> {
     Ok(match value {
         "pending" => QuestionStatus::Pending,
         "submitting" => QuestionStatus::Submitting,
@@ -331,15 +333,15 @@ fn question_state(value: &str) -> Result<QuestionStatus, AppError> {
         "closed" => QuestionStatus::Closed,
         "unavailable" => QuestionStatus::Unavailable,
         "uncertain" => QuestionStatus::Uncertain,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     })
 }
 
-fn offset(opening: u64) -> Result<i64, AppError> {
-    i64::try_from(opening).map_err(|_| AppError::InvalidRequest)
+fn offset(opening: u64) -> Result<i64, Error> {
+    i64::try_from(opening).map_err(|_| Error::InvalidRequest)
 }
 
-fn emit(tx: &mut WriteTransaction<'_>, session: &HistorySession) -> Result<(), AppError> {
+fn emit(tx: &mut WriteTransaction<'_>, session: &HistorySession) -> Result<(), Error> {
     crate::events::record(
         tx,
         &[

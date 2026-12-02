@@ -1,6 +1,9 @@
 //! Scoped read of the current action and its bounded individual targets.
 
-use crate::access::{Actor, AppError, AppFuture};
+use futures_util::future::BoxFuture;
+
+use crate::Error;
+use crate::access::Actor;
 mod commands;
 mod work;
 use crate::actions::{Action, ActionStore, Target};
@@ -15,7 +18,11 @@ use crate::sqlite::queue::{parse, text};
 use crate::sqlite::reports::authorize_run;
 
 impl ActionStore for Core {
-    fn read_action(&self, actor: Actor, run: RunId) -> AppFuture<'_, Snapshot<Option<Action>>> {
+    fn read_action(
+        &self,
+        actor: Actor,
+        run: RunId,
+    ) -> BoxFuture<'_, Result<Snapshot<Option<Action>>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -27,7 +34,7 @@ impl ActionStore for Core {
     }
 }
 
-fn current(db: &Connection, run: &RunId) -> Result<Option<Action>, AppError> {
+fn current(db: &Connection, run: &RunId) -> Result<Option<Action>, Error> {
     let id = db
         .query_row(
             "SELECT action_id FROM action_heads WHERE run_id=?1",
@@ -39,7 +46,7 @@ fn current(db: &Connection, run: &RunId) -> Result<Option<Action>, AppError> {
     by_id(db, run, &id)
 }
 
-fn by_id(db: &Connection, run: &RunId, action: &str) -> Result<Option<Action>, AppError> {
+fn by_id(db: &Connection, run: &RunId, action: &str) -> Result<Option<Action>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT a.action_id, a.request_entry_id, a.native_turn_id, a.native_call_id, a.reviewed_sha,
             a.authority_verified, a.revision, a.intent, a.state, a.approval_state, a.approval_observed_at_ms,
@@ -61,7 +68,7 @@ fn by_id(db: &Connection, run: &RunId, action: &str) -> Result<Option<Action>, A
         call_id: row.get(3)?,
         reviewed_sha: optional(row, 4)?,
         authority_verified: row.get(5)?,
-        revision: Revision::try_from(row.get::<_, i64>(6)?).map_err(|_| AppError::Internal)?,
+        revision: Revision::try_from(row.get::<_, i64>(6)?).map_err(|_| Error::Internal)?,
         intent: parse(text(row, 7)?)?,
         state: parse(text(row, 8)?)?,
         approval: parse(text(row, 9)?)?,
@@ -77,7 +84,7 @@ fn by_id(db: &Connection, run: &RunId, action: &str) -> Result<Option<Action>, A
     Ok(Some(action))
 }
 
-fn targets(db: &Connection, action: &ActionId) -> Result<Vec<Target>, AppError> {
+fn targets(db: &Connection, action: &ActionId) -> Result<Vec<Target>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT body_sha256, discussion_id, evidence_state, note_id, observed_at_ms
          FROM action_targets WHERE action_id=?1 ORDER BY ordinal",
@@ -96,7 +103,7 @@ fn targets(db: &Connection, action: &ActionId) -> Result<Vec<Target>, AppError> 
     Ok(targets)
 }
 
-fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, AppError> {
+fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, Error> {
     row.get::<_, Option<String>>(column)?
         .as_deref()
         .map(parse)

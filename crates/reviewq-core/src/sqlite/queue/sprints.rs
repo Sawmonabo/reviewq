@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, params};
 
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{LoadedSprint, SprintPair, SprintStore};
@@ -17,7 +19,7 @@ impl SprintStore for Core {
         actor: Actor,
         settings: Revision,
         pairs: Vec<SprintPair>,
-    ) -> AppFuture<'_, Snapshot<Vec<SprintPair>>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
@@ -31,7 +33,7 @@ impl SprintStore for Core {
         actor: Actor,
         settings: Revision,
         loaded: Vec<LoadedSprint>,
-    ) -> AppFuture<'_, Snapshot<Vec<SprintPair>>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store()
@@ -62,13 +64,13 @@ fn insert(
     db: &Connection,
     loaded: Vec<LoadedSprint>,
     missing: BTreeSet<SprintPair>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let mut members: usize = db
         .query_row("SELECT count(*) FROM loaded_sprint_issues", [], |row| {
             row.get::<_, i64>(0)
         })?
         .try_into()
-        .map_err(|_| AppError::Internal)?;
+        .map_err(|_| Error::Internal)?;
     let mut add = db.prepare_cached("INSERT INTO loaded_sprints VALUES(?1,?2,?3)")?;
     let mut link = db.prepare_cached("INSERT INTO loaded_sprint_issues VALUES(?1,?2,?3)")?;
     for entry in loaded {
@@ -81,7 +83,7 @@ fn insert(
         }
         members = members.saturating_add(entry.tickets.len());
         if members > 16_384 {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let (board, id) = numbers(pair)?;
         add.execute(params![board, id, entry.sprint.label])?;
@@ -96,12 +98,12 @@ fn unloaded(
     db: &Connection,
     settings: Revision,
     pairs: Vec<SprintPair>,
-) -> Result<Vec<SprintPair>, AppError> {
+) -> Result<Vec<SprintPair>, Error> {
     if settings_revision(db)? != settings {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if pairs.len() > 32 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let mut current = loaded_pairs(db)?.into_iter().collect::<BTreeSet<_>>();
     let mut exists=db.prepare_cached("SELECT EXISTS(SELECT 1 FROM settings_boards WHERE board_id=?1 AND enabled=1 AND kind='scrum')")?;
@@ -109,19 +111,19 @@ fn unloaded(
     for pair in pairs {
         let (board, _) = numbers(pair)?;
         if !exists.query_row([board], |row| row.get::<_, bool>(0))? {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         if current.insert(pair) {
             missing.push(pair);
         }
     }
     if current.len() > 32 {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(missing)
 }
 
-fn loaded_pairs(db: &Connection) -> Result<Vec<SprintPair>, AppError> {
+fn loaded_pairs(db: &Connection) -> Result<Vec<SprintPair>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT board_id,sprint_id FROM loaded_sprints ORDER BY board_id,sprint_id",
     )?;
@@ -132,26 +134,22 @@ fn loaded_pairs(db: &Connection) -> Result<Vec<SprintPair>, AppError> {
             board: row
                 .get::<_, i64>(0)?
                 .try_into()
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             sprint: row
                 .get::<_, i64>(1)?
                 .try_into()
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
         });
     }
     Ok(pairs)
 }
 
-fn numbers(pair: SprintPair) -> Result<(i64, i64), AppError> {
+fn numbers(pair: SprintPair) -> Result<(i64, i64), Error> {
     if pair.board == 0 || pair.sprint == 0 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok((
-        pair.board
-            .try_into()
-            .map_err(|_| AppError::InvalidRequest)?,
-        pair.sprint
-            .try_into()
-            .map_err(|_| AppError::InvalidRequest)?,
+        pair.board.try_into().map_err(|_| Error::InvalidRequest)?,
+        pair.sprint.try_into().map_err(|_| Error::InvalidRequest)?,
     ))
 }

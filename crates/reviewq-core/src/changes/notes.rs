@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 
 use super::{Discussion, DiscussionAnchor, PatchRevision};
-use crate::access::AppFuture;
+use crate::Error;
 use crate::reading::TextMatch;
 
 pub struct DiscussionScope {
@@ -63,7 +64,7 @@ pub trait DiscussionEpochStore: Send + Sync {
         &self,
         review: ReviewId,
         settings: Revision,
-    ) -> AppFuture<'_, DiscussionEpoch>;
+    ) -> BoxFuture<'_, Result<DiscussionEpoch, Error>>;
 
     fn invalidate_discussions(
         &self,
@@ -71,7 +72,7 @@ pub trait DiscussionEpochStore: Send + Sync {
         settings: Revision,
         expected: EventCursor,
         change: DiscussionInvalidation,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub struct DiscussionEpoch {

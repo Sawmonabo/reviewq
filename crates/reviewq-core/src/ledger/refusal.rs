@@ -4,9 +4,10 @@
 
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::{HostSession, LedgerRead, LedgerSelection, LedgerStore};
-use crate::access::{AppError, FieldError};
+use crate::Error;
 use crate::ledger::rules::may_call;
 
 /// `error` from a call of `tool` made as `session`, with `Forbidden` turned into a root field
@@ -19,9 +20,9 @@ pub(super) async fn for_agent(
     store: &(impl LedgerStore + ?Sized),
     session: &HostSession,
     tool: Tool,
-    error: AppError,
-) -> AppError {
-    if error != AppError::Forbidden {
+    error: Error,
+) -> Error {
+    if error != Error::Forbidden {
         return error;
     }
     let lead_only = !may_call(tool, CallerRole::Child);
@@ -36,12 +37,12 @@ pub(super) async fn for_agent(
     } else {
         unlinked(session, tool)
     };
-    AppError::InvalidFields(vec![FieldError::new("", message)])
+    Error::InvalidFields(vec![FieldError::new("", message)])
 }
 
 /// A root field error with `message`, for a refusal the caller words itself.
-pub(super) fn root(message: &str) -> AppError {
-    AppError::InvalidFields(vec![FieldError::new("", message)])
+pub(super) fn root(message: &str) -> Error {
+    Error::InvalidFields(vec![FieldError::new("", message)])
 }
 
 /// Whether a `Forbidden` lead-only call came from a verified subagent of a review's lead.

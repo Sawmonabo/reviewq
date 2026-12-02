@@ -1,7 +1,8 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::ids::{SessionKey, TurnId};
 
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::history::HistorySession;
 use crate::hosts::{HostActivity, HostProof, NativeSessionMetadata, ObservedAsyncQuestion};
 use crate::workflow::NativeWorkflowProof;
@@ -48,19 +49,22 @@ pub struct NativeOccurrence {
 }
 
 pub trait NativeAttentionStore: Send + Sync {
-    fn tracked_native(&self, after: Option<SessionKey>) -> AppFuture<'_, Vec<TrackedNative>>;
+    fn tracked_native(
+        &self,
+        after: Option<SessionKey>,
+    ) -> BoxFuture<'_, Result<Vec<TrackedNative>, Error>>;
     fn record_native_attention(
         &self,
         target: HistorySession,
         observed: NativeAttention,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub async fn poll_native_attention(
     store: &dyn NativeAttentionStore,
     native: &dyn NativeWorkflowProof,
     after: Option<SessionKey>,
-) -> Result<Option<SessionKey>, AppError> {
+) -> Result<Option<SessionKey>, Error> {
     let rows = store.tracked_native(after).await?;
     let next = rows
         .last()
@@ -69,7 +73,7 @@ pub async fn poll_native_attention(
         let session = row.session.clone();
         if let Ok(Some(observed)) = native.observe_attention(row).await
             && let Err(error) = store.record_native_attention(session, observed).await
-            && !matches!(error, AppError::NotFound | AppError::StaleRevision)
+            && !matches!(error, Error::NotFound | Error::StaleRevision)
         {
             return Err(error);
         }

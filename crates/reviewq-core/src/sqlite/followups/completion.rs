@@ -5,23 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use reviewq_protocol::api::reports::FindingConclusion;
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::tools::field_errors::FieldError;
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, params};
 
 use super::work::FrozenManifest;
-use crate::access::{AppError, FieldError};
+use crate::Error;
 use crate::followups::ResultKind;
 use crate::hosts::identity::LeadTarget;
 use crate::reports::{Assessment, FindingEdit, ReportEdits};
 
 /// The private manifest frozen when the batch started.
-pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, AppError> {
+pub(crate) fn frozen(db: &Connection, batch: &str) -> Result<FrozenManifest, Error> {
     let source: String = db.query_row(
         "SELECT private_manifest FROM followup_batches WHERE batch_id=?1",
         [batch],
         |row| row.get(0),
     )?;
-    serde_json::from_str(&source).map_err(|_| AppError::Internal)
+    serde_json::from_str(&source).map_err(|_| Error::Internal)
 }
 
 /// The finding IDs one "Include" error names before counting the rest.
@@ -104,7 +105,7 @@ pub(crate) fn complete(
     manifest: &FrozenManifest,
     receipt: &str,
     time: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let db = &**tx;
     let review = lead.review_id().as_str();
     let run = lead.run_id().as_str();
@@ -132,7 +133,7 @@ pub(crate) fn complete(
         params![manifest.batch_id,time],
     )?;
     if changed != 1 {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     crate::events::record(tx, &[ResourceKey::Followup(Some(lead.review_id().clone()))])?;
     Ok(())
@@ -148,7 +149,7 @@ pub(crate) fn edit_errors(
     manifest: &FrozenManifest,
     edits: &ReportEdits,
     assessments: &[Assessment],
-) -> Result<Vec<FieldError>, AppError> {
+) -> Result<Vec<FieldError>, Error> {
     let tracked = tracked(manifest);
     let tracks = |discussion: &str, finding: &str| {
         tracked

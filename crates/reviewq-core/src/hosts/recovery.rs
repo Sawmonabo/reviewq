@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_protocol::ids::{GitSha, ReportHash, RunId, SessionKey, TurnId};
 use reviewq_protocol::labelled;
 
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::sources::ReviewSourceReader;
@@ -98,30 +100,33 @@ impl InterruptGuard {
         &self.claim
     }
 
-    pub async fn check(&self) -> Result<(), crate::access::AppError> {
+    pub async fn check(&self) -> Result<(), crate::Error> {
         self.store.check_interrupt(self.claim.clone()).await
     }
 }
 
 pub trait NativeJobInterrupt: Send + Sync {
-    fn interrupt_job(&self, guard: InterruptGuard) -> AppFuture<'_, InterruptState>;
-    fn observe_stopped_job(&self, claim: InterruptClaim) -> AppFuture<'_, bool>;
+    fn interrupt_job(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>>;
+    fn observe_stopped_job(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>>;
 }
 
 pub trait RecoveryStore: Send + Sync {
-    fn recovery_preferences(&self, actor: Actor) -> AppFuture<'_, Snapshot<Preferences>>;
+    fn recovery_preferences(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
     fn save_recovery_preferences(
         &self,
         actor: Actor,
         expected: Revision,
         automatic: bool,
-    ) -> AppFuture<'_, Snapshot<Preferences>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
     fn recovery_state(
         &self,
         actor: Actor,
         run: RunId,
         session: SessionKey,
-    ) -> AppFuture<'_, Snapshot<Option<Episode>>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Option<Episode>>, Error>>;
     fn cancel_recovery(
         &self,
         actor: Actor,
@@ -129,34 +134,34 @@ pub trait RecoveryStore: Send + Sync {
         session: SessionKey,
         episode_id: String,
         expected: Revision,
-    ) -> AppFuture<'_, Snapshot<Episode>>;
-    fn due_recovery(&self) -> AppFuture<'_, Vec<Candidate>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Episode>, Error>>;
+    fn due_recovery(&self) -> BoxFuture<'_, Result<Vec<Candidate>, Error>>;
     fn defer_recovery(
         &self,
         candidate: Candidate,
         reason: &'static str,
         cancel: bool,
-    ) -> AppFuture<'_, ()>;
-    fn reserve_recovery(&self, input: PreparedRecovery) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
+    fn reserve_recovery(&self, input: PreparedRecovery) -> BoxFuture<'_, Result<(), Error>>;
     fn interrupt_target(
         &self,
         actor: Actor,
         run: RunId,
         session: SessionKey,
-    ) -> AppFuture<'_, Snapshot<Option<ManagedInterruptTarget>>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Option<ManagedInterruptTarget>>, Error>>;
     fn claim_interrupt(
         &self,
         actor: Actor,
         run: RunId,
         session: SessionKey,
         turn: TurnId,
-    ) -> AppFuture<'_, InterruptClaim>;
-    fn check_interrupt(&self, claim: InterruptClaim) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<InterruptClaim, Error>>;
+    fn check_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<(), Error>>;
     fn finish_interrupt(
         &self,
         claim: InterruptClaim,
         state: InterruptState,
-    ) -> AppFuture<'_, Snapshot<InterruptState>>;
+    ) -> BoxFuture<'_, Result<Snapshot<InterruptState>, Error>>;
 }
 
 pub async fn run_due_recoveries(
@@ -164,8 +169,7 @@ pub async fn run_due_recoveries(
     source: &dyn ReviewSourceReader,
     native: &dyn NativeWorkflowProof,
     active_settings: Revision,
-) -> Result<(), crate::access::AppError> {
-    use crate::access::AppError;
+) -> Result<(), crate::Error> {
     for candidate in store.due_recovery().await? {
         if candidate.settings != active_settings {
             continue;
@@ -194,7 +198,7 @@ pub async fn run_due_recoveries(
                         })
                         .await;
                     match reserved {
-                        Err(AppError::StaleRevision | AppError::Conflict | AppError::Busy) => {
+                        Err(Error::StaleRevision | Error::Conflict | Error::Busy) => {
                             store
                                 .defer_recovery(
                                     candidate,
@@ -206,7 +210,7 @@ pub async fn run_due_recoveries(
                         result => result,
                     }
                 }
-                Err(AppError::StaleRevision | AppError::Conflict) => {
+                Err(Error::StaleRevision | Error::Conflict) => {
                     store
                         .defer_recovery(candidate, "recovery_native_turn_changed", true)
                         .await
@@ -224,10 +228,7 @@ pub async fn run_due_recoveries(
             }
         };
         if let Err(error) = result
-            && !matches!(
-                error,
-                AppError::StaleRevision | AppError::Busy | AppError::Conflict
-            )
+            && !matches!(error, Error::StaleRevision | Error::Busy | Error::Conflict)
         {
             return Err(error);
         }

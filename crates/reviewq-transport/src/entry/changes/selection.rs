@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
 use reviewq_protocol::reply::Success;
@@ -33,7 +33,7 @@ pub(in crate::entry) async fn selected(
             .as_ref()
             .is_some_and(|hint| hint.is_empty() || hint.len() > 80)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let hint = query.file_path_hint.clone();
     let source = read_source(&entry, &actor, &review_id).await?;
@@ -45,15 +45,11 @@ pub(in crate::entry) async fn selected(
         settings,
         1,
     )?;
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let result = provider
         .selected(
             source.value.identity.clone(),
-            revision.ok_or(AppError::InvalidRequest)?,
+            revision.ok_or(Error::InvalidRequest)?,
             ordinal,
             hint,
         )
@@ -75,10 +71,10 @@ pub(in crate::entry) async fn selected(
     Ok(Json(Success {
         cursor: source.cursor,
         data: dto::SelectedPatch {
-            settings_revision: Revision::try_from(settings).map_err(|_| AppError::Internal)?,
+            settings_revision: Revision::try_from(settings).map_err(|_| Error::Internal)?,
             previous_cursor: cursor((result.ordinal > 1).then(|| result.ordinal - 1))?,
             next_cursor: cursor(result.next)?,
-            ordinal: SafeCount::new(u64::from(result.ordinal)).ok_or(AppError::Internal)?,
+            ordinal: SafeCount::new(u64::from(result.ordinal)).ok_or(Error::Internal)?,
             file: file_metadata(&review, &patch_revision(&result.revision.id)?, result.file)?,
             text: result.text,
         },

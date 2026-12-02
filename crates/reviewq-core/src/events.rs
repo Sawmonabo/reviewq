@@ -1,6 +1,7 @@
 //! Atomic resource snapshots and the committed invalidation journal: the text each write
 //! records for the keys it changed, and the replay that reads it back for the live updates.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::{Invalidation, ResetReason, ResourceKey, ResourceKind};
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_store::WriteTransaction;
@@ -9,7 +10,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::Core;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::notifications::DESKTOP;
 
 /// Maximum count of committed journal rows in one replay call.
@@ -43,11 +44,11 @@ pub trait EventLog: Send + Sync {
     ///
     /// Rejects zero or a limit above `MAX_REPLAY_LIMIT`. Below-floor or
     /// above-head cursors return a reset with the same snapshot's bounds.
-    fn replay(&self, after: EventCursor, limit: u16) -> AppFuture<'_, Replay>;
+    fn replay(&self, after: EventCursor, limit: u16) -> BoxFuture<'_, Result<Replay, Error>>;
 }
 
 impl EventLog for Core {
-    fn replay(&self, after: EventCursor, limit: u16) -> AppFuture<'_, Replay> {
+    fn replay(&self, after: EventCursor, limit: u16) -> BoxFuture<'_, Result<Replay, Error>> {
         Box::pin(replay(self, after, limit))
     }
 }
@@ -84,9 +85,9 @@ pub(crate) struct DiscussionObservation {
 }
 
 /// For the live-update stream: a batch of key lists, or a reset with its reason.
-pub async fn replay(core: &Core, after: EventCursor, limit: u16) -> Result<Replay, AppError> {
+pub async fn replay(core: &Core, after: EventCursor, limit: u16) -> Result<Replay, Error> {
     if !(1..=MAX_REPLAY_LIMIT).contains(&limit) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     core.store()
         .read(move |tx| read_replay(tx, after, limit))
@@ -97,7 +98,7 @@ pub async fn replay(core: &Core, after: EventCursor, limit: u16) -> Result<Repla
 pub(crate) fn record(
     tx: &mut WriteTransaction<'_>,
     keys: &[ResourceKey],
-) -> Result<EventCursor, AppError> {
+) -> Result<EventCursor, Error> {
     record_observation(tx, keys, None, None)
 }
 
@@ -108,14 +109,14 @@ pub(crate) fn record_observation(
     keys: &[ResourceKey],
     discussion: Option<DiscussionObservation>,
     discussion_denied_at: Option<u64>,
-) -> Result<EventCursor, AppError> {
-    let invalidation = Invalidation::new(keys.to_vec()).ok_or(AppError::InvalidRequest)?;
+) -> Result<EventCursor, Error> {
+    let invalidation = Invalidation::new(keys.to_vec()).ok_or(Error::InvalidRequest)?;
     let entry = Entry {
         keys: invalidation.keys(),
         discussion,
         discussion_denied_at,
     };
-    let resources = serde_json::to_string(&entry).map_err(|_| AppError::Internal)?;
+    let resources = serde_json::to_string(&entry).map_err(|_| Error::Internal)?;
     let cursor = journal::record(tx, &resources)?;
     if keys
         .iter()
@@ -123,26 +124,21 @@ pub(crate) fn record_observation(
     {
         tx.touch(DESKTOP);
     }
-    EventCursor::try_from(cursor).map_err(|_| AppError::Internal)
+    EventCursor::try_from(cursor).map_err(|_| Error::Internal)
 }
 
 /// The value with the journal head of the same snapshot.
-pub(crate) fn snapshot<T>(connection: &Connection, value: T) -> Result<Snapshot<T>, AppError> {
+pub(crate) fn snapshot<T>(connection: &Connection, value: T) -> Result<Snapshot<T>, Error> {
     Ok(Snapshot {
         value,
-        cursor: EventCursor::try_from(journal::head(connection)?)
-            .map_err(|_| AppError::Internal)?,
+        cursor: EventCursor::try_from(journal::head(connection)?).map_err(|_| Error::Internal)?,
     })
 }
 
-fn read_replay(
-    connection: &Connection,
-    after: EventCursor,
-    limit: u16,
-) -> Result<Replay, AppError> {
+fn read_replay(connection: &Connection, after: EventCursor, limit: u16) -> Result<Replay, Error> {
     let Rows { floor, head, rows } = journal::rows_after(connection, after.get(), limit)?;
-    let floor = EventCursor::try_from(floor).map_err(|_| AppError::Internal)?;
-    let head = EventCursor::try_from(head).map_err(|_| AppError::Internal)?;
+    let floor = EventCursor::try_from(floor).map_err(|_| Error::Internal)?;
+    let head = EventCursor::try_from(head).map_err(|_| Error::Internal)?;
     let reason = if after < floor {
         Some(ResetReason::CursorExpired)
     } else if after > head {
@@ -160,15 +156,14 @@ fn read_replay(
 
     let mut events = Vec::with_capacity(rows.len());
     for (cursor, resources) in rows {
-        let cursor = EventCursor::try_from(cursor).map_err(|_| AppError::Internal)?;
-        let recorded: Recorded =
-            serde_json::from_str(&resources).map_err(|_| AppError::Internal)?;
+        let cursor = EventCursor::try_from(cursor).map_err(|_| Error::Internal)?;
+        let recorded: Recorded = serde_json::from_str(&resources).map_err(|_| Error::Internal)?;
         let keys: Vec<_> = recorded
             .keys
             .into_iter()
             .map(resource_key)
             .collect::<Result<_, _>>()?;
-        let invalidation = Invalidation::new(keys).ok_or(AppError::Internal)?;
+        let invalidation = Invalidation::new(keys).ok_or(Error::Internal)?;
         events.push((cursor, invalidation));
     }
     Ok(Replay::Batch {
@@ -180,9 +175,9 @@ fn read_replay(
 
 /// A recorded key as protocol's `ResourceKey`. A family key carries no ID, and a stored ID
 /// that does not parse is internal.
-fn resource_key(key: RecordedKey) -> Result<ResourceKey, AppError> {
-    fn id<T: std::str::FromStr>(id: Option<String>) -> Result<Option<T>, AppError> {
-        id.map(|id| id.parse().map_err(|_| AppError::Internal))
+fn resource_key(key: RecordedKey) -> Result<ResourceKey, Error> {
+    fn id<T: std::str::FromStr>(id: Option<String>) -> Result<Option<T>, Error> {
+        id.map(|id| id.parse().map_err(|_| Error::Internal))
             .transpose()
     }
     let RecordedKey { kind, id: value } = key;
@@ -190,7 +185,7 @@ fn resource_key(key: RecordedKey) -> Result<ResourceKey, AppError> {
         ResourceKind::Queue | ResourceKind::QueueSync | ResourceKind::Settings
             if value.is_some() =>
         {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         ResourceKind::Queue => ResourceKey::Queue,
         ResourceKind::QueueSync => ResourceKey::QueueSync,

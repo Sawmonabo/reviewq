@@ -16,7 +16,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use super::layout::{self, SPAN_COLUMNS, WINDOW_BYTES};
 use super::{Failure, MAX_AGE_MS, publish};
 use crate::Core;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::reports::{
@@ -104,7 +105,7 @@ impl Core {
         run: RunId,
         reference: ReportReference,
         position: DisplayWindowPosition,
-    ) -> Result<Snapshot<DisplayWindow>, AppError> {
+    ) -> Result<Snapshot<DisplayWindow>, Error> {
         let budget = Budget::new(LONG);
         let slot = budget
             .spend_async(|deadline| {
@@ -152,7 +153,7 @@ impl Core {
                     CacheWindow::Building => DisplayWindowState::Building,
                     CacheWindow::Ready(spans) => prepare_blocks(tx, &version, spans)?,
                     CacheWindow::Fallback(reason) => DisplayWindowState::Fallback(reason),
-                    CacheWindow::Missing => return Err(AppError::Internal),
+                    CacheWindow::Missing => return Err(Error::Internal),
                 };
                 snapshot(
                     tx,
@@ -170,7 +171,7 @@ impl Core {
         artifact: String,
         hash: ReportHash,
         source: String,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let key = IndexKey { artifact, hash };
         let mut released = self.0.display_builds.released.subscribe();
         let build = loop {
@@ -179,13 +180,13 @@ impl Core {
                 Claim::Started(build) => break build,
                 // Keep the source until a concurrent cold build has published
                 // or released its slot after a canceled request.
-                Claim::Pending => released.changed().await.map_err(|_| AppError::Internal)?,
-                Claim::Busy | Claim::Cooling => return Err(AppError::Busy),
+                Claim::Pending => released.changed().await.map_err(|_| Error::Internal)?,
+                Claim::Busy | Claim::Cooling => return Err(Error::Busy),
             }
         };
         tokio::task::spawn_blocking(move || build_and_publish(&build.builds.cache, &key, source))
             .await
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
     }
 
     // The request owns the slot only while reading the admitted source. The owned
@@ -201,7 +202,7 @@ impl Core {
             DisplayWindowPosition,
         ),
         budget: &Budget,
-    ) -> Result<CacheWindow, AppError> {
+    ) -> Result<CacheWindow, Error> {
         let build = match self.0.display_builds.claim(&key, Lane::Cold)? {
             Claim::Started(build) => build,
             // While the one cold build is another report's, the reader gets "building" at
@@ -234,7 +235,7 @@ impl Core {
                         build.cool_down();
                     }
                 });
-                Ok::<_, AppError>(())
+                Ok::<_, Error>(())
             })
             .await?;
         Ok(CacheWindow::Building)
@@ -251,8 +252,8 @@ impl Builds {
         }
     }
 
-    fn claim(self: &Arc<Self>, key: &IndexKey, lane: Lane) -> Result<Claim, AppError> {
-        let mut state = self.state.lock().map_err(|_| AppError::Internal)?;
+    fn claim(self: &Arc<Self>, key: &IndexKey, lane: Lane) -> Result<Claim, Error> {
+        let mut state = self.state.lock().map_err(|_| Error::Internal)?;
         if state.publish.as_ref() == Some(key) || state.cold.as_ref() == Some(key) {
             return Ok(Claim::Pending);
         }
@@ -301,27 +302,27 @@ impl Drop for Build {
     }
 }
 
-fn build_and_publish(cache: &Cache, key: &IndexKey, source: String) -> Result<(), AppError> {
+fn build_and_publish(cache: &Cache, key: &IndexKey, source: String) -> Result<(), Error> {
     let result = publish_index(cache, key, source);
     if let Err(Failure::Store(error)) = &result {
         cache.after_failure(error);
     }
-    result.map_err(AppError::from)
+    result.map_err(Error::from)
 }
 
 fn publish_index(cache: &Cache, key: &IndexKey, source: String) -> Result<(), Failure> {
     // Each connection holds off a cache swap, so none stays open through the parse.
-    let connection = cache.open(true)?.ok_or(AppError::Internal)?;
+    let connection = cache.open(true)?.ok_or(Error::Internal)?;
     if cache_entry(&connection, key)?.is_some() {
         return Ok(());
     }
     drop(connection);
     if ReportHash::from_sha256(Sha256::digest(source.as_bytes()).into()) != key.hash {
-        return Err(AppError::PreconditionFailed.into());
+        return Err(Error::PreconditionFailed.into());
     }
     let index = std::panic::catch_unwind(|| build_report_display_index(&source))
         .unwrap_or(DisplayIndex::Fallback(DisplayFallback::ParserFailed));
-    let mut connection = cache.open(true)?.ok_or(AppError::Internal)?;
+    let mut connection = cache.open(true)?.ok_or(Error::Internal)?;
     publish(
         &mut connection,
         &key.artifact,
@@ -331,20 +332,20 @@ fn publish_index(cache: &Cache, key: &IndexKey, source: String) -> Result<(), Fa
     )
 }
 
-fn validate_position(position: DisplayWindowPosition, byte_length: u64) -> Result<(), AppError> {
+fn validate_position(position: DisplayWindowPosition, byte_length: u64) -> Result<(), Error> {
     match position {
         DisplayWindowPosition::AtByte { offset, .. } if offset > byte_length => {
-            Err(AppError::RangeNotSatisfiable)
+            Err(Error::RangeNotSatisfiable)
         }
         DisplayWindowPosition::Exact { from, to }
             if from >= to || to > byte_length || to - from > u64::from(WINDOW_BYTES) =>
         {
-            Err(AppError::RangeNotSatisfiable)
+            Err(Error::RangeNotSatisfiable)
         }
         DisplayWindowPosition::Before(byte) | DisplayWindowPosition::After(byte)
             if u64::from(byte) >= byte_length =>
         {
-            Err(AppError::CursorExpired)
+            Err(Error::CursorExpired)
         }
         _ => Ok(()),
     }
@@ -354,7 +355,7 @@ async fn lookup(
     cache_read: CacheRead,
     key: IndexKey,
     position: DisplayWindowPosition,
-) -> Result<CacheWindow, AppError> {
+) -> Result<CacheWindow, Error> {
     tokio::task::spawn_blocking(move || {
         let CacheRead {
             builds,
@@ -373,14 +374,14 @@ async fn lookup(
         if let Err(Failure::Store(error)) = &result {
             builds.cache.after_failure(error);
         }
-        match result.map_err(AppError::from) {
+        match result.map_err(Error::from) {
             Ok(window) => Ok(window),
-            Err(error @ (AppError::RangeNotSatisfiable | AppError::CursorExpired)) => Err(error),
+            Err(error @ (Error::RangeNotSatisfiable | Error::CursorExpired)) => Err(error),
             Err(_) => Ok(CacheWindow::Fallback(DisplayFallback::CacheUnavailable)),
         }
     })
     .await
-    .map_err(|_| AppError::Internal)?
+    .map_err(|_| Error::Internal)?
 }
 
 struct CacheEntry {
@@ -403,7 +404,7 @@ fn cache_entry(connection: &Connection, key: &IndexKey) -> Result<Option<CacheEn
                 key.hash.as_str(),
                 DISPLAY_INDEX_FORMAT,
                 unix_millis()
-                    .ok_or(AppError::Internal)?
+                    .ok_or(Error::Internal)?
                     .saturating_sub(MAX_AGE_MS)
             ],
             |row| {
@@ -433,7 +434,7 @@ fn cache_entry(connection: &Connection, key: &IndexKey) -> Result<Option<CacheEn
     if layout::header_checksum(key.hash.as_str(), lengths, entry.fallback.as_deref()).as_slice()
         != checksum.as_slice()
     {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
     Ok(Some(entry))
 }
@@ -450,7 +451,7 @@ fn cache_window(
         return Ok(CacheWindow::Fallback(parse_fallback(reason)?));
     }
     if entry.span_count == 0 || entry.span_count as usize > MAX_DISPLAY_BLOCKS {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
 
     let id = entry.id;
@@ -503,10 +504,10 @@ fn cache_window(
                 .last()
                 .is_none_or(|span| u64::from(span.byte_end) != to))
     {
-        return Err(AppError::RangeNotSatisfiable.into());
+        return Err(Error::RangeNotSatisfiable.into());
     }
-    let start = blocks.first().ok_or(AppError::Internal)?.byte_start;
-    let last = blocks.last().ok_or(AppError::Internal)?;
+    let start = blocks.first().ok_or(Error::Internal)?.byte_start;
+    let last = blocks.last().ok_or(Error::Internal)?;
     let has_previous: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM display_spans WHERE entry_id=?1 AND byte_start<?2)",
         params![id, start],
@@ -557,7 +558,7 @@ fn next_span(
     } else if last.byte_end == entry.byte_length {
         return Ok((false, entry.utf16_length));
     }
-    Err(AppError::Internal.into())
+    Err(Error::Internal.into())
 }
 
 fn read_layout(
@@ -594,11 +595,11 @@ fn read_layout(
             || lead_bytes > MAX_DISPLAY_CARD_LEADS_BYTES
             || blocks.len() == entry.span_count as usize
         {
-            return Err(AppError::Internal.into());
+            return Err(Error::Internal.into());
         }
         blocks.push(span);
     }
-    let last = blocks.last().ok_or(AppError::Internal)?;
+    let last = blocks.last().ok_or(Error::Internal)?;
     if blocks.len() != entry.span_count as usize
         || last.byte_end != entry.byte_length
         || !valid_length(
@@ -608,7 +609,7 @@ fn read_layout(
             entry.utf16_length,
         )
     {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
     Ok(DisplayLayout {
         byte_length: entry.byte_length,
@@ -629,11 +630,11 @@ fn prepare_blocks(
     connection: &Connection,
     version: &Version,
     spans: Spans,
-) -> Result<DisplayWindowState, AppError> {
+) -> Result<DisplayWindowState, Error> {
     let stats = &version.summary.stats;
     stats.require_markdown_budget()?;
-    let start = spans.blocks.first().ok_or(AppError::Internal)?.byte_start;
-    let end = spans.blocks.last().ok_or(AppError::Internal)?.byte_end;
+    let start = spans.blocks.first().ok_or(Error::Internal)?.byte_start;
+    let end = spans.blocks.last().ok_or(Error::Internal)?.byte_end;
     let invalid = || {
         Ok(DisplayWindowState::Fallback(
             DisplayFallback::InvalidBoundary,
@@ -714,6 +715,6 @@ fn parse_fallback(reason: &str) -> Result<DisplayFallback, Failure> {
         "invalid_boundary" => DisplayFallback::InvalidBoundary,
         "parser_failed" => DisplayFallback::ParserFailed,
         "cache_unavailable" => DisplayFallback::CacheUnavailable,
-        _ => return Err(AppError::Internal.into()),
+        _ => return Err(Error::Internal.into()),
     })
 }

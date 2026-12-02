@@ -7,7 +7,7 @@ use reviewq_protocol::ids::numbers::RecordRevision;
 use rusqlite::Row;
 use serde_json::{Value, json};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::ledger::{
     Author, FindingFields, FindingLine, FindingOutcome, FindingRecord, NoteKey, NoteRecord,
     RecordField,
@@ -32,7 +32,7 @@ pub(super) const LINE_COLUMNS: &str =
     "c.finding, c.revision, c.severity, c.blocking, c.title, c.author";
 
 /// Decodes `LINE_COLUMNS` starting at column 0.
-pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, AppError> {
+pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, Error> {
     let author: Option<String> = row.get(5)?;
     Ok(FindingLine {
         id: finding_id(row.get(0)?)?,
@@ -45,7 +45,7 @@ pub(super) fn line(row: &Row<'_>) -> Result<FindingLine, AppError> {
 }
 
 /// Decodes `FINDING_COLUMNS` starting at column `at`.
-pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, AppError> {
+pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, Error> {
     let author: Option<String> = row.get(at + 2)?;
     let conclusion: Option<String> = row.get(at + 16)?;
     let outcome = match conclusion {
@@ -75,7 +75,7 @@ pub(super) fn finding(row: &Row<'_>, at: usize) -> Result<FindingRecord, AppErro
 
 /// Decodes the eight detail columns, `locations` through `details` in `FINDING_COLUMNS`
 /// order, starting at column `at`.
-fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, AppError> {
+fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, Error> {
     Ok(FindingDetails {
         locations: locations(text(row, at)?)?,
         issue: row.get(at + 1)?,
@@ -91,7 +91,7 @@ fn details(row: &Row<'_>, at: usize) -> Result<FindingDetails, AppError> {
 }
 
 /// Decodes `NOTE_COLUMNS` starting at column `at`.
-pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, AppError> {
+pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, Error> {
     Ok(NoteRecord {
         key: note_key(text(row, at)?, text(row, at + 1)?)?,
         revision: revision(row.get(at + 2)?)?,
@@ -99,12 +99,12 @@ pub(super) fn note(row: &Row<'_>, at: usize) -> Result<NoteRecord, AppError> {
     })
 }
 
-pub(super) fn note_key(section: &str, title: &str) -> Result<NoteKey, AppError> {
+pub(super) fn note_key(section: &str, title: &str) -> Result<NoteKey, Error> {
     let section: NoteSection = parse(section)?;
     if section == NoteSection::Extra {
         Ok(NoteKey::extra(title.to_owned()))
     } else {
-        NoteKey::fixed(section).ok_or(AppError::Internal)
+        NoteKey::fixed(section).ok_or(Error::Internal)
     }
 }
 
@@ -140,19 +140,19 @@ pub(super) fn locations_json(locations: &[FindingLocation]) -> String {
 }
 
 /// Decodes a `locations` column, as `locations_json` writes it.
-pub(crate) fn locations(source: &str) -> Result<Vec<FindingLocation>, AppError> {
+pub(crate) fn locations(source: &str) -> Result<Vec<FindingLocation>, Error> {
     let values: Vec<Value> = from_json(source)?;
     values
         .iter()
         .map(|value| {
             Ok(FindingLocation {
-                path: value["path"].as_str().ok_or(AppError::Internal)?.to_owned(),
+                path: value["path"].as_str().ok_or(Error::Internal)?.to_owned(),
                 line: match &value["line"] {
                     Value::Null => None,
                     line => Some(
                         line.as_u64()
                             .and_then(|line| u32::try_from(line).ok())
-                            .ok_or(AppError::Internal)?,
+                            .ok_or(Error::Internal)?,
                     ),
                 },
             })
@@ -160,27 +160,27 @@ pub(crate) fn locations(source: &str) -> Result<Vec<FindingLocation>, AppError> 
         .collect()
 }
 
-pub(super) fn from_json<T: serde::de::DeserializeOwned>(source: &str) -> Result<T, AppError> {
-    serde_json::from_str(source).map_err(|_| AppError::Internal)
+pub(super) fn from_json<T: serde::de::DeserializeOwned>(source: &str) -> Result<T, Error> {
+    serde_json::from_str(source).map_err(|_| Error::Internal)
 }
 
 pub(super) fn optional<T: std::str::FromStr>(
     row: &Row<'_>,
     column: usize,
-) -> Result<Option<T>, AppError> {
+) -> Result<Option<T>, Error> {
     let value: Option<String> = row.get(column)?;
     value.as_deref().map(parse).transpose()
 }
 
-pub(super) fn finding_id(number: i64) -> Result<FindingId, AppError> {
+pub(super) fn finding_id(number: i64) -> Result<FindingId, Error> {
     u32::try_from(number)
         .ok()
         .and_then(|number| FindingId::new(number).ok())
-        .ok_or(AppError::Internal)
+        .ok_or(Error::Internal)
 }
 
-pub(super) fn revision(value: i64) -> Result<RecordRevision, AppError> {
-    RecordRevision::try_from(value).map_err(|_| AppError::Internal)
+pub(super) fn revision(value: i64) -> Result<RecordRevision, Error> {
+    RecordRevision::try_from(value).map_err(|_| Error::Internal)
 }
 
 /// The fields that differ between two revisions of one finding.

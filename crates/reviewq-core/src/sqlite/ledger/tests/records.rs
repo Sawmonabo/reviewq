@@ -8,7 +8,7 @@ use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::{call, fields, file_notes, lead, open, run, short};
-use crate::access::AppError;
+use crate::Error;
 use crate::ledger::{
     CallBinding, FindingPatch, HostSession, LedgerEntries, LedgerRead, LedgerSelection,
     LedgerStore, RecordField, RecordReceipt, RecordWrite, WriteRefusal,
@@ -150,7 +150,7 @@ fn a_codex_call_binds_by_its_thread() {
         let register = |sql: String| {
             store.store().write(move |tx| {
                 tx.execute_batch(&sql)?;
-                Ok::<_, AppError>(())
+                Ok::<_, Error>(())
             })
         };
         let call = |id: &str| CallBinding {
@@ -168,10 +168,7 @@ fn a_codex_call_binds_by_its_thread() {
         let filed = file("codex-file").await.unwrap().unwrap();
         assert_eq!(filed.run, "codex-run".parse().unwrap());
         register(lead("other-run", "/other-codex")).await.unwrap();
-        assert!(matches!(
-            file("codex-again").await,
-            Err(AppError::Forbidden)
-        ));
+        assert!(matches!(file("codex-again").await, Err(Error::Forbidden)));
         store.close().await.unwrap();
     });
 }

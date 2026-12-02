@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::search::SourceObservation;
 use reviewq_core::hosts::identity::SessionTarget;
 use reviewq_utils::fs::scratch_file_in;
@@ -88,8 +88,8 @@ impl LargeRecords {
         body: &Body,
         field: Option<&NativeValue>,
         cancel: &AtomicBool,
-    ) -> Result<StagedBody, AppError> {
-        let directory = self.directory.as_deref().ok_or(AppError::Unavailable)?;
+    ) -> Result<StagedBody, Error> {
+        let directory = self.directory.as_deref().ok_or(Error::Unavailable)?;
         // Release the preceding record before reserving another active body.
         self.retained.take();
         StagedBody::build(directory, source, window, body, field, cancel)
@@ -118,17 +118,17 @@ impl StagedBody {
         body: &Body,
         field: Option<&NativeValue>,
         cancel: &AtomicBool,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         if body.bytes > MAX_STAGED_BYTES {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         RESERVED
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| AppError::Busy)?;
+            .map_err(|_| Error::Busy)?;
         let reservation = Reservation;
         let file = scratch_file_in(directory)
-            .map_err(|_| AppError::Unavailable)?
-            .ok_or(AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?
+            .ok_or(Error::Unavailable)?;
         let mut writer = BoundedBody {
             output: BufWriter::new(&file),
             remaining: body.bytes,
@@ -146,9 +146,9 @@ impl StagedBody {
             )
         };
         if !projected || writer.remaining != 0 {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        writer.flush().map_err(|_| AppError::Unavailable)?;
+        writer.flush().map_err(|_| Error::Unavailable)?;
         drop(writer);
         Ok(Self {
             key: body.key(),

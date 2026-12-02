@@ -1,22 +1,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::settings::ActiveSource;
 use reviewq_core::sources::ReviewSourceReader;
 
 use super::Entry;
 
 impl Entry {
-    pub(super) async fn active_source(&self) -> Result<ActiveSource, AppError> {
+    pub(super) async fn active_source(&self) -> Result<ActiveSource, Error> {
         self.source.current().await
     }
 
-    pub(super) async fn source_reader(&self) -> Result<Arc<dyn ReviewSourceReader>, AppError> {
-        self.active_source()
-            .await?
-            .reader
-            .ok_or(AppError::Unavailable)
+    pub(super) async fn source_reader(&self) -> Result<Arc<dyn ReviewSourceReader>, Error> {
+        self.active_source().await?.reader.ok_or(Error::Unavailable)
     }
 
     /// The longer wait GitLab or Jira still asks of ReviewQ, or `None` when neither does.

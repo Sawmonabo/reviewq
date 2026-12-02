@@ -3,10 +3,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::queue::ReviewAuthor;
 use crate::settings::scope::{
@@ -27,9 +29,9 @@ pub use skills::{NativeSkillOption, NativeSkillReader, NativeSkills};
 pub struct SecretToken(Box<str>);
 
 impl SecretToken {
-    pub fn new(value: String) -> Result<Self, AppError> {
+    pub fn new(value: String) -> Result<Self, Error> {
         if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self(value.into_boxed_str()))
     }
@@ -118,42 +120,45 @@ pub struct CatalogReviewer {
 
 pub trait ConnectionSources: Send + Sync {
     /// Performs syntactic normalization before the application selects a stored token.
-    fn normalize(&self, draft: Connection) -> Result<Connection, AppError>;
+    fn normalize(&self, draft: Connection) -> Result<Connection, Error>;
 
-    fn verify(&self, authority: ConnectionAuthority) -> AppFuture<'_, VerifiedAccount>;
+    fn verify(
+        &self,
+        authority: ConnectionAuthority,
+    ) -> BoxFuture<'_, Result<VerifiedAccount, Error>>;
 
     fn verify_draft_checkout<'a>(
         &'a self,
         gitlab: &'a SavedConnection,
         project: ProjectId,
         checkout: reviewq_utils::fs::AbsolutePath,
-    ) -> AppFuture<'a, crate::settings::scope::CheckoutBinding>;
+    ) -> BoxFuture<'a, Result<crate::settings::scope::CheckoutBinding, Error>>;
 
     fn catalog(
         &self,
         authority: ConnectionAuthority,
         query: CatalogQuery,
-    ) -> AppFuture<'_, CatalogPage>;
+    ) -> BoxFuture<'_, Result<CatalogPage, Error>>;
 
     /// Creates a runtime reader for a previously verified active GitLab connection.
     fn review_source(
         &self,
         saved: &SavedConnection,
         lease: SourceLease,
-    ) -> Result<Arc<dyn ReviewSourceReader>, AppError>;
+    ) -> Result<Arc<dyn ReviewSourceReader>, Error>;
 
     fn ticket_source(
         &self,
         saved: &SavedConnection,
         lease: SourceLease,
-    ) -> Result<Arc<dyn TicketSourceReader>, AppError>;
+    ) -> Result<Arc<dyn TicketSourceReader>, Error>;
 
     fn verify_scope<'a>(
         &'a self,
         gitlab: &'a SavedConnection,
         jira: &'a SavedConnection,
         draft: WorkspaceDraft,
-    ) -> AppFuture<'a, WorkspaceScope>;
+    ) -> BoxFuture<'a, Result<WorkspaceScope, Error>>;
 }
 
 pub struct SavedCredentials {
@@ -175,17 +180,20 @@ impl SavedCredentials {
 
 pub trait SettingsStore: Send + Sync {
     /// Private credentials are used only by the connection/projection use cases.
-    fn read_credentials(&self, actor: Actor) -> AppFuture<'_, Snapshot<SavedCredentials>>;
+    fn read_credentials(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<SavedCredentials>, Error>>;
 
     fn reviewer_suggestions(
         &self,
         actor: Actor,
         expected: Revision,
         origin: String,
-    ) -> AppFuture<'_, Vec<ReviewAuthor>>;
+    ) -> BoxFuture<'_, Result<Vec<ReviewAuthor>, Error>>;
 
-    fn settings(&self, actor: Actor) -> AppFuture<'_, Snapshot<Connections>>;
-    fn preference_revision(&self) -> AppFuture<'_, Revision>;
+    fn settings(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>>;
+    fn preference_revision(&self) -> BoxFuture<'_, Result<Revision, Error>>;
 
     fn activate_connections(
         &self,
@@ -194,21 +202,21 @@ pub trait SettingsStore: Send + Sync {
         gitlab: SavedConnection,
         jira: SavedConnection,
         scope: WorkspaceScope,
-    ) -> AppFuture<'_, Snapshot<Connections>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>>;
 
     fn reduce_workspace(
         &self,
         actor: Actor,
         expected: Revision,
         scope: ReducedWorkspace,
-    ) -> AppFuture<'_, Snapshot<Connections>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>>;
 
     fn disconnect(
         &self,
         actor: Actor,
         expected: Revision,
         provider: Provider,
-    ) -> AppFuture<'_, Snapshot<Connections>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>>;
 }
 
 pub struct Connections {
@@ -228,16 +236,16 @@ pub fn source_authority(
     saved: &SavedCredentials,
     expected: Revision,
     draft: DraftConnection,
-) -> Result<ConnectionAuthority, AppError> {
+) -> Result<ConnectionAuthority, Error> {
     if saved.revision != expected {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let connection = sources.normalize(draft.connection)?;
     let prior = saved.connection(connection.provider());
     if saved.pinned
         && prior.is_some_and(|prior| prior.account.connection.origin() != connection.origin())
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let pin = saved.pinned || matches!(&draft.token, TokenChange::Keep);
     let token = match draft.token {
@@ -245,7 +253,7 @@ pub fn source_authority(
         TokenChange::Keep => prior
             .filter(|prior| prior.account.connection == connection)
             .and_then(|prior| prior.token.clone())
-            .ok_or(AppError::PreconditionFailed)?,
+            .ok_or(Error::PreconditionFailed)?,
     };
     Ok(ConnectionAuthority {
         connection,
@@ -259,7 +267,7 @@ pub async fn verify_connection(
     saved: &SavedCredentials,
     expected: Revision,
     draft: DraftConnection,
-) -> Result<SavedConnection, AppError> {
+) -> Result<SavedConnection, Error> {
     let authority = source_authority(sources, saved, expected, draft)?;
     let token = authority.token.clone();
     let verified = sources.verify(authority).await?;
@@ -268,7 +276,7 @@ pub async fn verify_connection(
             .connection(verified.connection.provider())
             .is_some_and(|prior| !prior.account.same_authority(&verified))
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(SavedConnection {
         account: verified,

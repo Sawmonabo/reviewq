@@ -8,7 +8,8 @@ use super::{
     DeliveryClaim, DeliveryReceipt, DeliveryWork, LeadStore, MessageBody, NativeHost,
     RecoverableDelivery, SubmitMessage,
 };
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::record::until_recorded;
 use crate::settings::RuntimeSources;
@@ -44,7 +45,7 @@ impl FollowupResume {
         self.claim.target.binding().identity().native_id()
     }
 
-    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), AppError> {
+    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
         self.store
             .authorize_followup_dispatch(self.claim, pending_threads)
             .await
@@ -76,9 +77,9 @@ impl DispatchGuard {
             .is_some_and(|workflow| matches!(workflow.binding, WorkflowBinding::Followup(_)))
     }
 
-    pub fn followup_resume(&self) -> Result<FollowupResume, AppError> {
+    pub fn followup_resume(&self) -> Result<FollowupResume, Error> {
         if !self.is_followup() {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(FollowupResume {
             store: self.store.clone(),
@@ -88,18 +89,18 @@ impl DispatchGuard {
 
     pub async fn workflow_requirements(
         &self,
-    ) -> Result<crate::workflow::WorkflowRequirements, AppError> {
+    ) -> Result<crate::workflow::WorkflowRequirements, Error> {
         self.store.workflow_requirements(&self.claim).await
     }
 
     /// Uses the current credential generation to observe the actual remote workflow requirements.
-    pub async fn verify_workflow_source(&self) -> Result<GitSha, AppError> {
-        let guard = self.workflow().ok_or(AppError::InvalidRequest)?;
+    pub async fn verify_workflow_source(&self) -> Result<GitSha, Error> {
+        let guard = self.workflow().ok_or(Error::InvalidRequest)?;
         let views = self.sources.current().await?;
         if views.revision != guard.settings || !views.collection_enabled {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
-        let reader = views.reader.ok_or(AppError::Unavailable)?;
+        let reader = views.reader.ok_or(Error::Unavailable)?;
         let requirements = self.workflow_requirements().await?;
         if matches!(requirements.requirement, WorkflowRequirement::Recovery) {
             let live = reader
@@ -126,18 +127,18 @@ impl DispatchGuard {
         mut self,
         settings: &crate::workflow::ReadyWorkflow,
         head: &reviewq_protocol::ids::GitSha,
-    ) -> Result<Self, AppError> {
-        let guard = self.workflow().ok_or(AppError::InvalidRequest)?;
+    ) -> Result<Self, Error> {
+        let guard = self.workflow().ok_or(Error::InvalidRequest)?;
         if &guard.ready != settings || &guard.head != head {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         self.workflow_confirmed = true;
         Ok(self)
     }
 
-    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), AppError> {
+    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
         if self.workflow().is_some() && !self.workflow_confirmed {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         if self.is_followup() {
             self.store
@@ -156,7 +157,7 @@ pub async fn send_message(
     session: SessionKey,
     submission: SubmissionId,
     message: MessageBody,
-) -> Result<Snapshot<DeliveryReceipt>, AppError> {
+) -> Result<Snapshot<DeliveryReceipt>, Error> {
     let target = store.lookup_lead(actor.clone(), run, session).await?.value;
     store
         .admit_message(
@@ -171,7 +172,7 @@ pub async fn recover_delivery(
     host: &dyn NativeHost,
     candidate: RecoverableDelivery,
     sources: Arc<RuntimeSources>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
     let Some(claim) = store
         .claim_delivery(candidate.cursor.delivery_id, candidate.state)
@@ -229,7 +230,7 @@ pub async fn receipt(
     run: RunId,
     session: SessionKey,
     submission: SubmissionId,
-) -> Result<Snapshot<DeliveryReceipt>, AppError> {
+) -> Result<Snapshot<DeliveryReceipt>, Error> {
     let lead = store.lookup_lead(actor.clone(), run, session).await?.value;
     store
         .read_receipt(actor, lead.target().clone(), submission)

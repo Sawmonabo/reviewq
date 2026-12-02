@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{PatchFile, PatchMetrics, PatchRead};
 use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::api::changes::PatchAvailability;
@@ -72,7 +72,7 @@ pub(super) fn decode(
     first: u32,
     limit: u16,
     selection: &Selection,
-) -> Result<DiffPage, AppError> {
+) -> Result<DiffPage, Error> {
     let mut reader = JsonStreamReader::new(wire);
     reader.begin_array().map_err(invalid)?;
     let preferred = selection.preferred.as_deref();
@@ -83,7 +83,7 @@ pub(super) fn decode(
     let mut remaining = SMALL_PATCHES_PER_PAGE_BYTES;
     while reader.has_next().map_err(invalid)? {
         if files.len() >= usize::from(limit) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let index = first + files.len() as u32;
         let primary = preferred_index.map_or(selection.default && selected.is_none(), |value| {
@@ -123,14 +123,14 @@ pub(super) fn find_file(
     first: u32,
     limit: u16,
     digest: &str,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, Error> {
     let mut reader = JsonStreamReader::new(wire);
     reader.begin_array().map_err(invalid)?;
     let mut ordinal = first;
     let mut found = None;
     while reader.has_next().map_err(invalid)? {
         if ordinal - first >= u32::from(limit) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let mut old = None;
         let mut new = None;
@@ -139,19 +139,19 @@ pub(super) fn find_file(
             match reader.next_name().map_err(invalid)? {
                 "old_path" if old.is_none() => old = Some(path(&mut reader)?),
                 "new_path" if new.is_none() => new = Some(path(&mut reader)?),
-                "old_path" | "new_path" => return Err(AppError::Unavailable),
+                "old_path" | "new_path" => return Err(Error::Unavailable),
                 _ => reader.skip_value().map_err(invalid)?,
             }
         }
         reader.end_object().map_err(invalid)?;
         let id = file_lookup_key(
             ordinal,
-            &old.ok_or(AppError::Unavailable)?,
-            &new.ok_or(AppError::Unavailable)?,
+            &old.ok_or(Error::Unavailable)?,
+            &new.ok_or(Error::Unavailable)?,
         );
         if matches_digest(&id, digest) {
             if found.is_some() {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             found = Some(id);
         }
@@ -165,8 +165,8 @@ pub(super) fn find_file(
 fn read_item<T>(
     reader: &mut JsonStreamReader<ResponseReader>,
     ordinal: u32,
-    scan: impl FnOnce(&mut dyn Read) -> Result<(PatchMetrics, T, PatchAvailability), AppError>,
-) -> Result<(PatchFile, PatchMetrics, T), AppError> {
+    scan: impl FnOnce(&mut dyn Read) -> Result<(PatchMetrics, T, PatchAvailability), Error>,
+) -> Result<(PatchFile, PatchMetrics, T), Error> {
     let mut info = Diff::default();
     let mut payload = None;
     let mut scan = Some(scan);
@@ -189,18 +189,18 @@ fn read_item<T>(
             "binary" => info.binary = reader.next_bool().map_err(invalid)?,
             "diff" if payload.is_none() => {
                 let mut string = reader.next_string_reader().map_err(invalid)?;
-                payload = Some(scan.take().ok_or(AppError::Unavailable)?(&mut string)?);
+                payload = Some(scan.take().ok_or(Error::Unavailable)?(&mut string)?);
             }
             "old_path" | "new_path" | "renamed_file" | "new_file" | "deleted_file" | "diff" => {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             _ => reader.skip_value().map_err(invalid)?,
         }
     }
     reader.end_object().map_err(invalid)?;
-    let old_path = info.old_path.ok_or(AppError::Unavailable)?;
-    let new_path = info.new_path.ok_or(AppError::Unavailable)?;
-    let (metrics, data, coverage) = payload.ok_or(AppError::Unavailable)?;
+    let old_path = info.old_path.ok_or(Error::Unavailable)?;
+    let new_path = info.new_path.ok_or(Error::Unavailable)?;
+    let (metrics, data, coverage) = payload.ok_or(Error::Unavailable)?;
     let availability = if info.binary || coverage == PatchAvailability::Binary {
         PatchAvailability::Binary
     } else if info.too_large {
@@ -216,9 +216,9 @@ fn read_item<T>(
             id: file_lookup_key(ordinal, &old_path, &new_path),
             old_path,
             new_path,
-            renamed: info.renamed.ok_or(AppError::Unavailable)?,
-            created: info.created.ok_or(AppError::Unavailable)?,
-            deleted: info.deleted.ok_or(AppError::Unavailable)?,
+            renamed: info.renamed.ok_or(Error::Unavailable)?,
+            created: info.created.ok_or(Error::Unavailable)?,
+            deleted: info.deleted.ok_or(Error::Unavailable)?,
             availability,
             metrics: complete.then(|| metrics.clone()),
             preview: None,
@@ -228,7 +228,7 @@ fn read_item<T>(
     ))
 }
 
-fn path(reader: &mut JsonStreamReader<ResponseReader>) -> Result<String, AppError> {
+fn path(reader: &mut JsonStreamReader<ResponseReader>) -> Result<String, Error> {
     let mut raw = Vec::new();
     reader
         .next_string_reader()
@@ -238,7 +238,7 @@ fn path(reader: &mut JsonStreamReader<ResponseReader>) -> Result<String, AppErro
         .map_err(invalid)?;
     let text = String::from_utf8(raw).map_err(invalid)?;
     if !safe_path(&text) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(text)
 }
@@ -329,7 +329,7 @@ fn body(
     mut reader: impl Read,
     profile: &Path,
     retain: &Retain<'_>,
-) -> Result<(PatchMetrics, Option<Body>, PatchAvailability), AppError> {
+) -> Result<(PatchMetrics, Option<Body>, PatchAvailability), Error> {
     let mut scan = BodyScan::new();
     if matches!(
         retain,
@@ -438,8 +438,8 @@ fn binary_prefix(prefix: &[u8]) -> bool {
     prefix.starts_with(b"Binary files ") || prefix.starts_with(b"GIT binary patch")
 }
 
-fn invalid<T>(_: T) -> AppError {
-    AppError::Unavailable
+fn invalid<T>(_: T) -> Error {
+    Error::Unavailable
 }
 
 #[cfg(test)]

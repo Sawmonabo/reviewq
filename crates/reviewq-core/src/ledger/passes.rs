@@ -10,7 +10,7 @@ use super::readback::push_quoted;
 use super::record::capitalized;
 use super::refusal::{for_agent, root};
 use super::{CallBinding, GateAnswer, GateRequest, HoldReceipt, LedgerStore, OpenPass, required};
-use crate::access::AppError;
+use crate::Error;
 use crate::ledger::rules::GateDecision;
 
 /// Holds the run's open pass with `question`, the question the user must answer, until the
@@ -23,7 +23,7 @@ pub async fn wait_for_user(
     store: &(impl LedgerStore + ?Sized),
     binding: CallBinding,
     question: String,
-) -> Result<HoldReceipt, AppError> {
+) -> Result<HoldReceipt, Error> {
     let session = binding.session.clone();
     match store.hold_pass(binding, question).await {
         Ok(Some(receipt)) => Ok(receipt),
@@ -40,7 +40,7 @@ pub async fn wait_for_user(
 pub async fn gate(
     store: &(impl LedgerStore + ?Sized),
     request: GateRequest,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, Error> {
     let answer = store.answer_gate(request).await?;
     Ok(block_reason(&answer))
 }

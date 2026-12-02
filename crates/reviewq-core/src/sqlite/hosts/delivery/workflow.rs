@@ -7,7 +7,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::{emit_delivery, find_receipt, insert_intent, request_digest, validate_target};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
 use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
@@ -22,7 +23,7 @@ use crate::workflow::{
 pub(crate) fn admit_workflow(
     tx: &mut WriteTransaction<'_>,
     command: WorkflowAdmission,
-) -> Result<DeliveryId, AppError> {
+) -> Result<DeliveryId, Error> {
     let authority_revision = authority_revision(tx, &command.binding)?;
     let guard = WorkflowGuard {
         authority_revision,
@@ -44,12 +45,12 @@ pub(crate) fn admit_workflow(
         || guard.ready.effort.len() > 64
         || batch.is_some_and(|id| id.is_empty() || id.len() > 512)
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let actor = Actor::local_operator();
     let target = validate_target(tx, &actor, command.target.target())?;
     if target != command.target {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let input = SubmitMessage {
         target,
@@ -63,12 +64,12 @@ pub(crate) fn admit_workflow(
         find_receipt(tx, &actor_key(&actor), operation, &input.submission_id)?
     {
         if previous.as_slice() != digest {
-            return Err(AppError::IdempotencyConflict);
+            return Err(Error::IdempotencyConflict);
         }
         return Ok(id);
     }
     if !current(tx, &input.target, &input.submission_id, &guard)? {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let (id, _) = insert_intent(tx, &actor, &input, operation, &digest, None, batch)?;
     tx.execute(
@@ -87,22 +88,22 @@ pub(in crate::sqlite::hosts) fn authorize_followup_dispatch(
     db: &Connection,
     claim: DeliveryClaim,
     pending_threads: Vec<AgentSessionId>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let target = &claim.target;
     let identity = target.binding().identity();
     if claim.purpose != MessagePurpose::ThreadFollowup || identity.provider() != HostProvider::Codex
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if !pending_threads.is_empty() {
         let ids: Vec<_> = pending_threads.iter().map(AgentSessionId::as_str).collect();
-        let ids = serde_json::to_string(&ids).map_err(|_| AppError::Internal)?;
+        let ids = serde_json::to_string(&ids).map_err(|_| Error::Internal)?;
         let pending: bool = db.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM json_each(?3) pending CROSS JOIN sessions s
              WHERE s.run_id=?1 AND s.provider='codex' AND s.profile=?2 AND s.native_id=pending.value)",
         )?.query_row(params![target.run_id().as_str(), bytes(identity.profile()), ids], |row| row.get(0))?;
         if pending {
-            return Err(AppError::PreconditionFailed);
+            return Err(Error::PreconditionFailed);
         }
     }
     super::authorize_dispatch(db, claim)
@@ -138,10 +139,7 @@ fn workflow_digest(guard: &WorkflowGuard, input: &SubmitMessage) -> [u8; 32] {
     digest.finalize().into()
 }
 
-pub(super) fn read_guard(
-    db: &Connection,
-    id: &DeliveryId,
-) -> Result<Option<WorkflowGuard>, AppError> {
+pub(super) fn read_guard(db: &Connection, id: &DeliveryId) -> Result<Option<WorkflowGuard>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT action_id,batch_id,settings_revision,head_sha,model,effort,latest_user_entry_id,latest_user_turn_id,authority_revision,recovery_id
          FROM workflow_dispatch WHERE delivery_id=?1",
@@ -160,13 +158,13 @@ pub(super) fn read_guard(
         (None, None, Some(id)) => {
             WorkflowBinding::Recovery(crate::sqlite::hosts::recovery::read_authorization(db, &id)?)
         }
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     Ok(Some(WorkflowGuard {
         binding,
         authority_revision: Revision::try_from(row.get::<_, i64>(8)?)
-            .map_err(|_| AppError::Internal)?,
-        settings: Revision::try_from(row.get::<_, i64>(2)?).map_err(|_| AppError::Internal)?,
+            .map_err(|_| Error::Internal)?,
+        settings: Revision::try_from(row.get::<_, i64>(2)?).map_err(|_| Error::Internal)?,
         head: parse(text(row, 3)?)?,
         ready: ReadyWorkflow {
             model: row.get(4)?,
@@ -190,7 +188,7 @@ pub(super) fn current(
     target: &LeadTarget,
     submission: &SubmissionId,
     guard: &WorkflowGuard,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     if settings_revision(db)? != guard.settings
         || authority_revision(db, &guard.binding)? != guard.authority_revision
     {
@@ -242,7 +240,7 @@ pub(super) fn current(
     }
 }
 
-fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revision, AppError> {
+fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revision, Error> {
     let (query, id) = match binding {
         WorkflowBinding::Recovery(auth) => (
             "SELECT revision FROM recovery_episodes WHERE episode_id=?1",
@@ -261,18 +259,18 @@ fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revi
         .prepare_cached(query)?
         .query_row([id], |row| row.get(0))
         .optional()?
-        .ok_or(AppError::Forbidden)?;
+        .ok_or(Error::Forbidden)?;
     if revision <= 0 {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
-    Revision::try_from(revision).map_err(|_| AppError::Internal)
+    Revision::try_from(revision).map_err(|_| Error::Internal)
 }
 
 pub(super) fn requirements(
     db: &Connection,
     lead: &LeadTarget,
     guard: &WorkflowGuard,
-) -> Result<WorkflowRequirements, AppError> {
+) -> Result<WorkflowRequirements, Error> {
     let identity = identity_for_review(db, lead.review_id())?;
     match &guard.binding {
         WorkflowBinding::Recovery(auth) => {
@@ -298,11 +296,11 @@ pub(super) fn requirements(
             }
             let approval_pending = approval == "absent";
             if remaining.is_empty() && !approval_pending {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             Ok(WorkflowRequirements {
                 identity,
-                reviewer_id: reviewer.parse().map_err(|_| AppError::Internal)?,
+                reviewer_id: reviewer.parse().map_err(|_| Error::Internal)?,
                 requirement: WorkflowRequirement::Publication {
                     remaining_targets: remaining,
                     approval_pending,
@@ -320,7 +318,7 @@ pub(super) fn requirements(
                 params![batch,lead.review_id().as_str()],|row|Ok((row.get(0)?,row.get(1)?)),
             )?;
             let manifest: FrozenManifest =
-                serde_json::from_str(&manifest).map_err(|_| AppError::Internal)?;
+                serde_json::from_str(&manifest).map_err(|_| Error::Internal)?;
             let mut matched: BTreeMap<String, BTreeSet<crate::workflow::SelectedNote>> =
                 BTreeMap::new();
             for observation in manifest.observations {
@@ -340,9 +338,9 @@ pub(super) fn requirements(
                 })
                 .collect::<Vec<_>>();
             if discussions.is_empty() || discussions.iter().any(|item| item.originals.is_empty()) {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
-            let reviewer_id = reviewer.parse().map_err(|_| AppError::Internal)?;
+            let reviewer_id = reviewer.parse().map_err(|_| Error::Internal)?;
             let configured_reviewers =
                 crate::sqlite::followups::observations::monitored_reviewers(db, reviewer_id)?;
             Ok(WorkflowRequirements {
@@ -364,7 +362,7 @@ pub(super) fn advance(
     guard: &WorkflowGuard,
     outcome: &DeliveryOutcome,
     timestamp: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if matches!(outcome, DeliveryOutcome::Uncertain) {
         return uncertain(tx, target, submission, guard, timestamp);
     }
@@ -446,7 +444,7 @@ fn uncertain(
     submission: &SubmissionId,
     guard: &WorkflowGuard,
     time: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let resource = match &guard.binding {
         WorkflowBinding::Recovery(auth) => {
             return crate::sqlite::hosts::recovery::advance(

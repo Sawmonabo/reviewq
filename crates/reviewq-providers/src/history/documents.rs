@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_core::history::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, Window};
 use reviewq_core::history::search::SourceObservation;
@@ -69,7 +69,7 @@ impl Documents {
         target: SessionTarget,
         reference: FileContentRef,
         deadline: Deadline,
-    ) -> Result<Claim, AppError> {
+    ) -> Result<Claim, Error> {
         let key = (target, reference);
         let mut turn = self.uses.turn(deadline);
         loop {
@@ -88,7 +88,7 @@ impl Documents {
         reference: FileContentRef,
         deadline: Deadline,
         stop: &AtomicBool,
-    ) -> Result<Claim, AppError> {
+    ) -> Result<Claim, Error> {
         let key = (target, reference);
         let mut turn = self.uses.turn(deadline);
         loop {
@@ -105,16 +105,16 @@ impl Documents {
         &self,
         target: SessionTarget,
         reference: FileContentRef,
-    ) -> Result<Claim, AppError> {
+    ) -> Result<Claim, Error> {
         self.slot(
             &(target, reference),
             &mut self.uses.turn(tokio::time::Instant::now() + LONG),
         )?
-        .ok_or(AppError::Busy)
+        .ok_or(Error::Busy)
     }
 
     /// The document's claim, or `None` when it needs a place `turn` does not have.
-    fn slot(&self, key: &Key, turn: &mut Turn<'_>) -> Result<Option<Claim>, AppError> {
+    fn slot(&self, key: &Key, turn: &mut Turn<'_>) -> Result<Option<Claim>, Error> {
         if !self.collect.swap(true, Ordering::Relaxed) {
             let owner = Arc::downgrade(&self.active);
             tokio::spawn(async move {
@@ -129,7 +129,7 @@ impl Documents {
                 }
             });
         }
-        let mut active = self.active.lock().map_err(|_| AppError::Internal)?;
+        let mut active = self.active.lock().map_err(|_| Error::Internal)?;
         active.retain(|_, slot| alive(slot));
         if let Some(slot) = active.get_mut(key) {
             let Some(place) = slot.place.upgrade().or_else(|| {
@@ -155,7 +155,7 @@ impl Documents {
                 .filter(|(_, slot)| slot.place.strong_count() == 0)
                 .min_by_key(|(_, slot)| slot.touched)
                 .map(|(key, _)| key.clone())
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             active.remove(&oldest);
         }
         let handle = Handle::default();
@@ -196,9 +196,9 @@ pub(super) fn read(
     reference: &FileContentRef,
     query: Query,
     cancel: &AtomicBool,
-) -> Result<Window, AppError> {
+) -> Result<Window, Error> {
     file::verify_content(source, reference)?;
-    let metadata = source.file.metadata().map_err(|_| AppError::Unavailable)?;
+    let metadata = source.file.metadata().map_err(|_| Error::Unavailable)?;
     let observed = search::observed(source, &metadata, reference.position.high_water);
     if slot
         .as_ref()
@@ -206,7 +206,7 @@ pub(super) fn read(
     {
         *slot = Some(prepare(source, reference, observed.clone(), cancel)?);
     }
-    let prepared = slot.as_ref().ok_or(AppError::Internal)?;
+    let prepared = slot.as_ref().ok_or(Error::Internal)?;
     let result = prepared.index.read(query, |bytes| {
         let mut output = Vec::with_capacity((bytes.end - bytes.start) as usize);
         for field in prepared.fields[prepared
@@ -223,15 +223,13 @@ pub(super) fn read(
                     let low = from.saturating_sub(offset) as usize;
                     let high = (to - offset).min(text.len() as u64) as usize;
                     output.extend_from_slice(
-                        text.as_bytes()
-                            .get(low..high)
-                            .ok_or(AppError::CursorExpired)?,
+                        text.as_bytes().get(low..high).ok_or(Error::CursorExpired)?,
                     );
                     Ok(true)
                 })?;
         }
         if output.len() as u64 != bytes.end - bytes.start {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok(output)
     })?;
@@ -244,7 +242,7 @@ fn prepare(
     reference: &FileContentRef,
     observed: SourceObservation,
     cancel: &AtomicBool,
-) -> Result<Prepared, AppError> {
+) -> Result<Prepared, Error> {
     let base = reference.position.offset;
     let (end, bytes, values) = file::document_source(source, reference, cancel)?;
     let mut decoded = None;
@@ -269,7 +267,7 @@ fn prepare(
         start = end;
     }
     if start != bytes {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     search::verify_observation(source, &observed)?;
     let hash = ReportHash::from_sha256(hash.finalize().into());
@@ -277,10 +275,10 @@ fn prepare(
         .as_deref()
         .map(std::str::from_utf8)
         .transpose()
-        .map_err(|_| AppError::CursorExpired)?;
+        .map_err(|_| Error::CursorExpired)?;
     let index = Index::new(hash, pages, text);
     if cancel.load(Ordering::Relaxed) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(Prepared {
         observed,
@@ -293,15 +291,15 @@ fn native_span(
     base: u64,
     record_end: u64,
     value: records::NativeValue,
-) -> Result<Range<u64>, AppError> {
+) -> Result<Range<u64>, Error> {
     let start = base
         .checked_add(value.span.start)
-        .ok_or(AppError::CursorExpired)?;
+        .ok_or(Error::CursorExpired)?;
     let end = base
         .checked_add(value.span.end)
-        .ok_or(AppError::CursorExpired)?;
+        .ok_or(Error::CursorExpired)?;
     if !value.string || start >= end || end > record_end {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(start..end)
 }

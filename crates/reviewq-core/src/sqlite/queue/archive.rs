@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::provider::ProjectId;
 use rusqlite::{Connection, named_params};
 
@@ -10,7 +11,8 @@ use super::{
     queue_item, text,
 };
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{
@@ -20,7 +22,7 @@ use crate::queue::{
 use crate::sqlite::workspace::{scope, settings_revision};
 
 impl ArchiveStore for Core {
-    fn archive_scope(&self, actor: Actor) -> AppFuture<'_, Snapshot<ArchiveScope>> {
+    fn archive_scope(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<ArchiveScope>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| snapshot(db, archive_scope(db, actor)?))
@@ -35,13 +37,13 @@ impl ArchiveStore for Core {
         metadata: Arc<ArchiveMetadata>,
         after: Option<ArchivePosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ArchivePage>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ArchivePage>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
                 .read(move |db| {
                     if &archive_scope(db, actor.clone())? != captured.as_ref() {
-                        return Err(AppError::StaleRevision);
+                        return Err(Error::StaleRevision);
                     }
                     snapshot(db, archive(db, actor, filter, &metadata, after, limit)?)
                 })
@@ -50,7 +52,7 @@ impl ArchiveStore for Core {
     }
 }
 
-fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, AppError> {
+fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, Error> {
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
     let sql = format!(
@@ -71,7 +73,7 @@ fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, AppError
     let mut limited = false;
     while let Some(row) = rows.next()? {
         let mut ticket_keys =
-            serde_json::from_str::<Vec<String>>(text(row, 2)?).map_err(|_| AppError::Internal)?;
+            serde_json::from_str::<Vec<String>>(text(row, 2)?).map_err(|_| Error::Internal)?;
         if targets.len() >= 4096 {
             limited = true;
             break;
@@ -85,7 +87,7 @@ fn archive_scope(db: &Connection, actor: Actor) -> Result<ArchiveScope, AppError
         }
         targets.push(ArchiveTarget {
             review: parse(text(row, 0)?)?,
-            project: ProjectId::try_from(row.get::<_, i64>(1)?).map_err(|_| AppError::Internal)?,
+            project: ProjectId::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?,
             keys: ticket_keys
                 .iter()
                 .map(|key| parse(key))
@@ -107,7 +109,7 @@ fn archive(
     metadata: &ArchiveMetadata,
     after: Option<ArchivePosition>,
     limit: u16,
-) -> Result<ArchivePage, AppError> {
+) -> Result<ArchivePage, Error> {
     let access = scope(db, &actor)?;
     let (code, owner) = read_scope(&access);
     let observation = cached::projection(db)?;
@@ -130,7 +132,7 @@ fn archive(
         })
         .map(|(id, _)| id.as_str())
         .collect::<Vec<_>>();
-    let allowed = serde_json::to_string(&allowed).map_err(|_| AppError::Internal)?;
+    let allowed = serde_json::to_string(&allowed).map_err(|_| Error::Internal)?;
     let search = filter.search;
     let scope = SCOPE_PREDICATE
         .replace("?1", ":code")
@@ -202,13 +204,13 @@ fn archive(
         let date = match row
             .get_ref(35)?
             .as_str_or_null()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
         {
             Some("decision") => Some(ArchiveDate::Decision),
             Some("report") => Some(ArchiveDate::Report),
             Some("followup") => Some(ArchiveDate::Followup),
             None => None,
-            _ => return Err(AppError::Internal),
+            _ => return Err(Error::Internal),
         };
         items.push(ArchiveItem {
             card: RunCard {
@@ -230,7 +232,7 @@ fn archive(
     Ok(ArchivePage {
         items,
         next,
-        total: total.try_into().map_err(|_| AppError::Internal)?,
-        matching: matching.try_into().map_err(|_| AppError::Internal)?,
+        total: total.try_into().map_err(|_| Error::Internal)?,
+        matching: matching.try_into().map_err(|_| Error::Internal)?,
     })
 }

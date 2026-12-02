@@ -5,7 +5,8 @@ use reviewq_utils::fs::AbsolutePath;
 use rusqlite::params;
 
 use crate::Core;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::launch::{LaunchDoor, LaunchRecord, LaunchRequest, LaunchStore, QueuedCancel};
 use crate::sqlite::workspace::actor_key;
 
@@ -76,7 +77,7 @@ fn a_saved_line_survives_a_restart() {
                             ],
                         )?;
                     }
-                    Ok::<_, AppError>(())
+                    Ok::<_, Error>(())
                 })
                 .await
                 .unwrap();
@@ -90,7 +91,7 @@ fn a_saved_line_survives_a_restart() {
                 .unwrap();
             assert_eq!(again, entered);
             let other = store.queue_launch(operator.clone(), request(IN_LINE, 2)).await;
-            assert!(matches!(other, Err(AppError::Conflict)));
+            assert!(matches!(other, Err(Error::Conflict)));
             store
                 .queue_launch(operator.clone(), request(STARTED, 1))
                 .await
@@ -127,6 +128,6 @@ fn a_saved_line_survives_a_restart() {
             assert!(matches!(record(IN_LINE).await.unwrap(), LaunchRecord::Unknown));
             assert!(store.queued_launches().await.unwrap().is_empty());
             let repeat = store.queue_launch(operator.clone(), request(IN_LINE, 1)).await;
-            assert!(matches!(repeat, Err(AppError::Conflict)));
+            assert!(matches!(repeat, Err(Error::Conflict)));
         });
 }

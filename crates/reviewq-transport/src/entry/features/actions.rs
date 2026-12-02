@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::actions as app;
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::ids::{ResourceId, TranscriptItemId};
@@ -31,13 +31,13 @@ pub(super) async fn current(
     )?))
 }
 
-pub(in crate::entry) fn project(value: app::Action) -> Result<dto::PublicationAction, AppError> {
-    let time = |value| Timestamp::from_unix_milliseconds(value).ok_or(AppError::Internal);
+pub(in crate::entry) fn project(value: app::Action) -> Result<dto::PublicationAction, Error> {
+    let time = |value| Timestamp::from_unix_milliseconds(value).ok_or(Error::Internal);
     let targets = value
         .targets
         .into_iter()
         .map(|target| {
-            Ok::<_, AppError>(dto::Target {
+            Ok::<_, Error>(dto::Target {
                 body_sha256: target.body_sha256.clone(),
                 discussion_id: target.discussion_id.map(resource).transpose()?,
                 evidence: match target.evidence {
@@ -55,7 +55,7 @@ pub(in crate::entry) fn project(value: app::Action) -> Result<dto::PublicationAc
         run_id: value.run.clone(),
         request_entry_id: value
             .request_entry
-            .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| AppError::Internal))
+            .map(|id| TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal))
             .transpose()?,
         turn_id: value.turn,
         call_id: value.call_id.map(resource).transpose()?,
@@ -94,6 +94,6 @@ pub(in crate::entry) fn project(value: app::Action) -> Result<dto::PublicationAc
     })
 }
 
-fn resource(value: impl AsRef<str>) -> Result<ResourceId, AppError> {
-    ResourceId::new(value.as_ref()).map_err(|_| AppError::Internal)
+fn resource(value: impl AsRef<str>) -> Result<ResourceId, Error> {
+    ResourceId::new(value.as_ref()).map_err(|_| Error::Internal)
 }

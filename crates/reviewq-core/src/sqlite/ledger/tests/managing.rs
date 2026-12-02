@@ -2,7 +2,8 @@
 //! the findings read of the current version and the review search by finding title.
 
 use crate::Core;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::queue::{ManagementFilter, ReviewLookup};
 use crate::reports::{
     Collection, ContextRequest, Descriptor, FindingSelection, FindingState, ReportStore,
@@ -50,7 +51,7 @@ pub(super) async fn found_by_title(store: &Core, query: &str) -> Option<String> 
                 "INSERT OR IGNORE INTO review_discoveries VALUES('review')",
                 [],
             )?;
-            Ok::<_, AppError>(())
+            Ok::<_, Error>(())
         })
         .await
         .unwrap();

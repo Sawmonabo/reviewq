@@ -3,7 +3,7 @@ use reviewq_protocol::ids::numbers::Revision;
 use rusqlite::{Connection, Row, params};
 
 use super::{current_receipt, optional, read_count, version};
-use crate::access::AppError;
+use crate::Error;
 use crate::reports::{
     Collection, ContextKey, ContextPosition, ContextRequest, Descriptor, FindingBasis,
     FindingChange, FindingDisposition, FindingPreview, FindingState, ReportContext, SourceRange,
@@ -15,7 +15,7 @@ pub(super) fn read(
     connection: &Connection,
     run: &RunId,
     request: ContextRequest,
-) -> Result<ReportContext, AppError> {
+) -> Result<ReportContext, Error> {
     let ContextRequest {
         receipt,
         collection,
@@ -25,7 +25,7 @@ pub(super) fn read(
     } = request;
     let selected = match (&receipt, &after) {
         (Some(receipt), Some(page)) if receipt != &page.report.receipt_id => {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         (Some(receipt), _) => Some(receipt.clone()),
         (None, Some(page)) => Some(page.report.receipt_id.clone()),
@@ -55,7 +55,7 @@ pub(super) fn read(
             || (collection == Collection::Dispositions
                 && after.disposition_version != disposition_version)
     }) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
 
     let key = after.map(|page| page.key);
@@ -63,14 +63,14 @@ pub(super) fn read(
     let mut statement = connection.prepare_cached(query(collection))?;
     let key_value: rusqlite::types::Value = match (&key, collection) {
         (Some(ContextKey::Offset(offset)), Collection::Sections) => i64::try_from(*offset)
-            .map_err(|_| AppError::CursorExpired)?
+            .map_err(|_| Error::CursorExpired)?
             .into(),
         (Some(ContextKey::Identity(id)), collection) if collection != Collection::Sections => {
             id.clone().into()
         }
         (None, Collection::Sections) => (-1_i64).into(),
         (None, _) => String::new().into(),
-        _ => return Err(AppError::CursorExpired),
+        _ => return Err(Error::CursorExpired),
     };
     let shared = params![
         run.as_str(),
@@ -196,8 +196,8 @@ fn query(collection: Collection) -> &'static str {
 }
 
 /// Decodes one row of `query(collection)`.
-fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, AppError> {
-    let range = |column: usize| -> Result<SourceRange, AppError> {
+fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, Error> {
+    let range = |column: usize| -> Result<SourceRange, Error> {
         Ok(SourceRange {
             offset: read_count(row, column)?,
             length: read_count(row, column + 1)?,
@@ -218,7 +218,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, AppError>
             retired: row.get(19)?,
             outcome: optional(row, 20)?
                 .map(|conclusion| {
-                    Ok::<_, AppError>(Box::new(FindingChange {
+                    Ok::<_, Error>(Box::new(FindingChange {
                         conclusion,
                         reason: row.get(21)?,
                         checked_sha: optional(row, 22)?,
@@ -228,7 +228,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, AppError>
             disposition: row
                 .get::<_, Option<String>>(10)?
                 .map(|reason| {
-                    Ok::<_, AppError>(Box::new(FindingDisposition {
+                    Ok::<_, Error>(Box::new(FindingDisposition {
                         blocking: row.get(8)?,
                         publication: optional(row, 9)?,
                         reason,
@@ -241,7 +241,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, AppError>
             conclusion: parse(text(row, 1)?)?,
             reason: row.get(2)?,
             checked_sha: optional(row, 3)?,
-            discussion_ids: serde_json::from_str(text(row, 4)?).map_err(|_| AppError::Internal)?,
+            discussion_ids: serde_json::from_str(text(row, 4)?).map_err(|_| Error::Internal)?,
         },
         Collection::Sections => Descriptor::Section {
             title: row.get(0)?,
@@ -259,7 +259,7 @@ fn decode(collection: Collection, row: &Row<'_>) -> Result<Descriptor, AppError>
 
 /// The published revision's fields from column `at`, or `None` when its `ledger_changes` row
 /// is missing.
-fn finding_fields(row: &Row<'_>, at: usize) -> Result<Option<FindingPreview>, AppError> {
+fn finding_fields(row: &Row<'_>, at: usize) -> Result<Option<FindingPreview>, Error> {
     let Some(kind) = optional(row, at)? else {
         return Ok(None);
     };
@@ -277,6 +277,6 @@ fn finding_fields(row: &Row<'_>, at: usize) -> Result<Option<FindingPreview>, Ap
     }))
 }
 
-fn revision(value: i64) -> Result<Revision, AppError> {
-    Revision::try_from(value).map_err(|_| AppError::Internal)
+fn revision(value: i64) -> Result<Revision, Error> {
+    Revision::try_from(value).map_err(|_| Error::Internal)
 }

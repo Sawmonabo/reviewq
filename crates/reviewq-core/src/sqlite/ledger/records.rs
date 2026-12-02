@@ -16,7 +16,7 @@ use super::rows::{
     self, FINDING_COLUMNS, NOTE_COLUMNS, finding_changes, locations_json, note_title,
 };
 use super::{active_findings, caller, passes, unpublished};
-use crate::access::AppError;
+use crate::Error;
 use crate::ledger::rules::{may_call, record_opens_pass};
 use crate::ledger::{
     Author, CallBinding, Caller, FindingAssessment, FindingFields, FindingPatch, FindingRecord,
@@ -46,12 +46,12 @@ pub(super) fn write(
     tx: &mut WriteTransaction<'_>,
     binding: &CallBinding,
     write: RecordWrite,
-) -> Result<Result<Recorded, WriteRefusal>, AppError> {
+) -> Result<Result<Recorded, WriteRefusal>, Error> {
     let db = &**tx;
     let caller = caller::resolve(db, binding)?;
     let tool = write.tool();
     if !may_call(tool, caller.role()) {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let run = caller.lead.run_id().clone();
     let target = match &write {
@@ -78,7 +78,7 @@ pub(super) fn write(
         Ok(planned) => planned,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let mut activity_changed = false;
     if caller.role() == CallerRole::Lead {
         passes::lead_seen(db, run.as_str(), caller.turn.as_ref(), time)?;
@@ -134,7 +134,7 @@ fn create(
     db: &Connection,
     caller: &Caller,
     fields: FindingFields,
-) -> Result<Result<Planned, WriteRefusal>, AppError> {
+) -> Result<Result<Planned, WriteRefusal>, Error> {
     if replies_without_comment(&fields) {
         return Ok(Err(WriteRefusal::ReplyWithoutComment));
     }
@@ -178,7 +178,7 @@ fn create(
             "SELECT coalesce(max(finding), 0) + 1 FROM ledger_findings WHERE run_id=?1",
         )?
         .query_row([run], |row| row.get(0))?;
-    let id = rows::finding_id(next).map_err(|_| AppError::Conflict)?;
+    let id = rows::finding_id(next).map_err(|_| Error::Conflict)?;
     Ok(Ok(Planned::Finding {
         record: Box::new(FindingRecord {
             id,
@@ -198,7 +198,7 @@ fn change(
     id: FindingId,
     expected: RecordRevision,
     patch: FindingPatch,
-) -> Result<Result<Planned, WriteRefusal>, AppError> {
+) -> Result<Result<Planned, WriteRefusal>, Error> {
     let Some((mut record, active)) = current_finding(db, run, id)? else {
         return Ok(Err(WriteRefusal::UnknownFinding));
     };
@@ -222,7 +222,7 @@ fn change(
     if !active {
         record.outcome = None;
     }
-    record.revision = record.revision.next().ok_or(AppError::Conflict)?;
+    record.revision = record.revision.next().ok_or(Error::Conflict)?;
     Ok(Ok(Planned::Finding {
         record: Box::new(record),
         assessed: false,
@@ -234,7 +234,7 @@ fn assess(
     db: &Connection,
     run: &str,
     assessment: FindingAssessment,
-) -> Result<Result<Planned, WriteRefusal>, AppError> {
+) -> Result<Result<Planned, WriteRefusal>, Error> {
     let Some((mut record, active)) = current_finding(db, run, assessment.id)? else {
         return Ok(Err(WriteRefusal::UnknownFinding));
     };
@@ -253,7 +253,7 @@ fn assess(
         return Ok(Err(WriteRefusal::TooManyFindings));
     }
     record.outcome = Some(assessment.outcome);
-    record.revision = record.revision.next().ok_or(AppError::Conflict)?;
+    record.revision = record.revision.next().ok_or(Error::Conflict)?;
     Ok(Ok(Planned::Finding {
         record: Box::new(record),
         assessed: true,
@@ -265,7 +265,7 @@ fn write_note(
     db: &Connection,
     run: &str,
     note: NoteWrite,
-) -> Result<Result<Planned, WriteRefusal>, AppError> {
+) -> Result<Result<Planned, WriteRefusal>, Error> {
     let NoteWrite {
         key,
         body,
@@ -340,7 +340,7 @@ fn write_note(
         return Ok(Err(WriteRefusal::TooManyExtraNotes));
     }
     let revision = match &stored {
-        Some((_, current)) => current.revision.next().ok_or(AppError::Conflict)?,
+        Some((_, current)) => current.revision.next().ok_or(Error::Conflict)?,
         None => RecordRevision::FIRST,
     };
     Ok(Ok(Planned::Note {
@@ -356,7 +356,7 @@ fn current_finding(
     db: &Connection,
     run: &str,
     id: FindingId,
-) -> Result<Option<(FindingRecord, bool)>, AppError> {
+) -> Result<Option<(FindingRecord, bool)>, Error> {
     let sql = format!(
         "SELECT f.active, {FINDING_COLUMNS} FROM ledger_findings f
          JOIN ledger_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
@@ -377,7 +377,7 @@ fn stale_finding(
     run: &str,
     current: &FindingRecord,
     expected: RecordRevision,
-) -> Result<Option<WriteRefusal>, AppError> {
+) -> Result<Option<WriteRefusal>, Error> {
     if expected == current.revision {
         return Ok(None);
     }
@@ -488,7 +488,7 @@ fn apply(fields: &mut FindingFields, patch: FindingPatch) {
     }
 }
 
-fn extra_notes(db: &Connection, run: &str) -> Result<u32, AppError> {
+fn extra_notes(db: &Connection, run: &str) -> Result<u32, Error> {
     super::count(
         db,
         "SELECT count(*) FROM ledger_notes WHERE run_id=?1 AND section='extra' AND present=1",
@@ -497,14 +497,14 @@ fn extra_notes(db: &Connection, run: &str) -> Result<u32, AppError> {
 }
 
 /// Advances the run's ledger sequence and returns the new value.
-fn advance(db: &Connection, run: &str) -> Result<Revision, AppError> {
+fn advance(db: &Connection, run: &str) -> Result<Revision, Error> {
     let value: i64 = db
         .prepare_cached(
             "INSERT INTO ledger_runs(run_id, sequence) VALUES(?1, 1)
              ON CONFLICT(run_id) DO UPDATE SET sequence=sequence+1 RETURNING sequence",
         )?
         .query_row([run], |row| row.get(0))?;
-    Revision::try_from(value).map_err(|_| AppError::Internal)
+    Revision::try_from(value).map_err(|_| Error::Internal)
 }
 
 /// The change row's call identity: provider, native session, turn, call and author.
@@ -522,7 +522,7 @@ fn put_finding(
     record: &FindingRecord,
     assessed: bool,
     time: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let run = caller.lead.run_id().as_str();
     let fields = &record.fields;
     let body = &fields.body;
@@ -530,7 +530,7 @@ fn put_finding(
     let discussions = outcome
         .map(|outcome| serde_json::to_string(&outcome.discussion_ids))
         .transpose()
-        .map_err(|_| AppError::Internal)?;
+        .map_err(|_| Error::Internal)?;
     db.prepare_cached(
         "INSERT INTO ledger_changes(run_id, sequence, finding, revision, provider, native_session,
            native_turn_id, call_id, author, changed_at_ms, severity, blocking, kind, title,
@@ -602,7 +602,7 @@ fn put_note(
     revision: RecordRevision,
     body: &str,
     time: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let run = caller.lead.run_id().as_str();
     let section = key.section().to_string();
     let title = note_title(key);
@@ -643,12 +643,7 @@ fn put_note(
 }
 
 /// Opens a full-review pass for a record saved on a run with no version and no open pass.
-fn open_pass(
-    db: &Connection,
-    caller: &Caller,
-    sequence: Revision,
-    time: i64,
-) -> Result<(), AppError> {
+fn open_pass(db: &Connection, caller: &Caller, sequence: Revision, time: i64) -> Result<(), Error> {
     let run = caller.lead.run_id().as_str();
     let has_version: bool = db
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM report_heads WHERE run_id=?1)")?

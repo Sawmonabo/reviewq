@@ -9,7 +9,7 @@ use super::{
     AWAITING_NATIVE_INPUT, ClaimKind, async_answers, emit_delivery, matching_claim, outcome_label,
     workflow,
 };
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::identity::HostProvider;
 use crate::hosts::{
     DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt, DeliveryWork,
@@ -19,7 +19,7 @@ pub(in crate::sqlite::hosts) fn finish(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
     observation: DeliveryObservation,
-) -> Result<DeliveryReceipt, AppError> {
+) -> Result<DeliveryReceipt, Error> {
     finish_with(tx, claim, observation, CompletionAuthority::Claim)
 }
 
@@ -27,11 +27,11 @@ pub(in crate::sqlite::hosts) fn finish(
 pub(in crate::sqlite::hosts) fn finish_claude_drop(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
-) -> Result<DeliveryReceipt, AppError> {
+) -> Result<DeliveryReceipt, Error> {
     if claim.target.binding().identity().provider() != HostProvider::Claude
         || ClaimKind::from_work(&claim.work) != ClaimKind::Reconcile
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     finish_with(
         tx,
@@ -51,9 +51,9 @@ fn finish_with(
     claim: DeliveryClaim,
     observation: DeliveryObservation,
     authority: CompletionAuthority,
-) -> Result<DeliveryReceipt, AppError> {
+) -> Result<DeliveryReceipt, Error> {
     let mut stored = matching_claim(tx, &claim)?;
-    let now = unix_millis().ok_or(AppError::Internal)?;
+    let now = unix_millis().ok_or(Error::Internal)?;
     let acknowledged = matches!(observation, DeliveryObservation::Acknowledged);
     let awaiting_input = acknowledged
         || (stored.input_deadline_ms.is_some_and(|end| now < end)
@@ -67,7 +67,7 @@ fn finish_with(
         {
             (!awaiting_input).then(|| cursor.clone())
         }
-        DeliveryObservation::ReconcileFrom(_) => return Err(AppError::InvalidRequest),
+        DeliveryObservation::ReconcileFrom(_) => return Err(Error::InvalidRequest),
         _ => None,
     };
     let uncertain_proof = match &observation {
@@ -81,7 +81,7 @@ fn finish_with(
         {
             Some(input.clone())
         }
-        DeliveryObservation::UncertainInput { .. } => return Err(AppError::Conflict),
+        DeliveryObservation::UncertainInput { .. } => return Err(Error::Conflict),
         _ => None,
     };
     if let DeliveryObservation::RecoveryAllowanceChanged(ref allowance) = observation {
@@ -100,7 +100,7 @@ fn finish_with(
             DeliveryOutcome::Queued
         }
         DeliveryObservation::NotSubmitted | DeliveryObservation::RecoveryAllowanceChanged(_) => {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         DeliveryObservation::Acknowledged
             if matches!(stored.receipt.outcome, DeliveryOutcome::Dispatching)
@@ -116,7 +116,7 @@ fn finish_with(
         {
             DeliveryOutcome::Dispatching
         }
-        DeliveryObservation::Acknowledged => return Err(AppError::Conflict),
+        DeliveryObservation::Acknowledged => return Err(Error::Conflict),
         DeliveryObservation::Started { delivery_id, input } => {
             if delivery_id != claim.delivery_id
                 || stored
@@ -124,7 +124,7 @@ fn finish_with(
                     .as_ref()
                     .is_some_and(|previous| previous != &input)
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             DeliveryOutcome::Started(input)
         }
@@ -135,7 +135,7 @@ fn finish_with(
         {
             DeliveryOutcome::Rejected
         }
-        DeliveryObservation::QuestionAlreadyAnswered => return Err(AppError::Conflict),
+        DeliveryObservation::QuestionAlreadyAnswered => return Err(Error::Conflict),
         DeliveryObservation::Uncertain | DeliveryObservation::ReconcileFrom(_)
             if awaiting_input =>
         {
@@ -148,7 +148,7 @@ fn finish_with(
     if stored.raced_input.is_some()
         && matches!(outcome, DeliveryOutcome::Queued | DeliveryOutcome::Rejected)
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let new_raced_input = uncertain_proof.is_some() && stored.raced_input.is_none();
     let state = outcome_label(&outcome);
@@ -180,13 +180,13 @@ fn finish_with(
             ],
         ).map_err(|error| {
             if error.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {
-                AppError::Conflict
+                Error::Conflict
             } else {
                 error.into()
             }
         })?;
         if changed != 1 {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         emit_delivery(tx, &stored.receipt.target)?;
         if (state == "uncertain") != (prior == "uncertain") {

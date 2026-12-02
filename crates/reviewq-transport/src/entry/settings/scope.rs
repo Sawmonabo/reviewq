@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_protocol::api::settings as dto;
 use reviewq_protocol::ids::ResourceId;
 use reviewq_utils::fs::AbsolutePath;
@@ -9,7 +9,7 @@ pub(super) fn draft(
     boards: Vec<dto::BoardScope>,
     repositories: Vec<dto::RepositoryBinding>,
     additional_reviewers: Vec<ResourceId>,
-) -> Result<reviewq_core::settings::scope::WorkspaceDraft, AppError> {
+) -> Result<reviewq_core::settings::scope::WorkspaceDraft, Error> {
     Ok(reviewq_core::settings::scope::WorkspaceDraft {
         boards: boards
             .into_iter()
@@ -25,7 +25,7 @@ pub(super) fn draft(
 
 fn board_draft(
     value: dto::BoardScope,
-) -> Result<reviewq_core::settings::scope::BoardSelectionDraft, AppError> {
+) -> Result<reviewq_core::settings::scope::BoardSelectionDraft, Error> {
     Ok(reviewq_core::settings::scope::BoardSelectionDraft {
         scope_id: value.scope_id.as_str().to_owned(),
         board_id: parse(value.board_id.as_str())?,
@@ -43,7 +43,7 @@ fn board_draft(
 
 fn repo_draft(
     value: dto::RepositoryBinding,
-) -> Result<reviewq_core::settings::scope::RepositoryDraft, AppError> {
+) -> Result<reviewq_core::settings::scope::RepositoryDraft, Error> {
     Ok(reviewq_core::settings::scope::RepositoryDraft {
         project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
@@ -55,16 +55,16 @@ fn repo_draft(
     })
 }
 
-pub(super) fn path(value: String) -> Result<AbsolutePath, AppError> {
+pub(super) fn path(value: String) -> Result<AbsolutePath, Error> {
     if value.len() > 4096 || value.contains('\0') {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
-    AbsolutePath::from_canonical(value.into()).map_err(|_| AppError::InvalidRequest)
+    AbsolutePath::from_canonical(value.into()).map_err(|_| Error::InvalidRequest)
 }
 
-fn skill_draft(value: dto::Skill) -> Result<reviewq_core::settings::scope::NativeSkill, AppError> {
+fn skill_draft(value: dto::Skill) -> Result<reviewq_core::settings::scope::NativeSkill, Error> {
     if value.name.is_empty() || value.name.len() > 256 || value.name.chars().any(char::is_control) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(reviewq_core::settings::scope::NativeSkill {
         name: value.name,
@@ -72,7 +72,7 @@ fn skill_draft(value: dto::Skill) -> Result<reviewq_core::settings::scope::Nativ
     })
 }
 
-fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, AppError> {
+fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, Error> {
     values
         .into_iter()
         .map(|value| parse(value.as_str()))
@@ -81,7 +81,7 @@ fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, AppError> {
 
 pub(super) fn board(
     value: reviewq_core::settings::scope::BoardScope,
-) -> Result<dto::BoardScope, AppError> {
+) -> Result<dto::BoardScope, Error> {
     let selection = value.selection;
     Ok(dto::BoardScope {
         scope_id: resource(selection.scope_id)?,
@@ -102,7 +102,7 @@ pub(super) fn board(
 
 pub(super) fn repo(
     value: reviewq_core::settings::scope::RepositoryBinding,
-) -> Result<dto::RepositoryBinding, AppError> {
+) -> Result<dto::RepositoryBinding, Error> {
     Ok(dto::RepositoryBinding {
         project_id: value.project,
         path: value.path,
@@ -120,22 +120,22 @@ pub(super) fn repo(
 
 pub(super) fn skill(
     value: reviewq_core::settings::scope::NativeSkill,
-) -> Result<dto::Skill, AppError> {
+) -> Result<dto::Skill, Error> {
     Ok(dto::Skill {
         name: value.name,
         path: path_text(&value.path)?,
     })
 }
 
-fn path_text(value: &AbsolutePath) -> Result<String, AppError> {
+fn path_text(value: &AbsolutePath) -> Result<String, Error> {
     value
         .as_path()
         .to_str()
         .map(str::to_owned)
-        .ok_or(AppError::Internal)
+        .ok_or(Error::Internal)
 }
 
-pub(super) fn number_dtos(values: Vec<u64>) -> Result<Vec<ResourceId>, AppError> {
+pub(super) fn number_dtos(values: Vec<u64>) -> Result<Vec<ResourceId>, Error> {
     values
         .into_iter()
         .map(|id| resource(id.to_string()))

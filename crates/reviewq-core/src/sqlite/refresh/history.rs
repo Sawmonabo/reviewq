@@ -1,10 +1,11 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::sources::{
     HistoryCandidate, HistoryPage, HistoryStart, MAX_PUBLICATION_REVIEWS, ProjectHistoryRow,
     ProjectHistoryStore,
@@ -16,7 +17,10 @@ use crate::workspace::ConfiguredProject;
 const MAX_PAGE_SIZE: usize = 100;
 
 impl ProjectHistoryStore for Core {
-    fn project_history_start(&self, project: ConfiguredProject) -> AppFuture<'_, HistoryStart> {
+    fn project_history_start(
+        &self,
+        project: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<HistoryStart, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -35,17 +39,17 @@ impl ProjectHistoryStore for Core {
         &self,
         project: ConfiguredProject,
         page: HistoryPage,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             if page.rows.len() > MAX_PAGE_SIZE {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             // Most pages re-read only the overlap with what is stored, so a read decides first
             // and the write lock is taken only for a page that changes something.
             let read = project.clone();
             let (changed, page) = self
                 .store()
-                .read(move |db| Ok::<_, AppError>((changes(db, &read, &page)?, page)))
+                .read(move |db| Ok::<_, Error>((changes(db, &read, &page)?, page)))
                 .await?;
             if !changed {
                 return Ok(());
@@ -72,10 +76,10 @@ impl ProjectHistoryStore for Core {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Option<Vec<HistoryCandidate>>> {
+    ) -> BoxFuture<'_, Result<Option<Vec<HistoryCandidate>>, Error>> {
         Box::pin(async move {
             if keys.len() > 8192 {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             self.store()
                 .read(move |db| {
@@ -97,13 +101,13 @@ fn changes(
     db: &Connection,
     project: &ConfiguredProject,
     page: &HistoryPage,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     check(db, page.settings, project)?;
     let Some((known, resume)) = position(db, project)? else {
         // A page read from a time extends only a valid history: one cleared since needs a scan
         // from the start, or the merge requests changed in between would be missing from it.
         if page.from.is_some() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         return Ok(true);
     };
@@ -139,7 +143,7 @@ fn unchanged(
     project: &ConfiguredProject,
     row: &ProjectHistoryRow,
     watermark: Option<i64>,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let stored = db
         .prepare_cached(
             "SELECT title,branch,updated_at_ms FROM source_history_rows
@@ -186,7 +190,7 @@ fn advance(
     db: &Connection,
     project: &ConfiguredProject,
     page: &HistoryPage,
-) -> Result<Option<i64>, AppError> {
+) -> Result<Option<i64>, Error> {
     let prior = position(db, project)?.map(|(known, _)| known);
     let args = params![
         project.origin.as_str(),
@@ -223,7 +227,7 @@ fn apply(
     db: &Connection,
     project: &ConfiguredProject,
     row: &ProjectHistoryRow,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let args = params![
         project.origin.as_str(),
         project.project_id.as_sqlite_integer(),
@@ -261,9 +265,9 @@ fn candidates(
     db: &Connection,
     project: ConfiguredProject,
     keys: Vec<TicketKey>,
-) -> Result<Vec<HistoryCandidate>, AppError> {
+) -> Result<Vec<HistoryCandidate>, Error> {
     let wanted = serde_json::to_string(&keys.iter().map(TicketKey::as_str).collect::<Vec<_>>())
-        .map_err(|_| AppError::Internal)?;
+        .map_err(|_| Error::Internal)?;
     let mut query = db.prepare_cached(
         "SELECT m.iid,json_group_array(m.ticket_key),r.updated_at_ms
          FROM json_each(?3) q JOIN source_history_keys m ON m.ticket_key=q.value
@@ -280,13 +284,11 @@ fn candidates(
     let mut matching = Vec::new();
     while let Some(row) = rows.next()? {
         if matching.len() == MAX_PUBLICATION_REVIEWS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
-        let keys: Vec<String> =
-            serde_json::from_str(text(row, 1)?).map_err(|_| AppError::Internal)?;
+        let keys: Vec<String> = serde_json::from_str(text(row, 1)?).map_err(|_| Error::Internal)?;
         matching.push(HistoryCandidate {
-            iid: MergeRequestIid::try_from(row.get::<_, i64>(0)?)
-                .map_err(|_| AppError::Internal)?,
+            iid: MergeRequestIid::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?,
             keys: keys
                 .iter()
                 .map(|key| parse(key))
@@ -302,7 +304,7 @@ fn candidates(
 fn position(
     db: &Connection,
     project: &ConfiguredProject,
-) -> Result<Option<(i64, Option<i64>)>, AppError> {
+) -> Result<Option<(i64, Option<i64>)>, Error> {
     Ok(db
         .query_row(
             "SELECT watermark_ms,resume_ms FROM source_history_projects
@@ -317,7 +319,7 @@ fn position(
 }
 
 /// Refuses a page read under other settings, or for a project no longer configured.
-fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Result<(), AppError> {
+fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Result<(), Error> {
     let configured = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM configured_projects WHERE (origin,project_id)=(?1,?2))",
         params![
@@ -327,7 +329,7 @@ fn check(db: &Connection, settings: Revision, project: &ConfiguredProject) -> Re
         |row| row.get::<_, bool>(0),
     )?;
     if !configured || settings_revision(db)? != settings {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(())
 }

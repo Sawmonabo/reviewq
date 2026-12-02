@@ -14,11 +14,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reviewq_utils::text::with_full_stop;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
 use super::{Cause, Place, Slot};
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::identity::HostProvider;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
@@ -174,7 +175,7 @@ impl Gate {
         probe: Option<Probe>,
         failures: u32,
         cause: Cause,
-        error: &AppError,
+        error: &Error,
     ) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -217,8 +218,9 @@ impl Gate {
                     waiting: BTreeMap::new(),
                 });
                 eprintln!(
-                    "{} launches wait ({error}); one tries again by itself, and the rest follow once it gets going.",
-                    host_name(self.host)
+                    "{} launches wait. {} One tries again by itself, and the rest follow once it gets going.",
+                    host_name(self.host),
+                    with_full_stop(&error.to_string())
                 );
                 FIRST_PAUSE
             }

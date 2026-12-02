@@ -1,6 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
+use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, NativeHistoryReader, VisiblePartKind};
 use reviewq_core::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
@@ -158,7 +159,7 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
     relocated.key.anchor.generation = "different".to_owned();
     assert_eq!(
         prove(&source, &relocated, &cancelled).err(),
-        Some(AppError::StaleRevision)
+        Some(Error::StaleRevision)
     );
     let forms = read(&source, &[relocated], None, &cancelled).unwrap();
     assert_eq!(forms[0].state, QuestionStatus::Unavailable);
@@ -180,7 +181,7 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
     append.write_all(b"{").unwrap();
     assert_eq!(
         prove(&source, pending, &cancelled).err(),
-        Some(AppError::Unavailable)
+        Some(Error::Unavailable)
     );
 }
 

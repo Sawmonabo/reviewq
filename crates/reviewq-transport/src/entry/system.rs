@@ -9,7 +9,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::system::{SystemControl, SystemMode, SystemRefusal};
 use reviewq_protocol::api::system as dto;
 use reviewq_protocol::timestamp::Timestamp;
@@ -123,17 +124,19 @@ pub(super) async fn stopped_page(State(entry): State<Arc<Entry>>) -> Response {
 }
 
 /// The wired `SystemControl`, or `Unavailable` when this listener has none.
-fn port(entry: &Entry) -> Result<&dyn SystemControl, AppError> {
-    entry.system.as_deref().ok_or(AppError::Unavailable)
+fn port(entry: &Entry) -> Result<&dyn SystemControl, Error> {
+    entry.system.as_deref().ok_or(Error::Unavailable)
 }
 
 /// The value of a change the port made, or its refusal as the page's `409`.
-async fn decided<T>(change: AppFuture<'_, Result<T, SystemRefusal>>) -> Result<T, ApiError> {
+async fn decided<T>(
+    change: BoxFuture<'_, Result<Result<T, SystemRefusal>, Error>>,
+) -> Result<T, ApiError> {
     change
         .await?
         .map_err(|refusal| ApiError::Refused(refusal.to_string()))
 }
 
-fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
-    serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)
+fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }

@@ -1,8 +1,10 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::RunStage;
 use reviewq_protocol::ids::{ReviewId, RunId};
 
 use super::{PageContext, QueueItem};
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 
 pub struct RunCardsFilter {
@@ -45,5 +47,5 @@ pub trait WorkspaceQueue: Send + Sync {
         filter: RunCardsFilter,
         after: Option<RunCardsPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<RunCards>>;
+    ) -> BoxFuture<'_, Result<Snapshot<RunCards>, Error>>;
 }

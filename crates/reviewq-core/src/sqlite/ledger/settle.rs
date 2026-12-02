@@ -9,7 +9,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
 use super::passes::{self, PASS_STATE};
-use crate::access::AppError;
+use crate::Error;
 use crate::ledger::rules::SettleFacts;
 use crate::ledger::{FailureRecord, PassId, SettleCandidate};
 use crate::sqlite::hosts::claude::watch;
@@ -39,7 +39,7 @@ const BUSY: &str = "(s.host_activity IN ('working','blocked') OR s.host_question
 /// Recovery states that keep a run from settling.
 const RECOVERING: &str = "('waiting','queued','started','uncertain')";
 
-pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, AppError> {
+pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
     let sql = format!(
         "WITH candidates(run_id) AS (
            SELECT run_id FROM ledger_runs WHERE sequence>published_sequence
@@ -79,13 +79,12 @@ pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, AppErr
         let state: Option<String> = row.get(3)?;
         candidates.push(SettleCandidate {
             run: parse(text(row, 0)?)?,
-            sequence: Revision::try_from(row.get::<_, i64>(1)?).map_err(|_| AppError::Internal)?,
+            sequence: Revision::try_from(row.get::<_, i64>(1)?).map_err(|_| Error::Internal)?,
             pass: pass
                 .map(PassId::try_from)
                 .transpose()
-                .map_err(|_| AppError::Internal)?,
-            active_findings: u32::try_from(row.get::<_, i64>(4)?)
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
+            active_findings: u32::try_from(row.get::<_, i64>(4)?).map_err(|_| Error::Internal)?,
             full_review_notes: row
                 .get::<_, Option<String>>(10)?
                 .map(|sections| {
@@ -101,7 +100,7 @@ pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, AppErr
                 children_idle: row.get(6)?,
                 recovery_pending: row.get(7)?,
                 pass: state
-                    .map(|state| state.parse::<PassState>().map_err(|_| AppError::Internal))
+                    .map(|state| state.parse::<PassState>().map_err(|_| Error::Internal))
                     .transpose()?,
                 has_version: row.get(8)?,
                 unpublished: row.get(9)?,
@@ -116,9 +115,9 @@ pub(super) fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, AppErr
 pub(super) fn record_failure(
     tx: &mut WriteTransaction<'_>,
     failure: &FailureRecord,
-) -> Result<(), AppError> {
-    let lead = lead_for_run(tx, &failure.run)?.ok_or(AppError::NotFound)?;
-    let time = unix_millis().ok_or(AppError::Internal)?;
+) -> Result<(), Error> {
+    let lead = lead_for_run(tx, &failure.run)?.ok_or(Error::NotFound)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let noted = failures::note(tx, &lead, failure, time)?;
     if failure.kind == FailureKind::UnfinishedReview
         && let Some(row) = passes::current(tx, failure.run.as_str())?

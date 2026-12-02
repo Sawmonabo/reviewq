@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{VisibleKind, VisiblePartKind};
 use reviewq_core::hosts::Question;
 use reviewq_protocol::ids::{AgentSessionId, TurnId};
@@ -17,7 +17,7 @@ const INLINE_QUESTION_BYTES: u64 = 42 * 1024;
 
 pub(super) fn read<R: Read>(
     reader: &mut JsonStreamReader<R>,
-) -> Result<Option<Vec<Question>>, AppError> {
+) -> Result<Option<Vec<Question>>, Error> {
     if reader.peek().map_err(invalid)? != ValueType::Array {
         reader.skip_value().map_err(invalid)?;
         return Ok(None);
@@ -36,7 +36,7 @@ pub(super) fn read<R: Read>(
 pub(super) fn delivery<R: Read>(
     reader: &mut JsonStreamReader<R>,
     item: &mut Message,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let kind = reader.peek().map_err(invalid)?;
     item.delivered = kind != ValueType::Null;
     if kind == ValueType::String {

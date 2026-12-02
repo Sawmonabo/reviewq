@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::hosts::ClaudeWorkflowStore;
 use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
@@ -21,7 +22,10 @@ impl ClaudeWorkflow {
 }
 
 impl NativeWorkflowProof for ClaudeWorkflow {
-    fn dispatch_readiness(&self, lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn dispatch_readiness(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         Box::pin(async move {
             let context = self.state.claude_workflow_context(lead, None).await?;
             if let Some(ready) = context.ready {
@@ -35,7 +39,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
         })
     }
 
-    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             let current = self.state.claude_workflow_context(lead, Some(turn)).await?;
             Ok(current.idle && current.terminal.is_some())
@@ -47,7 +51,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> AppFuture<'_, NativeCall> {
+    ) -> BoxFuture<'_, Result<NativeCall, Error>> {
         Box::pin(async move {
             let context = self
                 .state
@@ -56,7 +60,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
             let turn_id = context
                 .active_turn
                 .filter(|id| turn.as_ref().is_none_or(|turn| turn == id))
-                .ok_or(AppError::NotFound)?;
+                .ok_or(Error::NotFound)?;
             let id = call_id.clone();
             let opening = self
                 .native
@@ -65,7 +69,7 @@ impl NativeWorkflowProof for ClaudeWorkflow {
                 })
                 .await?;
             if context.request.is_none() || context.request != opening.request {
-                return Err(AppError::Forbidden);
+                return Err(Error::Forbidden);
             }
             Ok(NativeCall {
                 lead,

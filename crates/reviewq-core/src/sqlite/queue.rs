@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::str::FromStr;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::{MAX_INVALIDATION_KEYS, ResourceKey};
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -16,7 +17,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
@@ -89,7 +91,7 @@ impl QueueStore for Core {
     fn queue_readiness(
         &self,
         actor: Actor,
-    ) -> AppFuture<'_, Snapshot<crate::queue::QueueReadiness>> {
+    ) -> BoxFuture<'_, Result<Snapshot<crate::queue::QueueReadiness>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store().read(|db| {
@@ -103,8 +105,8 @@ impl QueueStore for Core {
                     |row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))
                 )?;
                 snapshot(db,crate::queue::QueueReadiness {
-                    settings,projects:projects.try_into().map_err(|_|AppError::Internal)?,
-                    total_mrs:total.try_into().map_err(|_|AppError::Internal)?,
+                    settings,projects:projects.try_into().map_err(|_|Error::Internal)?,
+                    total_mrs:total.try_into().map_err(|_|Error::Internal)?,
                     sync:crate::sqlite::refresh::read_sync(db,settings)?,
                 })
             }).await
@@ -116,7 +118,7 @@ impl QueueStore for Core {
         filter: QueueFilter,
         after: Option<QueuePosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<QueuePage>> {
+    ) -> BoxFuture<'_, Result<Snapshot<QueuePage>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
@@ -131,7 +133,7 @@ impl QueueStore for Core {
         review_id: ReviewId,
         after: Option<RunPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ReviewOverview>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ReviewOverview>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
@@ -146,7 +148,7 @@ impl QueueStore for Core {
         run_id: RunId,
         after: Option<SessionPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<RunDetail>> {
+    ) -> BoxFuture<'_, Result<Snapshot<RunDetail>, Error>> {
         Box::pin(async move {
             check_limit(limit)?;
             self.store()
@@ -159,7 +161,7 @@ impl QueueStore for Core {
 pub(crate) fn save_observations(
     tx: &mut WriteTransaction<'_>,
     source: &[ReviewSource],
-) -> Result<Vec<ReviewId>, AppError> {
+) -> Result<Vec<ReviewId>, Error> {
     let mut results = Vec::with_capacity(source.len());
     let mut changed = Vec::new();
     let mut inbox = Vec::new();
@@ -171,7 +173,7 @@ pub(crate) fn save_observations(
             crate::sqlite::ledger::passes::end_for_review(
                 tx,
                 &id,
-                unix_millis().ok_or(AppError::Internal)?,
+                unix_millis().ok_or(Error::Internal)?,
             )?;
             let alerts = crate::sqlite::reports::failures::unresolved_alerts(tx, &id, None)?;
             inbox.extend(crate::sqlite::notifications::withdraw(tx, alerts)?);
@@ -201,9 +203,9 @@ pub(crate) fn save_observations(
     Ok(results)
 }
 
-fn check_limit(limit: u16) -> Result<(), AppError> {
+fn check_limit(limit: u16) -> Result<(), Error> {
     if !(1..=MAX_QUEUE_PAGE).contains(&limit) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(())
 }
@@ -213,7 +215,7 @@ fn page_context(
     actor: &Actor,
     limit: u16,
     previous: Option<&PageContext>,
-) -> Result<PageContext, AppError> {
+) -> Result<PageContext, Error> {
     make_context(connection, actor, limit, previous, None)
 }
 
@@ -223,7 +225,7 @@ fn make_context(
     limit: u16,
     previous: Option<&PageContext>,
     projection: Option<i64>,
-) -> Result<PageContext, AppError> {
+) -> Result<PageContext, Error> {
     let context = PageContext {
         generation: queue_revision(connection)?,
         authority: actor_key(actor),
@@ -231,7 +233,7 @@ fn make_context(
         projection,
     };
     if previous.is_some_and(|previous| previous != &context) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(context)
 }
@@ -242,7 +244,7 @@ fn overview(
     review_id: ReviewId,
     after: Option<RunPosition>,
     limit: u16,
-) -> Result<ReviewOverview, AppError> {
+) -> Result<ReviewOverview, Error> {
     let access = scope(connection, &actor)?;
     let identity = identity_for_review(connection, &review_id)?;
     allow_review(connection, access, &review_id, &identity)?;
@@ -253,13 +255,13 @@ fn overview(
         after.as_ref().map(|row| &row.context),
     )?;
     if after.as_ref().is_some_and(|row| row.review_id != review_id) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let mut statement = connection.prepare_cached(&format!(
         "SELECT {ITEM_COLUMNS} {ITEM_FROM} WHERE r.review_id=?1"
     ))?;
     let mut rows = statement.query([review_id.as_str()])?;
-    let mut item = queue_item(rows.next()?.ok_or(AppError::NotFound)?)?;
+    let mut item = queue_item(rows.next()?.ok_or(Error::NotFound)?)?;
     drop(rows);
     focus::hydrate(connection, std::iter::once(&mut item))?;
 
@@ -328,9 +330,9 @@ fn run_detail(
     run_id: RunId,
     after: Option<SessionPosition>,
     limit: u16,
-) -> Result<RunDetail, AppError> {
+) -> Result<RunDetail, Error> {
     let access = scope(connection, &actor)?;
-    let lead = lead_for_run(connection, &run_id)?.ok_or(AppError::NotFound)?;
+    let lead = lead_for_run(connection, &run_id)?.ok_or(Error::NotFound)?;
     let source = identity_for_review(connection, lead.review_id())?;
     allow_review(connection, access, lead.review_id(), &source)?;
     let context = page_context(
@@ -340,7 +342,7 @@ fn run_detail(
         after.as_ref().map(|row| &row.context),
     )?;
     if after.as_ref().is_some_and(|row| row.run_id != run_id) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let lead_metadata =
         crate::sqlite::hosts::metadata::read(connection, lead.session_key().as_str())?;
@@ -394,7 +396,7 @@ fn run_detail(
 pub(crate) fn lead_for_run(
     connection: &Connection,
     run_id: &RunId,
-) -> Result<Option<LeadTarget>, AppError> {
+) -> Result<Option<LeadTarget>, Error> {
     let mut statement = connection.prepare_cached(
         "SELECT r.review_id, r.lead_session_key, s.provider, s.profile, s.native_id, s.cwd
          FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
@@ -419,22 +421,19 @@ pub(crate) fn lead_for_run(
 pub(crate) fn identity_for_review(
     connection: &Connection,
     review: &ReviewId,
-) -> Result<MrIdentity, AppError> {
+) -> Result<MrIdentity, Error> {
     let mut statement = connection
         .prepare_cached("SELECT origin, project_id, iid FROM reviews WHERE review_id=?1")?;
     let mut rows = statement.query([review.as_str()])?;
-    identity(rows.next()?.ok_or(AppError::NotFound)?, 0)
+    identity(rows.next()?.ok_or(Error::NotFound)?, 0)
 }
 
-pub(crate) fn source_for_review(
-    db: &Connection,
-    review: &ReviewId,
-) -> Result<ReviewSource, AppError> {
+pub(crate) fn source_for_review(db: &Connection, review: &ReviewId) -> Result<ReviewSource, Error> {
     let mut statement = db.prepare_cached(
         "SELECT origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms,author_id,author_username,draft
          FROM reviews WHERE review_id=?1")?;
     let mut rows = statement.query([review.as_str()])?;
-    let row = rows.next()?.ok_or(AppError::NotFound)?;
+    let row = rows.next()?.ok_or(Error::NotFound)?;
     Ok(ReviewSource {
         identity: identity(row, 0)?,
         project_path: row.get(3)?,
@@ -450,7 +449,7 @@ pub(crate) fn source_for_review(
 pub(crate) fn find_review_id(
     connection: &Connection,
     source: &MrIdentity,
-) -> Result<Option<ReviewId>, AppError> {
+) -> Result<Option<ReviewId>, Error> {
     let value = connection
         .query_row(
             "SELECT review_id FROM reviews WHERE origin=?1 AND project_id=?2 AND iid=?3",
@@ -469,12 +468,12 @@ pub(crate) fn save_review(
     connection: &Connection,
     source: &ReviewSource,
     refresh: bool,
-) -> Result<(ReviewId, bool), AppError> {
+) -> Result<(ReviewId, bool), Error> {
     if source.project_path.is_empty()
         || source.project_path.len() > 4096
         || source.title.len() > 16 * 1024
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let id = find_review_id(connection, &source.identity)?;
     let author_id = author_number(source)?;
@@ -512,7 +511,7 @@ pub(crate) fn check_observation(
     db: &Connection,
     before: EventCursor,
     item: &ReviewSource,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let newer = db
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM reviews r WHERE origin=?1 AND project_id=?2 AND iid=?3
@@ -538,14 +537,14 @@ pub(crate) fn check_observation(
             |row| row.get::<_, bool>(0),
         )?;
     if newer {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(())
 }
 
-fn queue_item(row: &Row<'_>) -> Result<QueueItem, AppError> {
+fn queue_item(row: &Row<'_>) -> Result<QueueItem, Error> {
     let tickets = serde_json::from_str::<Vec<(String, String)>>(text(row, 17)?)
-        .map_err(|_| AppError::Internal)?
+        .map_err(|_| Error::Internal)?
         .into_iter()
         .map(|(key, title)| {
             Ok(CompactTicket {
@@ -553,7 +552,7 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, AppError> {
                 title,
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     Ok(QueueItem {
         review_id: parse(text(row, 0)?)?,
         source: ReviewSource {
@@ -567,8 +566,7 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, AppError> {
             draft: row.get(20)?,
         },
         tickets,
-        registered_lead_count: u64::try_from(row.get::<_, i64>(9)?)
-            .map_err(|_| AppError::Internal)?,
+        registered_lead_count: u64::try_from(row.get::<_, i64>(9)?).map_err(|_| Error::Internal)?,
         decision: decisions::decode(row, 10)?,
         pending_source_updates: row.get(14)?,
         pending_native_attention: row.get(15)?,
@@ -576,9 +574,8 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, AppError> {
         signals: ReviewSignals {
             own: row.get(21)?,
             personal_approval: row.get(22)?,
-            our_comments: u64::try_from(row.get::<_, i64>(23)?).map_err(|_| AppError::Internal)?,
-            unread_replies: u64::try_from(row.get::<_, i64>(24)?)
-                .map_err(|_| AppError::Internal)?,
+            our_comments: u64::try_from(row.get::<_, i64>(23)?).map_err(|_| Error::Internal)?,
+            unread_replies: u64::try_from(row.get::<_, i64>(24)?).map_err(|_| Error::Internal)?,
             has_questions: row.get(25)?,
             stage_reason: row.get(26)?,
             queue_state: row.get(27)?,
@@ -610,42 +607,41 @@ fn queue_item(row: &Row<'_>) -> Result<QueueItem, AppError> {
     })
 }
 
-fn read_author(row: &Row<'_>, offset: usize) -> Result<Option<ReviewAuthor>, AppError> {
+fn read_author(row: &Row<'_>, offset: usize) -> Result<Option<ReviewAuthor>, Error> {
     let id: Option<i64> = row.get(offset)?;
     id.map(|id| {
         Ok(ReviewAuthor {
-            id: u64::try_from(id).map_err(|_| AppError::Internal)?,
+            id: u64::try_from(id).map_err(|_| Error::Internal)?,
             username: row.get(offset + 1)?,
         })
     })
     .transpose()
 }
 
-pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, AppError> {
+pub(crate) fn author_number(review: &ReviewSource) -> Result<Option<i64>, Error> {
     review
         .author
         .as_ref()
         .map(|author| i64::try_from(author.id))
         .transpose()
-        .map_err(|_| AppError::InvalidRequest)
+        .map_err(|_| Error::InvalidRequest)
 }
 
-fn parse_state(value: &str) -> Result<MergeRequestState, AppError> {
+fn parse_state(value: &str) -> Result<MergeRequestState, Error> {
     match value {
         "open" => Ok(MergeRequestState::Open),
         "closed" => Ok(MergeRequestState::Closed),
         "merged" => Ok(MergeRequestState::Merged),
-        _ => Err(AppError::Internal),
+        _ => Err(Error::Internal),
     }
 }
 
-pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, AppError> {
-    let origin =
-        GitLabOrigin::from_canonical(text(row, offset)?).map_err(|_| AppError::Internal)?;
+pub(crate) fn identity(row: &Row<'_>, offset: usize) -> Result<MrIdentity, Error> {
+    let origin = GitLabOrigin::from_canonical(text(row, offset)?).map_err(|_| Error::Internal)?;
     let project =
-        ProjectId::try_from(row.get::<_, i64>(offset + 1)?).map_err(|_| AppError::Internal)?;
-    let iid = MergeRequestIid::try_from(row.get::<_, i64>(offset + 2)?)
-        .map_err(|_| AppError::Internal)?;
+        ProjectId::try_from(row.get::<_, i64>(offset + 1)?).map_err(|_| Error::Internal)?;
+    let iid =
+        MergeRequestIid::try_from(row.get::<_, i64>(offset + 2)?).map_err(|_| Error::Internal)?;
     Ok(MrIdentity::new(origin, project, iid))
 }
 
@@ -657,22 +653,22 @@ pub(crate) fn state_label(state: MergeRequestState) -> &'static str {
     }
 }
 
-pub(crate) fn provider(label: &str) -> Result<HostProvider, AppError> {
+pub(crate) fn provider(label: &str) -> Result<HostProvider, Error> {
     match label {
         "codex" => Ok(HostProvider::Codex),
         "claude" => Ok(HostProvider::Claude),
-        _ => Err(AppError::Internal),
+        _ => Err(Error::Internal),
     }
 }
 
-pub(crate) fn path(bytes: Vec<u8>) -> Result<AbsolutePath, AppError> {
-    AbsolutePath::from_canonical(OsString::from_vec(bytes).into()).map_err(|_| AppError::Internal)
+pub(crate) fn path(bytes: Vec<u8>) -> Result<AbsolutePath, Error> {
+    AbsolutePath::from_canonical(OsString::from_vec(bytes).into()).map_err(|_| Error::Internal)
 }
 
-pub(crate) fn parse<T: FromStr>(text: &str) -> Result<T, AppError> {
-    text.parse().map_err(|_| AppError::Internal)
+pub(crate) fn parse<T: FromStr>(text: &str) -> Result<T, Error> {
+    text.parse().map_err(|_| Error::Internal)
 }
 
-pub(crate) fn text<'row>(row: &'row Row<'_>, col: usize) -> Result<&'row str, AppError> {
-    row.get_ref(col)?.as_str().map_err(|_| AppError::Internal)
+pub(crate) fn text<'row>(row: &'row Row<'_>, col: usize) -> Result<&'row str, Error> {
+    row.get_ref(col)?.as_str().map_err(|_| Error::Internal)
 }

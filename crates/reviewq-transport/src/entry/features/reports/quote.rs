@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::MessageBody;
 use reviewq_core::reports::{QuoteResolution, ReportReference};
 use reviewq_protocol::api::reports::{OffsetUnit, QuoteResolveRequest, ResolvedQuote};
@@ -24,7 +24,7 @@ pub(in crate::entry) async fn resolve(
 ) -> Result<Json<Success<ResolvedQuote>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: QuoteResolveRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let reference = ReportReference {
         receipt_id: parse(&receipt)?,
         hash: parse(input.sha256.as_str())?,

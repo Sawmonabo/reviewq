@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     OriginalMonitorRequest,
@@ -34,8 +35,8 @@ pub(super) async fn start(
     actor: Actor,
     args: StartReview,
     until: Instant,
-) -> Result<Value, AppError> {
-    let canonical = serde_json::to_vec(&args).map_err(|_| AppError::Internal)?;
+) -> Result<Value, Error> {
+    let canonical = serde_json::to_vec(&args).map_err(|_| Error::Internal)?;
     let digest: [u8; 32] = Sha256::digest(canonical).into();
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
     if let Some(found) = entry
@@ -83,13 +84,13 @@ pub(super) async fn start(
 pub(in crate::entry) fn agent_command(
     request: &str,
     review: ReviewId,
-) -> Result<launch::LaunchCommand, AppError> {
-    let args: StartReview = serde_json::from_str(request).map_err(|_| AppError::InvalidRequest)?;
+) -> Result<launch::LaunchCommand, Error> {
+    let args: StartReview = serde_json::from_str(request).map_err(|_| Error::InvalidRequest)?;
     command(args, review)
 }
 
-fn command(args: StartReview, review: ReviewId) -> Result<launch::LaunchCommand, AppError> {
-    let request = serde_json::to_string(&args).map_err(|_| AppError::Internal)?;
+fn command(args: StartReview, review: ReviewId) -> Result<launch::LaunchCommand, Error> {
+    let request = serde_json::to_string(&args).map_err(|_| Error::Internal)?;
     Ok(launch::LaunchCommand {
         review,
         provider: launch::provider(args.provider),
@@ -155,7 +156,7 @@ const LAUNCH_UNKNOWN: &str = "ReviewQ has no launch for this submissionId.";
 fn launch_output(
     entry: &Entry,
     stored: reviewq_core::launch::LaunchReceipt,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let url = dashboard(entry, &stored.review, stored.run.as_ref());
     let receipt = launch::project_receipt(stored)?;
     let session = if matches!(receipt.state, LaunchState::Confirmed) {
@@ -172,9 +173,9 @@ pub(super) async fn followups(
     entry: &Entry,
     actor: Actor,
     args: SetThreadFollowups,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
-    let canonical = serde_json::to_vec(&args).map_err(|_| AppError::Internal)?;
+    let canonical = serde_json::to_vec(&args).map_err(|_| Error::Internal)?;
     let digest = Sha256::digest(canonical).into();
     if let Some(found) = entry
         .store
@@ -226,7 +227,7 @@ pub(super) async fn followups(
                         .runs
                         .into_iter()
                         .next()
-                        .ok_or(AppError::NotFound)?
+                        .ok_or(Error::NotFound)?
                         .run_id
                 }
             };
@@ -239,7 +240,7 @@ pub(super) async fn followups(
             };
             let selections = args
                 .threads
-                .ok_or(AppError::InvalidRequest)?
+                .ok_or(Error::InvalidRequest)?
                 .into_iter()
                 .map(selection)
                 .collect();
@@ -254,13 +255,13 @@ pub(super) async fn followups(
         }
         other => {
             if args.threads.is_some() || args.state.is_some() {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let command = match other {
                 FollowupAction::Pause => MonitorCommand::Pause,
                 FollowupAction::Resume => MonitorCommand::Resume,
                 FollowupAction::ReviewNow if entry.sends_allowed => MonitorCommand::ReviewNow,
-                _ => return Err(AppError::Forbidden),
+                _ => return Err(Error::Forbidden),
             };
             (command, explicit)
         }
@@ -283,7 +284,7 @@ pub(super) async fn followups(
     followup_output(entry, result.value)
 }
 
-fn followup_output(entry: &Entry, receipt: MonitorReceipt) -> Result<Value, AppError> {
+fn followup_output(entry: &Entry, receipt: MonitorReceipt) -> Result<Value, Error> {
     let url = dashboard(entry, &receipt.review, None);
     let projected = project_receipt(receipt)?;
     Ok(json!({"submissionId":projected.submission_id,"followups":projected,"dashboard":url}))
@@ -293,7 +294,7 @@ pub(super) async fn answer(
     entry: &Entry,
     actor: Actor,
     args: AnswerAgentQuestion,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
@@ -324,7 +325,7 @@ pub(super) async fn answer(
                 json!({"state":"ambiguous","choices":choices,"dashboard":dashboard(entry,&review,None)}),
             );
         }
-        let selected = choices.runs.into_iter().next().ok_or(AppError::NotFound)?;
+        let selected = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
         (selected.run_id, selected.lead_session_key)
     };
     let result = questions::respond(
@@ -340,7 +341,7 @@ pub(super) async fn answer(
         },
     )
     .await?;
-    serde_json::to_value(result.data).map_err(|_| AppError::Internal)
+    serde_json::to_value(result.data).map_err(|_| Error::Internal)
 }
 
 async fn exact_lead(
@@ -349,14 +350,14 @@ async fn exact_lead(
     review: &ReviewId,
     mut run: Option<RunId>,
     session: Option<&SessionKey>,
-) -> Result<Option<RunId>, AppError> {
+) -> Result<Option<RunId>, Error> {
     if let Some(session) = session {
         let found = entry
             .store
             .run_for_session(actor.clone(), review.clone(), session.clone())
             .await?;
         if run.as_ref().is_some_and(|run| run != &found) {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         run = Some(found);
     }
@@ -366,9 +367,9 @@ async fn exact_lead(
             .resolve_selection(actor.clone(), review.clone(), Some(run.clone()))
             .await?
             .value;
-        let lead = found.lead().ok_or(AppError::NotFound)?;
+        let lead = found.lead().ok_or(Error::NotFound)?;
         if session.is_some_and(|session| session != lead.session_key()) {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
     }
     Ok(run)

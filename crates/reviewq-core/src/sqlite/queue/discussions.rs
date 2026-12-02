@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
@@ -6,7 +7,8 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::{allow_review, identity_for_review, scope, settings_revision};
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::changes::{DiscussionEpoch, DiscussionEpochStore, DiscussionInvalidation};
 use crate::events::DiscussionObservation;
 
@@ -15,7 +17,7 @@ impl DiscussionEpochStore for Core {
         &self,
         review: ReviewId,
         settings: Revision,
-    ) -> AppFuture<'_, DiscussionEpoch> {
+    ) -> BoxFuture<'_, Result<DiscussionEpoch, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| epoch(db, &review, settings))
@@ -29,7 +31,7 @@ impl DiscussionEpochStore for Core {
         settings: Revision,
         expected: EventCursor,
         change: DiscussionInvalidation,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
@@ -59,13 +61,9 @@ impl DiscussionEpochStore for Core {
     }
 }
 
-fn epoch(
-    db: &Connection,
-    review: &ReviewId,
-    settings: Revision,
-) -> Result<DiscussionEpoch, AppError> {
+fn epoch(db: &Connection, review: &ReviewId, settings: Revision) -> Result<DiscussionEpoch, Error> {
     if settings != settings_revision(db)? {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     // Discussion invalidations own their journal row. The bounded replay window doubles as
     // the committed fence for the short-lived provider projection.
@@ -79,7 +77,7 @@ fn epoch(
         .optional()?;
     let (cursor, denied) = latest.unwrap_or_default();
     Ok(DiscussionEpoch {
-        cursor: EventCursor::try_from(cursor).map_err(|_| AppError::Internal)?,
+        cursor: EventCursor::try_from(cursor).map_err(|_| Error::Internal)?,
         denied: denied == Some(settings.as_sqlite_integer()),
     })
 }
@@ -90,7 +88,7 @@ pub(crate) fn record(
     settings: Revision,
     observed_at: i64,
     fingerprint: [u8; 32],
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let latest: Option<String> = tx
         .prepare_cached(
             "SELECT json_extract(resources,'$.discussion') FROM events
@@ -103,7 +101,7 @@ pub(crate) fn record(
         .optional()?;
     if let Some(latest) = latest {
         let prior: DiscussionObservation =
-            serde_json::from_str(&latest).map_err(|_| AppError::Internal)?;
+            serde_json::from_str(&latest).map_err(|_| Error::Internal)?;
         if prior.settings == settings.get()
             && (prior.observed_at >= observed_at || prior.fingerprint == fingerprint)
         {

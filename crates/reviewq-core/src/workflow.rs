@@ -1,10 +1,11 @@
 //! Provider-established native call identity and workflow readiness.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ActionId, GitSha, InputId, SubmissionId, TurnId};
 
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{MessageBody, MessagePurpose};
@@ -130,13 +131,13 @@ impl WorkflowRequirements {
         state: MergeRequestState,
         actor: u64,
         pinned_head: &GitSha,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         if identity != &self.identity
             || head != pinned_head
             || state != MergeRequestState::Open
             || actor != self.reviewer_id
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(())
     }
@@ -146,7 +147,7 @@ impl WorkflowRequirements {
         &self,
         source: &crate::sources::WorkflowSnapshot,
         pinned_head: &GitSha,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         self.check_review(
             &source.review.identity,
             &source.review.head_sha,
@@ -165,7 +166,7 @@ impl WorkflowRequirements {
                         !crate::actions::proves_target_absence(source, target, pinned_head)
                     })
                 {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
             }
             WorkflowRequirement::Followup {
@@ -186,7 +187,7 @@ impl WorkflowRequirements {
                         })
                     })
                 {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
             }
         }
@@ -198,28 +199,39 @@ pub trait NativeWorkflowProof: Send + Sync {
     fn prepare_recovery(
         &self,
         _candidate: &crate::hosts::recovery::Candidate,
-    ) -> AppFuture<'_, (crate::hosts::recovery::RecoveryAuthorization, ReadyWorkflow)> {
-        Box::pin(async { Err(crate::access::AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<(crate::hosts::recovery::RecoveryAuthorization, ReadyWorkflow), Error>>
+    {
+        Box::pin(async { Err(crate::Error::Unavailable) })
     }
 
     fn observe_attention(
         &self,
         _target: crate::notifications::TrackedNative,
-    ) -> AppFuture<'_, Option<crate::notifications::NativeAttention>> {
+    ) -> BoxFuture<'_, Result<Option<crate::notifications::NativeAttention>, Error>> {
         Box::pin(async { Ok(None) })
     }
 
     /// Proves current idle eligibility and exact effective settings without starting or resuming a turn.
-    fn dispatch_readiness(&self, _lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn dispatch_readiness(
+        &self,
+        _lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         Box::pin(async { Ok(WorkflowReadiness::Held(WorkflowHold::ProviderUnavailable)) })
     }
 
-    fn followup_readiness(&self, lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn followup_readiness(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         self.dispatch_readiness(lead)
     }
 
     /// Reads current idle state and proves this exact turn has ended.
-    fn ended_and_idle(&self, _lead: LeadTarget, _turn: TurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(
+        &self,
+        _lead: LeadTarget,
+        _turn: TurnId,
+    ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async { Ok(false) })
     }
 
@@ -229,5 +241,5 @@ pub trait NativeWorkflowProof: Send + Sync {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> AppFuture<'_, NativeCall>;
+    ) -> BoxFuture<'_, Result<NativeCall, Error>>;
 }

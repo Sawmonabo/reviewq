@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{QuestionOutcome, VisibleKind, VisiblePartKind};
 use reviewq_core::hosts::Question;
 use reviewq_protocol::ids::{AgentSessionId, InputId};
@@ -25,7 +25,7 @@ pub(super) fn project<R: Read>(
     root: Option<&AgentSessionId>,
     window: Window,
     output: &mut BodySink<'_>,
-) -> Result<Projection, AppError> {
+) -> Result<Projection, Error> {
     let mut item = Message {
         claude: true,
         ..Message::default()
@@ -259,7 +259,7 @@ pub(in crate::history) fn result(
 fn result_block<R: Read>(
     reader: &mut JsonStreamReader<R>,
     call: &InputId,
-) -> Result<Option<bool>, AppError> {
+) -> Result<Option<bool>, Error> {
     if reader.peek().map_err(invalid)? != ValueType::Object {
         reader.skip_value().map_err(invalid)?;
         return Ok(None);

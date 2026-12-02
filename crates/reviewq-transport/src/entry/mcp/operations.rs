@@ -1,4 +1,5 @@
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
 use reviewq_core::queue::{ManagementFilter, RunSummary};
@@ -16,11 +17,7 @@ use crate::entry::{Entry, launch, messages, questions, targets};
 
 pub(super) use crate::entry::targets::{ResolvedReview, resolve};
 
-pub(super) async fn list(
-    entry: &Entry,
-    actor: Actor,
-    args: SearchReviews,
-) -> Result<Value, AppError> {
+pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Result<Value, Error> {
     let limit = list_limit(args.limit)?;
     let offset = args.offset.unwrap_or(0);
     let search = args.query.unwrap_or_default();
@@ -70,7 +67,7 @@ pub(super) async fn list(
     }
     let active = entry.active_source().await?;
     if active.revision != page.settings {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let sync = queue_sync(&active, page.sync);
     fit_page(&values, offset, page.total, |items, next| {
@@ -84,7 +81,7 @@ pub(super) async fn list(
     })
 }
 
-pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<Value, AppError> {
+pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<Value, Error> {
     let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
@@ -101,7 +98,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
             match launch::queue::find(entry, actor.clone(), &review, &submission).await? {
                 launch::queue::Found::Saved(stored) => {
                     serde_json::to_value(launch::project_receipt(stored.value)?)
-                        .map_err(|_| AppError::Internal)?
+                        .map_err(|_| Error::Internal)?
                 }
                 launch::queue::Found::Unsaved(unsaved) => {
                     json!({"status": super::workflow::unsaved_status(unsaved)})
@@ -193,7 +190,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
             || args.session_cursor.is_some()
             || args.message_submission_id.is_some()
         {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         (Value::Null, None, None, None, None, Value::Null)
     };
@@ -216,7 +213,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
         .collect();
     let active = entry.active_source().await?;
     if active.revision != page.settings {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let sync = queue_sync(&active, page.sync);
     let item = project_review(&page.item)?;
@@ -246,7 +243,7 @@ async fn read_report(
     actor: Actor,
     run: RunId,
     report: Option<ReportRead>,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     match report.unwrap_or(ReportRead::Summary { receipt_id: None }) {
         ReportRead::Summary { receipt_id } => {
             let receipt = receipt_id.map(|id| parse(id.as_str())).transpose()?;
@@ -303,14 +300,14 @@ pub(super) fn alternatives(urls: Vec<String>) -> Value {
 /// projects the first `count`, which is halved until the result fits.
 pub(super) fn fit(
     len: usize,
-    page: impl Fn(usize) -> Result<Value, AppError>,
-) -> Result<Value, AppError> {
+    page: impl Fn(usize) -> Result<Value, Error>,
+) -> Result<Value, Error> {
     let mut count = len;
     loop {
         let value = page(count)?;
         match super::bounded_result(&value) {
             Ok(_) => return Ok(value),
-            Err(AppError::PayloadTooLarge) if count > 1 => count /= 2,
+            Err(Error::PayloadTooLarge) if count > 1 => count /= 2,
             Err(error) => return Err(error),
         }
     }
@@ -322,7 +319,7 @@ fn fit_page(
     offset: u32,
     total: u64,
     project: impl Fn(&[Value], Option<u32>) -> Value,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     fit(items.len(), |count| {
         let next = offset.checked_add(count as u32);
         let next = next.filter(|position| u64::from(*position) < total);
@@ -334,7 +331,7 @@ pub(super) async fn transcript(
     entry: &Entry,
     actor: Actor,
     args: ReadAgentTranscript,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
@@ -359,7 +356,7 @@ pub(super) async fn transcript(
             };
             let limit = limit.unwrap_or(10);
             if !(1..=25).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let encoded = read(
                 entry,
@@ -377,9 +374,8 @@ pub(super) async fn transcript(
                 None,
             )
             .await?;
-            let mut value: Value =
-                serde_json::from_slice(&encoded).map_err(|_| AppError::Internal)?;
-            Ok(value.get_mut("data").ok_or(AppError::Internal)?.take())
+            let mut value: Value = serde_json::from_slice(&encoded).map_err(|_| Error::Internal)?;
+            Ok(value.get_mut("data").ok_or(Error::Internal)?.take())
         }
         TranscriptRead::Content { reference, cursor } => {
             let source = read_content(
@@ -391,7 +387,7 @@ pub(super) async fn transcript(
                 8 * 1024,
             )
             .await?;
-            serde_json::to_value(source.data).map_err(|_| AppError::Internal)
+            serde_json::to_value(source.data).map_err(|_| Error::Internal)
         }
         TranscriptRead::Search {
             query,
@@ -408,9 +404,9 @@ pub(super) async fn send(
     entry: &Entry,
     actor: Actor,
     args: SendAgentMessage,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     if !entry.sends_allowed {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
@@ -468,7 +464,7 @@ pub(super) async fn send(
                 "dashboard":dashboard(entry, &review, None),
             }));
         }
-        let lead = choices.runs.into_iter().next().ok_or(AppError::NotFound)?;
+        let lead = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
         (lead.run_id, lead.lead_session_key)
     };
     let lead = entry
@@ -490,7 +486,7 @@ async fn send_result(
     entry: &Entry,
     actor: Actor,
     receipt: Snapshot<DeliveryReceipt>,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let target = receipt.value.target.clone();
     let companion = entry
         .store
@@ -511,7 +507,7 @@ async fn selection(
     actor: &Actor,
     id: ReviewId,
     session: Option<SessionKey>,
-) -> Result<Option<(RunId, SessionKey)>, AppError> {
+) -> Result<Option<(RunId, SessionKey)>, Error> {
     if let Some(session) = session {
         let run = entry
             .store
@@ -534,10 +530,10 @@ pub(super) async fn select(
     actor: &Actor,
     id: ReviewId,
     session: Option<SessionKey>,
-) -> Result<(RunId, SessionKey), AppError> {
+) -> Result<(RunId, SessionKey), Error> {
     selection(entry, actor, id, session)
         .await?
-        .ok_or(AppError::NotFound)
+        .ok_or(Error::NotFound)
 }
 
 pub(super) fn dashboard(entry: &Entry, review: &ReviewId, run: Option<&RunId>) -> String {
@@ -565,10 +561,10 @@ fn dashboard_session(
     format!("http://{root}/?{}", query.finish())
 }
 
-fn list_limit(value: Option<u16>) -> Result<u16, AppError> {
+fn list_limit(value: Option<u16>) -> Result<u16, Error> {
     let value = value.unwrap_or(25);
     (1..=25)
         .contains(&value)
         .then_some(value)
-        .ok_or(AppError::InvalidRequest)
+        .ok_or(Error::InvalidRequest)
 }

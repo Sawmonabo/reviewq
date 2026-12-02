@@ -4,7 +4,8 @@ use reviewq_protocol::ids::numbers::Revision;
 use tokio::sync::Mutex;
 
 use super::{ConnectionSources, SettingsStore};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::settings::scope::WorkspaceScope;
 use crate::sources::{ReviewSourceReader, TicketSourceReader};
 
@@ -27,9 +28,9 @@ pub struct SourceLease {
 }
 
 impl SourceLease {
-    pub async fn check(&self) -> Result<(), AppError> {
+    pub async fn check(&self) -> Result<(), Error> {
         if self.store.preference_revision().await? != self.revision {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(())
     }
@@ -57,7 +58,7 @@ impl RuntimeSources {
     }
 
     /// Refreshes the immutable client snapshot when the durable settings revision changes.
-    pub async fn current(&self) -> Result<ActiveSource, AppError> {
+    pub async fn current(&self) -> Result<ActiveSource, Error> {
         let current = self.store.preference_revision().await?;
         let mut guard = self.active.lock().await;
         if let Some(cached) = &*guard

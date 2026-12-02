@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::HookApproval;
+use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -123,7 +124,7 @@ impl Codex {
     /// remembered. An approval that wrote trust is noted in the trust record, when there is
     /// one. Without a hook command, as in a service other than the installed one,
     /// nothing is ReviewQ's to trust.
-    pub(super) async fn approve_own_hooks(&self) -> Result<HookApproval, AppError> {
+    pub(super) async fn approve_own_hooks(&self) -> Result<HookApproval, Error> {
         let Some(command) = &self.hook_command else {
             return Ok(HookApproval::NotListed);
         };
@@ -151,7 +152,10 @@ impl Codex {
                 eprintln!("ReviewQ approved {count} of its Codex hooks.");
             }
             Ok(_) => {}
-            Err(error) => eprintln!("ReviewQ could not approve its Codex hooks ({error})."),
+            Err(error) => eprintln!(
+                "ReviewQ could not approve its Codex hooks. {}",
+                with_full_stop(&error.to_string())
+            ),
         }
         outcome
     }
@@ -167,7 +171,7 @@ pub async fn approve_hooks(
     executable: &Path,
     profile: &Path,
     command: &str,
-) -> Result<HookApproval, AppError> {
+) -> Result<HookApproval, Error> {
     let approval = exchange(executable, profile, async |server, hooks_file| {
         let Some(own) = own_hooks(&server.list().await?, hooks_file, command) else {
             return Ok(HookApproval::Unsupported);
@@ -203,7 +207,7 @@ pub async fn revoke_hooks(
     executable: &Path,
     profile: &Path,
     command: &str,
-) -> Result<HookRevocation, AppError> {
+) -> Result<HookRevocation, Error> {
     let revocation = exchange(executable, profile, async |server, hooks_file| {
         let Some(own) = own_hooks(&server.list().await?, hooks_file, command) else {
             return Ok(HookRevocation::Unsupported);
@@ -243,9 +247,9 @@ pub async fn revoke_hooks(
 async fn exchange<T>(
     executable: &Path,
     profile: &Path,
-    work: impl AsyncFnOnce(&mut Server, &Path) -> Result<T, AppError>,
-) -> Result<T, AppError> {
-    let profile = profile.canonicalize().map_err(|_| AppError::Unavailable)?;
+    work: impl AsyncFnOnce(&mut Server, &Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let profile = profile.canonicalize().map_err(|_| Error::Unavailable)?;
     let mut command = Command::new(executable);
     let default_home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex"));
     if default_home.and_then(|home| home.canonicalize().ok()) == Some(profile.clone()) {
@@ -261,7 +265,7 @@ async fn exchange<T>(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
     let outcome = match (child.stdin.take(), child.stdout.take()) {
         (Some(input), Some(output)) => {
             let mut server = Server {
@@ -276,9 +280,9 @@ async fn exchange<T>(
                 work(&mut server, &home.join("hooks.json")).await
             })
             .await
-            .unwrap_or(Err(AppError::Unavailable))
+            .unwrap_or(Err(Error::Unavailable))
         }
-        _ => Err(AppError::Unavailable),
+        _ => Err(Error::Unavailable),
     };
     // Closing stdin ends the server; one that outlives the grace is killed and reaped.
     if timeout(EXIT_GRACE, child.wait()).await.is_err() {
@@ -302,7 +306,7 @@ struct Server {
 }
 
 impl Server {
-    async fn write(&mut self, edits: Vec<Value>) -> Result<(), AppError> {
+    async fn write(&mut self, edits: Vec<Value>) -> Result<(), Error> {
         self.call("config/batchWrite", json!({"edits":edits}))
             .await
             .map(|_| ())
@@ -315,7 +319,7 @@ impl Server {
         hooks_file: &Path,
         command: &str,
         status: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let listed = self.list().await?;
         let settled = |key: &String| {
             listed.iter().any(|hook| {
@@ -325,19 +329,19 @@ impl Server {
             })
         };
         if !keys.iter().all(settled) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(())
     }
 
-    async fn list(&mut self) -> Result<Vec<Hook>, AppError> {
+    async fn list(&mut self) -> Result<Vec<Hook>, Error> {
         let listed: Listed = serde_json::from_value(self.call("hooks/list", json!({})).await?)
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         Ok(listed.hooks())
     }
 
     /// Sends one request and returns its reply, skipping notifications and server requests.
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, AppError> {
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         self.id += 1;
         self.send(json!({"id":self.id,"method":method,"params":params}))
             .await?;
@@ -351,29 +355,29 @@ impl Server {
         }
     }
 
-    async fn send(&mut self, message: Value) -> Result<(), AppError> {
+    async fn send(&mut self, message: Value) -> Result<(), Error> {
         let mut line = message.to_string();
         line.push('\n');
         self.input
             .write_all(line.as_bytes())
             .await
-            .map_err(|_| AppError::Unavailable)?;
-        self.input.flush().await.map_err(|_| AppError::Unavailable)
+            .map_err(|_| Error::Unavailable)?;
+        self.input.flush().await.map_err(|_| Error::Unavailable)
     }
 
     /// Reads one line of at most `FRAME_LIMIT` bytes. A longer line, or one the server ends
     /// without a newline, fails.
-    async fn receive(&mut self) -> Result<Value, AppError> {
+    async fn receive(&mut self) -> Result<Value, Error> {
         let mut line = Vec::new();
         (&mut self.output)
             .take(FRAME_LIMIT as u64 + 1)
             .read_until(b'\n', &mut line)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if line.pop() != Some(b'\n') {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        serde_json::from_slice(&line).map_err(|_| AppError::Unavailable)
+        serde_json::from_slice(&line).map_err(|_| Error::Unavailable)
     }
 }
 

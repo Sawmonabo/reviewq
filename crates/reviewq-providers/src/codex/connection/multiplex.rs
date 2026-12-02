@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
@@ -48,7 +48,7 @@ impl First {
 /// How a guard check ended.
 enum Outcome {
     Passed,
-    Refused(AppError),
+    Refused(Error),
     /// The request's `write_by` came first.
     Late,
     /// Its caller stopped waiting, so its place is free and nothing is written.
@@ -229,9 +229,7 @@ impl<'a> Work<'a> {
                 Ok(())
             }
             (Checked::Rpc(request), Outcome::Late) => {
-                let _ = request
-                    .reply
-                    .send(Err(CallError::BeforeSend(AppError::Busy)));
+                let _ = request.reply.send(Err(CallError::BeforeSend(Error::Busy)));
                 Ok(())
             }
             (Checked::Answer(answer), Outcome::Passed) => self.answer(*answer).await,
@@ -248,9 +246,7 @@ impl<'a> Work<'a> {
     /// ends the session.
     async fn write(&mut self, request: Rpc, plain: bool) -> Result<(), ()> {
         if Instant::now() >= request.write_by {
-            let _ = request
-                .reply
-                .send(Err(CallError::BeforeSend(AppError::Busy)));
+            let _ = request.reply.send(Err(CallError::BeforeSend(Error::Busy)));
             return Ok(());
         }
         // The one step that decides a write: a caller that withdrew first, or whose future
@@ -297,7 +293,7 @@ impl<'a> Work<'a> {
         let prepared = self
             .questions
             .lock()
-            .map_err(|_| AppError::Internal)
+            .map_err(|_| Error::Internal)
             .and_then(|mut cache| cache.prepare(answer, form));
         let result = match prepared {
             Ok((form, Some(outbound))) => {
@@ -327,7 +323,7 @@ impl<'a> Work<'a> {
     }
 }
 
-fn outcome(checked: Result<Result<(), AppError>, tokio::time::error::Elapsed>) -> Outcome {
+fn outcome(checked: Result<Result<(), Error>, tokio::time::error::Elapsed>) -> Outcome {
     match checked {
         Ok(Ok(())) => Outcome::Passed,
         Ok(Err(error)) => Outcome::Refused(error),

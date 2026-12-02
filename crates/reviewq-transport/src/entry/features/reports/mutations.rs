@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::{MessageBody, ReportQuote, ReportRef};
 use reviewq_core::reports::{DispositionEdit, ViewedReport};
 use reviewq_protocol::api::reports as dto;
@@ -24,7 +24,7 @@ pub(in crate::entry::features) async fn set_disposition(
 ) -> Result<Json<Success<dto::DispositionReceipt>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: dto::DispositionRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
         .store
         .set_disposition(
@@ -36,7 +36,7 @@ pub(in crate::entry::features) async fn set_disposition(
                     .expected_version
                     .get()
                     .try_into()
-                    .map_err(|_| AppError::InvalidRequest)?,
+                    .map_err(|_| Error::InvalidRequest)?,
                 finding_id: input.finding_id.to_string(),
                 submission: parse(input.submission_id.as_str())?,
                 blocking: input.disposition.blocking,
@@ -63,7 +63,7 @@ pub(in crate::entry::features) async fn viewed(
 ) -> Result<Json<Success<dto::ViewedReceipt>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: dto::ViewedRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
         .store
         .mark_report_viewed(
@@ -102,11 +102,11 @@ pub(in crate::entry::features) async fn feedback(
 ) -> Result<(StatusCode, Json<DeliveryReceiptResponse>), ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     if !entry.sends_allowed {
-        return Err(AppError::Forbidden.into());
+        return Err(Error::Forbidden.into());
     }
     let run = parse(&run)?;
     let input: dto::FeedbackRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let reference = feedback_reference(
         input.receipt_id,
         input.report_hash,
@@ -133,17 +133,17 @@ pub(in crate::entry) fn feedback_reference(
     report_hash: ReportHash,
     text: &str,
     range: Option<dto::QuoteRef>,
-) -> Result<ReportRef, AppError> {
+) -> Result<ReportRef, Error> {
     let quote = match range {
         Some(range) => {
             let quote = ReportQuote::new(MessageBody::new(text)?, range.offset.get())?;
             if quote.length() != range.length.get() {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             Some(quote)
         }
         None if text.is_empty() => None,
-        None => return Err(AppError::InvalidRequest),
+        None => return Err(Error::InvalidRequest),
     };
     Ok(ReportRef {
         receipt_id: parse(receipt_id.as_str())?,

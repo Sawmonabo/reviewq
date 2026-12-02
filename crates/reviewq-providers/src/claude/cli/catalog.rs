@@ -1,7 +1,10 @@
+use std::borrow::Cow;
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_core::access::{AppError, Part};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
+use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -10,7 +13,14 @@ use super::ClaudeCli;
 use crate::checkout::spawn_failure;
 
 /// A catalogue Claude Code answered that ReviewQ cannot read.
-const UNREADABLE: AppError = AppError::Unusable(Part::Claude);
+const UNREADABLE: Error = Error::Provider(ProviderProblem {
+    provider: "claude",
+    kind: ProblemKind::Unusable,
+    message: Cow::Borrowed(
+        "Claude Code could not start, or answered what ReviewQ cannot read. Check that Claude Code is installed and up to date.",
+    ),
+    retry_after: None,
+});
 
 const MAX_CONTROL_BYTES: u64 = 1024 * 1024;
 const MAX_CATALOGUE_ENTRIES: usize = 512;
@@ -51,7 +61,7 @@ struct Control {
     response: Option<Catalogue>,
 }
 
-pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Catalogue, AppError> {
+pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Catalogue, Error> {
     let mut command = cli.command(checkout.as_path());
     command
         .args([
@@ -69,29 +79,29 @@ pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Cat
     cli.plugin_args(&mut command);
     let mut child = command
         .spawn()
-        .map_err(|error| spawn_failure(&error, Part::Claude))?;
+        .map_err(|error| spawn_failure(&error, UNREADABLE))?;
     let request_id = format!("reviewq-{}", uuid::Uuid::new_v4());
     let request = serde_json::json!({
         "type": "control_request", "request_id": request_id,
         "request": {"subtype": "initialize", "hooks": null},
     });
-    let mut stdin = child.stdin.take().ok_or(AppError::Unavailable)?;
-    let stdout = child.stdout.take().ok_or(AppError::Unavailable)?;
+    let mut stdin = child.stdin.take().ok_or(Error::Unavailable)?;
+    let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
     let mut reader = BufReader::new(stdout.take(MAX_CONTROL_BYTES + 1));
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         stdin
             .write_all(request.to_string().as_bytes())
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         stdin
             .write_all(b"\n")
             .await
-            .map_err(|_| AppError::Unavailable)?;
-        stdin.flush().await.map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
+        stdin.flush().await.map_err(|_| Error::Unavailable)?;
         read_response(&mut reader, &request_id).await
     })
     .await
-    .map_err(|_| AppError::Unavailable)?;
+    .map_err(|_| Error::Unavailable)?;
     // The catalogue connection has no user turn. Closing its private stdin lets it exit.
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
@@ -101,7 +111,7 @@ pub(super) async fn read(cli: &ClaudeCli, checkout: &AbsolutePath) -> Result<Cat
 async fn read_response(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
     request: &str,
-) -> Result<Catalogue, AppError> {
+) -> Result<Catalogue, Error> {
     let mut consumed = 0_u64;
     let mut line = Vec::new();
     loop {
@@ -109,13 +119,13 @@ async fn read_response(
         let length = reader
             .read_until(b'\n', &mut line)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         consumed += length as u64;
         if consumed > MAX_CONTROL_BYTES {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         if length == 0 || !line.ends_with(b"\n") {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         // A reply ReviewQ cannot read reads the same when asked again.
         let frame: Envelope = serde_json::from_slice(&line).map_err(|_| UNREADABLE)?;
@@ -133,7 +143,7 @@ async fn read_response(
         if result.commands.len() > MAX_CATALOGUE_ENTRIES
             || result.models.len() > MAX_CATALOGUE_ENTRIES
         {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         return Ok(result);
     }
@@ -142,13 +152,12 @@ async fn read_response(
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use reviewq_core::access::AppFuture;
 use reviewq_core::launch::{NativeModel, NativeModelReader};
 use reviewq_core::settings::scope::NativeSkill;
 use reviewq_core::settings::{NativeSkillOption, NativeSkillReader};
 
 impl NativeModelReader for ClaudeCli {
-    fn models(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeModel>> {
+    fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>> {
         Box::pin(async move {
             let catalogue = self.catalogue(checkout).await?;
             let mut models = Vec::new();
@@ -187,7 +196,10 @@ impl NativeModelReader for ClaudeCli {
 }
 
 impl NativeSkillReader for ClaudeCli {
-    fn skills(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeSkillOption>> {
+    fn skills(
+        &self,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'_, Result<Vec<NativeSkillOption>, Error>> {
         Box::pin(async move {
             let catalogue = self.catalogue(checkout.clone()).await?;
             let mut names = BTreeSet::new();
@@ -216,7 +228,7 @@ async fn skill_path(
     cli: &ClaudeCli,
     checkout: &AbsolutePath,
     name: &str,
-) -> Result<Option<AbsolutePath>, AppError> {
+) -> Result<Option<AbsolutePath>, Error> {
     let mut candidates = Vec::new();
     let checkout_root = checkout.as_path().join(".claude");
     if let Some((plugin, skill)) = name.split_once(':')
@@ -247,7 +259,7 @@ async fn skill_path(
         .next()
         .map(AbsolutePath::from_canonical)
         .transpose()
-        .map_err(|_| AppError::Unavailable)
+        .map_err(|_| Error::Unavailable)
 }
 
 fn native_conventional_paths(root: &Path, name: &str, output: &mut Vec<PathBuf>) {

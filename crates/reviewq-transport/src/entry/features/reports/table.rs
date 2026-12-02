@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::reports::ReportReference;
 use reviewq_protocol::api::reports::table::{
     ReportTable, ReportTableContent, ReportTableRange, ReportTableResponse,
@@ -45,12 +45,12 @@ pub(in crate::entry) async fn read(
             false,
         )
         .await?;
-    let report = authorized.value.report.ok_or(AppError::NotFound)?;
+    let report = authorized.value.report.ok_or(Error::NotFound)?;
     if report.reference != reference {
-        return Err(AppError::PreconditionFailed.into());
+        return Err(Error::PreconditionFailed.into());
     }
     if query.byte_offset > report.stats.byte_length {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let mut cursor = authorized.cursor;
     let mut range = None;
@@ -83,7 +83,7 @@ pub(in crate::entry) async fn read(
         let (bytes, previous, next) = if let Some(context) = context {
             (context.bytes, context.previous, context.next)
         } else {
-            let group = group.as_ref().ok_or(AppError::Internal)?;
+            let group = group.as_ref().ok_or(Error::Internal)?;
             (group.bytes.clone(), group.previous, group.next)
         };
         let source = entry
@@ -110,7 +110,7 @@ pub(in crate::entry) async fn read(
     }
     Ok(Json(success(
         ReportTable {
-            receipt_id: ResourceId::new(&receipt).map_err(|_| AppError::Internal)?,
+            receipt_id: ResourceId::new(&receipt).map_err(|_| Error::Internal)?,
             sha256: reference.hash.clone(),
             table_start,
             table_end,

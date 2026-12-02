@@ -1,5 +1,5 @@
 //! Discover direct descendants through the exact registered Codex parent.
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession};
 use reviewq_core::notifications::{DiscoveredChildren, NativeChildCursor};
 use serde::Deserialize;
@@ -22,7 +22,7 @@ impl Codex {
         &self,
         owner: &HistorySession,
         position: Option<&NativeChildCursor>,
-    ) -> Result<DiscoveredChildren, AppError> {
+    ) -> Result<DiscoveredChildren, Error> {
         let parent = owner.binding.identity().native_id();
         let mut archived = position.is_some_and(|value| value.archived);
         let mut cursor = position.map(|value| value.cursor.as_str());
@@ -51,11 +51,11 @@ impl Codex {
                 )
                 .await?;
             if page.data.len() > PAGE_LIMIT {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             for thread in page.data {
                 if thread.parent_thread_id.as_deref() != Some(parent.as_str()) {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 if let Ok(id) = thread.id.parse()
                     && &id != parent
@@ -66,7 +66,7 @@ impl Codex {
             }
             if let Some(value) = page.next_cursor {
                 if value.is_empty() || value.len() > 4096 || Some(value.as_str()) == cursor {
-                    return Err(AppError::Unavailable);
+                    return Err(Error::Unavailable);
                 }
                 next = Some(NativeChildCursor {
                     cursor: value,

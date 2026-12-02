@@ -4,7 +4,8 @@ use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::sources::{RefreshReceipt, RefreshState, refresh_queue};
 use reviewq_protocol::api::queue as dto;
@@ -66,13 +67,10 @@ async fn respond(
     headers: &HeaderMap,
     method: &'static str,
     status: StatusCode,
-    value: impl std::future::Future<Output = Result<dto::RefreshResponse, AppError>>,
+    value: impl std::future::Future<Output = Result<dto::RefreshResponse, Error>>,
 ) -> Result<Response, ApiError> {
     if headers.contains_key("x-reviewq-control") {
-        let target = uri
-            .path_and_query()
-            .ok_or(AppError::InvalidRequest)?
-            .as_str();
+        let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
         let proof = entry.auth.control(method, target, headers, b"")?;
         return control_ops::signed(entry, &proof, status, value.await);
     }
@@ -80,10 +78,10 @@ async fn respond(
     Ok((status, Json(value.await?)).into_response())
 }
 
-pub(super) async fn enqueue(entry: &Arc<Entry>) -> Result<Snapshot<RefreshReceipt>, AppError> {
+pub(super) async fn enqueue(entry: &Arc<Entry>) -> Result<Snapshot<RefreshReceipt>, Error> {
     let context = entry.active_source().await?;
     if !context.collection_enabled || context.reader.is_none() {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let store = entry.store.clone();
     tokio::spawn(async move {
@@ -101,10 +99,10 @@ pub(super) async fn enqueue(entry: &Arc<Entry>) -> Result<Snapshot<RefreshReceip
         Ok(admission.receipt)
     })
     .await
-    .map_err(|_| AppError::Internal)?
+    .map_err(|_| Error::Internal)?
 }
 
-fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, AppError> {
+fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, Error> {
     let value = stored.value;
     let state = match value.state {
         RefreshState::Running => dto::RefreshState::Running,
@@ -119,7 +117,7 @@ fn project(stored: Snapshot<RefreshReceipt>) -> Result<dto::RefreshResponse, App
             state,
             finished_at: value
                 .finished_at_ms
-                .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(AppError::Internal))
+                .map(|time| Timestamp::from_unix_milliseconds(time).ok_or(Error::Internal))
                 .transpose()?,
             total_rows: value.total_rows.map(count).transpose()?,
             error: value.error.map(source_failure),

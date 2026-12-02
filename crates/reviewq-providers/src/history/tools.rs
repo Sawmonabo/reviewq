@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::ToolState;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 use struson::writer::{JsonStreamWriter, JsonWriter};
@@ -34,7 +34,7 @@ pub(super) fn body<R: Read>(
     reader: &mut JsonStreamReader<R>,
     window: Window,
     output: Option<&mut dyn Write>,
-) -> Result<Text, AppError> {
+) -> Result<Text, Error> {
     match reader.peek().map_err(invalid)? {
         ValueType::String => capture(reader, window, 0, output),
         ValueType::Null => {
@@ -63,7 +63,7 @@ pub(super) fn body<R: Read>(
 
 /// Project the exact value selected by the verified native record, with the same
 /// JSON writer used to render and count its visible body.
-pub(super) fn stream_value(input: impl Read, output: &mut dyn Write) -> Result<u64, AppError> {
+pub(super) fn stream_value(input: impl Read, output: &mut dyn Write) -> Result<u64, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let text = body(
         &mut reader,

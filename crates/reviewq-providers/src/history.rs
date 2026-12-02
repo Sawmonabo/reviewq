@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::history::search::{HistorySearch, SearchPage, SourceObservation};
 use reviewq_core::history::{
     FileContentRef, HistorySession, NativeContent, NativeFinalResponse, NativeHead,
@@ -114,8 +115,8 @@ impl FileHistory {
     fn inspect<T: Send + 'static>(
         &self,
         session: HistorySession,
-        inspect: impl FnOnce(locator::Source, &AtomicBool) -> Result<T, AppError> + Send + 'static,
-    ) -> AppFuture<'_, Option<T>> {
+        inspect: impl FnOnce(locator::Source, &AtomicBool) -> Result<T, Error> + Send + 'static,
+    ) -> BoxFuture<'_, Result<Option<T>, Error>> {
         Box::pin(async move {
             let permit = reviewq_utils::wait::owned_until(
                 self.reads.clone(),
@@ -131,8 +132,8 @@ impl FileHistory {
         &self,
         permit: OwnedSemaphorePermit,
         session: HistorySession,
-        inspect: impl FnOnce(locator::Source, &AtomicBool) -> Result<T, AppError> + Send + 'static,
-    ) -> AppFuture<'_, Option<T>> {
+        inspect: impl FnOnce(locator::Source, &AtomicBool) -> Result<T, Error> + Send + 'static,
+    ) -> BoxFuture<'_, Result<Option<T>, Error>> {
         Box::pin(async move {
             let cancel = Cancel(Arc::new(AtomicBool::new(false)));
             let stopped = cancel.0.clone();
@@ -143,7 +144,7 @@ impl FileHistory {
                     .transpose()
             })
             .await
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
         })
     }
 }
@@ -155,7 +156,7 @@ impl NativeHistoryReader for FileHistory {
         id: InputId,
         anchor: Option<SourceAnchor>,
         limit: u16,
-    ) -> AppFuture<'_, Option<NativeHistoryPage>> {
+    ) -> BoxFuture<'_, Result<Option<NativeHistoryPage>, Error>> {
         self.inspect(session, move |source, cancel| {
             navigation::around(&source, &id, anchor, limit, cancel)
         })
@@ -165,7 +166,7 @@ impl NativeHistoryReader for FileHistory {
         &self,
         session: HistorySession,
         query: NavigationQuery,
-    ) -> AppFuture<'_, Option<NativeNavigation>> {
+    ) -> BoxFuture<'_, Result<Option<NativeNavigation>, Error>> {
         self.inspect(session, move |source, cancel| {
             navigation::read(&source, query, cancel)
         })
@@ -176,18 +177,18 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         checkpoint: reviewq_core::history::PromptOverviewCheckpoint,
         pinned_start: Option<reviewq_core::history::FilePosition>,
-    ) -> AppFuture<'_, Option<reviewq_core::history::PromptOverviewCheckpoint>> {
+    ) -> BoxFuture<'_, Result<Option<reviewq_core::history::PromptOverviewCheckpoint>, Error>> {
         self.inspect(session, move |source, cancel| {
             navigation::extend(&source, checkpoint, pinned_start, cancel)
         })
     }
 
-    fn plan(&self, session: HistorySession) -> AppFuture<'_, Option<NativePlan>> {
+    fn plan(&self, session: HistorySession) -> BoxFuture<'_, Result<Option<NativePlan>, Error>> {
         let binding = session.binding.clone();
         self.inspect(session, move |source, cancel| {
             let tasks = task_plan::read(&binding, &source, cancel)?;
             let mut plan = navigation::plan(&source, cancel).or_else(|error| {
-                if tasks.is_some() && error == AppError::Unavailable {
+                if tasks.is_some() && error == Error::Unavailable {
                     Ok(NativePlan {
                         generation: file::generation(&source)?,
                         entry: None,
@@ -205,7 +206,7 @@ impl NativeHistoryReader for FileHistory {
     fn final_response(
         &self,
         session: HistorySession,
-    ) -> AppFuture<'_, Option<NativeFinalResponse>> {
+    ) -> BoxFuture<'_, Result<Option<NativeFinalResponse>, Error>> {
         self.inspect(session, move |source, cancel| {
             file::final_response(&source, cancel)
         })
@@ -216,7 +217,7 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         known: Vec<ObservedAsyncQuestion>,
         request: Option<String>,
-    ) -> AppFuture<'_, Vec<QuestionForm>> {
+    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>> {
         Box::pin(async move {
             let unavailable: Vec<_> = known.iter().map(questions::unverified).collect();
             match self
@@ -237,7 +238,7 @@ impl NativeHistoryReader for FileHistory {
         &self,
         session: HistorySession,
         evidence: ObservedAsyncQuestion,
-    ) -> AppFuture<'_, Option<QuestionForm>> {
+    ) -> BoxFuture<'_, Result<Option<QuestionForm>, Error>> {
         self.inspect(session, move |source, cancel| {
             questions::prove(&source, &evidence, cancel)
         })
@@ -246,7 +247,8 @@ impl NativeHistoryReader for FileHistory {
     fn watch(
         &self,
         session: HistorySession,
-    ) -> AppFuture<'_, Option<Box<dyn reviewq_core::history::NativeHistoryWatch>>> {
+    ) -> BoxFuture<'_, Result<Option<Box<dyn reviewq_core::history::NativeHistoryWatch>>, Error>>
+    {
         self.inspect(session, move |source, _| watch::watch(source))
     }
 
@@ -254,7 +256,7 @@ impl NativeHistoryReader for FileHistory {
         &self,
         session: HistorySession,
         previous: Option<SourceAnchor>,
-    ) -> AppFuture<'_, Option<NativeHead>> {
+    ) -> BoxFuture<'_, Result<Option<NativeHead>, Error>> {
         self.inspect(session, move |source, cancel| {
             navigation::head(&source, previous.as_ref(), cancel)
         })
@@ -264,9 +266,9 @@ impl NativeHistoryReader for FileHistory {
         &self,
         session: HistorySession,
         previous: Option<SourceAnchor>,
-    ) -> AppFuture<'_, Option<NativeHead>> {
+    ) -> BoxFuture<'_, Result<Option<NativeHead>, Error>> {
         let Ok(permit) = self.reads.clone().try_acquire_owned() else {
-            return Box::pin(async { Err(AppError::Busy) });
+            return Box::pin(async { Err(Error::Busy) });
         };
         self.inspect_in(permit, session, move |source, cancel| {
             navigation::head(&source, previous.as_ref(), cancel)
@@ -278,10 +280,10 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         position: NativePosition,
         limit: u16,
-    ) -> AppFuture<'_, Option<NativeHistoryPage>> {
+    ) -> BoxFuture<'_, Result<Option<NativeHistoryPage>, Error>> {
         Box::pin(async move {
             if !(1..=100).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let permit = reviewq_utils::wait::owned_until(
                 self.reads.clone(),
@@ -298,7 +300,7 @@ impl NativeHistoryReader for FileHistory {
                 file::page(&source, position, limit, &stopped).map(Some)
             })
             .await
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
         })
     }
     fn parts(
@@ -306,13 +308,13 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         reference: FileContentRef,
         first: u16,
-    ) -> AppFuture<'_, reviewq_core::history::NativeParts> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeParts, Error>> {
         Box::pin(async move {
             self.inspect(session, move |source, cancel| {
                 file::parts(&source, reference, first, cancel)
             })
             .await?
-            .ok_or(AppError::NotFound)
+            .ok_or(Error::NotFound)
         })
     }
 
@@ -322,10 +324,10 @@ impl NativeHistoryReader for FileHistory {
         reference: FileContentRef,
         offset: u64,
         limit: u32,
-    ) -> AppFuture<'_, NativeContent> {
+    ) -> BoxFuture<'_, Result<NativeContent, Error>> {
         Box::pin(async move {
             if !(4..=65_536).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let selected = reference.clone();
             let key = session.target.session_key().clone();
@@ -335,7 +337,7 @@ impl NativeHistoryReader for FileHistory {
                     Ok(source)
                 })
                 .await?
-                .ok_or(AppError::NotFound)?;
+                .ok_or(Error::NotFound)?;
             self.streams
                 .read(key, reference, source, offset, limit as usize)
                 .await
@@ -347,7 +349,7 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         reference: FileContentRef,
         query: reviewq_core::history::document::Query,
-    ) -> AppFuture<'_, reviewq_core::history::document::Window> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::document::Window, Error>> {
         Box::pin(async move {
             // One deadline for the place, the lock and the read slot, so together they wait
             // at most `LONG`.
@@ -370,7 +372,7 @@ impl NativeHistoryReader for FileHistory {
                 read
             })
             .await?
-            .ok_or(AppError::NotFound)
+            .ok_or(Error::NotFound)
         })
     }
 
@@ -378,7 +380,7 @@ impl NativeHistoryReader for FileHistory {
         &self,
         session: HistorySession,
         query: HistorySearch,
-    ) -> AppFuture<'_, Option<SearchPage>> {
+    ) -> BoxFuture<'_, Result<Option<SearchPage>, Error>> {
         Box::pin(async move {
             // One budget for every wait of the search: for the search slot and a read slot
             // here, and for a document's place and lock when its scan reaches one. It counts
@@ -390,7 +392,7 @@ impl NativeHistoryReader for FileHistory {
                     reviewq_utils::wait::until(deadline, self.searches.acquire())
                 })
                 .await?
-                .map_err(|_| AppError::Unavailable)?;
+                .map_err(|_| Error::Unavailable)?;
             let permit = budget
                 .spend_async(|deadline| {
                     reviewq_utils::wait::owned_until(self.reads.clone(), deadline)
@@ -406,7 +408,7 @@ impl NativeHistoryReader for FileHistory {
             let documents = self.documents.clone();
             self.inspect_in(permit, session, move |source, stop| {
                 // Only the expiry sweep shares this lock, and only for a moment.
-                let mut large = large.lock().map_err(|_| AppError::Internal)?;
+                let mut large = large.lock().map_err(|_| Error::Internal)?;
                 search::read(
                     &source,
                     &request,
@@ -425,13 +427,13 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         observation: SourceObservation,
         reference: FileContentRef,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.inspect(session, move |source, _| {
                 search::confirm(&source, &observation, &reference)
             })
             .await?
-            .ok_or(AppError::CursorExpired)
+            .ok_or(Error::CursorExpired)
         })
     }
 }
@@ -440,7 +442,7 @@ pub(crate) async fn observe_async_questions(
     session: HistorySession,
     started_at_ms: i64,
     known: Vec<ObservedAsyncQuestion>,
-) -> Result<Vec<ObservedAsyncQuestion>, AppError> {
+) -> Result<Vec<ObservedAsyncQuestion>, Error> {
     let stopped = Cancel(Arc::new(AtomicBool::new(false)));
     let cancel = stopped.0.clone();
     tokio::task::spawn_blocking(move || match locator::locate(&session, &cancel)? {
@@ -448,7 +450,7 @@ pub(crate) async fn observe_async_questions(
         None => Ok(Vec::new()),
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 pub(crate) async fn locate_native_question_forms(
@@ -472,7 +474,7 @@ pub(crate) async fn locate_native_question_forms(
     let cancel = stopped.0.clone();
     let lookup = tokio::task::spawn_blocking(move || {
         let source = locator::verify(&session.binding, session.parent.as_ref(), &path, &cancel)?
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         questions::native_locations(&source, &wanted, &cancel)
     });
     if let Ok(Ok(mut found)) = lookup.await {
@@ -486,21 +488,21 @@ pub(crate) async fn verify_pending_async_question(
     mut session: HistorySession,
     path: std::path::PathBuf,
     mut evidence: ObservedAsyncQuestion,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     if evidence.state != reviewq_core::hosts::QuestionStatus::Submitting {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     let stopped = Cancel(Arc::new(AtomicBool::new(false)));
     let cancel = stopped.0.clone();
     let source =
-        reviewq_utils::fs::AbsolutePath::from_canonical(path).map_err(|_| AppError::Conflict)?;
+        reviewq_utils::fs::AbsolutePath::from_canonical(path).map_err(|_| Error::Conflict)?;
     if session.source.as_ref().is_some_and(|path| path != &source) {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     session.source = Some(source);
     evidence.state = reviewq_core::hosts::QuestionStatus::Pending;
     tokio::task::spawn_blocking(move || {
-        let source = locator::locate(&session, &cancel)?.ok_or(AppError::Unavailable)?;
+        let source = locator::locate(&session, &cancel)?.ok_or(Error::Unavailable)?;
         let form = questions::prove(&source, &evidence, &cancel)?;
         match form.state {
             reviewq_core::hosts::QuestionStatus::Pending
@@ -509,9 +511,9 @@ pub(crate) async fn verify_pending_async_question(
                 Ok(true)
             }
             reviewq_core::hosts::QuestionStatus::Answered => Ok(false),
-            _ => Err(AppError::Forbidden),
+            _ => Err(Error::Forbidden),
         }
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }

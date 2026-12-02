@@ -1,33 +1,38 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 
 use super::commands::{record_evidence, work_for_lead};
 use crate::Core;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::actions::{ActionWork, PublicationEvidence, PublicationRetry, PublicationWorkerStore};
 use crate::sqlite::queue::{lead_for_run, parse, text};
 
 impl PublicationWorkerStore for Core {
-    fn due_publications(&self, limit: u16) -> AppFuture<'_, Vec<ActionWork>> {
+    fn due_publications(&self, limit: u16) -> BoxFuture<'_, Result<Vec<ActionWork>, Error>> {
         Box::pin(async move {
             if !(1..=16).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store().read(move |db| due(db, limit)).await
         })
     }
 
-    fn defer_publication(&self, work: ActionWork, reason: &'static str) -> AppFuture<'_, ()> {
+    fn defer_publication(
+        &self,
+        work: ActionWork,
+        reason: &'static str,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
-                let when=unix_millis().ok_or(AppError::Internal)?;
+                let when=unix_millis().ok_or(Error::Internal)?;
                 let (previous,uncertainty):(Option<String>,u8)=tx.query_row(
                     "SELECT reason,uncertainty_checks FROM actions WHERE action_id=?1 AND revision=?2
                      AND authority_verified=1 AND state IN ('working','checking','retry_wait','needs_input')",
                     params![work.action.id.as_str(),work.action.revision.as_sqlite_integer()],
                     |row|Ok((row.get(0)?,row.get(1)?)),
-                ).map_err(|_|AppError::StaleRevision)?;
+                ).map_err(|_|Error::StaleRevision)?;
                 let delay=if reason=="publication_native_work_active" {10_000}
                     else {10_000_i64<<uncertainty.min(3)};
                 tx.execute(
@@ -48,7 +53,7 @@ impl PublicationWorkerStore for Core {
         work: ActionWork,
         evidence: PublicationEvidence,
         retry: PublicationRetry,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
@@ -60,7 +65,7 @@ impl PublicationWorkerStore for Core {
     }
 }
 
-fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, AppError> {
+fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, Error> {
     let mut statement=db.prepare_cached(
         "SELECT a.run_id FROM actions a JOIN action_heads h USING(run_id,action_id)
          JOIN runs q ON q.run_id=a.run_id JOIN reviews r ON r.review_id=q.review_id
@@ -69,7 +74,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<ActionWork>, AppError> {
            AND a.due_at_ms<=?1
          ORDER BY a.due_at_ms,a.action_id LIMIT ?2",
     )?;
-    let mut rows = statement.query(params![unix_millis().ok_or(AppError::Internal)?, limit])?;
+    let mut rows = statement.query(params![unix_millis().ok_or(Error::Internal)?, limit])?;
     let mut output = Vec::new();
     while let Some(row) = rows.next()? {
         let run = parse(text(row, 0)?)?;

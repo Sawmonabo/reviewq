@@ -4,11 +4,12 @@ use reviewq_protocol::api::reports::NoteSection;
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::ids::{FindingId, RunId};
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::field_errors::FieldError;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::rows::{self, FINDING_COLUMNS, NOTE_COLUMNS, section_order};
 use super::{caller, passes, sequence};
-use crate::access::{AppError, FieldError};
+use crate::Error;
 use crate::ledger::rules::may_call;
 use crate::ledger::{
     FindingRecord, HostSession, LedgerCursor, LedgerEntries, LedgerPage, LedgerRead,
@@ -20,10 +21,10 @@ pub(super) fn read(
     db: &Connection,
     session: &HostSession,
     read: LedgerRead,
-) -> Result<LedgerPage, AppError> {
+) -> Result<LedgerPage, Error> {
     let (lead, agent) = caller::attribute(db, session)?;
     if !may_call(Tool::ReadDraft, agent.role()) {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let run = lead.run_id();
     let sequence = sequence(db, run.as_str())?;
@@ -31,15 +32,15 @@ pub(super) fn read(
     let start = match after {
         Some(cursor) => {
             if &cursor.run != run || cursor.selection != selection {
-                return Err(AppError::InvalidFields(vec![FieldError::new(
+                return Err(Error::InvalidFields(vec![FieldError::new(
                     "/cursor",
                     "This cursor belongs to another read. Send it with the selection it was issued for.",
                 )]));
             }
             if cursor.sequence != sequence {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
-            usize::try_from(cursor.position).map_err(|_| AppError::Internal)?
+            usize::try_from(cursor.position).map_err(|_| Error::Internal)?
         }
         None => 0,
     };
@@ -50,11 +51,11 @@ pub(super) fn read(
     };
     let next = (end < total)
         .then(|| {
-            Ok::<_, AppError>(LedgerCursor {
+            Ok::<_, Error>(LedgerCursor {
                 run: run.clone(),
                 selection,
                 sequence,
-                position: u32::try_from(end).map_err(|_| AppError::Internal)?,
+                position: u32::try_from(end).map_err(|_| Error::Internal)?,
             })
         })
         .transpose()?;
@@ -86,7 +87,7 @@ fn window(sizes: &[usize], start: usize) -> usize {
 
 type Page = (LedgerEntries, usize, usize);
 
-fn short(db: &Connection, run: &RunId, start: usize) -> Result<Page, AppError> {
+fn short(db: &Connection, run: &RunId, start: usize) -> Result<Page, Error> {
     let lines = passes::lines(db, run, "f.finding")?;
     let mut notes = note_index(db, run, None)?;
     notes.sort_by_key(|note| note.order);
@@ -116,12 +117,7 @@ fn short(db: &Connection, run: &RunId, start: usize) -> Result<Page, AppError> {
     Ok((LedgerEntries::Short { findings, notes }, end, total))
 }
 
-fn findings(
-    db: &Connection,
-    run: &RunId,
-    ids: &[FindingId],
-    start: usize,
-) -> Result<Page, AppError> {
+fn findings(db: &Connection, run: &RunId, ids: &[FindingId], start: usize) -> Result<Page, Error> {
     let sql = format!(
         "SELECT {FINDING_COLUMNS} FROM ledger_findings f
          JOIN ledger_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
@@ -146,7 +142,7 @@ fn findings(
         }
     }
     if !errors.is_empty() {
-        return Err(AppError::InvalidFields(errors));
+        return Err(Error::InvalidFields(errors));
     }
     records.sort_by_key(|record| record.id.number());
     let sizes: Vec<usize> = records.iter().map(finding_bytes).collect();
@@ -168,7 +164,7 @@ fn notes(
     run: &RunId,
     sections: &[NoteSection],
     start: usize,
-) -> Result<Page, AppError> {
+) -> Result<Page, Error> {
     let mut index = note_index(db, run, Some(sections))?;
     index.sort_by_key(|note| note.order);
     let sizes: Vec<usize> = index
@@ -182,7 +178,7 @@ fn notes(
     let mut notes: Vec<NoteRecord> = Vec::new();
     for note in index.iter().skip(start).take(end.saturating_sub(start)) {
         let mut found = statement.query(params![run.as_str(), note.sequence])?;
-        let row = found.next()?.ok_or(AppError::Internal)?;
+        let row = found.next()?.ok_or(Error::Internal)?;
         notes.push(rows::note(row, 0)?);
     }
     let entries = LedgerEntries::Full {
@@ -207,7 +203,7 @@ fn note_index(
     db: &Connection,
     run: &RunId,
     sections: Option<&[NoteSection]>,
-) -> Result<Vec<NoteIndex>, AppError> {
+) -> Result<Vec<NoteIndex>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT n.section, n.title, n.revision, n.sequence, n.first_sequence,
            length(CAST(c.body AS BLOB)), length(c.body)
@@ -221,14 +217,14 @@ fn note_index(
         if sections.is_some_and(|sections| !sections.contains(&key.section())) {
             continue;
         }
-        let count = |column| -> Result<i64, AppError> { Ok(row.get(column)?) };
+        let count = |column| -> Result<i64, Error> { Ok(row.get(column)?) };
         notes.push(NoteIndex {
             order: (section_order(key.section()), count(4)?),
             title_bytes: key.title().map_or(0, str::len),
             revision: rows::revision(count(2)?)?,
             sequence: count(3)?,
-            body_bytes: usize::try_from(count(5)?).map_err(|_| AppError::Internal)?,
-            characters: u32::try_from(count(6)?).map_err(|_| AppError::Internal)?,
+            body_bytes: usize::try_from(count(5)?).map_err(|_| Error::Internal)?,
+            characters: u32::try_from(count(6)?).map_err(|_| Error::Internal)?,
             key,
         });
     }

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use reviewq_core::Error;
 use reviewq_core::history::FilePosition;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait;
@@ -29,7 +30,7 @@ fn reference(offset: u64) -> FileContentRef {
 
 /// A user's search reaching the document at `offset`, as it claims and locks it on a
 /// blocking thread.
-async fn search(documents: &Arc<Documents>, offset: u64) -> Result<(), AppError> {
+async fn search(documents: &Arc<Documents>, offset: u64) -> Result<(), Error> {
     let documents = documents.clone();
     tokio::task::spawn_blocking(move || {
         let stop = AtomicBool::new(false);
@@ -37,7 +38,7 @@ async fn search(documents: &Arc<Documents>, offset: u64) -> Result<(), AppError>
         let claim = documents.claim_blocking(target(), reference(offset), deadline, &stop)?;
         wait::blocking(claim.handle.clone().lock_owned(), deadline, &stop)
             .map(drop)
-            .map_err(AppError::from)
+            .map_err(Error::from)
     })
     .await
     .unwrap()

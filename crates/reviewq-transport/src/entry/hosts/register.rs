@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{authorize_registration, register_proven};
 use reviewq_protocol::api::sessions::{
@@ -22,16 +22,16 @@ pub(in crate::entry) async fn register(
 ) -> Result<Json<RegisteredSessionResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     if bytes.len() > 4096 {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(Error::PayloadTooLarge.into());
     }
     let input: RegisterSessionRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let review_id = parse(input.review_id.as_str())?;
     let native: AgentSessionId = parse(input.native_id.as_str())?;
     let (revision, review) = authorize_registration(entry.store.as_ref(), actor, review_id).await?;
     let source = entry.active_source().await?;
     if source.revision != revision {
-        return Err(AppError::StaleRevision.into());
+        return Err(Error::StaleRevision.into());
     }
     let checkout = source
         .scope
@@ -46,7 +46,7 @@ pub(in crate::entry) async fn register(
             entry
                 .host
                 .as_ref()
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .prove(native.clone())
                 .await?,
         ),
@@ -55,7 +55,7 @@ pub(in crate::entry) async fn register(
             entry
                 .claude
                 .as_ref()
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .inspect_lead(native.clone())
                 .await?,
         ),
@@ -63,7 +63,7 @@ pub(in crate::entry) async fn register(
     if proof.binding.identity().provider() != provider
         || proof.binding.identity().native_id() != &native
     {
-        return Err(AppError::Conflict.into());
+        return Err(Error::Conflict.into());
     }
     let registered = register_proven(entry.store.as_ref(), proof, review, revision).await?;
     if let (HostProvider::Codex, Some(host)) = (provider, &entry.host) {

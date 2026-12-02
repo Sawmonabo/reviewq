@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, ReviewId, RunId, SessionKey, SubmissionId,
@@ -7,14 +8,15 @@ use reviewq_protocol::ids::{
 use reviewq_utils::fs::AbsolutePath;
 
 use super::LaunchInput;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::{HostProof, ObservedInput};
 use crate::record::until_recorded;
 
 mod line;
-pub use line::{Blocked, Cause, Entered, InLine, LaunchLine, Stage, passing};
+pub use line::{Blocked, Cause, Entered, InLine, LaunchLine, Stage};
 
 #[derive(Clone)]
 pub struct LaunchReceipt {
@@ -105,7 +107,7 @@ pub trait LaunchStore: Send + Sync {
         review: Option<ReviewId>,
         submission: SubmissionId,
         digest: Option<[u8; 32]>,
-    ) -> AppFuture<'_, Option<Snapshot<LaunchReceipt>>>;
+    ) -> BoxFuture<'_, Result<Option<Snapshot<LaunchReceipt>>, Error>>;
 
     fn claim_launch(
         &self,
@@ -113,9 +115,9 @@ pub trait LaunchStore: Send + Sync {
         input: LaunchInput,
         submission: SubmissionId,
         digest: [u8; 32],
-    ) -> AppFuture<'_, LaunchClaim>;
+    ) -> BoxFuture<'_, Result<LaunchClaim, Error>>;
 
-    fn check_launch(&self, actor: Actor, id: DeliveryId) -> AppFuture<'_, ()>;
+    fn check_launch(&self, actor: Actor, id: DeliveryId) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Saves the private locator of the pending Claude attempt `id`. Without `job`, the save
     /// made just before the spawn, it also checks the attempt as `check_launch` does, in the
@@ -127,7 +129,7 @@ pub trait LaunchStore: Send + Sync {
         profile: AbsolutePath,
         name: String,
         job: Option<String>,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn record_launch_native(
         &self,
@@ -136,9 +138,13 @@ pub trait LaunchStore: Send + Sync {
         proof: HostProof,
         job: Option<String>,
         settings: Option<ObservedLaunchSettings>,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn record_launch_input(&self, id: DeliveryId, input: ObservedInput) -> AppFuture<'_, ()>;
+    fn record_launch_input(
+        &self,
+        id: DeliveryId,
+        input: ObservedInput,
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn register_launch(
         &self,
@@ -146,7 +152,7 @@ pub trait LaunchStore: Send + Sync {
         id: DeliveryId,
         proof: HostProof,
         settings: Option<ObservedLaunchSettings>,
-    ) -> AppFuture<'_, LeadTarget>;
+    ) -> BoxFuture<'_, Result<LeadTarget, Error>>;
 
     fn confirm_claude_launch(
         &self,
@@ -155,27 +161,31 @@ pub trait LaunchStore: Send + Sync {
         submission: SubmissionId,
         proof: HostProof,
         job: String,
-    ) -> AppFuture<'_, Snapshot<LaunchReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
     fn finish_launch(
         &self,
         id: DeliveryId,
         state: NativeLaunchResult,
-    ) -> AppFuture<'_, Snapshot<LaunchReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
     /// Removes a pending attempt the host never started, which holds no native ID, so the
     /// same submission can be admitted again: false, leaving it as it is, for any other.
-    fn withdraw_launch(&self, id: DeliveryId) -> AppFuture<'_, bool>;
+    fn withdraw_launch(&self, id: DeliveryId) -> BoxFuture<'_, Result<bool, Error>>;
 
     /// Makes every launch that cannot have outlived the process startable again. A launch
     /// still saved in line whose attempt never reached the host loses the attempt and stays
     /// in line, to be entered again; one whose attempt may have started leaves the line.
-    fn recover_launches(&self) -> AppFuture<'_, ()>;
+    fn recover_launches(&self) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Saves `request` of `actor` in line and returns when it entered, in Unix milliseconds:
     /// the time it was saved before when the same request is in line already, and
     /// `Conflict` when another request of that submission, or of another review, is.
-    fn queue_launch(&self, actor: Actor, request: LaunchRequest) -> AppFuture<'_, i64>;
+    fn queue_launch(
+        &self,
+        actor: Actor,
+        request: LaunchRequest,
+    ) -> BoxFuture<'_, Result<i64, Error>>;
 
     /// Cancels the launch `submission` of `actor` saved in line, unless it was claimed: it
     /// keeps its saved row, marked cancelled, so it is no longer listed in the saved line, a
@@ -185,14 +195,18 @@ pub trait LaunchStore: Send + Sync {
         &self,
         actor: Actor,
         submission: SubmissionId,
-    ) -> AppFuture<'_, QueuedCancel>;
+    ) -> BoxFuture<'_, Result<QueuedCancel, Error>>;
 
     /// Takes the launch `submission` of `actor` out of the saved line, once it ended. A
     /// cancelled one keeps its row.
-    fn dequeue_launch(&self, actor: Actor, submission: SubmissionId) -> AppFuture<'_, ()>;
+    fn dequeue_launch(
+        &self,
+        actor: Actor,
+        submission: SubmissionId,
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Every launch saved in line, in the order they entered it.
-    fn queued_launches(&self) -> AppFuture<'_, Vec<QueuedLaunch>>;
+    fn queued_launches(&self) -> BoxFuture<'_, Result<Vec<QueuedLaunch>, Error>>;
 
     /// The attempt saved for `submission` of `actor`, for `review` when given, or else its
     /// place in the saved line, both read at one moment.
@@ -201,7 +215,7 @@ pub trait LaunchStore: Send + Sync {
         actor: Actor,
         review: Option<ReviewId>,
         submission: SubmissionId,
-    ) -> AppFuture<'_, LaunchRecord>;
+    ) -> BoxFuture<'_, Result<LaunchRecord, Error>>;
 }
 
 pub trait NativeLauncher: Send + Sync {
@@ -216,7 +230,7 @@ pub trait NativeLauncher: Send + Sync {
         &self,
         _target: LeadTarget,
         _id: DeliveryId,
-    ) -> AppFuture<'_, LaunchReadback<ObservedInput>> {
+    ) -> BoxFuture<'_, Result<LaunchReadback<ObservedInput>, Error>> {
         Box::pin(async { Ok(LaunchReadback::Unknown) })
     }
 
@@ -224,7 +238,7 @@ pub trait NativeLauncher: Send + Sync {
         &self,
         _locator: ClaudeLaunchLocator,
         _created_at_ms: i64,
-    ) -> AppFuture<'_, Option<(HostProof, String)>> {
+    ) -> BoxFuture<'_, Result<Option<(HostProof, String)>, Error>> {
         Box::pin(async { Ok(None) })
     }
 }
@@ -238,12 +252,12 @@ pub struct NativeLaunchers {
 impl NativeLaunchers {
     /// The launcher of `provider`: `PreconditionFailed` when this installation has none set
     /// up, which no retry changes.
-    pub fn select(&self, provider: HostProvider) -> Result<Arc<dyn NativeLauncher>, AppError> {
+    pub fn select(&self, provider: HostProvider) -> Result<Arc<dyn NativeLauncher>, Error> {
         match provider {
             HostProvider::Codex => self.codex.clone(),
             HostProvider::Claude => self.claude.clone(),
         }
-        .ok_or(AppError::PreconditionFailed)
+        .ok_or(Error::PreconditionFailed)
     }
 }
 
@@ -265,7 +279,7 @@ impl LaunchProgress {
         self.created_at_ms
     }
 
-    pub async fn check(&self) -> Result<(), AppError> {
+    pub async fn check(&self) -> Result<(), Error> {
         self.store
             .check_launch(self.actor.clone(), self.id.clone())
             .await
@@ -275,7 +289,7 @@ impl LaunchProgress {
         &self,
         proof: HostProof,
         settings: Option<ObservedLaunchSettings>,
-    ) -> Result<LeadTarget, AppError> {
+    ) -> Result<LeadTarget, Error> {
         self.store
             .register_launch(self.actor.clone(), self.id.clone(), proof, settings)
             .await
@@ -286,7 +300,7 @@ impl LaunchProgress {
         profile: AbsolutePath,
         name: String,
         job: Option<String>,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         self.store
             .record_claude_locator(self.actor.clone(), self.id.clone(), profile, name, job)
             .await
@@ -296,13 +310,13 @@ impl LaunchProgress {
         &self,
         proof: HostProof,
         job: Option<String>,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         self.store
             .record_launch_native(self.actor.clone(), self.id.clone(), proof, job, None)
             .await
     }
 
-    pub async fn record_observed_input(&self, input: ObservedInput) -> Result<(), AppError> {
+    pub async fn record_observed_input(&self, input: ObservedInput) -> Result<(), Error> {
         self.store.record_launch_input(self.id.clone(), input).await
     }
 }
@@ -351,7 +365,7 @@ async fn run_launch(
     id: DeliveryId,
     created_at_ms: i64,
     input: LaunchInput,
-) -> Result<Snapshot<LaunchReceipt>, AppError> {
+) -> Result<Snapshot<LaunchReceipt>, Error> {
     let progress = LaunchProgress {
         store: store.clone(),
         actor,
@@ -364,7 +378,7 @@ async fn run_launch(
         let id = id.clone();
         async move { record(store.as_ref(), id, result).await }
     });
-    recorded.await?.ok_or(AppError::Busy)
+    recorded.await?.ok_or(Error::Busy)
 }
 
 /// Records the host's `result` for the attempt `id`: its receipt, or `None` when the host
@@ -373,7 +387,7 @@ async fn record(
     store: &dyn LaunchStore,
     id: DeliveryId,
     result: NativeLaunchResult,
-) -> Result<Option<Snapshot<LaunchReceipt>>, AppError> {
+) -> Result<Option<Snapshot<LaunchReceipt>>, Error> {
     let result = match result {
         NativeLaunchResult::NotStarted if store.withdraw_launch(id.clone()).await? => {
             return Ok(None);

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use reviewq_core::access::{AppError, Service};
+use reviewq_core::Error;
+use reviewq_core::access::JIRA;
 use reviewq_core::settings::scope::{Connection, Identity, JiraTokenType};
 use reviewq_core::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, SecretToken};
 use serde::Deserialize;
@@ -58,24 +59,24 @@ impl Jira {
         token: &SecretToken,
         expected_cloud: Option<&str>,
         fixture: bool,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let Connection::Jira { site, .. } = connection else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         let site = origin(site, fixture)?;
         let tenant = site
             .join("_edge/tenant_info")
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         let (_, body) = network
-            .bounded_response(Service::Jira, tenant, HeaderMap::new(), 16 * 1024, None)
+            .bounded_response(&JIRA, tenant, HeaderMap::new(), 16 * 1024, None)
             .await?;
-        let tenant: Tenant = serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
-        let id = uuid::Uuid::parse_str(&tenant.cloud_id).map_err(|_| AppError::Unavailable)?;
+        let tenant: Tenant = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
+        let id = uuid::Uuid::parse_str(&tenant.cloud_id).map_err(|_| Error::Unavailable)?;
         if id.is_nil() || id.hyphenated().to_string() != tenant.cloud_id {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         if expected_cloud.is_some_and(|expected| expected != tenant.cloud_id) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Self::for_bound(network, connection, token, &tenant.cloud_id, fixture, None)
     }
@@ -87,31 +88,31 @@ impl Jira {
         cloud: &str,
         fixture: bool,
         lease: Option<reviewq_core::settings::SourceLease>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let Connection::Jira {
             site,
             email,
             token_type,
         } = connection
         else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         let site = origin(site, fixture)?;
-        let id = uuid::Uuid::parse_str(cloud).map_err(|_| AppError::InvalidRequest)?;
+        let id = uuid::Uuid::parse_str(cloud).map_err(|_| Error::InvalidRequest)?;
         let api = match token_type {
             JiraTokenType::Unscoped => site.clone(),
             JiraTokenType::Scoped if fixture => site
                 .join(&format!("ex/jira/{id}/"))
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             JiraTokenType::Scoped => Url::parse(&format!(
                 "https://{}/ex/jira/{id}/",
                 crate::http::ATLASSIAN_GATEWAY
             ))
-            .map_err(|_| AppError::Internal)?,
+            .map_err(|_| Error::Internal)?,
         };
         let secret = STANDARD.encode(format!("{email}:{}", token.expose()));
-        let mut auth = HeaderValue::from_str(&format!("Basic {secret}"))
-            .map_err(|_| AppError::InvalidRequest)?;
+        let mut auth =
+            HeaderValue::from_str(&format!("Basic {secret}")).map_err(|_| Error::InvalidRequest)?;
         auth.set_sensitive(true);
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, auth);
@@ -130,10 +131,10 @@ impl Jira {
         &self.cloud_id
     }
 
-    pub(crate) async fn identity(&self) -> Result<Identity, AppError> {
+    pub(crate) async fn identity(&self) -> Result<Identity, Error> {
         let reply: Account = self.read("rest/api/2/myself", &[], 64 * 1024).await?;
         if reply.active == Some(false) {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(Identity {
             id: safe_label(&reply.account_id, 512)?,
@@ -141,7 +142,7 @@ impl Jira {
         })
     }
 
-    pub(crate) async fn catalog(&self, query: CatalogQuery) -> Result<CatalogPage, AppError> {
+    pub(crate) async fn catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         let searchable = query
             .text
             .as_deref()
@@ -151,14 +152,14 @@ impl Jira {
             return self.board_catalog(searchable, query.offset).await;
         }
         if query.offset >= MAX_CATALOG_OFFSET || query.states.len() > 3 {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let mut params = vec![
             ("startAt", query.offset.to_string()),
             ("maxResults", PAGE_LIMIT.to_string()),
         ];
         if !matches!(query.kind, CatalogKind::Sprints(_)) && !query.states.is_empty() {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         if let Some(text) = searchable {
             params.push(("name", text.to_owned()));
@@ -207,7 +208,7 @@ impl Jira {
             CatalogKind::Sprints(board) => {
                 let kind = self.board_kind(board).await?;
                 if kind.1 != "scrum" {
-                    return Err(AppError::InvalidRequest);
+                    return Err(Error::InvalidRequest);
                 }
                 if !query
                     .states
@@ -215,7 +216,7 @@ impl Jira {
                     .all(|state| matches!(state.as_str(), "active" | "future" | "closed"))
                     || searchable.is_some()
                 {
-                    return Err(AppError::InvalidRequest);
+                    return Err(Error::InvalidRequest);
                 }
                 if !query.states.is_empty() {
                     params.push(("state", query.states.join(",")));
@@ -229,21 +230,17 @@ impl Jira {
                 )
                 .await
             }
-            _ => Err(AppError::InvalidRequest),
+            _ => Err(Error::InvalidRequest),
         }
     }
 
-    async fn board_catalog(
-        &self,
-        text: Option<&str>,
-        offset: u32,
-    ) -> Result<CatalogPage, AppError> {
+    async fn board_catalog(&self, text: Option<&str>, offset: u32) -> Result<CatalogPage, Error> {
         if let Some(number) = text.map(|text| text.strip_prefix('#').unwrap_or(text))
             && !number.is_empty()
             && number.bytes().all(|byte| byte.is_ascii_digit())
         {
             if offset != 0 {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let mut items = Vec::new();
             if let Some(id) = number
@@ -253,7 +250,7 @@ impl Jira {
             {
                 match self.board_record(id).await {
                     Ok(row) => items.push(item(&row, None)?),
-                    Err(AppError::NotFound) => {}
+                    Err(Error::NotFound) => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -279,7 +276,7 @@ impl Jira {
             .board_list(Some(("projectKeyOrId", &key)), offset)
             .await
         {
-            Err(AppError::NotFound) if offset == 0 => CatalogPage {
+            Err(Error::NotFound) if offset == 0 => CatalogPage {
                 items: Vec::new(),
                 next: None,
             },
@@ -318,9 +315,9 @@ impl Jira {
         &self,
         filter: Option<(&str, &str)>,
         offset: u32,
-    ) -> Result<CatalogPage, AppError> {
+    ) -> Result<CatalogPage, Error> {
         if offset >= MAX_CATALOG_OFFSET {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let mut params = vec![
             ("startAt", offset.to_string()),
@@ -333,20 +330,20 @@ impl Jira {
             .await
     }
 
-    async fn board_record(&self, board: u64) -> Result<Value, AppError> {
+    async fn board_record(&self, board: u64) -> Result<Value, Error> {
         if !(1..=i64::MAX as u64).contains(&board) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let row: Value = self
             .read(&format!("{BOARDS_PATH}/{board}"), &[], METADATA_LIMIT)
             .await?;
         if numeric_id(&row["id"]) != Some(board) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(row)
     }
 
-    async fn board_kind(&self, board: u64) -> Result<(CatalogItem, &'static str), AppError> {
+    async fn board_kind(&self, board: u64) -> Result<(CatalogItem, &'static str), Error> {
         let base = format!("{BOARDS_PATH}/{board}");
         let row = self.board_record(board).await?;
         let record = item(&row, Some(board))?;
@@ -360,46 +357,46 @@ impl Jira {
                 let mut features = reply
                     .get("features")
                     .and_then(Value::as_array)
-                    .ok_or(AppError::Unavailable)?
+                    .ok_or(Error::Unavailable)?
                     .iter()
                     .filter(|record| record["feature"] == "SPRINTS");
-                let first = features.next().ok_or(AppError::Unavailable)?;
+                let first = features.next().ok_or(Error::Unavailable)?;
                 if features.next().is_some() {
-                    return Err(AppError::Unavailable);
+                    return Err(Error::Unavailable);
                 }
                 match first["state"].as_str() {
                     Some("ENABLED") => "scrum",
                     Some("DISABLED") => "kanban",
-                    _ => return Err(AppError::Unavailable),
+                    _ => return Err(Error::Unavailable),
                 }
             }
-            _ => return Err(AppError::Unavailable),
+            _ => return Err(Error::Unavailable),
         };
         Ok((record, kind))
     }
 
-    pub(crate) async fn board(&self, board: u64) -> Result<CatalogItem, AppError> {
+    pub(crate) async fn board(&self, board: u64) -> Result<CatalogItem, Error> {
         let (mut result, kind) = self.board_kind(board).await?;
         let route = format!("rest/agile/1.0/board/{board}/configuration");
         let row: Value = self.read(&route, &[], METADATA_LIMIT).await?;
         if numeric_id(&row["id"]) != Some(board) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let columns = row["columnConfig"]["columns"]
             .as_array()
-            .ok_or(AppError::Unavailable)?;
+            .ok_or(Error::Unavailable)?;
         let mut statuses = HashSet::new();
         for column in columns {
-            for status in column["statuses"].as_array().ok_or(AppError::Unavailable)? {
+            for status in column["statuses"].as_array().ok_or(Error::Unavailable)? {
                 statuses.insert(
                     numeric_id(&status["id"])
-                        .ok_or(AppError::Unavailable)?
+                        .ok_or(Error::Unavailable)?
                         .to_string(),
                 );
             }
         }
         if statuses.len() > 1000 {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         result.status_ids = statuses.into_iter().collect();
         result.status_ids.sort_unstable();
@@ -410,14 +407,14 @@ impl Jira {
                 if valid_estimate_field(field) {
                     Ok(field.to_owned())
                 } else {
-                    Err(AppError::Unavailable)
+                    Err(Error::Unavailable)
                 }
             })
             .transpose()?;
         Ok(result)
     }
 
-    pub(crate) async fn status_ids(&self) -> Result<HashSet<String>, AppError> {
+    pub(crate) async fn status_ids(&self) -> Result<HashSet<String>, Error> {
         let rows: Vec<Value> = self.read("rest/api/2/status", &[], METADATA_LIMIT).await?;
         Ok(unique_items(rows.iter(), None)?
             .into_iter()
@@ -432,11 +429,11 @@ impl Jira {
         parameters: &[(&str, String)],
         offset: u32,
         board: Option<u64>,
-    ) -> Result<CatalogPage, AppError> {
+    ) -> Result<CatalogPage, Error> {
         let page: Value = self.read(path, parameters, METADATA_LIMIT).await?;
-        let rows = page[key].as_array().ok_or(AppError::Unavailable)?;
+        let rows = page[key].as_array().ok_or(Error::Unavailable)?;
         if rows.len() > PAGE_LIMIT || page["startAt"].as_u64() != Some(u64::from(offset)) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let items = unique_items(rows.iter(), board)?;
         let end = offset + items.len() as u32;
@@ -444,10 +441,10 @@ impl Jira {
             (Some(last), Some(total)) if last == (u64::from(end) >= total) => !last,
             (Some(last), None) => !last,
             (None, Some(total)) => u64::from(end) < total,
-            _ => return Err(AppError::Unavailable),
+            _ => return Err(Error::Unavailable),
         };
         if more && (items.is_empty() || end >= MAX_CATALOG_OFFSET) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(CatalogPage {
             items,
@@ -460,25 +457,19 @@ impl Jira {
         path: &str,
         parameters: &[(&str, String)],
         limit: usize,
-    ) -> Result<T, AppError> {
-        let mut url = self.api.join(path).map_err(|_| AppError::Internal)?;
+    ) -> Result<T, Error> {
+        let mut url = self.api.join(path).map_err(|_| Error::Internal)?;
         if url.origin() != self.api.origin() || !url.path().starts_with(self.api.path()) {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         if !parameters.is_empty() {
             url.query_pairs_mut().extend_pairs(parameters);
         }
         let (_, body) = self
             .network
-            .bounded_response(
-                Service::Jira,
-                url,
-                self.headers.clone(),
-                limit,
-                self.lease.as_ref(),
-            )
+            .bounded_response(&JIRA, url, self.headers.clone(), limit, self.lease.as_ref())
             .await?;
-        serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
     }
 }
 
@@ -498,23 +489,23 @@ fn numeric_id(value: &Value) -> Option<u64> {
 fn unique_items<'a>(
     rows: impl Iterator<Item = &'a Value>,
     board: Option<u64>,
-) -> Result<Vec<CatalogItem>, AppError> {
+) -> Result<Vec<CatalogItem>, Error> {
     let mut ids = HashSet::new();
     rows.map(|value| {
         let item = item(value, board)?;
         if !ids.insert(item.id.clone()) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(item)
     })
     .collect()
 }
 
-fn item(value: &Value, board: Option<u64>) -> Result<CatalogItem, AppError> {
+fn item(value: &Value, board: Option<u64>) -> Result<CatalogItem, Error> {
     let id = numeric_id(&value["id"])
-        .ok_or(AppError::Unavailable)?
+        .ok_or(Error::Unavailable)?
         .to_string();
-    let label = safe_label(value["name"].as_str().ok_or(AppError::Unavailable)?, 512)?;
+    let label = safe_label(value["name"].as_str().ok_or(Error::Unavailable)?, 512)?;
     let state = value["state"]
         .as_str()
         .map(|value| safe_label(value, 64))

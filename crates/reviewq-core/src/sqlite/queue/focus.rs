@@ -3,14 +3,14 @@
 use rusqlite::Connection;
 
 use super::{parse, provider, text};
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::HostPhase;
 use crate::queue::{FocusedLaunch, QueueItem};
 
 pub(super) fn hydrate<'a>(
     db: &Connection,
     items: impl Iterator<Item = &'a mut QueueItem>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let mut items: Vec<_> = items.collect();
     if items.is_empty() {
         return Ok(());
@@ -27,7 +27,7 @@ pub(super) fn hydrate<'a>(
             )
         })
         .collect::<Vec<_>>();
-    let selected = serde_json::to_string(&keys).map_err(|_| AppError::Internal)?;
+    let selected = serde_json::to_string(&keys).map_err(|_| Error::Internal)?;
     let mut statement = db.prepare_cached(
         "SELECT p.value->>0,s.provider,
                 (l.run_id IS NOT NULL OR s.native_model IS NOT NULL OR s.native_effort IS NOT NULL
@@ -62,8 +62,8 @@ pub(super) fn hydrate<'a>(
     )?;
     let mut rows = statement.query([selected])?;
     while let Some(row) = rows.next()? {
-        let slot = usize::try_from(row.get::<_, i64>(0)?).map_err(|_| AppError::Internal)?;
-        let signals = &mut items.get_mut(slot).ok_or(AppError::Internal)?.signals;
+        let slot = usize::try_from(row.get::<_, i64>(0)?).map_err(|_| Error::Internal)?;
+        let signals = &mut items.get_mut(slot).ok_or(Error::Internal)?.signals;
         signals.focused_provider = row
             .get::<_, Option<String>>(1)?
             .as_deref()
@@ -88,10 +88,10 @@ pub(super) fn hydrate<'a>(
             Some("blocked") => Some(HostPhase::Blocked),
             Some("failed") => Some(HostPhase::Failed),
             None => None,
-            _ => return Err(AppError::Internal),
+            _ => return Err(Error::Internal),
         };
         let mut providers =
-            serde_json::from_str::<Vec<String>>(text(row, 9)?).map_err(|_| AppError::Internal)?;
+            serde_json::from_str::<Vec<String>>(text(row, 9)?).map_err(|_| Error::Internal)?;
         providers.sort_unstable();
         signals.registered_providers = providers
             .iter()
@@ -101,7 +101,7 @@ pub(super) fn hydrate<'a>(
         signals.unread_non_reply_count = row
             .get::<_, i64>(10)?
             .try_into()
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
     }
     Ok(())
 }

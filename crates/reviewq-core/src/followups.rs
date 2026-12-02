@@ -6,6 +6,7 @@ pub use commands::{
     FollowupCommands, MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest,
     OriginalMonitorRequest, Selection, UpdatePreferences, execute_monitor_command,
 };
+use futures_util::future::BoxFuture;
 pub use work::{
     CheckMember, ExecutingCheck, FollowupWorkerStore, MAX_FROZEN_OBSERVATIONS, PendingCheck,
     PreparedCheck, run_due_followups,
@@ -16,7 +17,8 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReviewId, RunId, SubmissionId};
 use reviewq_protocol::labelled;
 
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 
 labelled!(MonitorState { Enabled => "enabled", Paused => "paused", Archived => "archived" });
@@ -137,16 +139,22 @@ pub struct AssessmentPage {
 }
 
 pub trait FollowupStore: Send + Sync {
-    fn read_followup_preferences(&self, actor: Actor) -> AppFuture<'_, Snapshot<Preferences>>;
-    fn read_followups(&self, actor: Actor, review: ReviewId)
-    -> AppFuture<'_, Snapshot<Enrollment>>;
+    fn read_followup_preferences(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
+    fn read_followups(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+    ) -> BoxFuture<'_, Result<Snapshot<Enrollment>, Error>>;
     fn read_followup_results(
         &self,
         actor: Actor,
         review: ReviewId,
         after: Option<ResultPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ResultPage>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ResultPage>, Error>>;
     fn read_followup_assessments(
         &self,
         actor: Actor,
@@ -154,7 +162,7 @@ pub trait FollowupStore: Send + Sync {
         selection: AssessmentSelection,
         after: Option<AssessmentPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<AssessmentPage>>;
+    ) -> BoxFuture<'_, Result<Snapshot<AssessmentPage>, Error>>;
 }
 
 /// One monitored review and its exact current registration/configuration proof.
@@ -182,25 +190,28 @@ pub trait FollowupObservationStore: Send + Sync {
         &self,
         after: Option<ReviewId>,
         limit: u16,
-    ) -> AppFuture<'_, Vec<TrackedReview>>;
-    fn record_monitor_unavailable(&self, target: MonitoredReview) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<Vec<TrackedReview>, Error>>;
+    fn record_monitor_unavailable(
+        &self,
+        target: MonitoredReview,
+    ) -> BoxFuture<'_, Result<(), Error>>;
     fn record_workflow_observation(
         &self,
         target: TrackedReview,
         observation: crate::sources::WorkflowSnapshot,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
     fn record_discovery_evidence(
         &self,
         target: TrackedReview,
         observation: Option<crate::sources::DiscoveryEvidence>,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 pub async fn poll_monitored_reviews(
     store: &dyn FollowupObservationStore,
     source: &dyn crate::sources::ReviewSourceReader,
     after: Option<ReviewId>,
-) -> Result<Option<ReviewId>, crate::access::AppError> {
+) -> Result<Option<ReviewId>, crate::Error> {
     const LIMIT: u16 = 8;
     let rows = store.tracked_reviews(after, LIMIT).await?;
     let next = (rows.len() == usize::from(LIMIT))
@@ -210,8 +221,8 @@ pub async fn poll_monitored_reviews(
         let committed = if row.discovery_head.is_some() {
             let observation = match source.discovery_evidence(row.identity.clone()).await {
                 Ok(observation) => Some(observation),
-                Err(crate::access::AppError::StaleRevision) => {
-                    return Err(crate::access::AppError::StaleRevision);
+                Err(crate::Error::StaleRevision) => {
+                    return Err(crate::Error::StaleRevision);
                 }
                 Err(_) => None,
             };
@@ -226,10 +237,7 @@ pub async fn poll_monitored_reviews(
             }
         };
         if let Err(error) = committed
-            && !matches!(
-                error,
-                crate::access::AppError::StaleRevision | crate::access::AppError::Conflict
-            )
+            && !matches!(error, crate::Error::StaleRevision | crate::Error::Conflict)
         {
             return Err(error);
         }

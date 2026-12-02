@@ -16,6 +16,7 @@ pub use drawings::{
     mermaid_sources,
 };
 pub(crate) use drawings::{Undrawable, diagram_source, is_mermaid, js_space, undrawable};
+use futures_util::future::BoxFuture;
 
 pub use revision::{FindingEdit, ReportEdits};
 
@@ -27,7 +28,8 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReceiptId, ReportHash, RunId, SubmissionId};
 use satteri_pulldown_cmark::Options;
 
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
 
@@ -109,12 +111,12 @@ pub struct ArtifactStats {
 }
 
 impl ArtifactStats {
-    pub fn require_markdown_budget(&self) -> Result<(), AppError> {
+    pub fn require_markdown_budget(&self) -> Result<(), Error> {
         if self.byte_length > 1024 * 1024
             || self.line_count > 10_000
             || self.max_line_bytes > MAX_MARKDOWN_LINE_BYTES as u64
         {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         Ok(())
     }
@@ -364,34 +366,34 @@ pub trait ReportStore: Send + Sync {
         run: RunId,
         receipt: Option<ReceiptId>,
         markdown: bool,
-    ) -> AppFuture<'_, Snapshot<ReportView>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ReportView>, Error>>;
     fn read_report_window(
         &self,
         actor: Actor,
         run: RunId,
         report: ReportReference,
         position: DisplayWindowPosition,
-    ) -> AppFuture<'_, Snapshot<DisplayWindow>>;
+    ) -> BoxFuture<'_, Result<Snapshot<DisplayWindow>, Error>>;
     fn resolve_report_quote(
         &self,
         actor: Actor,
         run: RunId,
         report: ReportReference,
         text: MessageBody,
-    ) -> AppFuture<'_, Snapshot<QuoteResolution>>;
+    ) -> BoxFuture<'_, Result<Snapshot<QuoteResolution>, Error>>;
     fn read_report_history(
         &self,
         actor: Actor,
         run: RunId,
         after: Option<ReportPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ReportHistory>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ReportHistory>, Error>>;
     fn read_report_context(
         &self,
         actor: Actor,
         run: RunId,
         request: ContextRequest,
-    ) -> AppFuture<'_, Snapshot<ReportContext>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ReportContext>, Error>>;
     fn read_report_section(
         &self,
         actor: Actor,
@@ -399,21 +401,21 @@ pub trait ReportStore: Send + Sync {
         receipt: Option<ReceiptId>,
         offset: u64,
         characters: u32,
-    ) -> AppFuture<'_, Snapshot<ReportSection>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ReportSection>, Error>>;
     fn read_report_bytes(
         &self,
         actor: Actor,
         run: RunId,
         report: ReportReference,
         bytes: std::ops::Range<u64>,
-    ) -> AppFuture<'_, Snapshot<ReportSourceRange>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ReportSourceRange>, Error>>;
     fn read_report_chunk(
         &self,
         actor: Actor,
         run: RunId,
         report: ReportReference,
         ordinal: u64,
-    ) -> AppFuture<'_, Option<Vec<u8>>>;
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>>;
 }
 
 #[derive(Clone)]
@@ -452,12 +454,12 @@ pub trait ReportMutationStore: Send + Sync {
         &self,
         actor: Actor,
         edit: DispositionEdit,
-    ) -> AppFuture<'_, Snapshot<DispositionReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<DispositionReceipt>, Error>>;
     fn mark_report_viewed(
         &self,
         actor: Actor,
         view: ViewedReport,
-    ) -> AppFuture<'_, Snapshot<ViewReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ViewReceipt>, Error>>;
 }
 
 pub async fn send_feedback(
@@ -467,7 +469,7 @@ pub async fn send_feedback(
     submission_id: SubmissionId,
     text: crate::hosts::MessageBody,
     reference: crate::hosts::ReportRef,
-) -> Result<Snapshot<crate::hosts::DeliveryReceipt>, AppError> {
+) -> Result<Snapshot<crate::hosts::DeliveryReceipt>, Error> {
     use crate::hosts::SubmitMessage;
 
     let target = store

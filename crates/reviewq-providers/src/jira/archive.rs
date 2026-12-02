@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::queue::{ArchiveMembership, SprintPair};
 use reviewq_core::settings::scope::BoardScope;
 use reviewq_core::sources::TicketSourceReader;
@@ -31,14 +31,14 @@ impl Jira {
         &self,
         board: BoardScope,
         keys: Vec<TicketKey>,
-    ) -> Result<Vec<(TicketKey, ArchiveMembership)>, AppError> {
+    ) -> Result<Vec<(TicketKey, ArchiveMembership)>, Error> {
         if keys.len() > 8192 || keys.iter().any(|key| !valid_issue_key(key.as_str())) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let id = board.selection.board_id;
         let (_, kind) = self.board_kind(id).await?;
         if (kind == "scrum") != (board.board_type == BoardType::Scrum) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let known = if board.board_type == BoardType::Scrum {
             self.archive_sprints(id).await?
@@ -55,9 +55,9 @@ impl Jira {
                 let key = item
                     .key
                     .parse::<TicketKey>()
-                    .map_err(|_| AppError::Unavailable)?;
+                    .map_err(|_| Error::Unavailable)?;
                 if !seen.insert(key.clone()) {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 let mut membership = ArchiveMembership::default();
                 if board.board_type == BoardType::Scrum {
@@ -72,9 +72,9 @@ impl Jira {
                         });
                     }
                     if let Some(closed) = closed.filter(|value| !value.is_null()) {
-                        let entries = closed.as_array().ok_or(AppError::Unavailable)?;
+                        let entries = closed.as_array().ok_or(Error::Unavailable)?;
                         if entries.len() > 512 {
-                            return Err(AppError::PayloadTooLarge);
+                            return Err(Error::PayloadTooLarge);
                         }
                         for sprint in entries {
                             if let Some(id) =
@@ -114,28 +114,28 @@ impl Jira {
         Ok(memberships)
     }
 
-    async fn archive_sprints(&self, board: u64) -> Result<BTreeSet<u64>, AppError> {
+    async fn archive_sprints(&self, board: u64) -> Result<BTreeSet<u64>, Error> {
         let mut known = BTreeSet::new();
         let mut start = 0;
         for _ in 0..2000 {
             let response = self.sprints(board, start, true).await?;
             for sprint in response.items {
                 if sprint.board != board || !known.insert(sprint.id) {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 if known.len() > 8192 {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
             }
             let Some(next) = response.next else {
                 return Ok(known);
             };
             if next <= start {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             start = next;
         }
-        Err(AppError::PayloadTooLarge)
+        Err(Error::PayloadTooLarge)
     }
 
     async fn archive_issues(
@@ -143,7 +143,7 @@ impl Jira {
         board: &BoardScope,
         keys: &[TicketKey],
         without_sprint: bool,
-    ) -> Result<Vec<ArchiveIssue>, AppError> {
+    ) -> Result<Vec<ArchiveIssue>, Error> {
         let spec = &board.selection;
         let clause = keys
             .iter()
@@ -153,7 +153,7 @@ impl Jira {
         let mut jql = format!("key IN ({clause})");
         if !spec.jira_projects.is_empty() {
             if spec.jira_projects.iter().any(|key| !valid_project(key)) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let projects = spec
                 .jira_projects
@@ -165,7 +165,7 @@ impl Jira {
         }
         if let Some(filter) = spec.filter {
             if !(1..=i64::MAX as u64).contains(&filter) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             jql.push_str(&format!(" AND filter = {filter}"));
         }
@@ -192,15 +192,15 @@ impl Jira {
                     .is_last
                     .is_some_and(|last| last != page.next_page_token.is_none())
             {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             for issue in page.issues {
-                let (project, _) = issue.key.rsplit_once('-').ok_or(AppError::Unavailable)?;
+                let (project, _) = issue.key.rsplit_once('-').ok_or(Error::Unavailable)?;
                 if issue.fields["project"]["key"].as_str() != Some(project)
                     || !keys.iter().any(|key| key.as_str() == issue.key)
                     || !seen.insert(issue.key.clone())
                 {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 output.push(issue);
             }
@@ -209,10 +209,10 @@ impl Jira {
             };
             validate_token(&next)?;
             if !seen.insert(format!("page:{next}")) {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             continuation = Some(next);
         }
-        Err(AppError::PayloadTooLarge)
+        Err(Error::PayloadTooLarge)
     }
 }

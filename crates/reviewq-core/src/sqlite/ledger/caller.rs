@@ -4,7 +4,7 @@
 use reviewq_protocol::ids::{AgentSessionId, RunId, SessionKey};
 use rusqlite::{Connection, params};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::ledger::{CallBinding, Caller, CallingAgent, HookSession, HostSession};
 use crate::sqlite::queue::{lead_for_run, parse};
@@ -12,7 +12,7 @@ use crate::sqlite::reports::authority::run_lead;
 
 /// The lead or verified child that made `binding`'s call. `Forbidden` when the call cannot be
 /// attributed to a run's lead or a verified child of it.
-pub(super) fn resolve(db: &Connection, binding: &CallBinding) -> Result<Caller, AppError> {
+pub(super) fn resolve(db: &Connection, binding: &CallBinding) -> Result<Caller, Error> {
     let (lead, agent) = attribute(db, &binding.session)?;
     Ok(Caller {
         lead,
@@ -25,12 +25,12 @@ pub(super) fn resolve(db: &Connection, binding: &CallBinding) -> Result<Caller, 
 pub(super) fn attribute(
     db: &Connection,
     session: &HostSession,
-) -> Result<(LeadTarget, CallingAgent), AppError> {
+) -> Result<(LeadTarget, CallingAgent), Error> {
     match session {
         HostSession::Claude { session, agent } => {
-            let lead = known(run_lead(db, session))?.ok_or(AppError::Forbidden)?;
+            let lead = known(run_lead(db, session))?.ok_or(Error::Forbidden)?;
             if lead.binding().identity().provider() != HostProvider::Claude {
-                return Err(AppError::Forbidden);
+                return Err(Error::Forbidden);
             }
             let agent = agent
                 .clone()
@@ -45,7 +45,7 @@ fn codex(
     db: &Connection,
     thread: &AgentSessionId,
     parent: Option<&AgentSessionId>,
-) -> Result<(LeadTarget, CallingAgent), AppError> {
+) -> Result<(LeadTarget, CallingAgent), Error> {
     if let Some(lead) = thread_lead(db, thread.as_str())? {
         return Ok((lead, CallingAgent::Lead));
     }
@@ -59,13 +59,13 @@ fn codex(
     if lead.is_none() {
         lead = discovered_lead(db, thread)?;
     }
-    let lead = lead.ok_or(AppError::Forbidden)?;
+    let lead = lead.ok_or(Error::Forbidden)?;
     Ok((lead, CallingAgent::CodexThread(thread.clone())))
 }
 
 /// The lead whose registered Codex thread is `thread`, on a review of a configured project. A
 /// thread registered under two profiles cannot be told apart and is refused.
-fn thread_lead(db: &Connection, thread: &str) -> Result<Option<LeadTarget>, AppError> {
+fn thread_lead(db: &Connection, thread: &str) -> Result<Option<LeadTarget>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT s.session_key FROM sessions s
          JOIN runs u ON u.run_id=s.run_id AND u.lead_session_key=s.session_key
@@ -80,16 +80,13 @@ fn thread_lead(db: &Connection, thread: &str) -> Result<Option<LeadTarget>, AppE
     match keys.as_slice() {
         [] => Ok(None),
         [key] => known(run_lead(db, &parse(key)?)),
-        _ => Err(AppError::Forbidden),
+        _ => Err(Error::Forbidden),
     }
 }
 
 /// The lead of the run `parent` is already bound to as a child: a discovered child session
 /// of the run, or a thread whose earlier ledger call the run accepted.
-fn bound_child_lead(
-    db: &Connection,
-    parent: &AgentSessionId,
-) -> Result<Option<LeadTarget>, AppError> {
+fn bound_child_lead(db: &Connection, parent: &AgentSessionId) -> Result<Option<LeadTarget>, Error> {
     let runs = runs_of(
         db,
         "SELECT run_id FROM sessions WHERE native_id=?1 AND provider='codex'
@@ -102,10 +99,7 @@ fn bound_child_lead(
 }
 
 /// The lead of the run whose discovered children include `thread`.
-fn discovered_lead(
-    db: &Connection,
-    thread: &AgentSessionId,
-) -> Result<Option<LeadTarget>, AppError> {
+fn discovered_lead(db: &Connection, thread: &AgentSessionId) -> Result<Option<LeadTarget>, Error> {
     let runs = runs_of(
         db,
         "SELECT run_id FROM sessions WHERE native_id=?1 AND provider='codex'
@@ -115,14 +109,14 @@ fn discovered_lead(
     run_codex_lead(db, runs)
 }
 
-fn runs_of(db: &Connection, sql: &str, thread: &AgentSessionId) -> Result<Vec<String>, AppError> {
+fn runs_of(db: &Connection, sql: &str, thread: &AgentSessionId) -> Result<Vec<String>, Error> {
     let mut statement = db.prepare_cached(sql)?;
     let rows = statement.query_map([thread.as_str()], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The one run's lead, when its own Codex thread binds to it as `thread_lead` binds a lead.
-fn run_codex_lead(db: &Connection, runs: Vec<String>) -> Result<Option<LeadTarget>, AppError> {
+fn run_codex_lead(db: &Connection, runs: Vec<String>) -> Result<Option<LeadTarget>, Error> {
     let [run] = runs.as_slice() else {
         return Ok(None);
     };
@@ -138,7 +132,7 @@ fn run_codex_lead(db: &Connection, runs: Vec<String>) -> Result<Option<LeadTarge
 pub(super) fn hook(
     db: &Connection,
     session: &HookSession,
-) -> Result<Option<(RunId, SessionKey, bool)>, AppError> {
+) -> Result<Option<(RunId, SessionKey, bool)>, Error> {
     let (sql, key) = match session {
         HookSession::Claude(key) => (
             "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
@@ -165,10 +159,10 @@ pub(super) fn hook(
 }
 
 /// `Ok(None)` for `NotFound`, any other error unchanged.
-fn known(result: Result<LeadTarget, AppError>) -> Result<Option<LeadTarget>, AppError> {
+fn known(result: Result<LeadTarget, Error>) -> Result<Option<LeadTarget>, Error> {
     match result {
         Ok(lead) => Ok(Some(lead)),
-        Err(AppError::NotFound) => Ok(None),
+        Err(Error::NotFound) => Ok(None),
         Err(error) => Err(error),
     }
 }

@@ -2,7 +2,8 @@ use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 
 use super::{HostProof, LeadStore, RegisterLead};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::queue::{ReviewLookup, ReviewSource};
@@ -14,19 +15,19 @@ pub async fn authorize_registration(
     store: &(impl ReviewLookup + WorkspaceStore + ?Sized),
     actor: Actor,
     review: ReviewId,
-) -> Result<(Revision, ReviewSource), AppError> {
+) -> Result<(Revision, ReviewSource), Error> {
     let (revision, source) = store.authorized_source(actor.clone(), review).await?.value;
     let mr = &source.identity;
     let workspace = store.workspace_context(actor).await?.value;
     if revision != workspace.revision {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if !workspace
         .projects
         .iter()
         .any(|project| project.origin == *mr.origin() && project.project_id == mr.project_id())
     {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     Ok((revision, source))
 }
@@ -37,12 +38,12 @@ pub async fn register_proven(
     proof: HostProof,
     review: ReviewSource,
     expected_settings: Revision,
-) -> Result<Snapshot<LeadTarget>, AppError> {
+) -> Result<Snapshot<LeadTarget>, Error> {
     let identity = proof.binding.identity();
     let session_key = identity
         .provider()
         .session_key(identity.native_id())
-        .map_err(|_| AppError::InvalidRequest)?;
+        .map_err(|_| Error::InvalidRequest)?;
     store
         .register_lead(
             Actor::native_session(identity.clone()),

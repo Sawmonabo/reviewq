@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{HistoryParent, HistorySession};
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
 use reviewq_core::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
@@ -25,7 +25,7 @@ pub(crate) async fn codex_opening(
     path: PathBuf,
     call_id: String,
     position: Option<u64>,
-) -> Result<(String, u64), AppError> {
+) -> Result<(String, u64), Error> {
     codex_call(binding, None, path, call_id, position, None).await
 }
 
@@ -34,7 +34,7 @@ pub(crate) async fn codex_question_opening(
     path: PathBuf,
     call_id: String,
     turn: TurnId,
-) -> Result<QuestionAnchor, AppError> {
+) -> Result<QuestionAnchor, Error> {
     let (generation, opening) = codex_call(
         session.binding,
         session.parent,
@@ -57,19 +57,19 @@ async fn codex_call(
     call_id: String,
     position: Option<u64>,
     expected_question_turn: Option<TurnId>,
-) -> Result<(String, u64), AppError> {
+) -> Result<(String, u64), Error> {
     if binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let cancel = Cancel(Arc::new(AtomicBool::new(false)));
     let stopped = cancel.0.clone();
     tokio::task::spawn_blocking(move || {
         let source = locator::verify(&binding, parent.as_ref(), &path, &stopped)?
-            .ok_or(AppError::Unavailable)?;
+            .ok_or(Error::Unavailable)?;
         let length = source
             .file
             .metadata()
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
             .len();
         let mut budget = if expected_question_turn.is_some() {
             file::READ_BUDGET
@@ -81,7 +81,7 @@ async fn codex_call(
             .map(|_| NATIVE_QUESTION_TOOL);
         let offset = if let Some(position) = position {
             if position >= length || !file::boundary(&source.file, position)? {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             let end = file::next_line(&source.file, position, length, &mut budget, &stopped)?;
             if !file::boundary(&source.file, end)?
@@ -91,14 +91,14 @@ async fn codex_call(
                     name,
                 )?
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             position
         } else {
             let mut end = file::end_of_line(&source.file, length, &mut budget, &stopped)?;
             loop {
                 if end == 0 {
-                    return Err(AppError::Unavailable);
+                    return Err(Error::Unavailable);
                 }
                 let start = file::end_of_line(&source.file, end - 1, &mut budget, &stopped)?;
                 if opening(
@@ -119,20 +119,20 @@ async fn codex_call(
                 .as_deref()
                 != Some(turn.as_str())
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
         }
         Ok((file::generation(&source)?, offset))
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 pub(super) fn opening(
     input: impl Read,
     expected: &str,
     expected_tool: Option<&str>,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let Some(row) = response_call(input)? else {
         return Ok(false);
     };
@@ -150,7 +150,7 @@ struct ResponseCall {
     name: Option<String>,
 }
 
-fn response_call(input: impl Read) -> Result<Option<ResponseCall>, AppError> {
+fn response_call(input: impl Read) -> Result<Option<ResponseCall>, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let mut outer = None;
     let mut row = ResponseCall::default();
@@ -181,23 +181,23 @@ pub(crate) async fn codex_question_answered(
     path: PathBuf,
     key: QuestionKey,
     digest: Option<[u8; 32]>,
-) -> Result<Option<QuestionStatus>, AppError> {
+) -> Result<Option<QuestionStatus>, Error> {
     if session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let cancel = Cancel(Arc::new(AtomicBool::new(false)));
     let stopped = cancel.0.clone();
     tokio::task::spawn_blocking(move || {
         let source = locator::verify(&session.binding, session.parent.as_ref(), &path, &stopped)?
-            .ok_or(AppError::Unavailable)?;
+            .ok_or(Error::Unavailable)?;
         let file = &source.file;
-        let length = file.metadata().map_err(|_| AppError::Unavailable)?.len();
+        let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
         let mut budget = file::READ_BUDGET;
         if file::generation(&source)? != key.anchor.generation
             || key.anchor.opening >= length
             || !file::boundary(file, key.anchor.opening)?
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let mut lines = file::Lines::new(file, &stopped);
         let mut start = lines.next(key.anchor.opening, length, &mut budget)?;
@@ -208,7 +208,7 @@ pub(crate) async fn codex_question_answered(
                 Some(NATIVE_QUESTION_TOOL),
             )?
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let mut ended = false;
         let mut remaining_after_end = 256_u16;
@@ -220,7 +220,7 @@ pub(crate) async fn codex_question_answered(
                 remaining_after_end -= 1;
             }
             let end = match lines.next(start, length, &mut budget) {
-                Err(AppError::PayloadTooLarge) if ended => break,
+                Err(Error::PayloadTooLarge) if ended => break,
                 result => result?,
             };
             if end == length && !file::boundary(file, end)? {
@@ -236,7 +236,7 @@ pub(crate) async fn codex_question_answered(
         Ok(ended.then_some(QuestionStatus::Closed))
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 fn answer(
@@ -244,7 +244,7 @@ fn answer(
     key: &QuestionKey,
     expected_digest: Option<[u8; 32]>,
     allow_implicit_turn: bool,
-) -> Result<Option<QuestionStatus>, AppError> {
+) -> Result<Option<QuestionStatus>, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let (mut outer, mut kind, mut call, mut turn, mut output) = (None, None, None, None, None);
     object(&mut reader, |name, reader| match name {
@@ -319,7 +319,7 @@ fn answer(
     ))
 }
 
-fn small_output<R: Read>(reader: &mut JsonStreamReader<R>) -> Result<Option<Vec<u8>>, AppError> {
+fn small_output<R: Read>(reader: &mut JsonStreamReader<R>) -> Result<Option<Vec<u8>>, Error> {
     const MAX: u64 = 68 * 1024;
     let mut value = reader.next_string_reader().map_err(invalid)?;
     let mut bytes = Vec::new();

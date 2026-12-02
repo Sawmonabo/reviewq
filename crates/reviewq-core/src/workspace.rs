@@ -1,9 +1,11 @@
 //! Current project membership.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::ProjectId;
 
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::GitLabOrigin;
 
@@ -25,7 +27,10 @@ pub struct WorkspaceContext {
 }
 
 pub trait WorkspaceStore: Send + Sync {
-    fn workspace_context(&self, actor: Actor) -> AppFuture<'_, Snapshot<WorkspaceContext>>;
+    fn workspace_context(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<WorkspaceContext>, Error>>;
 
     /// Replaces the configured projects under one settings revision.
     fn replace_workspace(
@@ -33,5 +38,5 @@ pub trait WorkspaceStore: Send + Sync {
         actor: Actor,
         expected: Revision,
         input: WorkspaceConfig,
-    ) -> AppFuture<'_, Snapshot<WorkspaceContext>>;
+    ) -> BoxFuture<'_, Result<Snapshot<WorkspaceContext>, Error>>;
 }

@@ -8,7 +8,7 @@ use reviewq_protocol::tools::deadlines::LONG;
 use tokio::time::Instant;
 
 use super::{LaunchReadback, NativeLauncher};
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::ObservedInput;
 use crate::hosts::identity::LeadTarget;
 
@@ -33,12 +33,12 @@ impl NeverStartedReads {
         host: &dyn NativeLauncher,
         target: LeadTarget,
         id: DeliveryId,
-    ) -> Result<LaunchReadback<ObservedInput>, AppError> {
+    ) -> Result<LaunchReadback<ObservedInput>, Error> {
         // The wait is measured from the end of the first read to the start of this one, so a
         // slow read never shortens it.
         let started = Instant::now();
         let readback = host.reconcile(target, id.clone()).await;
-        let mut first = self.0.lock().map_err(|_| AppError::Internal)?;
+        let mut first = self.0.lock().map_err(|_| Error::Internal)?;
         Ok(match readback? {
             LaunchReadback::NeverStarted => {
                 if first.len() >= Self::LIMIT && !first.contains_key(&id) {
@@ -66,11 +66,12 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use futures_util::future::BoxFuture;
     use reviewq_protocol::ids::DeliveryId;
     use reviewq_utils::fs::AbsolutePath;
 
     use super::NeverStartedReads;
-    use crate::access::AppFuture;
+    use crate::Error;
     use crate::hosts::ObservedInput;
     use crate::hosts::identity::{
         HostProvider, LeadTarget, NativeBinding, NativeIdentity, SessionTarget,
@@ -96,7 +97,7 @@ mod tests {
             &self,
             _: LeadTarget,
             _: DeliveryId,
-        ) -> AppFuture<'_, LaunchReadback<ObservedInput>> {
+        ) -> BoxFuture<'_, Result<LaunchReadback<ObservedInput>, Error>> {
             let started = *self.started.lock().unwrap();
             Box::pin(async move {
                 Ok(if started {

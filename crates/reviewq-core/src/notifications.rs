@@ -3,6 +3,7 @@
 mod desktop;
 mod native;
 pub use desktop::{DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop};
+use futures_util::future::BoxFuture;
 pub use native::{
     DiscoveredChildren, NativeAttention, NativeAttentionStore, NativeChildCursor, NativeOccurrence,
     TrackedNative, poll_native_attention,
@@ -14,7 +15,8 @@ use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey, TicketKey};
 use reviewq_store::events::Topic;
 
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 
 pub const MAX_INBOX_PAGE: u16 = 100;
@@ -118,18 +120,18 @@ pub trait InboxStore: Send + Sync {
         &self,
         actor: Actor,
         id: NotificationId,
-    ) -> AppFuture<'_, Snapshot<InboxItem>>;
+    ) -> BoxFuture<'_, Result<Snapshot<InboxItem>, Error>>;
     fn read_inbox(
         &self,
         actor: Actor,
         view: InboxView,
         after: Option<InboxPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<InboxPage>>;
+    ) -> BoxFuture<'_, Result<Snapshot<InboxPage>, Error>>;
     fn assign_notifications(
         &self,
         actor: Actor,
         action: NotificationAction,
         ids: Vec<NotificationId>,
-    ) -> AppFuture<'_, Snapshot<InboxChange>>;
+    ) -> BoxFuture<'_, Result<Snapshot<InboxChange>, Error>>;
 }

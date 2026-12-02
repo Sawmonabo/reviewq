@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch as app;
@@ -55,7 +56,7 @@ pub(super) async fn catalog(
             .skills
             .into_iter()
             .map(|option| {
-                Ok::<_, AppError>(dto::AvailableSkill {
+                Ok::<_, Error>(dto::AvailableSkill {
                     name: option.skill.name,
                     path: path(&option.skill.path)?,
                     description: option.description,
@@ -116,9 +117,9 @@ pub(super) struct LaunchCommand {
 
 /// The launch a dashboard start asks for, read from its body as sent, or as the line saved
 /// it.
-pub(super) fn dashboard_command(bytes: &[u8]) -> Result<LaunchCommand, AppError> {
+pub(super) fn dashboard_command(bytes: &[u8]) -> Result<LaunchCommand, Error> {
     let input: dto::StartRequest = decode(bytes)?;
-    let request = serde_json::to_string(&input).map_err(|_| AppError::Internal)?;
+    let request = serde_json::to_string(&input).map_err(|_| Error::Internal)?;
     Ok(LaunchCommand {
         review: parse(input.review_id.as_str())?,
         provider: provider(input.provider),
@@ -174,9 +175,9 @@ pub(super) async fn start(
 /// How the dashboard reads a launch that ended unsaved. A review gone from the queue or its
 /// project reads as stale, which a card shows as final, rather than as a launch with no
 /// record, which it would offer to check again.
-fn unsaved_refusal(error: AppError) -> AppError {
+fn unsaved_refusal(error: Error) -> Error {
     match error {
-        AppError::NotFound => AppError::StaleRevision,
+        Error::NotFound => Error::StaleRevision,
         error => error,
     }
 }
@@ -188,8 +189,8 @@ fn queued(
     submission: &SubmissionId,
     since_ms: i64,
     cause: Option<app::Cause>,
-) -> Result<dto::Receipt, AppError> {
-    let since = || Timestamp::from_unix_milliseconds(since_ms).ok_or(AppError::Internal);
+) -> Result<dto::Receipt, Error> {
+    let since = || Timestamp::from_unix_milliseconds(since_ms).ok_or(Error::Internal);
     Ok(dto::Receipt {
         review_id: review.clone(),
         submission_id: submission.clone(),
@@ -230,7 +231,7 @@ pub(super) async fn execute(
     entry: &Entry,
     actor: Actor,
     command: LaunchCommand,
-) -> Result<Started, AppError> {
+) -> Result<Started, Error> {
     let LaunchCommand {
         review,
         provider,
@@ -257,7 +258,7 @@ pub(super) async fn execute(
         )));
     }
     if !entry.sends_allowed {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let host = entry.launchers.select(provider)?;
     let preparer = Arc::new(Preparer::new(entry));
@@ -278,7 +279,7 @@ pub(super) async fn execute(
                     .as_ref()
                     .is_some_and(|sha| &input.source.head_sha != sha)
             {
-                return Err(refused(AppError::StaleRevision));
+                return Err(refused(Error::StaleRevision));
             }
             Ok(input)
         }
@@ -303,7 +304,7 @@ pub(super) async fn settled(
     entry: &Entry,
     actor: Actor,
     entered: app::Entered,
-) -> Option<Result<Snapshot<app::LaunchReceipt>, AppError>> {
+) -> Option<Result<Snapshot<app::LaunchReceipt>, Error>> {
     Some(match entered.settled().await? {
         Ok(app::LaunchStart::Existing(found)) => reconcile(entry, actor, found).await,
         Ok(app::LaunchStart::Finished(receipt)) => Ok(receipt),
@@ -316,7 +317,7 @@ pub(super) async fn ended(
     entry: &Entry,
     actor: Actor,
     entered: app::Entered,
-) -> Result<Snapshot<app::LaunchReceipt>, AppError> {
+) -> Result<Snapshot<app::LaunchReceipt>, Error> {
     match entered.ended().await? {
         app::LaunchStart::Existing(found) => reconcile(entry, actor, found).await,
         app::LaunchStart::Finished(receipt) => Ok(receipt),
@@ -338,7 +339,7 @@ pub(super) async fn receipt(
             let (since_ms, cause) = match unsaved {
                 queue::Unsaved::Queued(since_ms, cause) => (since_ms, cause),
                 queue::Unsaved::Starting(since_ms) => (since_ms, None),
-                _ => return Err(AppError::Internal.into()),
+                _ => return Err(Error::Internal.into()),
             };
             return Ok(Json(success(
                 queued(&review, &submission, since_ms, cause)?,
@@ -348,7 +349,7 @@ pub(super) async fn receipt(
         queue::Found::Unsaved(queue::Unsaved::Refused(error)) => {
             return Err(unsaved_refusal(error).into());
         }
-        queue::Found::Unsaved(queue::Unsaved::Unknown) => return Err(AppError::NotFound.into()),
+        queue::Found::Unsaved(queue::Unsaved::Unknown) => return Err(Error::NotFound.into()),
     };
     Ok(Json(success(
         project_receipt(stored.value)?,
@@ -356,7 +357,7 @@ pub(super) async fn receipt(
     )?))
 }
 
-pub(super) fn project_receipt(receipt: app::LaunchReceipt) -> Result<dto::Receipt, AppError> {
+pub(super) fn project_receipt(receipt: app::LaunchReceipt) -> Result<dto::Receipt, Error> {
     Ok(dto::Receipt {
         review_id: receipt.review.clone(),
         submission_id: receipt.submission.clone(),
@@ -365,26 +366,26 @@ pub(super) fn project_receipt(receipt: app::LaunchReceipt) -> Result<dto::Receip
         session_key: receipt.session,
         native_id: receipt
             .native
-            .map(|native| ResourceId::new(native.as_str()).map_err(|_| AppError::Internal))
+            .map(|native| ResourceId::new(native.as_str()).map_err(|_| Error::Internal))
             .transpose()?,
         native_job_id: receipt
             .job
-            .map(|id| ResourceId::new(&id).map_err(|_| AppError::Internal))
+            .map(|id| ResourceId::new(&id).map_err(|_| Error::Internal))
             .transpose()?,
         observed_input: receipt
             .observed_input
             .map(|input| {
-                Ok::<_, AppError>(ObservedInputDto {
+                Ok::<_, Error>(ObservedInputDto {
                     turn_id: input.turn_id.clone(),
                     entry_id: TranscriptItemId::new(input.entry_id.as_str())
-                        .map_err(|_| AppError::Internal)?,
+                        .map_err(|_| Error::Internal)?,
                 })
             })
             .transpose()?,
         created_at: Timestamp::from_unix_milliseconds(receipt.created_at_ms)
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
         updated_at: Timestamp::from_unix_milliseconds(receipt.updated_at_ms)
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
         waiting: None,
     })
 }
@@ -396,7 +397,7 @@ pub(super) async fn reconcile(
     entry: &Entry,
     actor: Actor,
     receipt: Snapshot<app::LaunchReceipt>,
-) -> Result<Snapshot<app::LaunchReceipt>, AppError> {
+) -> Result<Snapshot<app::LaunchReceipt>, Error> {
     Ok(prove(entry, actor, receipt.clone())
         .await
         .unwrap_or(receipt))
@@ -406,7 +407,7 @@ async fn prove(
     entry: &Entry,
     actor: Actor,
     receipt: Snapshot<app::LaunchReceipt>,
-) -> Result<Snapshot<app::LaunchReceipt>, AppError> {
+) -> Result<Snapshot<app::LaunchReceipt>, Error> {
     let value = &receipt.value;
     if value.state != dto::LaunchState::Uncertain {
         return Ok(receipt);
@@ -435,7 +436,7 @@ async fn prove(
             )
             .await
         {
-            Err(AppError::Conflict) => Ok(receipt),
+            Err(Error::Conflict) => Ok(receipt),
             result => result,
         };
     }
@@ -492,7 +493,7 @@ async fn prove(
             None,
         )
         .await?
-        .ok_or(AppError::NotFound)?;
+        .ok_or(Error::NotFound)?;
     if current.value.state != dto::LaunchState::Uncertain {
         return Ok(current);
     }
@@ -511,7 +512,7 @@ pub(super) fn selection(
     context: Option<String>,
     model: Option<String>,
     effort: Option<String>,
-) -> Result<app::LaunchSelection, AppError> {
+) -> Result<app::LaunchSelection, Error> {
     let invocation = match invocation {
         Some(dto::Invocation::Custom { prompt }) => Some(app::InvocationDraft::Custom { prompt }),
         Some(dto::Invocation::Skill { name, path, args }) => Some(app::InvocationDraft::Skill {
@@ -520,9 +521,9 @@ pub(super) fn selection(
             path: path
                 .map(|value| {
                     if value.len() > 4096 || value.contains('\0') {
-                        return Err(AppError::InvalidRequest);
+                        return Err(Error::InvalidRequest);
                     }
-                    AbsolutePath::from_canonical(value.into()).map_err(|_| AppError::InvalidRequest)
+                    AbsolutePath::from_canonical(value.into()).map_err(|_| Error::InvalidRequest)
                 })
                 .transpose()?,
         }),
@@ -536,7 +537,7 @@ pub(super) fn selection(
     })
 }
 
-fn preview(input: app::LaunchInput) -> Result<dto::Preview, AppError> {
+fn preview(input: app::LaunchInput) -> Result<dto::Preview, Error> {
     let prompt = input.prompt();
     let invocation = project_invocation(input.invocation)?;
     Ok(dto::Preview {
@@ -558,20 +559,20 @@ fn preview(input: app::LaunchInput) -> Result<dto::Preview, AppError> {
 
 pub(super) fn project_request_evidence(
     value: app::RequestEvidence,
-) -> Result<dto::RequestEvidence, AppError> {
+) -> Result<dto::RequestEvidence, Error> {
     let input = value
         .input
         .map(|input| {
-            Ok::<_, AppError>(dto::RequestInput {
+            Ok::<_, Error>(dto::RequestInput {
                 slot: match input.slot {
                     app::RequestInputSlot::ReviewRequest => dto::RequestInputSlot::ReviewRequest,
                     app::RequestInputSlot::SkillArguments => dto::RequestInputSlot::SkillArguments,
                 },
                 turn_id: input.turn.clone(),
                 entry_id: reviewq_protocol::ids::TranscriptItemId::new(input.entry.as_str())
-                    .map_err(|_| AppError::Internal)?,
+                    .map_err(|_| Error::Internal)?,
                 generation: TranscriptGeneration::new(&input.generation)
-                    .map_err(|_| AppError::Internal)?,
+                    .map_err(|_| Error::Internal)?,
             })
         })
         .transpose()?;
@@ -585,7 +586,7 @@ pub(super) fn project_request_evidence(
 
 pub(super) fn project_run_launch(
     value: app::LaunchDetails,
-) -> Result<dto::RunLaunchDetails, AppError> {
+) -> Result<dto::RunLaunchDetails, Error> {
     Ok(dto::RunLaunchDetails {
         source_sha: value.source.clone(),
         state: value.state,
@@ -598,7 +599,7 @@ pub(super) fn project_run_launch(
     })
 }
 
-fn project_invocation(value: app::Invocation) -> Result<dto::Invocation, AppError> {
+fn project_invocation(value: app::Invocation) -> Result<dto::Invocation, Error> {
     Ok(match value {
         app::Invocation::Custom { prompt } => dto::Invocation::Custom { prompt },
         app::Invocation::Skill { skill, args } => dto::Invocation::Skill {
@@ -609,19 +610,19 @@ fn project_invocation(value: app::Invocation) -> Result<dto::Invocation, AppErro
     })
 }
 
-fn skill(value: NativeSkill) -> Result<Skill, AppError> {
+fn skill(value: NativeSkill) -> Result<Skill, Error> {
     Ok(Skill {
         name: value.name,
         path: path(&value.path)?,
     })
 }
 
-fn path(value: &AbsolutePath) -> Result<String, AppError> {
+fn path(value: &AbsolutePath) -> Result<String, Error> {
     value
         .as_path()
         .to_str()
         .map(str::to_owned)
-        .ok_or(AppError::Internal)
+        .ok_or(Error::Internal)
 }
 
 pub(super) fn provider(value: HostProviderDto) -> HostProvider {
@@ -631,6 +632,6 @@ pub(super) fn provider(value: HostProviderDto) -> HostProvider {
     }
 }
 
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
-    serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }

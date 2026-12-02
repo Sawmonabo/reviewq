@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{
     HistoryBookmark, HistorySession, NativeNavigation, NavigationQuery, PromptOverviewCheckpoint,
     PromptPosition,
@@ -99,7 +99,7 @@ impl Bookmark {
             },
         }
     }
-    fn open(self) -> Result<HistoryBookmark, AppError> {
+    fn open(self) -> Result<HistoryBookmark, Error> {
         Ok(match self {
             Self::File { point } => HistoryBookmark::File(point.into()),
             Self::Rpc { position } => HistoryBookmark::Rpc(position.native_position()?),
@@ -111,7 +111,7 @@ async fn native_navigation(
     entry: &Entry,
     source: &HistorySession,
     query: NavigationQuery,
-) -> Result<NativeNavigation, AppError> {
+) -> Result<NativeNavigation, Error> {
     let window = match &query {
         NavigationQuery::Overview {
             groups: 32,
@@ -166,7 +166,7 @@ async fn native_navigation(
                 }
                 return Ok(updated.navigation());
             }
-            Ok(None) | Err(AppError::CursorExpired) => {}
+            Ok(None) | Err(Error::CursorExpired) => {}
             Err(error) => return Err(error),
         }
     }
@@ -212,7 +212,7 @@ async fn native_navigation(
     entry
         .host
         .as_ref()
-        .ok_or(AppError::Unavailable)?
+        .ok_or(Error::Unavailable)?
         .history_navigation(source.clone(), query)
         .await
 }
@@ -223,13 +223,13 @@ pub(super) fn open_anchor(
     session: &SessionKey,
     entry: &InputId,
     token: &str,
-) -> Result<(String, HistoryBookmark, Option<TurnId>), AppError> {
+) -> Result<(String, HistoryBookmark, Option<TurnId>), Error> {
     let locator: EntryLocator = endpoint.decode_cursor(AROUND, token)?;
     if locator.run != run.as_str()
         || locator.session != session.as_str()
         || locator.entry != entry.as_str()
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok((
         locator.generation,
@@ -246,7 +246,7 @@ pub(in crate::entry) fn entry_locator(
     id: &InputId,
     point: &HistoryBookmark,
     exact_turn: Option<&TurnId>,
-) -> Result<TranscriptCursor, AppError> {
+) -> Result<TranscriptCursor, Error> {
     let locator = EntryLocator {
         run: run.to_string(),
         session: session.to_string(),
@@ -255,8 +255,7 @@ pub(in crate::entry) fn entry_locator(
         exact_turn: exact_turn.map(ToString::to_string),
         point: Bookmark::from_bookmark(point, run, session, generation),
     };
-    TranscriptCursor::new(&endpoint.encode_cursor(AROUND, &locator)?)
-        .map_err(|_| AppError::Internal)
+    TranscriptCursor::new(&endpoint.encode_cursor(AROUND, &locator)?).map_err(|_| Error::Internal)
 }
 
 pub(in crate::entry) async fn navigation(
@@ -276,14 +275,14 @@ pub(in crate::entry) async fn navigation(
     let mut groups = query.max_groups.unwrap_or(32);
     let nav = if let Some(token) = query.overview_cursor {
         if query.cursor.is_some() || query.max_groups.is_some() || query.limit.is_some() {
-            return Err(AppError::InvalidRequest.into());
+            return Err(Error::InvalidRequest.into());
         }
         let cursor: OverviewCursor = endpoint.decode_cursor(OVERVIEW, &token)?;
         if cursor.run != run.as_str()
             || cursor.session != session.as_str()
             || !(1..=64).contains(&cursor.groups)
         {
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
         groups = cursor.groups;
         NavigationQuery::Overview {
@@ -298,11 +297,11 @@ pub(in crate::entry) async fn navigation(
         }
     } else if let Some(token) = query.cursor {
         if query.max_groups.is_some() || !(1..=50).contains(&query.limit.unwrap_or(30)) {
-            return Err(AppError::InvalidRequest.into());
+            return Err(Error::InvalidRequest.into());
         }
         let cursor: PromptCursor = endpoint.decode_cursor(PREVIEWS, &token)?;
         if cursor.run != run.as_str() || cursor.session != session.as_str() {
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
         NavigationQuery::Previews {
             start: PromptPosition {
@@ -315,7 +314,7 @@ pub(in crate::entry) async fn navigation(
         }
     } else {
         if query.limit.is_some() || !(1..=64).contains(&groups) {
-            return Err(AppError::InvalidRequest.into());
+            return Err(Error::InvalidRequest.into());
         }
         NavigationQuery::Overview {
             groups,
@@ -324,7 +323,7 @@ pub(in crate::entry) async fn navigation(
     };
     let (result, reset) = match native_navigation(&entry, &source.value, nav).await {
         Ok(result) => (result, false),
-        Err(AppError::CursorExpired) => (
+        Err(Error::CursorExpired) => (
             native_navigation(
                 &entry,
                 &source.value,
@@ -345,7 +344,7 @@ pub(in crate::entry) async fn navigation(
         .value
         != source.value
     {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let make_cursor = |generation: &str, wanted, position: &PromptPosition| {
         let value = PromptCursor {
@@ -357,16 +356,16 @@ pub(in crate::entry) async fn navigation(
             point: Bookmark::from_bookmark(&position.bookmark, &run, &session, generation),
         };
         TranscriptCursor::new(&endpoint.encode_cursor(PREVIEWS, &value)?)
-            .map_err(|_| AppError::Internal)
+            .map_err(|_| Error::Internal)
     };
     let encode =
-        |generation: &str, complete: bool, page: NavigationPage| -> Result<Vec<u8>, AppError> {
+        |generation: &str, complete: bool, page: NavigationPage| -> Result<Vec<u8>, Error> {
             let response = success(
                 TranscriptNavigation {
                     run_id: run.clone(),
                     session_key: session.clone(),
                     generation: TranscriptGeneration::new(generation)
-                        .map_err(|_| AppError::Internal)?,
+                        .map_err(|_| Error::Internal)?,
                     availability: TranscriptAvailability::Available,
                     reset,
                     complete,
@@ -374,7 +373,7 @@ pub(in crate::entry) async fn navigation(
                 },
                 source.cursor,
             )?;
-            serde_json::to_vec(&response).map_err(|_| AppError::Internal)
+            serde_json::to_vec(&response).map_err(|_| Error::Internal)
         };
     let bytes = match result {
         NativeNavigation::Overview {
@@ -401,7 +400,7 @@ pub(in crate::entry) async fn navigation(
                         ),
                     };
                     TranscriptCursor::new(&endpoint.encode_cursor(OVERVIEW, &cursor)?)
-                        .map_err(|_| AppError::Internal)
+                        .map_err(|_| Error::Internal)
                 })
                 .transpose()?;
             let groups = windows
@@ -413,7 +412,7 @@ pub(in crate::entry) async fn navigation(
                         cursor: make_cursor(&generation, group.first, &group.start)?,
                     })
                 })
-                .collect::<Result<_, AppError>>()?;
+                .collect::<Result<_, Error>>()?;
             encode(
                 &generation,
                 complete,
@@ -452,17 +451,16 @@ pub(in crate::entry) async fn navigation(
                         Ok(PromptPreview {
                             ordinal: valid_count(item.ordinal)?,
                             entry_id: TranscriptItemId::new(item.entry.as_str())
-                                .map_err(|_| AppError::Internal)?,
+                                .map_err(|_| Error::Internal)?,
                             timestamp: item.at_ms.and_then(Timestamp::from_unix_milliseconds),
-                            text: TranscriptText::new(item.text.as_str())
-                                .ok_or(AppError::Internal)?,
+                            text: TranscriptText::new(item.text.as_str()).ok_or(Error::Internal)?,
                             locator: TranscriptCursor::new(
                                 &endpoint.encode_cursor(AROUND, &locator)?,
                             )
-                            .map_err(|_| AppError::Internal)?,
+                            .map_err(|_| Error::Internal)?,
                         })
                     })
-                    .collect::<Result<_, AppError>>()?;
+                    .collect::<Result<_, Error>>()?;
                 let continuation = if count < items.len() {
                     Some(&items[count - 1].after)
                 } else {
@@ -487,7 +485,7 @@ pub(in crate::entry) async fn navigation(
         }
     };
     if bytes.len() > MAX_ENVELOPE {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(Error::PayloadTooLarge.into());
     }
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
@@ -510,7 +508,7 @@ pub(in crate::entry) async fn plan(
             entry
                 .host
                 .as_ref()
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .history_plan(source.value.clone())
                 .await?
         }
@@ -522,13 +520,13 @@ pub(in crate::entry) async fn plan(
         .value
         != source.value
     {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let plan = loaded
         .entry
         .map(|(id, part)| {
-            Ok::<_, AppError>(PlanItem {
-                entry_id: TranscriptItemId::new(id.as_str()).map_err(|_| AppError::Internal)?,
+            Ok::<_, Error>(PlanItem {
+                entry_id: TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal)?,
                 part: visible_part(&entry.auth.endpoint, &run, &session, &part)?,
             })
         })
@@ -538,7 +536,7 @@ pub(in crate::entry) async fn plan(
             run_id: run.clone(),
             session_key: session.clone(),
             generation: TranscriptGeneration::new(&loaded.generation)
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             availability: TranscriptAvailability::Available,
             plan,
             tasks: loaded.tasks.map(|tasks| {
@@ -564,6 +562,6 @@ pub(in crate::entry) async fn plan(
     )?))
 }
 
-fn valid_count(value: u64) -> Result<SafeCount, AppError> {
-    SafeCount::new(value).ok_or(AppError::Internal)
+fn valid_count(value: u64) -> Result<SafeCount, Error> {
+    SafeCount::new(value).ok_or(Error::Internal)
 }

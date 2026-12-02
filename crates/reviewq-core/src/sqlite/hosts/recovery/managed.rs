@@ -6,7 +6,8 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{cancel_interrupted, emit};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::hosts::recovery::{InterruptClaim, InterruptState, ManagedInterruptTarget};
 use crate::sqlite::queue::{lead_for_run, parse};
@@ -16,12 +17,12 @@ pub(super) fn target(
     actor: &Actor,
     run: &RunId,
     session: &SessionKey,
-) -> Result<Option<ManagedInterruptTarget>, AppError> {
+) -> Result<Option<ManagedInterruptTarget>, Error> {
     let lead = scoped(db, actor, run, session)?;
     match managed_job(db, &lead) {
         Ok(None) => Ok(Some(ManagedInterruptTarget::Codex(lead))),
         Ok(Some(_)) => Ok(fresh_claude_turn(db, &lead)?.map(ManagedInterruptTarget::Claude)),
-        Err(AppError::Forbidden) => Ok(None),
+        Err(Error::Forbidden) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -32,7 +33,7 @@ pub(super) fn claim(
     run: RunId,
     session: SessionKey,
     turn: TurnId,
-) -> Result<InterruptClaim, AppError> {
+) -> Result<InterruptClaim, Error> {
     let db = &**tx;
     let target = scoped(db, &actor, &run, &session)?;
     let job = managed_job(db, &target)?;
@@ -49,7 +50,7 @@ pub(super) fn claim(
         .map(|(state, _)| parse::<InterruptState>(state))
         .transpose()?;
     if prior.is_some_and(|(_, prior_job)| prior_job != job) {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let acquired = state.is_none_or(|state| state == InterruptState::Deferred);
     let state = if acquired {
@@ -61,11 +62,11 @@ pub(super) fn claim(
              VALUES(?1,?2,?3,?4,'reserved',?5)
              ON CONFLICT(run_id,lead_session_key,native_turn_id)
                DO UPDATE SET state='reserved',updated_at_ms=excluded.updated_at_ms",
-            params![run.as_str(), session.as_str(), turn.as_str(), job, unix_millis().ok_or(AppError::Internal)?],
+            params![run.as_str(), session.as_str(), turn.as_str(), job, unix_millis().ok_or(Error::Internal)?],
         )?;
         InterruptState::Reserved
     } else {
-        state.ok_or(AppError::Internal)?
+        state.ok_or(Error::Internal)?
     };
     if job.is_none() {
         cancel_interrupted(db, &target, &turn)?;
@@ -79,11 +80,11 @@ pub(super) fn claim(
         turn,
         state,
         acquired,
-        cursor: EventCursor::try_from(head(tx)?).map_err(|_| AppError::Internal)?,
+        cursor: EventCursor::try_from(head(tx)?).map_err(|_| Error::Internal)?,
     })
 }
 
-pub(super) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), AppError> {
+pub(super) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error> {
     let current = scoped(
         db,
         &Actor::local_operator(),
@@ -92,7 +93,7 @@ pub(super) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), AppEr
     )?;
     if current != claim.target || managed_job(db, &current)? != claim.claude_job || !claim.acquired
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let reserved: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM managed_interrupts WHERE run_id=?1 AND lead_session_key=?2
@@ -106,7 +107,7 @@ pub(super) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), AppEr
         |row| row.get(0),
     )?;
     if !reserved {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if claim.claude_job.is_some() {
         active_claude_turn(db, &current, &claim.turn)?;
@@ -119,16 +120,16 @@ fn scoped(
     actor: &Actor,
     run: &RunId,
     session: &SessionKey,
-) -> Result<LeadTarget, AppError> {
-    let target = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
+) -> Result<LeadTarget, Error> {
+    let target = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if target.session_key() != session {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     super::super::allow_target(db, actor, &target)?;
     Ok(target)
 }
 
-fn managed_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, AppError> {
+fn managed_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, Error> {
     let address = target.binding().identity();
     let (count, distinct_jobs, job): (i64, i64, Option<String>) = db.query_row(
         "SELECT count(*),count(DISTINCT native_job_id),min(native_job_id) FROM launch_attempts
@@ -151,19 +152,19 @@ fn managed_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, A
         {
             Ok(Some(job))
         }
-        _ => Err(AppError::Forbidden),
+        _ => Err(Error::Forbidden),
     }
 }
 
-fn active_claude_turn(db: &Connection, target: &LeadTarget, turn: &TurnId) -> Result<(), AppError> {
+fn active_claude_turn(db: &Connection, target: &LeadTarget, turn: &TurnId) -> Result<(), Error> {
     if fresh_claude_turn(db, target)?.as_ref() == Some(turn) {
         Ok(())
     } else {
-        Err(AppError::Conflict)
+        Err(Error::Conflict)
     }
 }
 
-fn fresh_claude_turn(db: &Connection, target: &LeadTarget) -> Result<Option<TurnId>, AppError> {
+fn fresh_claude_turn(db: &Connection, target: &LeadTarget) -> Result<Option<TurnId>, Error> {
     let turn: Option<String> = db
         .query_row(
             "SELECT c.turn_id FROM claude_companions c JOIN sessions s USING(session_key)

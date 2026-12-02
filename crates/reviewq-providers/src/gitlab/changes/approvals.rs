@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{ApprovalFacts, ApprovalRule, ApprovalView, Approver};
 use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::GitSha;
@@ -55,16 +55,16 @@ impl GitLab {
         source: MrIdentity,
         expected: Option<GitSha>,
         additional_reviewers: Vec<u64>,
-    ) -> Result<ApprovalView, AppError> {
+    ) -> Result<ApprovalView, Error> {
         if source.origin() != &self.identity {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let before = self
             .merge_request(source.project_id(), source.iid())
             .await?;
         let head = before.head_sha()?;
         if expected.as_ref().is_some_and(|expected| expected != &head) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let (approvals, rules, account) = tokio::join!(
             self.read_approval_facts(&source),
@@ -78,7 +78,7 @@ impl GitLab {
             .merge_request(source.project_id(), source.iid())
             .await?;
         if head != after.head_sha()? || before.updated_at != after.updated_at {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         let personal_approval = approvals.as_ref().and_then(|facts| {
             if facts.approvers.iter().any(|person| {
@@ -100,44 +100,43 @@ impl GitLab {
         })
     }
 
-    pub(super) async fn approval_account(&self) -> Result<u64, AppError> {
+    pub(super) async fn approval_account(&self) -> Result<u64, Error> {
         if let Some(account) = self.account {
             return Ok(account);
         }
         self.observe_authenticated_actor().await
     }
 
-    pub(in crate::gitlab) async fn observe_authenticated_actor(&self) -> Result<u64, AppError> {
+    pub(in crate::gitlab) async fn observe_authenticated_actor(&self) -> Result<u64, Error> {
         let (_, body) = self.get(self.url("api/v4/user")?, 32 * 1024).await?;
-        let user: User = serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+        let user: User = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         checked_id(user.id)
     }
 
     pub(super) async fn read_approval_facts(
         &self,
         source: &MrIdentity,
-    ) -> Result<Option<ApprovalFacts>, AppError> {
+    ) -> Result<Option<ApprovalFacts>, Error> {
         let Some(body) = self.approval_response(source, "approvals").await? else {
             return Ok(None);
         };
-        let state: ApprovalState =
-            serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+        let state: ApprovalState = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         if state
             .project_id
             .is_some_and(|id| id != source.project_id().get())
             || state.iid.is_some_and(|id| id != source.iid().get())
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         if state.approved_by.len() > MAX_ITEMS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let mut ids = BTreeSet::new();
         let mut approvers = Vec::with_capacity(state.approved_by.len());
         for row in state.approved_by {
             let id = checked_id(row.user.id)?;
             if !ids.insert(id) {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             approvers.push(Approver {
                 id,
@@ -159,7 +158,7 @@ impl GitLab {
                     .map(|time| {
                         time.parse::<jiff::Timestamp>()
                             .map(|time| time.as_millisecond())
-                            .map_err(|_| AppError::Unavailable)
+                            .map_err(|_| Error::Unavailable)
                     })
                     .transpose()?,
             });
@@ -175,20 +174,20 @@ impl GitLab {
     async fn read_approval_rules(
         &self,
         source: &MrIdentity,
-    ) -> Result<Option<Vec<ApprovalRule>>, AppError> {
+    ) -> Result<Option<Vec<ApprovalRule>>, Error> {
         let Some(body) = self.approval_response(source, "approval_state").await? else {
             return Ok(None);
         };
-        let state: RuleState = serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+        let state: RuleState = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         if state.rules.len() > MAX_ITEMS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let mut ids = BTreeSet::new();
         let mut rules = Vec::with_capacity(state.rules.len());
         for rule in state.rules {
             let id = checked_id(rule.id)?;
             if !ids.insert(id) {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             rules.push(ApprovalRule {
                 id,
@@ -205,7 +204,7 @@ impl GitLab {
         &self,
         source: &MrIdentity,
         leaf: &str,
-    ) -> Result<Option<Vec<u8>>, AppError> {
+    ) -> Result<Option<Vec<u8>>, Error> {
         let url = self.url(&format!(
             "api/v4/projects/{}/merge_requests/{}/{leaf}",
             source.project_id(),
@@ -219,9 +218,9 @@ impl GitLab {
     }
 }
 
-fn approved_count(users: Vec<User>) -> Result<usize, AppError> {
+fn approved_count(users: Vec<User>) -> Result<usize, Error> {
     if users.len() > MAX_ITEMS {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     let distinct = users
         .into_iter()
@@ -230,7 +229,7 @@ fn approved_count(users: Vec<User>) -> Result<usize, AppError> {
     Ok(distinct.len())
 }
 
-fn tolerate_unavailable<T>(result: Result<T, AppError>) -> Result<Option<T>, AppError> {
+fn tolerate_unavailable<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.source_unreadable() => Ok(None),
@@ -238,9 +237,9 @@ fn tolerate_unavailable<T>(result: Result<T, AppError>) -> Result<Option<T>, App
     }
 }
 
-fn checked_id(id: u64) -> Result<u64, AppError> {
+fn checked_id(id: u64) -> Result<u64, Error> {
     (1..=i64::MAX as u64)
         .contains(&id)
         .then_some(id)
-        .ok_or(AppError::Unavailable)
+        .ok_or(Error::Unavailable)
 }

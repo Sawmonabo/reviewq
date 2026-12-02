@@ -19,6 +19,7 @@ mod required;
 pub mod rules;
 mod version;
 
+use futures_util::future::BoxFuture;
 pub use links::{MAX_TICKET_LINKS, ReportLinks};
 pub use version::{
     CardSpan, ClosingCommit, ClosingRead, ClosingSnapshot, ClosingSummary, CommitKind, Composed,
@@ -38,7 +39,7 @@ use reviewq_protocol::ids::{
 use reviewq_protocol::labelled;
 use reviewq_protocol::tools::Tool;
 
-use crate::access::AppFuture;
+use crate::Error;
 use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::ledger::rules::{GateDecision, SettleFacts};
 use crate::reports::{FindingBasis, FindingDetails, FindingLocation};
@@ -649,14 +650,18 @@ pub trait LedgerStore: Send + Sync {
         &self,
         binding: CallBinding,
         write: RecordWrite,
-    ) -> AppFuture<'_, Result<Recorded, WriteRefusal>>;
+    ) -> BoxFuture<'_, Result<Result<Recorded, WriteRefusal>, Error>>;
 
     /// Reads one page of the run's ledger, holding whole records up to
     /// `MAX_LEDGER_PAGE_BYTES` and at least one. A requested ID that names no finding of the
     /// run is `InvalidFields` with one error at `/ids/N` for each, N being its index in the
     /// input; a cursor issued for another run or selection is `InvalidFields` at `/cursor`.
     /// `CursorExpired` when the ledger sequence moved since `after` was issued.
-    fn read_ledger(&self, session: HostSession, read: LedgerRead) -> AppFuture<'_, LedgerPage>;
+    fn read_ledger(
+        &self,
+        session: HostSession,
+        read: LedgerRead,
+    ) -> BoxFuture<'_, Result<LedgerPage, Error>>;
 
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
     /// returns `None` with no pass open. `Forbidden` for a child. A known call returns its
@@ -665,25 +670,25 @@ pub trait LedgerStore: Send + Sync {
         &self,
         binding: CallBinding,
         question: String,
-    ) -> AppFuture<'_, Option<HoldReceipt>>;
+    ) -> BoxFuture<'_, Result<Option<HoldReceipt>, Error>>;
 
     /// Answers one stop request: applies `gate` to the stored facts and stores the decision's
     /// block count for the turn on the pass. The session is the lead when it is a run's lead
     /// session; any other session, including one in no run, is released. A Codex request also
     /// stores that Codex's stop hook has reported, once; the hook runs for every Codex
     /// session, so a released request writes nothing once that is stored.
-    fn answer_gate(&self, request: GateRequest) -> AppFuture<'_, GateAnswer>;
+    fn answer_gate(&self, request: GateRequest) -> BoxFuture<'_, Result<GateAnswer, Error>>;
 
     /// Reads what `submit_review` composes from. A known call returns `Replayed`. A call from
     /// a run's lead returns `Current`, or `Refused` when the run's workspace or
     /// settings authority or its follow-up binding changed; the caller then records
     /// `closing_refused` and refuses the call. A call from a child is `Forbidden`, and so is one attributed to no
     /// run's lead or child; neither records a failure.
-    fn closing_snapshot(&self, binding: CallBinding) -> AppFuture<'_, ClosingRead>;
+    fn closing_snapshot(&self, binding: CallBinding) -> BoxFuture<'_, Result<ClosingRead, Error>>;
 
     /// Reads what an update composes from. `NotFound` for an unknown run, `Conflict` when it
     /// has no current workspace or settings authority.
-    fn update_snapshot(&self, run: RunId) -> AppFuture<'_, LedgerSnapshot>;
+    fn update_snapshot(&self, run: RunId) -> BoxFuture<'_, Result<LedgerSnapshot, Error>>;
 
     /// Commits a publish after rechecking its guard. A closing call whose call ID is already
     /// stored is `Stale`, so the next snapshot replays its acknowledgement. Otherwise the first
@@ -703,11 +708,12 @@ pub trait LedgerStore: Send + Sync {
     ///    failures, stores the closing acknowledgement for replay, inserts the notification
     ///    and emits the change events. That is `Published`, or `Unchanged` for a closing
     ///    commit without a version.
-    fn commit_publish(&self, commit: PublishCommit) -> AppFuture<'_, PublishOutcome>;
+    fn commit_publish(&self, commit: PublishCommit)
+    -> BoxFuture<'_, Result<PublishOutcome, Error>>;
 
     /// Builds the reader's display index for a version that just committed. A failure
     /// leaves the version readable, so callers may ignore it.
-    fn index_version(&self, run: RunId, receipt: ReceiptId) -> AppFuture<'_, ()>;
+    fn index_version(&self, run: RunId, receipt: ReceiptId) -> BoxFuture<'_, Result<(), Error>>;
 
     /// The runs with an open pass or unpublished records, with their settle facts from
     /// stored session state, in one indexed read. Leaves out a run whose unresolved failure of
@@ -715,17 +721,17 @@ pub trait LedgerStore: Send + Sync {
     /// when it has none) was recorded at its current ledger sequence, so it is not reworked
     /// until a record write or closing call changes it. A Claude lead counts as idle only when
     /// its companion is gone, or live and not busy; while it is unknown the run waits.
-    fn runs_to_settle(&self) -> AppFuture<'_, Vec<SettleCandidate>>;
+    fn runs_to_settle(&self) -> BoxFuture<'_, Result<Vec<SettleCandidate>, Error>>;
 
     /// Records a failure with one notification when first seen for its run, pass and kind.
     /// A repeat updates the reason and sequence in place and raises nothing. A failure for a
     /// pass that is already closed is stored resolved.
-    fn record_failure(&self, failure: FailureRecord) -> AppFuture<'_, ()>;
+    fn record_failure(&self, failure: FailureRecord) -> BoxFuture<'_, Result<(), Error>>;
 
     /// What the read-back shows, or `None` unless `session` is a run's lead session.
-    fn read_back(&self, session: HookSession) -> AppFuture<'_, Option<ReadBack>>;
+    fn read_back(&self, session: HookSession) -> BoxFuture<'_, Result<Option<ReadBack>, Error>>;
 
     /// Whether Codex's stop hook has ever reported on this installation. Until it has, the
     /// hook most likely still awaits the user's trust.
-    fn codex_stop_hook_reported(&self) -> AppFuture<'_, bool>;
+    fn codex_stop_hook_reported(&self) -> BoxFuture<'_, Result<bool, Error>>;
 }

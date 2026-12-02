@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     DiscussionAnchor, DiscussionInvalidation, DiscussionPage, DiscussionPageRequest,
     NoteOccurrence, discussion_page_at, note_occurrence,
@@ -105,9 +105,9 @@ pub(in crate::entry) async fn search_notes(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     if !valid_revision(&query.revision) {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
-    let literal = Literal::new(&query.query).ok_or(AppError::InvalidRequest)?;
+    let literal = Literal::new(&query.query).ok_or(Error::InvalidRequest)?;
     let query_hash = Sha256::digest(literal.folded().as_bytes()).into();
     let source = read_source(&entry, &actor, &review_id).await?;
     let epoch = entry
@@ -119,7 +119,7 @@ pub(in crate::entry) async fn search_notes(
     let (mut scope, after, limited) = if let Some(cursor) = query.cursor {
         let saved: Position = entry.auth.endpoint.decode_cursor(CURSOR, &cursor)?;
         if saved.query != query_hash {
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
         (fresh.continued(saved.scope)?, saved.after, saved.limited)
     } else {
@@ -159,7 +159,7 @@ pub(in crate::entry) async fn search_notes(
                 discussion_page_at((next - 1) * u32::from(physical_limit), DISCUSSION_LIMIT)
             });
             let skipped = read.limited;
-            let permit = SCAN_SLOTS.acquire().await.map_err(|_| AppError::Internal)?;
+            let permit = SCAN_SLOTS.acquire().await.map_err(|_| Error::Internal)?;
             let page = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 scan(
@@ -180,7 +180,7 @@ pub(in crate::entry) async fn search_notes(
                 )
             })
             .await
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
             let next = if let Some(point) = page.next {
                 Some(After::Published {
                     page: current,
@@ -207,11 +207,7 @@ pub(in crate::entry) async fn search_notes(
             (page, next)
         }
         After::Drafts { point } => {
-            let provider = source
-                .context
-                .reader
-                .as_ref()
-                .ok_or(AppError::Unavailable)?;
+            let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
             let read = provider
                 .discussion_drafts(source.value.identity.clone(), scope.provider()?)
                 .await;
@@ -219,7 +215,7 @@ pub(in crate::entry) async fn search_notes(
                 Ok(read) => {
                     scope.observation = Some(read.observation);
                     let skipped = read.limited;
-                    let permit = SCAN_SLOTS.acquire().await.map_err(|_| AppError::Internal)?;
+                    let permit = SCAN_SLOTS.acquire().await.map_err(|_| Error::Internal)?;
                     let page = tokio::task::spawn_blocking(move || {
                         let _permit = permit;
                         scan(
@@ -238,7 +234,7 @@ pub(in crate::entry) async fn search_notes(
                         )
                     })
                     .await
-                    .map_err(|_| AppError::Internal)?;
+                    .map_err(|_| Error::Internal)?;
                     let next = page.next.map(|point| After::Drafts { point });
                     (
                         Scan {
@@ -248,7 +244,7 @@ pub(in crate::entry) async fn search_notes(
                         next,
                     )
                 }
-                Err(AppError::CursorExpired) => {
+                Err(Error::CursorExpired) => {
                     entry
                         .store
                         .invalidate_discussions(
@@ -258,9 +254,9 @@ pub(in crate::entry) async fn search_notes(
                             DiscussionInvalidation::Changed,
                         )
                         .await?;
-                    return Err(AppError::CursorExpired.into());
+                    return Err(Error::CursorExpired.into());
                 }
-                Err(error) if error.source_unreadable() || error == AppError::PayloadTooLarge => {
+                Err(error) if error.source_unreadable() || error == Error::PayloadTooLarge => {
                     drafts_unavailable = true;
                     (
                         Scan {
@@ -298,7 +294,7 @@ pub(in crate::entry) async fn search_notes(
                 highlight_end: count(found.highlight_end)?,
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     let limited = limited || page.limited;
     let coverage = match (next.is_some(), limited) {
         (true, _) => PatchSearchCoverage::Reading,
@@ -323,12 +319,11 @@ pub(in crate::entry) async fn search_notes(
     Ok(Json(Success {
         cursor: source.cursor,
         data: DiscussionSearch {
-            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| Error::Internal)?,
             revision,
             coverage,
             drafts_unavailable,
-            page: reviewq_protocol::reply::Page::new(items, continuation)
-                .ok_or(AppError::Internal)?,
+            page: reviewq_protocol::reply::Page::new(items, continuation).ok_or(Error::Internal)?,
         },
     }))
 }
@@ -339,12 +334,8 @@ async fn read_search_page(
     mut page: u32,
     mut limit: u16,
     point: Point,
-) -> Result<(DiscussionPage, u32, u16), AppError> {
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+) -> Result<(DiscussionPage, u32, u16), Error> {
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     loop {
         let request = DiscussionPageRequest {
             scope: scope.provider()?,
@@ -356,10 +347,10 @@ async fn read_search_page(
             .discussions(source.value.identity.clone(), request)
             .await
         {
-            Err(AppError::PayloadTooLarge) if point.note == 0 && point.byte == 0 && limit > 1 => {
+            Err(Error::PayloadTooLarge) if point.note == 0 && point.byte == 0 && limit > 1 => {
                 (page, limit) = discussion_page_at((page - 1) * u32::from(limit), limit - 1);
                 if page > 1000 {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
             }
             result => return Ok((result?, page, limit)),

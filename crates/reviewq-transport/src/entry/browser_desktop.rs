@@ -7,7 +7,7 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::notifications::DesktopClaim;
 use reviewq_platform::desktop::DesktopOutcome;
 use reviewq_protocol::api::notifications::desktop::{BrowserFrame, DesktopFrame};
@@ -142,11 +142,11 @@ pub(super) async fn open(
 ) -> Result<Response, ApiError> {
     entry.auth.require_browser_origin(request.headers())?;
     let response =
-        create_response_with_body(&request, Body::empty).map_err(|_| AppError::InvalidRequest)?;
+        create_response_with_body(&request, Body::empty).map_err(|_| Error::InvalidRequest)?;
     let upgrade = request
         .extensions_mut()
         .remove::<OnUpgrade>()
-        .ok_or(AppError::InvalidRequest)?;
+        .ok_or(Error::InvalidRequest)?;
     let config = WebSocketConfig::default()
         .read_buffer_size(MAX_FRAME_BYTES)
         .write_buffer_size(0)

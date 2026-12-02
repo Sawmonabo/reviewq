@@ -2,7 +2,9 @@ use reviewq_platform::desktop::DesktopOutcome;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey};
 
-use crate::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+
+use crate::Error;
 
 #[derive(Clone)]
 pub struct DesktopClaim {
@@ -34,21 +36,31 @@ impl DesktopClaim {
 }
 
 pub trait DesktopStore: Send + Sync {
-    fn recover_desktop_claims(&self) -> AppFuture<'_, ()>;
-    fn claim_desktop(&self) -> AppFuture<'_, Option<DesktopClaim>>;
-    fn refresh_desktop_claim(&self, claim: DesktopClaim) -> AppFuture<'_, Option<DesktopClaim>>;
-    fn finish_desktop(&self, claim: DesktopClaim, result: DesktopOutcome) -> AppFuture<'_, ()>;
-    fn next_desktop_due(&self) -> AppFuture<'_, Option<i64>>;
+    fn recover_desktop_claims(&self) -> BoxFuture<'_, Result<(), Error>>;
+    fn claim_desktop(&self) -> BoxFuture<'_, Result<Option<DesktopClaim>, Error>>;
+    fn refresh_desktop_claim(
+        &self,
+        claim: DesktopClaim,
+    ) -> BoxFuture<'_, Result<Option<DesktopClaim>, Error>>;
+    fn finish_desktop(
+        &self,
+        claim: DesktopClaim,
+        result: DesktopOutcome,
+    ) -> BoxFuture<'_, Result<(), Error>>;
+    fn next_desktop_due(&self) -> BoxFuture<'_, Result<Option<i64>, Error>>;
 }
 
 pub trait DesktopNotifier: Send + Sync {
-    fn notify<'a>(&'a self, claim: &'a DesktopClaim) -> AppFuture<'a, DesktopOutcome>;
+    fn notify<'a>(
+        &'a self,
+        claim: &'a DesktopClaim,
+    ) -> BoxFuture<'a, Result<DesktopOutcome, Error>>;
 }
 
 pub async fn dispatch_desktop(
     store: &dyn DesktopStore,
     notifier: &dyn DesktopNotifier,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let Some(claim) = store.claim_desktop().await? else {
         return Ok(false);
     };

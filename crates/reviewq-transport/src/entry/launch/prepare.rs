@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::{Actor, GITLAB};
+use reviewq_core::error::ProblemKind;
 use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{self as app, Blocked, Cause, NativeModels};
@@ -19,7 +21,7 @@ pub(in crate::entry) async fn load(
     actor: Actor,
     review: ReviewId,
     provider: HostProvider,
-) -> Result<Snapshot<app::LaunchPreparation>, AppError> {
+) -> Result<Snapshot<app::LaunchPreparation>, Error> {
     Preparer::new(entry)
         .load(actor, review, provider)
         .await
@@ -31,7 +33,7 @@ trait On<T> {
     fn on(self, cause: Cause) -> Result<T, Blocked>;
 }
 
-impl<T> On<T> for Result<T, AppError> {
+impl<T> On<T> for Result<T, Error> {
     fn on(self, on: Cause) -> Result<T, Blocked> {
         self.map_err(|error| Blocked { error, on })
     }
@@ -74,7 +76,7 @@ impl Preparer {
         let active = self.source.current().await.on(Cause::ReviewQ)?;
         let reader = active
             .reader
-            .ok_or(AppError::NotConnected)
+            .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::NotConnected, None)))
             .on(Cause::GitLab)?;
         let stored = self
             .store
@@ -82,7 +84,7 @@ impl Preparer {
             .await
             .on(Cause::ReviewQ)?;
         if stored.value.settings_revision != active.revision {
-            return Err(AppError::StaleRevision).on(Cause::ReviewQ);
+            return Err(Error::StaleRevision).on(Cause::ReviewQ);
         }
         let prior_source = stored.value.item.source;
         let identity = prior_source.identity.clone();
@@ -91,12 +93,12 @@ impl Preparer {
             .repositories
             .iter()
             .find(|repo| repo.project == identity.project_id())
-            .ok_or(AppError::NotFound)
+            .ok_or(Error::NotFound)
             .on(Cause::ReviewQ)?;
         let checkout = repository
             .checkout
             .clone()
-            .ok_or(AppError::PreconditionFailed)
+            .ok_or(Error::PreconditionFailed)
             .on(Cause::ReviewQ)?;
         let project = ConfiguredProject {
             origin: identity.origin().clone(),
@@ -111,7 +113,7 @@ impl Preparer {
             .await
             .map_err(|error| Blocked {
                 on: match error {
-                    AppError::GitUnanswered => Cause::ReviewQ,
+                    Error::GitUnanswered => Cause::ReviewQ,
                     _ => Cause::GitLab,
                 },
                 error,
@@ -122,7 +124,7 @@ impl Preparer {
             async { skills.skills(checkout.root.clone()).await.on(host) },
         )?;
         if source.identity != identity {
-            return Err(AppError::Conflict).on(Cause::GitLab);
+            return Err(Error::Conflict).on(Cause::GitLab);
         }
         let current = self
             .store
@@ -133,7 +135,7 @@ impl Preparer {
             || current.value.item.source.identity != identity
             || (current.value.item.source != prior_source && current.value.item.source != source)
         {
-            return Err(AppError::StaleRevision).on(Cause::ReviewQ);
+            return Err(Error::StaleRevision).on(Cause::ReviewQ);
         }
         let default_skill = match provider {
             HostProvider::Codex => repository.default_skills.codex.clone(),

@@ -1,7 +1,7 @@
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_utils::fs::temp_file_in;
 use tokio::io::AsyncWriteExt;
 
@@ -16,39 +16,35 @@ impl Response {
         profile: &Path,
         memory_limit: usize,
         max_bytes: usize,
-    ) -> Result<ResponseReader, AppError> {
+    ) -> Result<ResponseReader, Error> {
         let max_bytes = max_bytes.min(BODY_LIMIT);
         if self
             .content_length()
             .is_some_and(|size| size > max_bytes as u64)
         {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let mut prefix = Vec::new();
         let mut spool = None::<tokio::fs::File>;
         let mut length = 0;
         while let Some(chunk) = self.chunk().await? {
             if chunk.len() > max_bytes - length {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             length += chunk.len();
             if spool.is_none() && length > memory_limit {
                 let path = profile.to_owned();
                 let file = tokio::task::spawn_blocking(move || temp_file_in(&path))
                     .await
-                    .map_err(|_| AppError::Internal)?
-                    .map_err(|_| AppError::Internal)?;
+                    .map_err(|_| Error::Internal)?
+                    .map_err(|_| Error::Internal)?;
                 let mut file = tokio::fs::File::from_std(file);
-                file.write_all(&prefix)
-                    .await
-                    .map_err(|_| AppError::Internal)?;
+                file.write_all(&prefix).await.map_err(|_| Error::Internal)?;
                 prefix = Vec::new();
                 spool = Some(file);
             }
             if let Some(file) = &mut spool {
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|_| AppError::Internal)?;
+                file.write_all(&chunk).await.map_err(|_| Error::Internal)?;
             } else {
                 prefix.extend_from_slice(&chunk);
             }
@@ -56,10 +52,9 @@ impl Response {
         match spool {
             None => Ok(Box::new(Cursor::new(prefix))),
             Some(mut file) => {
-                file.flush().await.map_err(|_| AppError::Internal)?;
+                file.flush().await.map_err(|_| Error::Internal)?;
                 let mut file = file.into_std().await;
-                file.seek(SeekFrom::Start(0))
-                    .map_err(|_| AppError::Internal)?;
+                file.seek(SeekFrom::Start(0)).map_err(|_| Error::Internal)?;
                 Ok(Box::new(BufReader::new(file)))
             }
         }

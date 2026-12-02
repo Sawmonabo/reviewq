@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::settings::SavedConnection;
 use reviewq_core::settings::scope::{
     BoardScope, Connection, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
@@ -20,7 +20,7 @@ impl SourceAccounts {
         gitlab: &SavedConnection,
         jira: &SavedConnection,
         draft: WorkspaceDraft,
-    ) -> Result<WorkspaceScope, AppError> {
+    ) -> Result<WorkspaceScope, Error> {
         let WorkspaceDraft {
             boards,
             repositories,
@@ -35,7 +35,7 @@ impl SourceAccounts {
             || !unique(boards.iter().map(|board| board.board_id))
             || !unique(boards.iter().map(|board| board.scope_id.as_str()))
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let configured = repositories
             .iter()
@@ -63,15 +63,15 @@ impl SourceAccounts {
                     .as_deref()
                     .is_some_and(|field| !valid_estimate_field(field))
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
         }
         let Connection::GitLab { origin } = &gitlab.account.connection else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         let gitlab = self.gitlab(
             origin,
-            gitlab.token.as_ref().ok_or(AppError::PreconditionFailed)?,
+            gitlab.token.as_ref().ok_or(Error::PreconditionFailed)?,
         )?;
         let mut scope = WorkspaceScope {
             additional_reviewers,
@@ -86,7 +86,7 @@ impl SourceAccounts {
                 {
                     None
                 }
-                None => return Err(AppError::InvalidRequest),
+                None => return Err(Error::InvalidRequest),
             };
             scope.repositories.push(RepositoryBinding {
                 project: repo.project,
@@ -99,11 +99,11 @@ impl SourceAccounts {
         if boards.is_empty() {
             return Ok(scope);
         }
-        let cloud = jira.account.cloud_id.as_deref().ok_or(AppError::Conflict)?;
+        let cloud = jira.account.cloud_id.as_deref().ok_or(Error::Conflict)?;
         let jira = Jira::for_bound(
             self.network.clone(),
             &jira.account.connection,
-            jira.token.as_ref().ok_or(AppError::PreconditionFailed)?,
+            jira.token.as_ref().ok_or(Error::PreconditionFailed)?,
             cloud,
             self.fixture,
             None,
@@ -114,13 +114,13 @@ impl SourceAccounts {
             let board_type = match metadata.board_type.as_deref() {
                 Some("scrum") => BoardType::Scrum,
                 Some("kanban") => BoardType::Kanban,
-                _ => return Err(AppError::Unavailable),
+                _ => return Err(Error::Unavailable),
             };
             let allowed = if metadata.status_ids.is_empty() && !board.statuses.is_empty() {
                 if global_statuses.is_none() {
                     global_statuses = Some(jira.status_ids().await?);
                 }
-                global_statuses.as_ref().ok_or(AppError::Internal)?.clone()
+                global_statuses.as_ref().ok_or(Error::Internal)?.clone()
             } else {
                 metadata.status_ids.into_iter().collect()
             };
@@ -129,7 +129,7 @@ impl SourceAccounts {
                 .iter()
                 .any(|status| !allowed.contains(&status.to_string()))
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             if let Some(filter) = board.filter {
                 jira.verify_filter(filter).await?;
@@ -146,7 +146,7 @@ impl SourceAccounts {
                 if board.selection.statuses.is_empty()
                     || scope.projects_for(&board).next().is_none()
                 {
-                    return Err(AppError::InvalidRequest);
+                    return Err(Error::InvalidRequest);
                 }
                 jira.issue_page(&board, None, None, 1).await?;
             }
@@ -160,7 +160,7 @@ pub(super) async fn checked_checkout(
     source: &crate::GitLab,
     project: ProjectId,
     path: &reviewq_utils::fs::AbsolutePath,
-) -> Result<reviewq_core::settings::scope::CheckoutBinding, AppError> {
+) -> Result<reviewq_core::settings::scope::CheckoutBinding, Error> {
     let (checked, remote) = checkout::verify_checkout(path).await?;
     source
         .verify_checkout(source.configured_project(project), remote)

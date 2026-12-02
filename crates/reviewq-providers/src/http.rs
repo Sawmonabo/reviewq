@@ -3,7 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode, Url, header};
-use reviewq_core::access::{AppError, Part, Service, SourceProblem};
+use reviewq_core::Error;
+use reviewq_core::access::JIRA;
+use reviewq_core::error::ProblemKind;
+use reviewq_core::providers::ProviderTexts;
 use reviewq_core::settings::SourceLease;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -38,7 +41,7 @@ struct Cooldown {
 }
 
 impl SourceNetwork {
-    pub fn new() -> Result<Self, AppError> {
+    pub fn new() -> Result<Self, Error> {
         Ok(Self {
             client: client(false)?,
             loopback: client(true)?,
@@ -49,26 +52,26 @@ impl SourceNetwork {
 
     pub(crate) async fn bounded_response(
         &self,
-        service: Service,
+        texts: &ProviderTexts,
         url: Url,
         headers: header::HeaderMap,
         max: usize,
         lease: Option<&SourceLease>,
-    ) -> Result<(header::HeaderMap, Vec<u8>), AppError> {
-        let mut response = self.get(service, url, headers, lease).await?;
+    ) -> Result<(header::HeaderMap, Vec<u8>), Error> {
+        let mut response = self.get(texts, url, headers, lease).await?;
         let max = max.min(BODY_LIMIT);
         if response
             .inner
             .content_length()
             .is_some_and(|length| length > max as u64)
         {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let metadata = response.headers().clone();
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if chunk.len() > max - bytes.len() {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -78,27 +81,27 @@ impl SourceNetwork {
         Ok((metadata, bytes))
     }
 
-    /// Sends one GET to `service`, retrying a transient failure within the call's deadline.
+    /// Sends one GET to the provider `texts` names, retrying a transient failure within the call's deadline.
     /// That deadline runs from when the call holds its first permit: permits are taken in
     /// arrival order with no deadline of their own, and every holder ends by its own deadline,
     /// so a call is never refused for waiting behind others.
     ///
     /// Before each try it waits out the origin's pause, or fails at once when the pause
-    /// outlasts the deadline: `SourceProblem::Wait` when the service asked for it. A 429 waits
+    /// outlasts the deadline: `ProblemKind::RateLimited` when the service asked for it. A 429 waits
     /// for `Retry-After`, else the rate-limit reset, else a jittered backoff; a 408 or 5xx
     /// waits for `Retry-After`, else the backoff. A 200 that spends the window's last request
     /// pauses the origin until the reset. Any 401 and a JSON 403 fail as `Forbidden`; other
     /// answers that are not the API's fail as [`not_api`] names them, with a web page from
-    /// Atlassian's gateway, which the saved site did not send, as `SourceProblem::GatewayPage`.
+    /// Atlassian's gateway, which the saved site did not send, as `ProblemKind::GatewayPage`.
     pub(crate) async fn get(
         &self,
-        service: Service,
+        texts: &ProviderTexts,
         url: Url,
         headers: header::HeaderMap,
         lease: Option<&SourceLease>,
-    ) -> Result<Response, AppError> {
+    ) -> Result<Response, Error> {
         let origin = url.origin().ascii_serialization();
-        let gateway = service == Service::Jira && url.host_str() == Some(ATLASSIAN_GATEWAY);
+        let gateway = texts.provider == JIRA.provider && url.host_str() == Some(ATLASSIAN_GATEWAY);
         let local = match url.host() {
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
             Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -107,16 +110,16 @@ impl SourceNetwork {
         let client = if local { &self.loopback } else { &self.client };
         let mut deadline = None;
         for retry in 0..=MAX_RETRIES {
-            let permit = self.permit(service, &origin, deadline).await?;
+            let permit = self.permit(texts, &origin, deadline).await?;
             let deadline = *deadline.get_or_insert_with(|| Instant::now() + DEADLINE);
             if let Some(lease) = lease {
                 timeout_at(deadline, lease.check())
                     .await
-                    .map_err(|_| AppError::Busy)??;
+                    .map_err(|_| Error::Busy)??;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             match client
                 .get(url.clone())
@@ -127,11 +130,12 @@ impl SourceNetwork {
             {
                 Ok(response) => {
                     let status = response.status();
-                    if let Some(problem) = not_api(service, status, response.headers()) {
-                        return Err(AppError::Source(match problem {
-                            SourceProblem::WrongAddress(_) if gateway => SourceProblem::GatewayPage,
-                            problem => problem,
-                        }));
+                    if let Some(kind) = not_api(status, response.headers()) {
+                        let kind = match kind {
+                            ProblemKind::WrongAddress if gateway => ProblemKind::GatewayPage,
+                            kind => kind,
+                        };
+                        return Err(Error::Provider(texts.problem(kind, None)));
                     }
                     match status {
                         StatusCode::OK => {
@@ -146,9 +150,9 @@ impl SourceNetwork {
                             });
                         }
                         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                            return Err(AppError::Forbidden);
+                            return Err(Error::Forbidden);
                         }
-                        StatusCode::NOT_FOUND => return Err(AppError::NotFound),
+                        StatusCode::NOT_FOUND => return Err(Error::NotFound),
                         _ => {}
                     }
                     let limited = status == StatusCode::TOO_MANY_REQUESTS;
@@ -170,26 +174,26 @@ impl SourceNetwork {
                     // Any other status, such as 400, 409 or 422, refuses the request itself:
                     // the same request gets the same answer.
                     if !transient {
-                        return Err(AppError::Unusable(Part::Source(service)));
+                        return Err(Error::Provider(texts.problem(ProblemKind::Rejected, None)));
                     }
                     if retry == MAX_RETRIES {
                         return Err(if limited {
-                            self.wait(service, &origin)
+                            self.wait(texts, &origin)
                         } else {
-                            AppError::Unavailable
+                            Error::Unavailable
                         });
                     }
                 }
                 Err(_) => {
                     drop(permit);
                     if retry == MAX_RETRIES {
-                        return Err(AppError::Unavailable);
+                        return Err(Error::Unavailable);
                     }
                     self.cooldown(&origin, backoff(retry, false), false)?;
                 }
             }
         }
-        Err(AppError::Unavailable)
+        Err(Error::Unavailable)
     }
 
     /// How long the service at `origin` still asks ReviewQ to wait, or zero.
@@ -197,13 +201,11 @@ impl SourceNetwork {
         self.asked_pause(&origin.origin().ascii_serialization())
     }
 
-    /// The failure for a call `service` asked to wait, carrying the wait left at `origin`.
-    fn wait(&self, service: Service, origin: &str) -> AppError {
+    /// The failure for a call the provider `texts` names asked to wait, carrying the wait left
+    /// at `origin`.
+    fn wait(&self, texts: &ProviderTexts, origin: &str) -> Error {
         let left = self.asked_pause(origin);
-        AppError::Source(SourceProblem::Wait(
-            service,
-            (!left.is_zero()).then_some(left),
-        ))
+        Error::Provider(texts.problem(ProblemKind::RateLimited, (!left.is_zero()).then_some(left)))
     }
 
     fn asked_pause(&self, origin: &str) -> Duration {
@@ -218,19 +220,19 @@ impl SourceNetwork {
 
     async fn permit(
         &self,
-        service: Service,
+        texts: &ProviderTexts,
         origin: &str,
         deadline: Option<Instant>,
-    ) -> Result<OwnedSemaphorePermit, AppError> {
+    ) -> Result<OwnedSemaphorePermit, Error> {
         loop {
             if let Some(Cooldown { until, asked }) = self.cooldown_until(origin)?
                 && until > Instant::now()
             {
                 if until >= deadline.unwrap_or_else(|| Instant::now() + DEADLINE) {
                     return Err(if asked {
-                        self.wait(service, origin)
+                        self.wait(texts, origin)
                     } else {
-                        AppError::Unavailable
+                        Error::Unavailable
                     });
                 }
                 sleep_until(until).await;
@@ -240,10 +242,10 @@ impl SourceNetwork {
             let permit = match deadline {
                 Some(deadline) => timeout_at(deadline, waited)
                     .await
-                    .map_err(|_| AppError::Unavailable)?,
+                    .map_err(|_| Error::Unavailable)?,
                 None => waited.await,
             }
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
             if self
                 .cooldown_until(origin)?
                 .is_none_or(|cooldown| cooldown.until <= Instant::now())
@@ -253,26 +255,26 @@ impl SourceNetwork {
         }
     }
 
-    fn cooldown_until(&self, origin: &str) -> Result<Option<Cooldown>, AppError> {
+    fn cooldown_until(&self, origin: &str) -> Result<Option<Cooldown>, Error> {
         Ok(self
             .cooldowns
             .lock()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .get(origin)
             .copied())
     }
 
     /// Pauses `origin` for `pause`, keeping a longer pause already set.
-    fn cooldown(&self, origin: &str, pause: Duration, asked: bool) -> Result<(), AppError> {
+    fn cooldown(&self, origin: &str, pause: Duration, asked: bool) -> Result<(), Error> {
         let now = Instant::now();
         let next = Cooldown {
-            until: now.checked_add(pause).ok_or(AppError::Busy)?,
+            until: now.checked_add(pause).ok_or(Error::Busy)?,
             asked,
         };
-        let mut entries = self.cooldowns.lock().map_err(|_| AppError::Internal)?;
+        let mut entries = self.cooldowns.lock().map_err(|_| Error::Internal)?;
         entries.retain(|_, prior| prior.until > now);
         if entries.len() >= MAX_ORIGINS && !entries.contains_key(origin) {
-            return Err(AppError::Busy);
+            return Err(Error::Busy);
         }
         let prior = entries.entry(origin.into()).or_insert(next);
         if next.until > prior.until {
@@ -297,27 +299,23 @@ impl Response {
         self.inner.content_length()
     }
 
-    pub(crate) fn check_body_length(&self) -> Result<(), AppError> {
+    pub(crate) fn check_body_length(&self) -> Result<(), Error> {
         if self
             .content_length()
             .is_some_and(|size| size > BODY_LIMIT as u64)
         {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         Ok(())
     }
 
     pub(crate) async fn chunk(
         &mut self,
-    ) -> Result<Option<impl AsRef<[u8]> + std::ops::Deref<Target = [u8]>>, AppError> {
-        let chunk = self
-            .inner
-            .chunk()
-            .await
-            .map_err(|_| AppError::Unavailable)?;
+    ) -> Result<Option<impl AsRef<[u8]> + std::ops::Deref<Target = [u8]>>, Error> {
+        let chunk = self.inner.chunk().await.map_err(|_| Error::Unavailable)?;
         if let Some(chunk) = &chunk {
             if chunk.len() > BODY_LIMIT - self.seen {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             self.seen += chunk.len();
         }
@@ -325,7 +323,7 @@ impl Response {
     }
 }
 
-fn client(loopback: bool) -> Result<Client, AppError> {
+fn client(loopback: bool) -> Result<Client, Error> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(DEADLINE)
@@ -335,7 +333,7 @@ fn client(loopback: bool) -> Result<Client, AppError> {
     if loopback {
         builder = builder.no_proxy();
     }
-    builder.build().map_err(|_| AppError::Internal)
+    builder.build().map_err(|_| Error::Internal)
 }
 
 /// What answered when it was not the API, or `None` for an API answer.
@@ -346,23 +344,19 @@ fn client(loopback: bool) -> Result<Client, AppError> {
 /// ReviewQ never follows, or a web page on a success or another 4xx answered where the API
 /// answers JSON, its errors too. An HTML 408, 429 or 5xx stays a transient fault.
 /// [Cloudflare](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)
-fn not_api(
-    service: Service,
-    status: StatusCode,
-    headers: &header::HeaderMap,
-) -> Option<SourceProblem> {
+fn not_api(status: StatusCode, headers: &header::HeaderMap) -> Option<ProblemKind> {
     if status == StatusCode::UNAUTHORIZED {
         return None;
     }
     if headers.contains_key("cf-mitigated") {
-        return Some(SourceProblem::BotCheck(service));
+        return Some(ProblemKind::BotCheck);
     }
     let html = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.as_bytes().get(..9))
         .is_some_and(|start| start.eq_ignore_ascii_case(b"text/html"));
     if html && status == StatusCode::FORBIDDEN {
-        return Some(SourceProblem::RefusedPage(service));
+        return Some(ProblemKind::RefusedPage);
     }
     let page = status.is_success()
         || (status.is_client_error()
@@ -370,7 +364,7 @@ fn not_api(
                 status,
                 StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
             ));
-    (status.is_redirection() || (html && page)).then_some(SourceProblem::WrongAddress(service))
+    (status.is_redirection() || (html && page)).then_some(ProblemKind::WrongAddress)
 }
 
 /// The wait before retry number `retry + 1` when the service named none. A rate-limit answer

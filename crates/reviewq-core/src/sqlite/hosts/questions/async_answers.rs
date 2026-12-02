@@ -6,7 +6,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
 use super::{check, offset, question_state};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::history::HistorySession;
 use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use crate::hosts::{
@@ -28,7 +29,7 @@ pub(crate) fn list(
     session: &HistorySession,
     request: Option<&str>,
     active: bool,
-) -> Result<Vec<ObservedAsyncQuestion>, AppError> {
+) -> Result<Vec<ObservedAsyncQuestion>, Error> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT {FIELDS} FROM native_async_questions q
          WHERE (q.run_id,q.session_key)=(?1,?2) AND (?3 IS NULL OR q.request_id=?3)
@@ -52,11 +53,11 @@ pub(crate) fn remember(
     db: &Connection,
     session: &HistorySession,
     evidence: &ObservedAsyncQuestion,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let state = match evidence.state {
         QuestionStatus::Pending => "pending",
         QuestionStatus::Answered => "answered",
-        _ => return Err(AppError::InvalidRequest),
+        _ => return Err(Error::InvalidRequest),
     };
     let changed = db.execute(
         "INSERT INTO native_async_questions(run_id,session_key,request_id,native_turn_id,native_item_id,
@@ -83,14 +84,14 @@ pub(super) fn admit(
     question: ObservedAsyncQuestion,
     body: MessageBody,
     digest: [u8; 32],
-) -> Result<QuestionStatus, AppError> {
+) -> Result<QuestionStatus, Error> {
     check(tx, &actor, &session)?;
     let target = &session.target;
     if session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if body.as_str().len() > 48_000 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     let digest = request_digest(target, &question.key.request, digest);
     if let Some(state) = replay(
@@ -104,13 +105,13 @@ pub(super) fn admit(
         return Ok(state);
     }
     if question.state != QuestionStatus::Pending || !review_open(tx, target)? {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     let current = list(tx, &session, Some(&question.key.request), false)?
         .pop()
-        .ok_or(AppError::NotFound)?;
+        .ok_or(Error::NotFound)?;
     if current != question {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let address = LeadTarget::new(target.clone(), session.binding.clone());
     crate::sqlite::hosts::recovery::cancel(tx, &address, "recovery_superseded_by_user_message")?;
@@ -124,7 +125,7 @@ pub(super) fn admit(
         params![target.run_id().as_str(), target.session_key().as_str(), question.key.request, delivery.as_str()],
     )?;
     if changed != 1 {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     emit(tx, target)?;
     Ok(QuestionStatus::Submitting)
@@ -137,13 +138,13 @@ pub(super) fn replay(
     submission: &SubmissionId,
     request: &str,
     digest: &[u8; 32],
-) -> Result<Option<QuestionStatus>, AppError> {
+) -> Result<Option<QuestionStatus>, Error> {
     let Some((delivery, recorded)) = find_receipt(db, &actor_key(actor), OPERATION, submission)?
     else {
         return Ok(None);
     };
     if recorded.as_slice() != digest {
-        return Err(AppError::IdempotencyConflict);
+        return Err(Error::IdempotencyConflict);
     }
     let state = db
         .query_row(
@@ -158,7 +159,7 @@ pub(super) fn replay(
             |row| row.get::<_, String>(0),
         )
         .optional()?
-        .ok_or(AppError::IdempotencyConflict)?;
+        .ok_or(Error::IdempotencyConflict)?;
     Ok(Some(question_state(&state)?))
 }
 
@@ -180,7 +181,7 @@ pub(super) fn request_digest(target: &SessionTarget, request: &str, answer: [u8;
 pub(in crate::sqlite::hosts) fn binding(
     db: &Connection,
     target: &SessionTarget,
-) -> Result<HistorySession, AppError> {
+) -> Result<HistorySession, Error> {
     let session = history_session(
         db,
         &Actor::local_operator(),
@@ -188,7 +189,7 @@ pub(in crate::sqlite::hosts) fn binding(
         target.session_key().clone(),
     )?;
     if session.target != *target || session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(session)
 }
@@ -197,7 +198,7 @@ pub(in crate::sqlite::hosts) fn for_delivery(
     db: &Connection,
     target: &SessionTarget,
     delivery: &DeliveryId,
-) -> Result<Option<AsyncQuestionDispatch>, AppError> {
+) -> Result<Option<AsyncQuestionDispatch>, Error> {
     let mut statement = db.prepare_cached(&format!(
         "SELECT {FIELDS} FROM native_async_questions q
          WHERE (q.run_id,q.session_key,q.answer_submission_id)=(?1,?2,?3) AND q.state='submitting'",
@@ -212,7 +213,7 @@ pub(in crate::sqlite::hosts) fn for_delivery(
     };
     let question = evidence(row)?;
     if rows.next()?.is_some() {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(Some(AsyncQuestionDispatch {
         session: binding(db, target)?,
@@ -223,7 +224,7 @@ pub(in crate::sqlite::hosts) fn for_delivery(
 pub(in crate::sqlite::hosts) fn review_open(
     db: &Connection,
     target: &SessionTarget,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
                        WHERE r.review_id=?1 AND r.state='open')",
@@ -238,7 +239,7 @@ pub(in crate::sqlite::hosts) fn advance(
     delivery: &DeliveryId,
     outcome: &DeliveryOutcome,
     terminal_answer: bool,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let state = match outcome {
         DeliveryOutcome::Started(_) => "answered",
         DeliveryOutcome::Rejected if terminal_answer => "answered",
@@ -263,7 +264,7 @@ pub(in crate::sqlite::hosts) fn advance(
     Ok(())
 }
 
-fn emit(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), AppError> {
+fn emit(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), Error> {
     advance_queue(tx)?;
     crate::events::record(
         tx,
@@ -278,7 +279,7 @@ fn emit(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), App
     Ok(())
 }
 
-fn evidence(row: &Row<'_>) -> Result<ObservedAsyncQuestion, AppError> {
+fn evidence(row: &Row<'_>) -> Result<ObservedAsyncQuestion, Error> {
     Ok(ObservedAsyncQuestion {
         key: QuestionKey {
             request: row.get(0)?,
@@ -286,7 +287,7 @@ fn evidence(row: &Row<'_>) -> Result<ObservedAsyncQuestion, AppError> {
             item: parse(text(row, 2)?)?,
             anchor: QuestionAnchor {
                 generation: row.get(3)?,
-                opening: u64::try_from(row.get::<_, i64>(4)?).map_err(|_| AppError::Internal)?,
+                opening: u64::try_from(row.get::<_, i64>(4)?).map_err(|_| Error::Internal)?,
             },
         },
         line_sha256: parse(text(row, 5)?)?,

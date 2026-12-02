@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use super::{activity, lead_idle};
 use crate::Core;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
@@ -25,7 +26,7 @@ pub(super) async fn restarted_companion(store: &Core) {
     sql(store, companion).await;
     let lead = store
         .store()
-        .read(|db| Ok::<_, AppError>(lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
+        .read(|db| Ok::<_, Error>(lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
     let lead = lead.await.unwrap();
     let live = async || {
         let context = store.claude_workflow_context(lead.clone(), None);
@@ -117,20 +118,20 @@ pub(super) async fn restarted_companion(store: &Core) {
         let session = "claude:lead".parse().unwrap();
         store.prove_claude_companion(session, proof, true).await
     };
-    assert!(matches!(link(None).await, Err(AppError::Unauthorized)));
+    assert!(matches!(link(None).await, Err(Error::Unauthorized)));
     sql(store, "UPDATE claude_companions SET host_pid=4294967295").await;
     store.end_companions().await.unwrap();
     assert_eq!(lead_idle(store).await, [true]);
     link(None).await.unwrap();
     let late = heartbeat(store, &lead, report(&one, 2, HostPhase::Working, "turn-3")).await;
-    assert!(matches!(late, Err(AppError::StaleRevision)));
+    assert!(matches!(late, Err(Error::StaleRevision)));
     assert_eq!(lead_idle(store).await, [true]);
 }
 
 async fn sql(store: &Core, sql: &'static str) {
     store
         .store()
-        .write(move |tx| Ok::<_, AppError>(tx.execute(sql, [])?))
+        .write(move |tx| Ok::<_, Error>(tx.execute(sql, [])?))
         .await
         .unwrap();
 }
@@ -156,11 +157,7 @@ async fn finish(store: &Core, lead: &LeadTarget, turn: &str) {
         .unwrap();
 }
 
-async fn heartbeat(
-    store: &Core,
-    lead: &LeadTarget,
-    report: ClaudeHeartbeat,
-) -> Result<(), AppError> {
+async fn heartbeat(store: &Core, lead: &LeadTarget, report: ClaudeHeartbeat) -> Result<(), Error> {
     let reported = store.record_claude_heartbeat(lead.clone(), report);
     reported.await.map(|_| ())
 }
@@ -192,7 +189,7 @@ async fn shown(store: &Core) -> (String, Option<String>) {
     let shown = store.store().read(|db| {
         let sql = "SELECT host_activity, (SELECT group_concat(event_ref) FROM notifications
             WHERE kind='agent_permission') FROM sessions WHERE session_key='claude:lead'";
-        Ok::<_, AppError>(db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        Ok::<_, Error>(db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?)
     });
     shown.await.unwrap()
 }

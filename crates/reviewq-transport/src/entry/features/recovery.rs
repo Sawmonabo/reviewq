@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::recovery as app;
 use reviewq_protocol::api::sessions::recovery::{
     CancelRecovery, CancelRecoveryResponse, Episode, InterruptReceipt, InterruptRequest,
@@ -122,8 +122,8 @@ async fn interrupt_target(
     };
     Ok(Json(success(
         InterruptTarget {
-            run_id: RunId::new(&run).map_err(|_| AppError::InvalidRequest)?,
-            session_key: SessionKey::new(&session).map_err(|_| AppError::InvalidRequest)?,
+            run_id: RunId::new(&run).map_err(|_| Error::InvalidRequest)?,
+            session_key: SessionKey::new(&session).map_err(|_| Error::InvalidRequest)?,
             turn_id: turn,
         },
         stored.cursor,
@@ -137,7 +137,7 @@ async fn interrupt(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<InterruptResponse>, ApiError> {
     if !entry.sends_allowed {
-        return Err(AppError::Unavailable.into());
+        return Err(Error::Unavailable.into());
     }
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: InterruptRequest = read(&bytes)?;
@@ -213,22 +213,22 @@ async fn stopped_job(entry: &Entry, claim: &app::InterruptClaim) -> bool {
     }
 }
 
-fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
+fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     if bytes.len() > 4096 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
-    serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)
+    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }
-fn project(value: app::Preferences) -> Result<RecoveryPreferences, AppError> {
+fn project(value: app::Preferences) -> Result<RecoveryPreferences, Error> {
     Ok(RecoveryPreferences {
         revision: value.revision,
         auto_resume_codex_reviews: value.automatic,
     })
 }
-pub(in crate::entry) fn episode(value: app::Episode) -> Result<Episode, AppError> {
+pub(in crate::entry) fn episode(value: app::Episode) -> Result<Episode, Error> {
     use app::{RecoveryKind as Kind, RecoveryState as Status};
     Ok(Episode {
-        episode_id: ResourceId::new(&value.id).map_err(|_| AppError::Internal)?,
+        episode_id: ResourceId::new(&value.id).map_err(|_| Error::Internal)?,
         revision: value.revision,
         failed_turn_id: value.turn.clone(),
         kind: match value.kind {

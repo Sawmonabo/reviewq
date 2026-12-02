@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use reviewq_core::access::{AppError, AppFuture, Part};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::launch::{NativeModel, NativeModelReader};
 use reviewq_core::settings::scope::NativeSkill;
 use reviewq_core::settings::{NativeSkillOption, NativeSkillReader};
@@ -10,8 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::Codex;
 use super::connection::IN_LINE;
+use super::{Codex, UNUSABLE};
 
 /// What Codex answers when its queue of incoming requests is full: a request to try later.
 const OVERLOADED: i64 = -32001;
@@ -20,10 +21,10 @@ const OVERLOADED: i64 = -32001;
 /// its request queue is full, and unavailable while it drains to restart, which it marks with
 /// the reason `serverShuttingDown`, or with only its message in earlier versions, as its own
 /// TUI reads it.
-pub(super) fn passing_error(frame: &Value) -> Option<AppError> {
+pub(super) fn passing_error(frame: &Value) -> Option<Error> {
     let error = frame.get("error")?;
     if error.get("code").and_then(Value::as_i64) == Some(OVERLOADED) {
-        return Some(AppError::Busy);
+        return Some(Error::Busy);
     }
     let reason = error.pointer("/data/reason").and_then(Value::as_str);
     let message = error.get("message").and_then(Value::as_str);
@@ -31,7 +32,7 @@ pub(super) fn passing_error(frame: &Value) -> Option<AppError> {
         Some(reason) => reason == "serverShuttingDown",
         None => message == Some("Server is draining; retry after reconnecting"),
     };
-    draining.then_some(AppError::Unavailable)
+    draining.then_some(Error::Unavailable)
 }
 
 const MAX_SKILLS: usize = 512;
@@ -82,7 +83,7 @@ struct Effort {
 }
 
 impl NativeModelReader for Codex {
-    fn models(&self, _checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeModel>> {
+    fn models(&self, _checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<NativeModel>, Error>> {
         Box::pin(async move {
             let mut models = Vec::new();
             let mut seen = HashSet::new();
@@ -100,7 +101,7 @@ impl NativeModelReader for Codex {
                 if page.data.len() > MODEL_PAGE
                     || (page.next_cursor.is_some() && page.data.is_empty())
                 {
-                    return Err(AppError::Unusable(Part::Codex));
+                    return Err(UNUSABLE);
                 }
                 for row in page.data.into_iter().filter(|row| !row.hidden) {
                     if !visible(&row.model, 256)
@@ -108,7 +109,7 @@ impl NativeModelReader for Codex {
                         || !seen.insert(row.model.clone())
                         || row.supported_reasoning_efforts.len() > 8
                     {
-                        return Err(AppError::Unusable(Part::Codex));
+                        return Err(UNUSABLE);
                     }
                     let efforts: Vec<_> = row
                         .supported_reasoning_efforts
@@ -118,7 +119,7 @@ impl NativeModelReader for Codex {
                     if efforts.iter().any(|effort| !visible(effort, 64))
                         || !visible(&row.default_reasoning_effort, 64)
                     {
-                        return Err(AppError::Unusable(Part::Codex));
+                        return Err(UNUSABLE);
                     }
                     models.push(NativeModel {
                         id: row.model,
@@ -132,11 +133,11 @@ impl NativeModelReader for Codex {
                     return Ok(models);
                 };
                 if !visible(&next, 4096) || !cursors.insert(next.clone()) {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 cursor = Some(next);
             }
-            Err(AppError::PayloadTooLarge)
+            Err(Error::PayloadTooLarge)
         })
     }
 }
@@ -146,7 +147,10 @@ fn visible(text: &str, limit: usize) -> bool {
 }
 
 impl NativeSkillReader for Codex {
-    fn skills(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeSkillOption>> {
+    fn skills(
+        &self,
+        checkout: AbsolutePath,
+    ) -> BoxFuture<'_, Result<Vec<NativeSkillOption>, Error>> {
         Box::pin(async move {
             let reply: Catalog = self
                 .connection
@@ -157,13 +161,13 @@ impl NativeSkillReader for Codex {
                 )
                 .await?;
             let [selected] = reply.data.as_slice() else {
-                return Err(AppError::Unusable(Part::Codex));
+                return Err(UNUSABLE);
             };
             if selected.cwd != checkout.as_path() {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             if selected.skills.len() > MAX_SKILLS {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             let mut seen = HashSet::new();
             let mut result = Vec::new();
@@ -181,10 +185,9 @@ impl NativeSkillReader for Codex {
                         .to_str()
                         .is_none_or(|path| path.len() > 4096 || path.contains('\0'))
                 {
-                    return Err(AppError::Unusable(Part::Codex));
+                    return Err(UNUSABLE);
                 }
-                let path = AbsolutePath::from_canonical(skill.path)
-                    .map_err(|_| AppError::Unusable(Part::Codex))?;
+                let path = AbsolutePath::from_canonical(skill.path).map_err(|_| UNUSABLE)?;
                 if seen.insert((skill.name.clone(), path.clone())) {
                     result.push(NativeSkillOption::new(
                         NativeSkill {

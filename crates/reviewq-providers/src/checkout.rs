@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_core::access::{AppError, Part};
+use reviewq_core::Error;
 use reviewq_core::settings::scope::CheckoutBinding;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
@@ -10,21 +10,19 @@ use tokio::process::Command;
 
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 
-/// Why a program `part` names did not start: missing or not allowed to run lasts, and anything
-/// else, such as too many processes for now, passes.
-pub(crate) fn spawn_failure(error: &std::io::Error, part: Part) -> AppError {
+/// Why a program did not start: missing or not allowed to run lasts, as `unusable`, and
+/// anything else, such as too many processes for now, passes.
+pub(crate) fn spawn_failure(error: &std::io::Error, unusable: Error) -> Error {
     match error.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-            AppError::Unusable(part)
-        }
-        _ => AppError::Unavailable,
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => unusable,
+        _ => Error::Unavailable,
     }
 }
 
 /// Runs Git using a trusted static argument list against one explicit checkout. Git's refusal
-/// is `NotFound`, output past its cap `PayloadTooLarge`, Git missing `Unusable`, and Git not
+/// is `NotFound`, output past its cap `PayloadTooLarge`, Git missing `GitUnusable`, and Git not
 /// answering, such as a timeout, `Unavailable`.
-async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, AppError> {
+async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, Error> {
     tokio::time::timeout(Duration::from_secs(4), async {
         let mut command = Command::new("git");
         command
@@ -48,11 +46,11 @@ async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, App
         }
         let mut child = command
             .spawn()
-            .map_err(|error| spawn_failure(&error, Part::Git))?;
+            .map_err(|error| spawn_failure(&error, Error::GitUnusable))?;
         let mut stdout = child
             .stdout
             .take()
-            .ok_or(AppError::Unavailable)?
+            .ok_or(Error::Unavailable)?
             .take(OUTPUT_LIMIT + 1);
         let mut body = Vec::new();
         let read = stdout.read_to_end(&mut body).await;
@@ -63,29 +61,29 @@ async fn git_output(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, App
             let _ = child.start_kill();
         }
         // Git is reaped before any answer, so no child is left behind.
-        let status = child.wait().await.map_err(|_| AppError::Unavailable)?;
-        read.map_err(|_| AppError::Unavailable)?;
+        let status = child.wait().await.map_err(|_| Error::Unavailable)?;
+        read.map_err(|_| Error::Unavailable)?;
         if body.len() as u64 > OUTPUT_LIMIT {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         if !status.success() {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         Ok(body)
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 pub(crate) async fn verify_checkout(
     path: &AbsolutePath,
-) -> Result<(CheckoutBinding, String), AppError> {
+) -> Result<(CheckoutBinding, String), Error> {
     let selected = tokio::fs::canonicalize(path.as_path())
         .await
-        .map_err(|_| AppError::NotFound)?;
+        .map_err(|_| Error::NotFound)?;
     let root = resolve(&selected, "--show-toplevel").await?;
     if root.as_path() != selected {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let common_dir = resolve(&selected, "--git-common-dir").await?;
     let remote = git_output(
@@ -94,28 +92,28 @@ pub(crate) async fn verify_checkout(
     )
     .await?;
     let remote = std::str::from_utf8(&remote)
-        .map_err(|_| AppError::InvalidRequest)?
+        .map_err(|_| Error::InvalidRequest)?
         .trim_end_matches('\n');
     if remote.is_empty() || remote.len() > 4096 || remote.chars().any(char::is_control) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok((CheckoutBinding { root, common_dir }, remote.to_owned()))
 }
 
-async fn resolve(directory: &Path, target: &str) -> Result<AbsolutePath, AppError> {
+async fn resolve(directory: &Path, target: &str) -> Result<AbsolutePath, Error> {
     let output = git_output(directory, &["rev-parse", "--path-format=absolute", target]).await?;
-    let text = std::str::from_utf8(&output).map_err(|_| AppError::InvalidRequest)?;
+    let text = std::str::from_utf8(&output).map_err(|_| Error::InvalidRequest)?;
     let path = PathBuf::from(text.strip_suffix('\n').unwrap_or(text));
     if !path.is_absolute() {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let path = tokio::fs::canonicalize(path)
         .await
-        .map_err(|_| AppError::NotFound)?;
+        .map_err(|_| Error::NotFound)?;
     if !path.is_dir() {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
-    AbsolutePath::from_canonical(path).map_err(|_| AppError::InvalidRequest)
+    AbsolutePath::from_canonical(path).map_err(|_| Error::InvalidRequest)
 }
 
 #[cfg(test)]
@@ -138,9 +136,6 @@ mod tests {
         let mut quoted = vec!["rev-parse", "--sq-quote"];
         quoted.extend(std::iter::repeat_n(word.as_str(), 1024));
         let answer = git_output(scratch.path(), &quoted).await;
-        assert!(
-            matches!(answer, Err(AppError::PayloadTooLarge)),
-            "{answer:?}"
-        );
+        assert!(matches!(answer, Err(Error::PayloadTooLarge)), "{answer:?}");
     }
 }

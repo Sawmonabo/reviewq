@@ -4,7 +4,7 @@ use reviewq_protocol::events::ResourceKey;
 use reviewq_store::WriteTransaction;
 use rusqlite::Connection;
 
-use crate::access::AppError;
+use crate::Error;
 use crate::git_hosting::MrIdentity;
 use crate::sources::{MAX_PUBLICATION_REVIEWS, RefreshAttempt, SourceObservation};
 use crate::sqlite::queue::{identity, save_observations};
@@ -15,7 +15,7 @@ mod stage;
 pub(super) fn prepare(
     db: &mut Connection,
     source: Option<&SourceObservation>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let scratch = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
     stage::initialize(&scratch)?;
     stage::clear(&scratch)?;
@@ -23,7 +23,7 @@ pub(super) fn prepare(
         if source.reviews.len() > MAX_PUBLICATION_REVIEWS
             || source.owned.len() > MAX_PUBLICATION_REVIEWS
         {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         stage::load(&scratch, source)?;
     }
@@ -38,7 +38,7 @@ pub(super) fn publish(
     tx: &mut WriteTransaction<'_>,
     attempt: RefreshAttempt,
     source: SourceObservation,
-) -> Result<Option<i64>, AppError> {
+) -> Result<Option<i64>, Error> {
     let excluded: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM refresh_mrs q WHERE q.discovered=1 AND NOT EXISTS (
            SELECT 1 FROM configured_projects p WHERE (p.origin,p.project_id)=(q.origin,q.project_id)))",
@@ -46,7 +46,7 @@ pub(super) fn publish(
         |row| row.get(0),
     )?;
     if excluded {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     let stale: bool = tx.query_row(
         &format!(
@@ -104,7 +104,7 @@ pub(super) fn publish(
 const CHANGED_FACTS: &str = "(q.project_path,q.title,q.head_sha,q.state,q.updated_at_ms,q.author_id,q.author_username,q.draft)
             IS DISTINCT FROM (r.project_path,r.title,r.head_sha,r.state,r.updated_at_ms,r.author_id,r.author_username,r.draft)";
 
-fn changed_sources(db: &Connection) -> Result<HashSet<MrIdentity>, AppError> {
+fn changed_sources(db: &Connection) -> Result<HashSet<MrIdentity>, Error> {
     let statement = format!(
         "SELECT q.origin,q.project_id,q.iid FROM refresh_mrs q
          LEFT JOIN reviews r USING(origin,project_id,iid)

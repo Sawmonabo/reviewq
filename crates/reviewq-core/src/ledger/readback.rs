@@ -10,7 +10,7 @@ use reviewq_protocol::tools::Tool;
 
 use super::passes::owed;
 use super::{FindingLine, HookSession, LedgerStore, OpenPass, ReadBack};
-use crate::access::AppError;
+use crate::Error;
 
 /// The standing rule. The launch input and the selected-thread prompt end with it, the
 /// terminal link returns it and the read-back starts with it, so it reads correctly on its
@@ -83,7 +83,7 @@ pub fn append_rule(text: &mut String) {
 pub async fn read_back(
     store: &(impl LedgerStore + ?Sized),
     session: HookSession,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, Error> {
     Ok(store.read_back(session).await?.map(|ledger| text(&ledger)))
 }
 

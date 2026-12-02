@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{
     ContentReference, FileContentRef, FilePosition, NativeFinalResponse, NativeHistoryPage,
     NativePosition, VisibleEntry, VisiblePart, VisiblePartKind,
@@ -30,9 +30,9 @@ pub(super) fn page(
     position: NativePosition,
     limit: u16,
     cancelled: &AtomicBool,
-) -> Result<NativeHistoryPage, AppError> {
+) -> Result<NativeHistoryPage, Error> {
     if position.cursor.is_some() || position.within.is_some() || position.skip_turn.is_some() {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let file = &source.file;
     let length = file.metadata().map_err(io_error)?.len();
@@ -55,7 +55,7 @@ pub(super) fn page(
     let mut lines = Lines::new(file, cancelled);
     for _ in 0..MAX_RECORDS {
         if cancelled.load(Ordering::Relaxed) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         if !position.ascending && offset == 0 || position.ascending && offset == complete {
             break;
@@ -119,7 +119,7 @@ pub(super) fn page(
     let older_offset = if position.ascending { initial } else { offset };
     let newer_offset = if position.ascending { offset } else { initial };
     let seek = |offset, ascending| {
-        Ok::<_, AppError>(NativePosition {
+        Ok::<_, Error>(NativePosition {
             file: Some(file_position(file, offset, complete)?),
             ascending,
             ..NativePosition::default()
@@ -141,7 +141,7 @@ pub(super) fn page(
 pub(super) fn final_response(
     source: &Source,
     cancelled: &AtomicBool,
-) -> Result<NativeFinalResponse, AppError> {
+) -> Result<NativeFinalResponse, Error> {
     let mut budget = READ_BUDGET;
     let length = source.file.metadata().map_err(io_error)?.len();
     let complete = end_of_line(&source.file, length, &mut budget, cancelled)?;
@@ -186,7 +186,7 @@ pub(super) fn final_response(
         }
     }
     if entry.is_none() && offset != 0 {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let failure = if source.provider == HostProvider::Codex {
         super::codex_failure::latest_failure(source, complete, cancelled)
@@ -205,7 +205,7 @@ pub(super) fn parts(
     reference: FileContentRef,
     first: u16,
     cancelled: &AtomicBool,
-) -> Result<reviewq_core::history::NativeParts, AppError> {
+) -> Result<reviewq_core::history::NativeParts, Error> {
     verify_content(source, &reference)?;
     let start = reference.position.offset;
     let mut budget = READ_BUDGET;
@@ -217,7 +217,7 @@ pub(super) fn parts(
         cancelled,
     )?;
     if end == start || !boundary(&source.file, end)? {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let mut record = records::project_parts(
         source.provider,
@@ -227,7 +227,7 @@ pub(super) fn parts(
         first,
     )
     .filter(|record| record.id == reference.entry)
-    .ok_or(AppError::CursorExpired)?;
+    .ok_or(Error::CursorExpired)?;
     ToolProof::new(&source.file, cancelled).entry(
         source,
         start..end,
@@ -255,7 +255,7 @@ fn visible_parts(
     generation: &str,
     id: &InputId,
     position: &FilePosition,
-) -> Result<Vec<VisiblePart>, AppError> {
+) -> Result<Vec<VisiblePart>, Error> {
     parts
         .into_iter()
         .map(|part| {
@@ -279,9 +279,9 @@ fn visible_parts(
         .collect()
 }
 
-pub(super) fn verify_content(source: &Source, reference: &FileContentRef) -> Result<(), AppError> {
+pub(super) fn verify_content(source: &Source, reference: &FileContentRef) -> Result<(), Error> {
     if generation(source)? != reference.generation {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     verify_position(
         &source.file,
@@ -300,7 +300,7 @@ pub(super) fn content_source(
     source: &Source,
     reference: &FileContentRef,
     cancelled: &AtomicBool,
-) -> Result<ContentSource, AppError> {
+) -> Result<ContentSource, Error> {
     verify_content(source, reference)?;
     let file = &source.file;
     let start = reference.position.offset;
@@ -313,7 +313,7 @@ pub(super) fn content_source(
         cancelled,
     )?;
     if end == start || !boundary(file, end)? {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let mut record = records::project_window(
         source.provider,
@@ -327,7 +327,7 @@ pub(super) fn content_source(
         },
     )
     .filter(|record| record.id == reference.entry)
-    .ok_or(AppError::CursorExpired)?;
+    .ok_or(Error::CursorExpired)?;
     ToolProof::new(&source.file, cancelled).project(
         source,
         start..end,
@@ -339,7 +339,7 @@ pub(super) fn content_source(
             .parts
             .iter()
             .find(|part| part.index == index)
-            .ok_or(AppError::CursorExpired)?;
+            .ok_or(Error::CursorExpired)?;
         (part.body.bytes, part_field(source.provider, &record, part)?)
     } else {
         (
@@ -356,7 +356,7 @@ pub(super) fn document_source(
     source: &Source,
     reference: &FileContentRef,
     cancelled: &AtomicBool,
-) -> Result<DocumentSource, AppError> {
+) -> Result<DocumentSource, Error> {
     let start = reference.position.offset;
     let mut budget = READ_BUDGET;
     let end = next_line(
@@ -367,7 +367,7 @@ pub(super) fn document_source(
         cancelled,
     )?;
     if end == start || !boundary(&source.file, end)? {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let record = records::project_document(
         source.provider,
@@ -377,14 +377,14 @@ pub(super) fn document_source(
         reference.part,
     )?
     .filter(|record| record.id == reference.entry)
-    .ok_or(AppError::CursorExpired)?;
+    .ok_or(Error::CursorExpired)?;
     let original = |part: records::Part| {
         let native = part
             .body
             .native_value
             .filter(|value| value.string)
-            .ok_or(AppError::NotFound)?;
-        Ok::<_, AppError>((part.body.bytes, native))
+            .ok_or(Error::NotFound)?;
+        Ok::<_, Error>((part.body.bytes, native))
     };
     let (bytes, fields) = if let Some(index) = reference.part {
         let part = record
@@ -394,7 +394,7 @@ pub(super) fn document_source(
                 part.index == index
                     && matches!(part.kind, VisiblePartKind::Text(_) | VisiblePartKind::Plan)
             })
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         let field = original(part)?;
         (field.0, vec![field])
     } else if let Some(field) = record.native_value.filter(|value| value.string) {
@@ -415,10 +415,10 @@ pub(super) fn part_field(
     provider: HostProvider,
     record: &records::Record,
     part: &records::Part,
-) -> Result<records::BodyField, AppError> {
+) -> Result<records::BodyField, Error> {
     use records::BodyField;
     if record.codex_wait {
-        let turn = record.turn.clone().ok_or(AppError::CursorExpired)?;
+        let turn = record.turn.clone().ok_or(Error::CursorExpired)?;
         return Ok(BodyField::WaitDetail(turn, part.body.picked.clone()));
     }
     Ok(match (&part.kind, provider) {
@@ -429,14 +429,11 @@ pub(super) fn part_field(
         (VisiblePartKind::Plan, HostProvider::Codex) => {
             BodyField::CombinedText(record.text_blocks.clone())
         }
-        (VisiblePartKind::ToolCall { .. }, HostProvider::Codex) => BodyField::CodexField(
-            record
-                .argument_field
-                .clone()
-                .ok_or(AppError::CursorExpired)?,
-        ),
+        (VisiblePartKind::ToolCall { .. }, HostProvider::Codex) => {
+            BodyField::CodexField(record.argument_field.clone().ok_or(Error::CursorExpired)?)
+        }
         (VisiblePartKind::ToolResult { .. }, HostProvider::Codex) => {
-            BodyField::CodexField(record.result_field.clone().ok_or(AppError::CursorExpired)?)
+            BodyField::CodexField(record.result_field.clone().ok_or(Error::CursorExpired)?)
         }
         (VisiblePartKind::ToolResult { .. }, HostProvider::Claude) => {
             BodyField::ResultBlock(part.index)
@@ -563,13 +560,13 @@ fn tool_parent(
     None
 }
 
-pub(super) fn readable_prefix(raw: &[u8]) -> Result<&str, AppError> {
+pub(super) fn readable_prefix(raw: &[u8]) -> Result<&str, Error> {
     match std::str::from_utf8(raw) {
         Ok(text) => Ok(text),
         Err(error) if error.error_len().is_none() => {
-            std::str::from_utf8(&raw[..error.valid_up_to()]).map_err(|_| AppError::CursorExpired)
+            std::str::from_utf8(&raw[..error.valid_up_to()]).map_err(|_| Error::CursorExpired)
         }
-        Err(_) => Err(AppError::CursorExpired),
+        Err(_) => Err(Error::CursorExpired),
     }
 }
 
@@ -577,9 +574,9 @@ pub(super) fn file_position(
     file: &File,
     offset: u64,
     high_water: u64,
-) -> Result<FilePosition, AppError> {
+) -> Result<FilePosition, Error> {
     if offset > high_water {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let mut hash = Sha256::new();
     hash.update(offset.to_be_bytes());
@@ -604,17 +601,17 @@ pub(super) fn verify_position(
     file: &File,
     position: &FilePosition,
     complete: u64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if position.high_water > complete
         || !boundary(file, position.offset)?
         || file_position(file, position.offset, position.high_water)? != *position
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(())
 }
 
-pub(super) fn generation(source: &Source) -> Result<String, AppError> {
+pub(super) fn generation(source: &Source) -> Result<String, Error> {
     let metadata = source.file.metadata().map_err(io_error)?;
     let mut digest = Sha256::new();
     digest.update(source.native_id.as_str().as_bytes());
@@ -634,7 +631,7 @@ pub(super) fn next_line(
     end: u64,
     budget: &mut u64,
     cancelled: &AtomicBool,
-) -> Result<u64, AppError> {
+) -> Result<u64, Error> {
     let mut offset = start;
     let mut block = [0; BLOCK];
     while offset < end {
@@ -656,7 +653,7 @@ pub(super) fn end_of_line(
     mut end: u64,
     budget: &mut u64,
     cancelled: &AtomicBool,
-) -> Result<u64, AppError> {
+) -> Result<u64, Error> {
     let mut block = [0; BLOCK];
     while end > 0 {
         let length = block_size(end, budget, cancelled)?;
@@ -673,18 +670,18 @@ pub(super) fn end_of_line(
     Ok(0)
 }
 
-fn block_size(remaining: u64, budget: &mut u64, cancelled: &AtomicBool) -> Result<usize, AppError> {
+fn block_size(remaining: u64, budget: &mut u64, cancelled: &AtomicBool) -> Result<usize, Error> {
     if cancelled.load(Ordering::Relaxed) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let length = remaining.min(*budget).min(BLOCK as u64);
     if length == 0 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     Ok(length as usize)
 }
 
-pub(super) fn boundary(file: &File, value: u64) -> Result<bool, AppError> {
+pub(super) fn boundary(file: &File, value: u64) -> Result<bool, Error> {
     if value == 0 {
         return Ok(true);
     }
@@ -761,12 +758,12 @@ fn check_read_cancelled(cancel: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
-fn io_error(error: io::Error) -> AppError {
+fn io_error(error: io::Error) -> Error {
     match error.kind() {
-        io::ErrorKind::NotFound => AppError::NotFound,
-        io::ErrorKind::PermissionDenied => AppError::Forbidden,
-        io::ErrorKind::UnexpectedEof => AppError::CursorExpired,
-        _ => AppError::Unavailable,
+        io::ErrorKind::NotFound => Error::NotFound,
+        io::ErrorKind::PermissionDenied => Error::Forbidden,
+        io::ErrorKind::UnexpectedEof => Error::CursorExpired,
+        _ => Error::Unavailable,
     }
 }
 

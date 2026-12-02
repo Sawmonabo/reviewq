@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -25,12 +25,10 @@ impl ClaudeCli {
         profile: PathBuf,
         profile_is_explicit: bool,
         plugin: Option<PathBuf>,
-    ) -> Result<Self, AppError> {
-        let executable = executable
-            .canonicalize()
-            .map_err(|_| AppError::Unavailable)?;
+    ) -> Result<Self, Error> {
+        let executable = executable.canonicalize().map_err(|_| Error::Unavailable)?;
         if !executable.is_file() {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let profile = directory(profile)?;
         let plugin = plugin.map(directory).transpose()?;
@@ -40,7 +38,7 @@ impl ClaudeCli {
                 .join(".claude-plugin/plugin.json")
                 .is_file()
         }) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self {
             executable,
@@ -62,7 +60,7 @@ impl ClaudeCli {
         }
     }
 
-    async fn verify_checkout(&self, checkout: &AbsolutePath) -> Result<(), AppError> {
+    async fn verify_checkout(&self, checkout: &AbsolutePath) -> Result<(), Error> {
         let path = checkout.as_path();
         if !tokio::fs::canonicalize(path)
             .await
@@ -71,12 +69,12 @@ impl ClaudeCli {
                 .await
                 .is_ok_and(|metadata| metadata.is_dir())
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(())
     }
 
-    async fn catalogue(&self, checkout: AbsolutePath) -> Result<Arc<catalog::Catalogue>, AppError> {
+    async fn catalogue(&self, checkout: AbsolutePath) -> Result<Arc<catalog::Catalogue>, Error> {
         self.verify_checkout(&checkout).await?;
         let mut last = self.catalogue.lock().await;
         if let Some((scope, observed, result)) = &*last
@@ -91,10 +89,10 @@ impl ClaudeCli {
     }
 }
 
-fn directory(path: PathBuf) -> Result<AbsolutePath, AppError> {
-    let path = path.canonicalize().map_err(|_| AppError::Unavailable)?;
+fn directory(path: PathBuf) -> Result<AbsolutePath, Error> {
+    let path = path.canonicalize().map_err(|_| Error::Unavailable)?;
     if !path.is_dir() {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
-    AbsolutePath::from_canonical(path).map_err(|_| AppError::Unavailable)
+    AbsolutePath::from_canonical(path).map_err(|_| Error::Unavailable)
 }

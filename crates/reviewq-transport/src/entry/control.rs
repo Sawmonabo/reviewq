@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::http::{HeaderMap, HeaderValue};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -73,12 +73,12 @@ impl ServiceEndpoint {
         browser: SocketAddr,
         native: SocketAddr,
         identity: ServiceIdentity,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         if !browser.ip().is_loopback()
             || !native.ip().is_loopback()
             || browser.port() != native.port()
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self {
             browser,
@@ -132,7 +132,7 @@ impl ServiceEndpoint {
         }
     }
 
-    pub fn bridge_headers(&self) -> Result<HeaderMap, AppError> {
+    pub fn bridge_headers(&self) -> Result<HeaderMap, Error> {
         let mut headers = HeaderMap::new();
         put(&mut headers, INSTANCE, &self.instance)?;
         put(
@@ -142,34 +142,34 @@ impl ServiceEndpoint {
         )?;
         headers
             .get_mut(BRIDGE)
-            .ok_or(AppError::Internal)?
+            .ok_or(Error::Internal)?
             .set_sensitive(true);
         Ok(headers)
     }
 
     /// The bridge headers with the Claude plugin's companion proof, 32 bytes in lowercase hex.
-    pub fn companion_headers(&self, proof: &str) -> Result<HeaderMap, AppError> {
+    pub fn companion_headers(&self, proof: &str) -> Result<HeaderMap, Error> {
         if !lower_hex(proof, 64) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let mut headers = self.bridge_headers()?;
         put(&mut headers, COMPANION, proof)?;
         Ok(headers)
     }
 
-    pub(super) fn verify_bridge(&self, headers: &HeaderMap) -> Result<(), AppError> {
+    pub(super) fn verify_bridge(&self, headers: &HeaderMap) -> Result<(), Error> {
         if headers.get_all(BRIDGE).iter().count() != 1
             || value(headers, INSTANCE) != Some(self.instance())
             || value(headers, "host") != Some(self.native.to_string().as_str())
             || headers.contains_key("origin")
         {
-            return Err(AppError::Unauthorized);
+            return Err(Error::Unauthorized);
         }
         let key = value(headers, BRIDGE)
             .and_then(decode)
-            .ok_or(AppError::Unauthorized)?;
+            .ok_or(Error::Unauthorized)?;
         if !bool::from(self.bridge_key.ct_eq(&key)) {
-            return Err(AppError::Unauthorized);
+            return Err(Error::Unauthorized);
         }
         Ok(())
     }
@@ -187,7 +187,7 @@ impl ServiceEndpoint {
         method: &'a str,
         target: &'a str,
         body: &[u8],
-    ) -> Result<ControlRequest<'a>, AppError> {
+    ) -> Result<ControlRequest<'a>, Error> {
         let nonce = random()?;
         let issued = unix_seconds()?;
         let mac = self.message_mac(b"request", method, target, &nonce, issued, 0, body);
@@ -215,13 +215,13 @@ impl ServiceEndpoint {
         status: u16,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         if value(headers, INSTANCE) != Some(self.instance()) {
-            return Err(AppError::Unauthorized);
+            return Err(Error::Unauthorized);
         }
         let proof = value(headers, PROOF)
             .and_then(decode)
-            .ok_or(AppError::Unauthorized)?;
+            .ok_or(Error::Unauthorized)?;
         self.message_mac(
             b"response",
             request.method,
@@ -232,7 +232,7 @@ impl ServiceEndpoint {
             body,
         )
         .verify_slice(&proof)
-        .map_err(|_| AppError::Unauthorized)
+        .map_err(|_| Error::Unauthorized)
     }
 
     pub(super) fn verify_request<'a>(
@@ -241,25 +241,25 @@ impl ServiceEndpoint {
         target: &'a str,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> Result<ControlRequest<'a>, AppError> {
+    ) -> Result<ControlRequest<'a>, Error> {
         if value(headers, INSTANCE) != Some(&self.instance) {
-            return Err(AppError::Unauthorized);
+            return Err(Error::Unauthorized);
         }
         let nonce = value(headers, NONCE)
             .and_then(decode)
-            .ok_or(AppError::Unauthorized)?;
+            .ok_or(Error::Unauthorized)?;
         let issued: u64 = value(headers, ISSUED)
             .and_then(|raw| raw.parse().ok())
-            .ok_or(AppError::Unauthorized)?;
+            .ok_or(Error::Unauthorized)?;
         let proof = value(headers, PROOF)
             .and_then(decode)
-            .ok_or(AppError::Unauthorized)?;
+            .ok_or(Error::Unauthorized)?;
         if unix_seconds()?.abs_diff(issued) > MAX_CONTROL_AGE {
-            return Err(AppError::Unauthorized);
+            return Err(Error::Unauthorized);
         }
         self.message_mac(b"request", method, target, &nonce, issued, 0, body)
             .verify_slice(&proof)
-            .map_err(|_| AppError::Unauthorized)?;
+            .map_err(|_| Error::Unauthorized)?;
         Ok(ControlRequest {
             headers: HeaderMap::new(),
             method,
@@ -275,7 +275,7 @@ impl ServiceEndpoint {
         status: u16,
         headers: &mut HeaderMap,
         body: &[u8],
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         put(headers, INSTANCE, &self.instance)?;
         let mac = self.message_mac(
             b"response",
@@ -297,8 +297,8 @@ impl ServiceEndpoint {
         &self,
         scope: &[u8],
         position: &T,
-    ) -> Result<String, AppError> {
-        let mut bytes = serde_json::to_vec(position).map_err(|_| AppError::Internal)?;
+    ) -> Result<String, Error> {
+        let mut bytes = serde_json::to_vec(position).map_err(|_| Error::Internal)?;
         let mut mac = mac(&self.cursor_key);
         mac.update(scope);
         mac.update(&bytes);
@@ -310,22 +310,21 @@ impl ServiceEndpoint {
         &self,
         scope: &[u8],
         input: &str,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         if input.len() > 8192 {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let bytes = URL_SAFE_NO_PAD
             .decode(input)
-            .map_err(|_| AppError::CursorExpired)?;
+            .map_err(|_| Error::CursorExpired)?;
         let (data, proof) = bytes
-            .split_at_checked(bytes.len().checked_sub(32).ok_or(AppError::CursorExpired)?)
-            .ok_or(AppError::CursorExpired)?;
+            .split_at_checked(bytes.len().checked_sub(32).ok_or(Error::CursorExpired)?)
+            .ok_or(Error::CursorExpired)?;
         let mut mac = mac(&self.cursor_key);
         mac.update(scope);
         mac.update(data);
-        mac.verify_slice(proof)
-            .map_err(|_| AppError::CursorExpired)?;
-        serde_json::from_slice(data).map_err(|_| AppError::CursorExpired)
+        mac.verify_slice(proof).map_err(|_| Error::CursorExpired)?;
+        serde_json::from_slice(data).map_err(|_| Error::CursorExpired)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -369,9 +368,9 @@ fn mac(key: &[u8; 32]) -> HmacSha256 {
     HmacSha256::new_from_slice(key).expect("HMAC accepts every key length")
 }
 
-pub(super) fn random() -> Result<[u8; 32], AppError> {
+pub(super) fn random() -> Result<[u8; 32], Error> {
     let mut token = [0_u8; 32];
-    getrandom::fill(&mut token).map_err(|_| AppError::Internal)?;
+    getrandom::fill(&mut token).map_err(|_| Error::Internal)?;
     Ok(token)
 }
 
@@ -385,19 +384,19 @@ pub(super) fn decode(raw: &str) -> Option<[u8; 32]> {
 
 /// The SHA-256 of the companion proof a request carries, which is what the store keeps; `None`
 /// when it carries none. One proof of 32 bytes in lowercase hex, or `Unauthorized`.
-pub(super) fn companion_proof(headers: &HeaderMap) -> Result<Option<[u8; 32]>, AppError> {
+pub(super) fn companion_proof(headers: &HeaderMap) -> Result<Option<[u8; 32]>, Error> {
     match headers.get_all(COMPANION).iter().count() {
         0 => return Ok(None),
         1 => {}
-        _ => return Err(AppError::Unauthorized),
+        _ => return Err(Error::Unauthorized),
     }
     let proof = value(headers, COMPANION)
         .filter(|proof| lower_hex(proof, 64))
-        .ok_or(AppError::Unauthorized)?;
+        .ok_or(Error::Unauthorized)?;
     let bytes: Vec<u8> = (0..32)
         .map(|index| u8::from_str_radix(&proof[index * 2..index * 2 + 2], 16))
         .collect::<Result<_, _>>()
-        .map_err(|_| AppError::Unauthorized)?;
+        .map_err(|_| Error::Unauthorized)?;
     Ok(Some(Sha256::digest(bytes).into()))
 }
 
@@ -408,8 +407,8 @@ fn lower_hex(text: &str, length: usize) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn put(headers: &mut HeaderMap, name: &'static str, raw: &str) -> Result<(), AppError> {
-    let mut header = HeaderValue::from_str(raw).map_err(|_| AppError::Internal)?;
+fn put(headers: &mut HeaderMap, name: &'static str, raw: &str) -> Result<(), Error> {
+    let mut header = HeaderValue::from_str(raw).map_err(|_| Error::Internal)?;
     if name == PROOF || name == COMPANION {
         header.set_sensitive(true);
     }
@@ -421,9 +420,9 @@ pub(super) fn value<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'
     headers.get(name)?.to_str().ok()
 }
 
-pub(super) fn unix_seconds() -> Result<u64, AppError> {
+pub(super) fn unix_seconds() -> Result<u64, Error> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| AppError::Internal)?
+        .map_err(|_| Error::Internal)?
         .as_secs())
 }

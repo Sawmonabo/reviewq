@@ -18,7 +18,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use futures_util::stream::try_unfold;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::reports::{
     self as app, ContextKey, ContextPosition, ContextRequest, Descriptor, MAX_REPORT_PAGE,
     ReportPosition,
@@ -177,7 +177,7 @@ async fn view(
     Ok(Json(success(body, stored.cursor)?))
 }
 
-pub(in crate::entry) fn project_view(value: app::ReportView) -> Result<dto::ReportView, AppError> {
+pub(in crate::entry) fn project_view(value: app::ReportView) -> Result<dto::ReportView, Error> {
     Ok(dto::ReportView {
         report: value.report.map(summary).transpose()?,
         delivery: value.delivery.map(delivery).transpose()?,
@@ -201,7 +201,7 @@ pub(super) async fn history(
         .as_deref()
         .map(|cursor| {
             let HistoryCursor(time, receipt) = endpoint.decode_cursor(scope.as_bytes(), cursor)?;
-            Ok::<_, AppError>(ReportPosition {
+            Ok::<_, Error>(ReportPosition {
                 published_at_ms: time,
                 receipt_id: parse(&receipt)?,
             })
@@ -223,7 +223,7 @@ pub(super) async fn history(
         .map(|item| {
             let position =
                 HistoryCursor(item.published_at_ms, item.reference.receipt_id.to_string());
-            Ok::<_, AppError>((summary(item)?, position))
+            Ok::<_, Error>((summary(item)?, position))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(encode_page(
@@ -260,13 +260,13 @@ pub(super) async fn context(
         .as_deref()
         .map(|cursor| {
             let page: ContextCursor = endpoint.decode_cursor(scope.as_bytes(), cursor)?;
-            Ok::<_, AppError>(ContextPosition {
+            Ok::<_, Error>(ContextPosition {
                 report: app::ReportReference {
                     receipt_id: parse(&page.receipt)?,
                     hash: parse(&page.hash)?,
                 },
                 disposition_version: Revision::try_from(page.revision)
-                    .map_err(|_| AppError::CursorExpired)?,
+                    .map_err(|_| Error::CursorExpired)?,
                 key: match page.key {
                     CursorKey::Identity(value) => ContextKey::Identity(value),
                     CursorKey::Offset(value) => ContextKey::Offset(value),
@@ -298,7 +298,7 @@ pub(super) async fn context(
                 ContextKey::Identity(value) => CursorKey::Identity(value),
                 ContextKey::Offset(value) => CursorKey::Offset(value),
             };
-            Ok::<_, AppError>((descriptor(item)?, key))
+            Ok::<_, Error>((descriptor(item)?, key))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let base_report = data.report.as_ref().cloned().map(reference).transpose()?;
@@ -308,7 +308,7 @@ pub(super) async fn context(
         data.next.is_some(),
         stored.cursor,
         |key| {
-            let report = data.report.as_ref().ok_or(AppError::Internal)?;
+            let report = data.report.as_ref().ok_or(Error::Internal)?;
             let position = ContextCursor {
                 receipt: report.receipt_id.to_string(),
                 hash: report.hash.to_string(),
@@ -357,7 +357,7 @@ pub(super) async fn source(
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     if query.download != 1 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let run: RunId = parse(&run)?;
     let receipt: ReceiptId = parse(&receipt)?;
@@ -365,13 +365,13 @@ pub(super) async fn source(
         .store
         .read_report(actor.clone(), run.clone(), Some(receipt), false)
         .await?;
-    let report = stored.value.report.ok_or(AppError::NotFound)?;
+    let report = stored.value.report.ok_or(Error::NotFound)?;
     let etag = format!("\"{}\"", report.reference.hash);
     if headers
         .get(header::IF_MATCH)
         .is_some_and(|value| value.as_bytes() != etag.as_bytes())
     {
-        return Err(AppError::PreconditionFailed.into());
+        return Err(Error::PreconditionFailed.into());
     }
     let len = report.stats.byte_length;
     let reference = report.reference;
@@ -387,11 +387,11 @@ pub(super) async fn source(
                 .store
                 .read_report_chunk(actor, run, reference, ordinal)
                 .await?
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             let next = remaining
                 .checked_sub(chunk.len() as u64)
-                .ok_or(AppError::Internal)?;
-            Ok::<_, AppError>(Some((chunk, (ordinal + 1, next))))
+                .ok_or(Error::Internal)?;
+            Ok::<_, Error>(Some((chunk, (ordinal + 1, next))))
         }
     }));
     Response::builder()
@@ -405,71 +405,71 @@ pub(super) async fn source(
         .header(header::ETAG, etag)
         .header("x-reviewq-report-receipt", receipt_value)
         .body(body)
-        .map_err(|_| AppError::Internal.into())
+        .map_err(|_| Error::Internal.into())
 }
 
-fn page_limit(limit: Option<u16>) -> Result<u16, AppError> {
+fn page_limit(limit: Option<u16>) -> Result<u16, Error> {
     let limit = limit.unwrap_or(MAX_REPORT_PAGE);
     (1..=MAX_REPORT_PAGE)
         .contains(&limit)
         .then_some(limit)
-        .ok_or(AppError::InvalidRequest)
+        .ok_or(Error::InvalidRequest)
 }
 
 fn encode_page<'a, T, K, D: Serialize>(
     items: &'a [(T, K)],
     has_more: bool,
     watermark: EventCursor,
-    encode_cursor: impl Fn(&K) -> Result<PageCursor, AppError>,
+    encode_cursor: impl Fn(&K) -> Result<PageCursor, Error>,
     project: impl Fn(Page<&'a T>) -> D,
-) -> Result<Response, AppError> {
+) -> Result<Response, Error> {
     let mut length = items.len();
     loop {
         let prefix = &items[..length];
         let next = if has_more || length < items.len() {
             Some(encode_cursor(
-                &prefix.last().ok_or(AppError::PayloadTooLarge)?.1,
+                &prefix.last().ok_or(Error::PayloadTooLarge)?.1,
             )?)
         } else {
             None
         };
         let projection =
-            Page::new(prefix.iter().map(|row| &row.0).collect(), next).ok_or(AppError::Internal)?;
+            Page::new(prefix.iter().map(|row| &row.0).collect(), next).ok_or(Error::Internal)?;
         let body = serde_json::to_vec(&success(project(projection), watermark)?)
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         if body.len() <= PAGE_BYTES {
             return Response::builder()
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(body))
-                .map_err(|_| AppError::Internal);
+                .map_err(|_| Error::Internal);
         }
         if length <= 1 {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         length /= 2;
     }
 }
 
-fn cursor(value: String) -> Result<PageCursor, AppError> {
-    PageCursor::new(&value).map_err(|_| AppError::Internal)
+fn cursor(value: String) -> Result<PageCursor, Error> {
+    PageCursor::new(&value).map_err(|_| Error::Internal)
 }
 
-fn hash(value: &str) -> Result<ReportHash, AppError> {
-    ReportHash::new(value).map_err(|_| AppError::Internal)
+fn hash(value: &str) -> Result<ReportHash, Error> {
+    ReportHash::new(value).map_err(|_| Error::Internal)
 }
 
-fn resource(value: &str) -> Result<ResourceId, AppError> {
-    ResourceId::new(value).map_err(|_| AppError::Internal)
+fn resource(value: &str) -> Result<ResourceId, Error> {
+    ResourceId::new(value).map_err(|_| Error::Internal)
 }
 
-fn reference(value: app::ReportReference) -> Result<dto::ReportReference, AppError> {
+fn reference(value: app::ReportReference) -> Result<dto::ReportReference, Error> {
     Ok(dto::ReportReference {
         receipt_id: resource(value.receipt_id.as_str())?,
         sha256: hash(value.hash.as_str())?,
     })
 }
 
-fn stats(value: app::ArtifactStats) -> Result<dto::ArtifactStats, AppError> {
+fn stats(value: app::ArtifactStats) -> Result<dto::ArtifactStats, Error> {
     Ok(dto::ArtifactStats {
         byte_length: count(value.byte_length)?,
         total_code_points: count(value.total_code_points)?,
@@ -480,7 +480,7 @@ fn stats(value: app::ArtifactStats) -> Result<dto::ArtifactStats, AppError> {
 
 pub(in crate::entry) fn project_section(
     value: app::ReportSection,
-) -> Result<dto::ReportSection, AppError> {
+) -> Result<dto::ReportSection, Error> {
     Ok(dto::ReportSection {
         report: reference(value.report)?,
         text: value.text,
@@ -491,7 +491,7 @@ pub(in crate::entry) fn project_section(
     })
 }
 
-pub(in crate::entry) fn summary(value: app::ReportSummary) -> Result<dto::ReportSummary, AppError> {
+pub(in crate::entry) fn summary(value: app::ReportSummary) -> Result<dto::ReportSummary, Error> {
     Ok(dto::ReportSummary {
         reference: reference(value.reference)?,
         parent_receipt_id: value
@@ -509,12 +509,12 @@ pub(in crate::entry) fn summary(value: app::ReportSummary) -> Result<dto::Report
         finding_count: count(value.finding_count)?,
         change_count: count(value.change_count)?,
         published_at: Timestamp::from_unix_milliseconds(value.published_at_ms)
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
         stats: stats(value.stats)?,
     })
 }
 
-fn delivery(value: app::ReportDelivery) -> Result<dto::ReportDelivery, AppError> {
+fn delivery(value: app::ReportDelivery) -> Result<dto::ReportDelivery, Error> {
     Ok(dto::ReportDelivery {
         receipt_id: value
             .receipt_id
@@ -526,8 +526,8 @@ fn delivery(value: app::ReportDelivery) -> Result<dto::ReportDelivery, AppError>
     })
 }
 
-fn descriptor(value: Descriptor) -> Result<dto::Descriptor, AppError> {
-    let range = |range: app::SourceRange| -> Result<dto::SourceRange, AppError> {
+fn descriptor(value: Descriptor) -> Result<dto::Descriptor, Error> {
+    let range = |range: app::SourceRange| -> Result<dto::SourceRange, Error> {
         Ok(dto::SourceRange {
             offset: count(range.offset)?,
             length: count(range.length)?,
@@ -550,7 +550,7 @@ fn descriptor(value: Descriptor) -> Result<dto::Descriptor, AppError> {
             severity,
             blocking,
             // The panel reads only the findings a version shows, each with its card.
-            source: range(source.ok_or(AppError::Internal)?)?,
+            source: range(source.ok_or(Error::Internal)?)?,
             disposition: disposition.map(|value| {
                 Box::new(dto::FindingDisposition {
                     blocking: value.blocking,

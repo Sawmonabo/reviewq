@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{
     HistoryBookmark, HistorySession, NativeHistoryPage, NativeNavigation, NativePosition,
     NavigationQuery, PromptGroup, PromptPosition, PromptPreview, VisibleKind,
@@ -14,13 +14,13 @@ impl Codex {
         &self,
         session: HistorySession,
         query: NavigationQuery,
-    ) -> Result<NativeNavigation, AppError> {
+    ) -> Result<NativeNavigation, Error> {
         match query {
             NavigationQuery::Overview { groups, start } if (1..=64).contains(&groups) => {
                 let (mut position, mut ordinal, mut generation) = match start {
                     Some((start, generation)) => {
                         let HistoryBookmark::Rpc(position) = start.bookmark else {
-                            return Err(AppError::CursorExpired);
+                            return Err(Error::CursorExpired);
                         };
                         (position, start.next_ordinal, Some(generation))
                     }
@@ -61,7 +61,7 @@ impl Codex {
                     position = newer.clone();
                 }
                 Ok(NativeNavigation::Overview {
-                    generation: generation.ok_or(AppError::Internal)?,
+                    generation: generation.ok_or(Error::Internal)?,
                     total: ordinal - 1,
                     complete: next.is_none(),
                     groups: groups_found,
@@ -76,7 +76,7 @@ impl Codex {
                 generation,
             } if (1..=50).contains(&limit) && start.next_ordinal <= first => {
                 let HistoryBookmark::Rpc(mut position) = start.bookmark else {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 };
                 let mut ordinal = start.next_ordinal;
                 let mut generation = Some(generation);
@@ -102,7 +102,7 @@ impl Codex {
                             Some(position) => position,
                             None => {
                                 let (base, turn) =
-                                    page.within.as_ref().ok_or(AppError::Unavailable)?;
+                                    page.within.as_ref().ok_or(Error::Unavailable)?;
                                 let mut position = base.clone();
                                 position.within = Some(reviewq_core::history::TurnWindow {
                                     turn: turn.clone(),
@@ -138,13 +138,13 @@ impl Codex {
                     }
                 }
                 Ok(NativeNavigation::Previews {
-                    generation: generation.ok_or(AppError::Internal)?,
+                    generation: generation.ok_or(Error::Internal)?,
                     complete: next.is_none(),
                     items,
                     next,
                 })
             }
-            _ => Err(AppError::InvalidRequest),
+            _ => Err(Error::InvalidRequest),
         }
     }
 }
@@ -155,12 +155,12 @@ fn bookmark(next_ordinal: u64, position: NativePosition) -> PromptPosition {
         bookmark: HistoryBookmark::Rpc(position),
     }
 }
-fn bind_generation(current: &mut Option<String>, page: &NativeHistoryPage) -> Result<(), AppError> {
+fn bind_generation(current: &mut Option<String>, page: &NativeHistoryPage) -> Result<(), Error> {
     if current
         .as_ref()
         .is_some_and(|prior| prior != &page.generation)
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     current.get_or_insert_with(|| page.generation.clone());
     Ok(())
@@ -168,9 +168,9 @@ fn bind_generation(current: &mut Option<String>, page: &NativeHistoryPage) -> Re
 fn progress(
     current: &NativePosition,
     page: &NativeHistoryPage,
-) -> Result<Option<NativePosition>, AppError> {
+) -> Result<Option<NativePosition>, Error> {
     if page.newer.as_ref() == Some(current) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(page.newer.clone())
 }

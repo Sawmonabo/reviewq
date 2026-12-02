@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_protocol::api::transcripts::{
     ChildResultFailure, TranscriptAvailability, TranscriptResult, TranscriptResultResponse,
 };
@@ -39,7 +39,7 @@ pub(super) async fn read(
             Some(ChildResultFailure {
                 turn_id: failure.turn.clone(),
                 completed_at: Timestamp::from_unix_milliseconds(failure.completed_at_ms)
-                    .ok_or(AppError::Internal)?,
+                    .ok_or(Error::Internal)?,
                 followed_by_lead_report: report
                     .value
                     .report
@@ -55,7 +55,7 @@ pub(super) async fn read(
         .value
         != source.value
     {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let projection = Projection {
         endpoint: &entry.auth.endpoint,
@@ -73,7 +73,7 @@ pub(super) async fn read(
         Some(result) => (
             Some(
                 TranscriptGeneration::new(result.generation.as_str())
-                    .map_err(|_| AppError::Internal)?,
+                    .map_err(|_| Error::Internal)?,
             ),
             TranscriptAvailability::Available,
             result

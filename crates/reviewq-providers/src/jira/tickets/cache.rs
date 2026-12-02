@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::sources::{CommentOrder, TicketComment, TicketCommentPage, TicketOpening};
 use reviewq_protocol::ids::TicketKey;
 use tokio::sync::OnceCell;
@@ -45,10 +45,10 @@ impl Cache {
         order: CommentOrder,
         fetch: impl FnOnce() -> F,
         recheck: impl FnOnce(u64) -> Check,
-    ) -> Result<TicketOpening, AppError>
+    ) -> Result<TicketOpening, Error>
     where
-        F: Future<Output = Result<TicketOpening, AppError>>,
-        Check: Future<Output = Result<TicketCommentPage, AppError>>,
+        F: Future<Output = Result<TicketOpening, Error>>,
+        Check: Future<Output = Result<TicketCommentPage, Error>>,
     {
         let Some(load) = self.slot(Key {
             ticket,
@@ -65,7 +65,7 @@ impl Cache {
                 let expires = Instant::now() + LIFETIME;
                 let detail = fetch().await?;
                 let bytes = retained_bytes(&detail);
-                Ok::<_, AppError>(Cached {
+                Ok::<_, Error>(Cached {
                     detail,
                     expires,
                     bytes,

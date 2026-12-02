@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::settings as app;
 use reviewq_core::settings::scope::{Connection, Identity, JiraTokenType, Provider};
@@ -74,7 +75,7 @@ pub(super) async fn checkout_skills(
         .project_id
         .get()
         .try_into()
-        .map_err(|_| AppError::InvalidRequest)?;
+        .map_err(|_| Error::InvalidRequest)?;
     let saved = entry.store.read_credentials(actor.clone()).await?;
     let input = draft(
         dto::Provider::Gitlab,
@@ -95,7 +96,7 @@ pub(super) async fn checkout_skills(
         .await?;
     let skills = reader.skills(verified.root.clone()).await?;
     if skills.len() > 256 {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(Error::PayloadTooLarge.into());
     }
     let current = revision_snapshot(&entry, actor, expected).await?;
     Ok(Json(success(
@@ -106,7 +107,7 @@ pub(super) async fn checkout_skills(
                 .root
                 .as_path()
                 .to_str()
-                .ok_or(AppError::Internal)?
+                .ok_or(Error::Internal)?
                 .to_owned(),
             provider: request.provider,
             skills: skills
@@ -136,7 +137,7 @@ pub(super) async fn catalog(
         || suggestions
             && (request.q.is_some() || request.cursor.is_some() || !request.states.is_empty())
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let saved_reviewer_ids = if saved_reviewers {
         saved.value.scope.additional_reviewers.clone()
@@ -156,7 +157,7 @@ pub(super) async fn catalog(
             .as_ref()
             .is_some_and(|value| value.chars().take(201).count() > 200)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let draft = draft(request.provider, request.connection, request.token)?;
     let authority = app::source_authority(
@@ -175,7 +176,7 @@ pub(super) async fn catalog(
         &query.states,
         fingerprint.as_slice(),
     ))
-    .map_err(|_| AppError::Internal)?;
+    .map_err(|_| Error::Internal)?;
     let endpoint = &entry.auth.endpoint;
     if let Some(cursor) = &request.cursor {
         query.offset = endpoint.decode_cursor(&scope, cursor.as_str())?;
@@ -218,7 +219,7 @@ pub(super) async fn catalog(
         .next
         .map(|next| {
             let cursor = endpoint.encode_cursor(&scope, &next)?;
-            PageCursor::new(&cursor).map_err(|_| AppError::Internal)
+            PageCursor::new(&cursor).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let items = found
@@ -318,16 +319,16 @@ async fn revision_snapshot(
     entry: &Entry,
     actor: Actor,
     expected: Revision,
-) -> Result<Snapshot<app::Connections>, AppError> {
+) -> Result<Snapshot<app::Connections>, Error> {
     let current = entry.store.settings(actor).await?;
     if current.value.revision != expected {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(current)
 }
 
-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
-    serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }
 
 fn provider(value: dto::Provider) -> Provider {
@@ -341,7 +342,7 @@ fn draft(
     provider_value: dto::Provider,
     input: dto::ConnectionDraft,
     token: dto::TokenInput,
-) -> Result<app::DraftConnection, AppError> {
+) -> Result<app::DraftConnection, Error> {
     let connection = match input {
         dto::ConnectionDraft::Gitlab(value) => Connection::GitLab {
             origin: value.origin,
@@ -356,7 +357,7 @@ fn draft(
         },
     };
     if connection.provider() != provider(provider_value) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let token = match token {
         dto::TokenInput::Keep => app::TokenChange::Keep,
@@ -371,7 +372,7 @@ fn catalog_kind(
     kind: dto::CatalogKind,
     board: Option<ResourceId>,
     view: Option<dto::ProjectView>,
-) -> Result<app::CatalogKind, AppError> {
+) -> Result<app::CatalogKind, Error> {
     use app::{CatalogKind as Kind, ProjectView as View};
     let kind = match (kind, board, view) {
         (dto::CatalogKind::Projects, None, view) => Kind::Projects(match view {
@@ -386,12 +387,12 @@ fn catalog_kind(
         (dto::CatalogKind::Statuses, None, None) => Kind::Statuses,
         (dto::CatalogKind::Filters, None, None) => Kind::Filters,
         (dto::CatalogKind::Sprints, Some(board), None) => Kind::Sprints(parse(board.as_str())?),
-        _ => return Err(AppError::InvalidRequest),
+        _ => return Err(Error::InvalidRequest),
     };
     Ok(kind)
 }
 
-fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, AppError> {
+fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, Error> {
     let app::Connections {
         revision,
         gitlab,
@@ -410,7 +411,7 @@ fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, A
     let gitlab = match gitlab {
         Some(summary) => {
             let Connection::GitLab { origin } = summary.account.connection else {
-                return Err(AppError::Internal);
+                return Err(Error::Internal);
             };
             dto::GitlabConnection {
                 origin: Some(origin),
@@ -428,7 +429,7 @@ fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, A
                 token_type,
             } = summary.account.connection
             else {
-                return Err(AppError::Internal);
+                return Err(Error::Internal);
             };
             let token_type = match token_type {
                 JiraTokenType::Scoped => dto::TokenType::Scoped,
@@ -465,23 +466,23 @@ fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, A
     )
 }
 
-fn identity(value: Identity) -> Result<dto::Identity, AppError> {
+fn identity(value: Identity) -> Result<dto::Identity, Error> {
     Ok(dto::Identity {
         id: resource(value.id)?,
         label: value.label,
     })
 }
 
-fn resource(value: String) -> Result<ResourceId, AppError> {
-    ResourceId::new(&value).map_err(|_| AppError::Internal)
+fn resource(value: String) -> Result<ResourceId, Error> {
+    ResourceId::new(&value).map_err(|_| Error::Internal)
 }
 
-fn catalog_item(value: app::CatalogItem) -> Result<dto::CatalogItem, AppError> {
+fn catalog_item(value: app::CatalogItem) -> Result<dto::CatalogItem, Error> {
     let board_type = match value.board_type.as_deref() {
         Some("scrum") => Some(dto::BoardType::Scrum),
         Some("kanban") => Some(dto::BoardType::Kanban),
         None => None,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     Ok(dto::CatalogItem {
         id: resource(value.id)?,

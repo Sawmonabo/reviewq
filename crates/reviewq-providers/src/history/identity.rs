@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::HostProvider;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
@@ -17,7 +17,7 @@ pub(super) struct IdentityRecord {
     pub sidechain: bool,
 }
 
-pub(super) fn read(provider: HostProvider, source: impl Read) -> Result<IdentityRecord, AppError> {
+pub(super) fn read(provider: HostProvider, source: impl Read) -> Result<IdentityRecord, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(source));
     let mut proof = IdentityRecord::default();
     let mut kind = None;
@@ -53,12 +53,12 @@ pub(super) fn read(provider: HostProvider, source: impl Read) -> Result<Identity
     })?;
     reader.consume_trailing_whitespace().map_err(invalid)?;
     if provider == HostProvider::Codex && kind.as_deref() != Some("session_meta") {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(proof)
 }
 
-fn codex_parent<R: Read>(reader: &mut JsonStreamReader<R>) -> Result<Option<String>, AppError> {
+fn codex_parent<R: Read>(reader: &mut JsonStreamReader<R>) -> Result<Option<String>, Error> {
     if reader.peek().map_err(invalid)? != ValueType::Object {
         reader.skip_value().map_err(invalid)?;
         return Ok(None);

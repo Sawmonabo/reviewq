@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
@@ -10,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use super::{authorize, observations, preferences, revision};
 use crate::Core;
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::followups::{
@@ -31,7 +33,7 @@ impl FollowupCommands for Core {
         &self,
         actor: Actor,
         input: UpdatePreferences,
-    ) -> AppFuture<'_, Snapshot<Preferences>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             if input.concurrency.is_none() && input.automatic.is_none()
@@ -39,7 +41,7 @@ impl FollowupCommands for Core {
                     .concurrency
                     .is_some_and(|value| !(1..=8).contains(&value))
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .write(move |tx| save_preferences(tx, actor, input))
@@ -51,7 +53,7 @@ impl FollowupCommands for Core {
         &self,
         actor: Actor,
         input: MonitorReplay,
-    ) -> AppFuture<'_, Option<Snapshot<MonitorReceipt>>> {
+    ) -> BoxFuture<'_, Result<Option<Snapshot<MonitorReceipt>>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -77,7 +79,7 @@ impl FollowupCommands for Core {
         &self,
         actor: Actor,
         review: ReviewId,
-    ) -> AppFuture<'_, (MrIdentity, Revision)> {
+    ) -> BoxFuture<'_, Result<(MrIdentity, Revision), Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -95,7 +97,7 @@ impl FollowupCommands for Core {
         input: MonitorRequest,
         settings: Revision,
         observation: Option<WorkflowSnapshot>,
-    ) -> AppFuture<'_, Snapshot<MonitorReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<MonitorReceipt>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| monitor(tx, actor, input, settings, observation))
@@ -108,7 +110,7 @@ fn save_preferences(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: UpdatePreferences,
-) -> Result<Snapshot<Preferences>, AppError> {
+) -> Result<Snapshot<Preferences>, Error> {
     let db = &**tx;
     let key = actor_key(&actor);
     let mut digest = Sha256::new();
@@ -136,9 +138,9 @@ fn save_preferences(
     }
     let mut current = preferences(db)?;
     if current.revision != input.expected_revision {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
-    current.revision = current.revision.checked_add(1).ok_or(AppError::Internal)?;
+    current.revision = current.revision.checked_add(1).ok_or(Error::Internal)?;
     current.automatic = input.automatic.unwrap_or(current.automatic);
     current.concurrency = input.concurrency.unwrap_or(current.concurrency);
     db.execute(
@@ -158,9 +160,9 @@ fn save_preferences(
     snapshot(tx, current)
 }
 
-fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), AppError> {
+fn authorize_command(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     authorize(db, actor, review)
 }
@@ -169,8 +171,8 @@ fn validated_observation(
     db: &Connection,
     review: &ReviewId,
     observed: Option<WorkflowSnapshot>,
-) -> Result<WorkflowSnapshot, AppError> {
-    let value = observed.ok_or(AppError::Unavailable)?;
+) -> Result<WorkflowSnapshot, Error> {
+    let value = observed.ok_or(Error::Unavailable)?;
     let identity = identity_for_review(db, review)?;
     let (head, state): (String, String) = db.query_row(
         "SELECT head_sha, state FROM reviews WHERE review_id=?1",
@@ -183,7 +185,7 @@ fn validated_observation(
         || state != "open"
         || value.review.state != MergeRequestState::Open
     {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     Ok(value)
 }
@@ -194,7 +196,7 @@ fn replay(
     review: Option<&ReviewId>,
     submission: &SubmissionId,
     digest: &[u8; 32],
-) -> Result<Option<MonitorReceipt>, AppError> {
+) -> Result<Option<MonitorReceipt>, Error> {
     if let Some(review) = review {
         authorize_command(db, actor, review)?;
     }
@@ -212,7 +214,7 @@ fn replay(
         authorize_command(db, actor, &saved_review)?;
     }
     if !verify_replay(db, &key, MONITOR, submission, digest)? {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     }
     Ok(Some(MonitorReceipt {
         review: saved_review,
@@ -274,7 +276,7 @@ struct CurrentMonitor {
     policy_override: Option<bool>,
 }
 
-fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>, AppError> {
+fn current(db: &Connection, review: &ReviewId) -> Result<Option<CurrentMonitor>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT run_id, generation, state, binding_verified, reviewer_id, policy_override FROM followup_monitors WHERE review_id=?1",
     )?;
@@ -299,7 +301,7 @@ fn monitor(
     input: MonitorRequest,
     settings: Revision,
     observation: Option<WorkflowSnapshot>,
-) -> Result<Snapshot<MonitorReceipt>, AppError> {
+) -> Result<Snapshot<MonitorReceipt>, Error> {
     let db = &**tx;
     let digest = monitor_digest(&input);
     if let Some(previous) = replay(db, &actor, Some(&input.review), &input.submission, &digest)? {
@@ -312,14 +314,14 @@ fn monitor(
         .and_then(|value| value.transition_run.as_ref())
         && previous.as_ref().and_then(|value| value.run.as_deref()) != Some(run.as_str())
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if settings != settings_revision(db)?
         || input.expected_generation != previous.as_ref().map(|value| value.generation)
     {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let mut new_notifications = Vec::new();
     let mut changed = true;
     let (generation, state, batch_id) = match &input.command {
@@ -328,16 +330,16 @@ fn monitor(
             state,
             selections,
         } => {
-            let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
+            let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
             if lead.review_id() != &input.review {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             let observation = validated_observation(db, &input.review, observation)?;
             let reviewers = observations::monitored_reviewers(db, observation.authenticated_actor)?;
             if observation.reviewer_approval(&reviewers) != Some(false)
                 && *state == MonitorState::Enabled
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             let selected = observations::verified_threads(&observation, selections, &reviewers)?;
             new_notifications = crate::sqlite::notifications::gitlab::collect(
@@ -376,7 +378,7 @@ fn monitor(
             if same {
                 changed = observed_followups;
                 (
-                    previous.as_ref().ok_or(AppError::Internal)?.generation,
+                    previous.as_ref().ok_or(Error::Internal)?.generation,
                     *state,
                     None,
                 )
@@ -385,7 +387,7 @@ fn monitor(
                     .as_ref()
                     .map_or(revision(0)?, |value| value.generation)
                     .checked_add(1)
-                    .ok_or(AppError::Internal)?;
+                    .ok_or(Error::Internal)?;
                 db.execute(
                 "INSERT INTO followup_monitors(review_id, run_id, generation, state, policy_override,
                      binding_verified, updated_at_ms, reviewer_id, last_complete_observation_ms) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8)
@@ -428,7 +430,7 @@ fn monitor(
             }
         }
         MonitorCommand::Pause | MonitorCommand::Resume => {
-            let previous = previous.ok_or(AppError::NotFound)?;
+            let previous = previous.ok_or(Error::NotFound)?;
             let pause = matches!(input.command, MonitorCommand::Pause);
             if !pause {
                 let observation = validated_observation(db, &input.review, observation)?;
@@ -439,7 +441,7 @@ fn monitor(
                     || previous.reviewer_id.as_deref()
                         != Some(observation.authenticated_actor.to_string().as_str())
                 {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 observations::require_known_threads(
                     db,
@@ -457,7 +459,7 @@ fn monitor(
                 )?;
             }
             if pause && previous.state == MonitorState::Archived {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             let next = if pause {
                 MonitorState::Paused
@@ -472,7 +474,7 @@ fn monitor(
             (previous.generation, next, None)
         }
         MonitorCommand::ReviewNow => {
-            let previous = previous.ok_or(AppError::NotFound)?;
+            let previous = previous.ok_or(Error::NotFound)?;
             let live = validated_observation(db, &input.review, observation)?;
             let reviewers = observations::monitored_reviewers(db, live.authenticated_actor)?;
             if previous.state == MonitorState::Archived
@@ -481,14 +483,14 @@ fn monitor(
                 || previous.reviewer_id.as_deref()
                     != Some(live.authenticated_actor.to_string().as_str())
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             let run = previous
                 .run
                 .as_deref()
                 .map(parse)
                 .transpose()?
-                .ok_or(AppError::NotFound)?;
+                .ok_or(Error::NotFound)?;
             observations::require_known_threads(
                 db,
                 &input.review,

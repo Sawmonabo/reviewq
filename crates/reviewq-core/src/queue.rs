@@ -1,12 +1,14 @@
 //! Verified review observations and scoped selection reads.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{
     AgentSessionId, GitSha, ReceiptId, ReviewId, RunId, SessionKey, TicketKey,
 };
 
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::decisions::{Decision, Frontier};
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
@@ -48,11 +50,11 @@ pub struct ReviewSource {
 }
 
 impl ReviewSource {
-    pub fn web_url(&self) -> Result<String, AppError> {
+    pub fn web_url(&self) -> Result<String, Error> {
         let mut url =
-            url::Url::parse(self.identity.origin().as_str()).map_err(|_| AppError::Internal)?;
+            url::Url::parse(self.identity.origin().as_str()).map_err(|_| Error::Internal)?;
         url.path_segments_mut()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .extend(self.project_path.split('/'))
             .extend(["-", "merge_requests", &self.identity.iid().to_string()]);
         Ok(url.into())
@@ -73,12 +75,12 @@ pub struct SelectedLead {
 }
 
 impl SelectedLead {
-    pub fn new(review_id: ReviewId, lead: Option<LeadTarget>) -> Result<Self, AppError> {
+    pub fn new(review_id: ReviewId, lead: Option<LeadTarget>) -> Result<Self, Error> {
         if lead
             .as_ref()
             .is_some_and(|target| target.review_id() != &review_id)
         {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         Ok(Self { review_id, lead })
     }
@@ -94,33 +96,36 @@ impl SelectedLead {
 
 /// Direct lookup used by review bookmarks and the selected-run browser path.
 pub trait ReviewLookup: Send + Sync {
-    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> AppFuture<'_, ReviewId>;
+    fn review_by_mr(&self, actor: Actor, mr: MrIdentity) -> BoxFuture<'_, Result<ReviewId, Error>>;
 
     /// The stored review at `address` when the store can vouch that its path is the one
     /// GitLab gave at the last refresh: the last refresh under the current settings
     /// succeeded, the review is the only stored row with that origin, path and IID, and it
     /// is open and discovered in a configured project. `None` otherwise, so the caller asks
     /// the source.
-    fn known_review(&self, address: MergeRequestAddress) -> AppFuture<'_, Option<ReviewSource>>;
+    fn known_review(
+        &self,
+        address: MergeRequestAddress,
+    ) -> BoxFuture<'_, Result<Option<ReviewSource>, Error>>;
 
     fn authorized_source(
         &self,
         actor: Actor,
         review: ReviewId,
-    ) -> AppFuture<'_, Snapshot<(Revision, ReviewSource)>>;
+    ) -> BoxFuture<'_, Result<Snapshot<(Revision, ReviewSource)>, Error>>;
 
     fn registered_session(
         &self,
         actor: Actor,
         session: SessionKey,
-    ) -> AppFuture<'_, Option<SessionTarget>>;
+    ) -> BoxFuture<'_, Result<Option<SessionTarget>, Error>>;
 
     fn run_for_session(
         &self,
         actor: Actor,
         review: ReviewId,
         session: SessionKey,
-    ) -> AppFuture<'_, RunId>;
+    ) -> BoxFuture<'_, Result<RunId, Error>>;
 
     /// A page of the reviews `filter` selects. A non-empty `search` also requires the text the
     /// dashboard's queue search matches, or the title of a finding a published version of one
@@ -132,7 +137,7 @@ pub trait ReviewLookup: Send + Sync {
         search: String,
         offset: u32,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ManagementReviews>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ManagementReviews>, Error>>;
 
     fn management_runs(
         &self,
@@ -140,7 +145,7 @@ pub trait ReviewLookup: Send + Sync {
         review: ReviewId,
         offset: u32,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ManagementRuns>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ManagementRuns>, Error>>;
 
     /// An explicit missing or foreign run always returns scoped not-found.
     fn resolve_selection(
@@ -148,7 +153,7 @@ pub trait ReviewLookup: Send + Sync {
         actor: Actor,
         review_id: ReviewId,
         run_id: Option<RunId>,
-    ) -> AppFuture<'_, Snapshot<SelectedLead>>;
+    ) -> BoxFuture<'_, Result<Snapshot<SelectedLead>, Error>>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -349,14 +354,17 @@ pub struct RunDetail {
 }
 
 pub trait QueueStore: Send + Sync {
-    fn queue_readiness(&self, actor: Actor) -> AppFuture<'_, Snapshot<QueueReadiness>>;
+    fn queue_readiness(
+        &self,
+        actor: Actor,
+    ) -> BoxFuture<'_, Result<Snapshot<QueueReadiness>, Error>>;
     fn read_queue(
         &self,
         actor: Actor,
         filter: QueueFilter,
         after: Option<QueuePosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<QueuePage>>;
+    ) -> BoxFuture<'_, Result<Snapshot<QueuePage>, Error>>;
 
     fn read_review(
         &self,
@@ -364,7 +372,7 @@ pub trait QueueStore: Send + Sync {
         review_id: ReviewId,
         after: Option<RunPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ReviewOverview>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ReviewOverview>, Error>>;
 
     fn read_run(
         &self,
@@ -372,7 +380,7 @@ pub trait QueueStore: Send + Sync {
         run_id: RunId,
         after: Option<SessionPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<RunDetail>>;
+    ) -> BoxFuture<'_, Result<Snapshot<RunDetail>, Error>>;
 }
 
 pub struct QueueReadiness {

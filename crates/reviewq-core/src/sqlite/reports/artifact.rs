@@ -3,7 +3,7 @@
 use reviewq_protocol::ids::ReportHash;
 use rusqlite::{Connection, params};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::reports::{ArtifactStats, CHUNK_BYTES};
 
 /// Writes `text` as artifact `artifact`: one row with its hash and statistics, then its
@@ -15,7 +15,7 @@ pub(crate) fn write(
     text: &str,
     hash: &ReportHash,
     stats: &ArtifactStats,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     db.prepare_cached(
         "INSERT INTO artifacts(artifact_id, sha256, byte_length, total_code_points, line_count,
            max_line_bytes) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
@@ -64,6 +64,6 @@ fn chunks(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn db_int(value: u64) -> Result<i64, AppError> {
-    i64::try_from(value).map_err(|_| AppError::Internal)
+fn db_int(value: u64) -> Result<i64, Error> {
+    i64::try_from(value).map_err(|_| Error::Internal)
 }

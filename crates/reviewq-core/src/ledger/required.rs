@@ -9,9 +9,9 @@
 use reviewq_protocol::api::reports::Publication;
 use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::{LedgerSnapshot, NoteSection, SnapshotFinding};
-use crate::access::FieldError;
 use crate::ledger::rules::untouched_findings;
 
 /// The notes a first version or a full review needs before it publishes, in report order.

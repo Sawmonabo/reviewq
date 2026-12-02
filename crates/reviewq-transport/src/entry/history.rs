@@ -4,7 +4,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use drawing_hints::InlineDisplay;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::history::{
     FilePosition, HistorySession, NativeHistoryPage, NativePosition, QuestionOutcome, ToolState,
     TurnWindow, VisibleEntry, VisibleKind, VisiblePart, VisiblePartKind,
@@ -169,10 +170,10 @@ pub(super) async fn read(
     query: HistoryQuery,
     byte_limit: usize,
     drawing_entry: Option<(&Arc<Entry>, Option<ReportHash>)>,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<Vec<u8>, Error> {
     let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
     if !(1..=100).contains(&limit) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let around: Option<InputId> = query
         .around_id
@@ -182,7 +183,7 @@ pub(super) async fn read(
     if (around.is_some() && (query.cursor.is_some() || query.direction.is_some()))
         || (query.locator.is_some() && around.is_none())
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let endpoint = &entry.auth.endpoint;
     let display = drawing_entry.map(|(entry, font)| InlineDisplay {
@@ -219,7 +220,7 @@ pub(super) async fn read(
             || cursor.byte_limit != byte_limit
             || requested_newer.is_some_and(|value| Some(value) != cursor_newer)
     }) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let lead = entry
         .store
@@ -262,7 +263,7 @@ pub(super) async fn read(
         .await;
         let (mut result, reset) = match current {
             Ok(current) => (current, false),
-            Err(AppError::CursorExpired) if anchor.is_some() && exact_turn.is_none() => (
+            Err(Error::CursorExpired) if anchor.is_some() && exact_turn.is_none() => (
                 around_page(entry, lead.value.clone(), &around, None, jump_limit).await?,
                 true,
             ),
@@ -278,7 +279,7 @@ pub(super) async fn read(
                         .any(|part| matches!(&part.kind, VisiblePartKind::UserQuestion { .. }))
             })
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         bind_observed_turns(entry, actor.clone(), lead.value, &mut result).await?;
         return encode(
@@ -300,7 +301,7 @@ pub(super) async fn read(
         {
             page
         }
-        Ok(_) | Err(AppError::CursorExpired) if cursor.is_some() => {
+        Ok(_) | Err(Error::CursorExpired) if cursor.is_some() => {
             reset = true;
             native_page(entry, lead.value.clone(), first, limit).await?
         }
@@ -327,7 +328,7 @@ async fn bind_observed_turns(
     actor: Actor,
     source: HistorySession,
     page: &mut NativeHistoryPage,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let inputs = page
         .entries
         .iter()
@@ -344,7 +345,7 @@ async fn bind_observed_turns(
             )
             .await?;
         if current.value != source {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         return Ok(());
     }
@@ -366,7 +367,7 @@ async fn around_page(
     id: &InputId,
     anchor: Option<(String, reviewq_core::history::HistoryBookmark)>,
     limit: u16,
-) -> Result<NativeHistoryPage, AppError> {
+) -> Result<NativeHistoryPage, Error> {
     use reviewq_core::history::{HistoryBookmark, SourceAnchor};
     if let Some((generation, HistoryBookmark::Rpc(position))) = anchor.as_ref() {
         if entry
@@ -375,12 +376,12 @@ async fn around_page(
             .await?
             .is_some()
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         return entry
             .host
             .as_ref()
-            .ok_or(AppError::Unavailable)?
+            .ok_or(Error::Unavailable)?
             .history_around(
                 session,
                 id.clone(),
@@ -391,7 +392,7 @@ async fn around_page(
     }
     let file = anchor
         .map(|(generation, bookmark)| {
-            Ok::<_, AppError>(SourceAnchor {
+            Ok::<_, Error>(SourceAnchor {
                 generation,
                 file: bookmark.into_file()?,
             })
@@ -405,12 +406,12 @@ async fn around_page(
         return Ok(result);
     }
     if file.is_some() {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     entry
         .host
         .as_ref()
-        .ok_or(AppError::Unavailable)?
+        .ok_or(Error::Unavailable)?
         .history_around(session, id.clone(), None, limit)
         .await
 }
@@ -420,7 +421,7 @@ async fn native_page(
     session: HistorySession,
     position: NativePosition,
     limit: u16,
-) -> Result<NativeHistoryPage, AppError> {
+) -> Result<NativeHistoryPage, Error> {
     if let Some(page) = entry
         .file_history
         .page(session.clone(), position.clone(), limit)
@@ -428,7 +429,7 @@ async fn native_page(
     {
         return Ok(page);
     }
-    let host = entry.host.as_ref().ok_or(AppError::Unavailable)?;
+    let host = entry.host.as_ref().ok_or(Error::Unavailable)?;
     host.history(session, position, limit).await
 }
 
@@ -452,14 +453,14 @@ fn encode(
     history: NativeHistoryPage,
     reset: bool,
     trim: Trim<'_>,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<Vec<u8>, Error> {
     let (endpoint, run, session) = (projection.endpoint, projection.run, projection.session);
     let cursor = |position: Option<NativePosition>| {
         position
             .map(|position| {
                 let witness = Cursor::new(run, session, &history.generation, budget, position);
                 TranscriptCursor::new(&endpoint.encode_cursor(CURSOR, &witness)?)
-                    .map_err(|_| AppError::Internal)
+                    .map_err(|_| Error::Internal)
             })
             .transpose()
     };
@@ -475,7 +476,7 @@ fn encode(
             run_id: run.clone(),
             session_key: session.clone(),
             generation: TranscriptGeneration::new(history.generation.as_str())
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             availability: TranscriptAvailability::Available,
             reset,
             retry_after_ms: None,
@@ -490,7 +491,7 @@ fn encode(
                 cursor(history.older_after_trim(first))?,
                 cursor(history.newer_after_trim(last))?,
             )
-            .ok_or(AppError::Internal)?,
+            .ok_or(Error::Internal)?,
         };
         let result = TranscriptPageResponse::new(data, event).encode_bounded(budget.1);
         match result {
@@ -522,11 +523,11 @@ fn encode(
                     })
                     .map_or(0, |entry| entry.parts.len().min(part_limit));
                 if count <= 1 {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
                 part_limit = count.div_ceil(2);
             }
-            Err(TranscriptPageEncodeError::Serialization(_)) => return Err(AppError::Internal),
+            Err(TranscriptPageEncodeError::Serialization(_)) => return Err(Error::Internal),
         }
     }
 }
@@ -536,14 +537,14 @@ fn encode_entry(
     entry: &VisibleEntry,
     generation: &str,
     part_limit: usize,
-) -> Result<TranscriptItem, AppError> {
+) -> Result<TranscriptItem, Error> {
     let (endpoint, run, session) = (projection.endpoint, projection.run, projection.session);
     let end = entry
         .text
         .char_indices()
         .nth(512)
         .map_or(entry.text.len(), |(offset, _)| offset);
-    let text = TranscriptText::new(&entry.text[..end]).ok_or(AppError::Internal)?;
+    let text = TranscriptText::new(&entry.text[..end]).ok_or(Error::Internal)?;
     let mut part = match entry.kind {
         VisibleKind::User => TranscriptPart::UserPrompt {
             native_index: None,
@@ -571,14 +572,14 @@ fn encode_entry(
                 .content
                 .as_ref()
                 .and_then(reviewq_core::history::ContentReference::file)
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             Some(parts::cursor(endpoint, run, session, file, first)?)
         }
         None => None,
     };
     Ok(TranscriptItem {
         parts_cursor,
-        entry_id: TranscriptItemId::new(entry.id.as_str()).map_err(|_| AppError::Internal)?,
+        entry_id: TranscriptItemId::new(entry.id.as_str()).map_err(|_| Error::Internal)?,
         message_id: entry
             .delivery_id
             .as_ref()
@@ -603,7 +604,7 @@ fn encode_entry(
                     if let Some(display) = &projection.display {
                         display.entry(&mut projected, entry, generation, Some(part));
                     }
-                    Ok::<_, AppError>(projected)
+                    Ok::<_, Error>(projected)
                 })
                 .collect::<Result<_, _>>()?
         },
@@ -622,8 +623,8 @@ fn visible_part(
     run: &RunId,
     session: &SessionKey,
     part: &VisiblePart,
-) -> Result<TranscriptPart, AppError> {
-    let text = TranscriptText::new(part.text.as_str()).ok_or(AppError::Internal)?;
+) -> Result<TranscriptPart, Error> {
+    let text = TranscriptText::new(part.text.as_str()).ok_or(Error::Internal)?;
     let content_ref = part
         .content
         .as_ref()
@@ -642,7 +643,7 @@ fn visible_part(
             outcome,
         } => TranscriptPart::UserQuestion {
             native_index: SafeCount::new(u64::from(part.native_index)),
-            request_id: ResourceId::new(request.as_str()).map_err(|_| AppError::Internal)?,
+            request_id: ResourceId::new(request.as_str()).map_err(|_| Error::Internal)?,
             questions: questions
                 .iter()
                 .filter(|question| !question.secret)
@@ -686,7 +687,7 @@ fn visible_part(
             state,
         } => TranscriptPart::ToolCall {
             native_index: SafeCount::new(u64::from(part.native_index)),
-            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| AppError::Internal)?,
+            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
             name: name.clone(),
             label,
             state: tool_state(*state),
@@ -695,7 +696,7 @@ fn visible_part(
         },
         VisiblePartKind::ToolResult { call, state } => TranscriptPart::ToolResult {
             native_index: SafeCount::new(u64::from(part.native_index)),
-            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| AppError::Internal)?,
+            call_id: TranscriptItemId::new(call.as_str()).map_err(|_| Error::Internal)?,
             state: tool_state(*state),
             text,
             content_ref,
@@ -750,8 +751,8 @@ impl Cursor {
         }
     }
 
-    fn native_position(&self) -> Result<NativePosition, AppError> {
-        let parse = |raw: &str| raw.parse().map_err(|_| AppError::CursorExpired);
+    fn native_position(&self) -> Result<NativePosition, Error> {
+        let parse = |raw: &str| raw.parse().map_err(|_| Error::CursorExpired);
         Ok(NativePosition {
             cursor: self.native.clone(),
             ascending: self.ascending,
@@ -761,14 +762,14 @@ impl Cursor {
                 .within
                 .as_ref()
                 .map(|w| {
-                    Ok::<_, AppError>(TurnWindow {
+                    Ok::<_, Error>(TurnWindow {
                         turn: parse(&w.turn)?,
                         forward: w.forward,
                         item_cursor: w.item_cursor.clone(),
                         item_anchor: w
                             .item_anchor
                             .as_deref()
-                            .map(|id| id.parse().map_err(|_| AppError::CursorExpired))
+                            .map(|id| id.parse().map_err(|_| Error::CursorExpired))
                             .transpose()?,
                     })
                 })

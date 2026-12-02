@@ -1,5 +1,5 @@
 use regex::bytes::{Regex, RegexBuilder};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     PatchBytes, PatchFile, PatchMetrics, PatchSearchCursor, PatchSearchMatch, PatchSearchPage,
     PatchSearchRequest,
@@ -60,11 +60,11 @@ impl GitLab {
         &self,
         source: MrIdentity,
         request: PatchSearchRequest,
-    ) -> Result<PatchSearchPage, AppError> {
+    ) -> Result<PatchSearchPage, Error> {
         let visible = request
             .visible_file
             .as_deref()
-            .map(|id| ordinal(id).ok_or(AppError::InvalidRequest))
+            .map(|id| ordinal(id).ok_or(Error::InvalidRequest))
             .transpose()?;
         let mut position = request.cursor.unwrap_or(PatchSearchCursor {
             page: u32::from(visible.is_none()),
@@ -83,7 +83,7 @@ impl GitLab {
             pattern: RegexBuilder::new(&regex::escape(&request.query))
                 .case_insensitive(true)
                 .build()
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             // Unicode simple folding preserves scalar count but can change UTF-8 width.
             pattern_bytes: 4 * request.query.chars().count(),
             resume_file: position.ordinal,
@@ -95,7 +95,7 @@ impl GitLab {
         };
         let visible_pass = position.page == 0;
         let first = if visible_pass {
-            visible.ok_or(AppError::CursorExpired)?
+            visible.ok_or(Error::CursorExpired)?
         } else {
             first_ordinal(position.page, FILES_PER_PAGE)?
         };
@@ -104,10 +104,7 @@ impl GitLab {
             let key = Key {
                 source: source.clone(),
                 revision: revision.id.clone(),
-                file: search
-                    .required_file
-                    .clone()
-                    .ok_or(AppError::CursorExpired)?,
+                file: search.required_file.clone().ok_or(Error::CursorExpired)?,
             };
             let known = if let Some(patch) = self.patches.leased_patch(&key).await {
                 Some(patch)
@@ -162,7 +159,7 @@ impl GitLab {
             && (ordinal - 1 + batch.files < position.ordinal
                 || (visible_pass && !batch.checked_visible))
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         position.partial |= batch.partial;
         position.checked_visible |= batch.checked_visible;
@@ -227,7 +224,7 @@ impl GitLab {
         page: u32,
         limit: u16,
         search: &SearchPage,
-    ) -> Result<(Option<SearchBatch>, Option<u32>), AppError> {
+    ) -> Result<(Option<SearchBatch>, Option<u32>), Error> {
         let first = first_ordinal(page, limit)?;
         let search = search.clone();
         let (batch, next) = self
@@ -237,11 +234,11 @@ impl GitLab {
             .await?;
         let batch = match batch {
             Ok(batch) => batch,
-            Err(AppError::PayloadTooLarge) => return Ok((None, next)),
+            Err(Error::PayloadTooLarge) => return Ok((None, next)),
             Err(error) => return Err(error),
         };
         if next.is_some() && batch.files != u32::from(limit) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok((Some(batch), next))
     }
@@ -271,12 +268,12 @@ impl SearchBatch {
         search: &SearchPage,
         ordinal: u32,
         patch: PatchBytes,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let mut batch = Self {
             files: 1,
             ..Self::default()
         };
-        let metrics = patch.file.metrics.clone().ok_or(AppError::Unavailable)?;
+        let metrics = patch.file.metrics.clone().ok_or(Error::Unavailable)?;
         let mut rows = search.rows(ordinal, batch.remaining());
         let mut offset = 0;
         while offset < metrics.byte_length {
@@ -297,7 +294,7 @@ impl SearchBatch {
         Ok(batch)
     }
 
-    pub(super) fn add(&mut self, query: &SearchPage, result: FileSearch) -> Result<(), AppError> {
+    pub(super) fn add(&mut self, query: &SearchPage, result: FileSearch) -> Result<(), Error> {
         let FileSearch {
             file,
             metrics,
@@ -319,7 +316,7 @@ impl SearchBatch {
                 .is_some_and(|tag| *tag != metrics.etag)
                 || query.resume_id.as_ref().is_some_and(|id| *id != file.id))
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         if file.availability == PatchAvailability::Binary {
             return Ok(());

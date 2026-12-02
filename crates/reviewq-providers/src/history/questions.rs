@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::SourceAnchor;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
@@ -114,7 +114,7 @@ pub(super) fn read(
     known: &[ObservedAsyncQuestion],
     request: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<Vec<QuestionForm>, AppError> {
+) -> Result<Vec<QuestionForm>, Error> {
     let generation = file::generation(source)?;
     let length = length(source)?;
     let mut lines = file::Lines::new(&source.file, cancel);
@@ -189,7 +189,7 @@ pub(super) fn observe(
     started_at_ms: i64,
     known: &[ObservedAsyncQuestion],
     cancel: &AtomicBool,
-) -> Result<Vec<ObservedAsyncQuestion>, AppError> {
+) -> Result<Vec<ObservedAsyncQuestion>, Error> {
     let generation = file::generation(source)?;
     let complete = end(source, length(source)?, cancel)?;
     let mut evidence: Vec<_> = recent(source, cancel, &generation, complete)?
@@ -224,7 +224,7 @@ pub(super) fn native_locations(
     source: &Source,
     wanted: &[(TurnId, InputId)],
     cancel: &AtomicBool,
-) -> Result<HashMap<(TurnId, InputId), SourceAnchor>, AppError> {
+) -> Result<HashMap<(TurnId, InputId), SourceAnchor>, Error> {
     let generation = file::generation(source)?;
     let mut found = HashMap::new();
     let mut budget = NATIVE_LOCATOR_BYTES;
@@ -266,21 +266,21 @@ pub(super) fn prove(
     source: &Source,
     evidence: &ObservedAsyncQuestion,
     cancel: &AtomicBool,
-) -> Result<QuestionForm, AppError> {
+) -> Result<QuestionForm, Error> {
     let generation = file::generation(source)?;
     if evidence.state != QuestionStatus::Pending {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     if evidence.key.anchor.generation != generation {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let complete = length(source)?;
     if !file::boundary(&source.file, complete)? {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let mut lines = file::Lines::new(&source.file, cancel);
-    let found = exact(source, &mut lines, &generation, complete, evidence)?
-        .ok_or(AppError::StaleRevision)?;
+    let found =
+        exact(source, &mut lines, &generation, complete, evidence)?.ok_or(Error::StaleRevision)?;
     let state = if answered_after(source, &mut lines, complete, &evidence.key)? {
         QuestionStatus::Answered
     } else {
@@ -289,15 +289,15 @@ pub(super) fn prove(
     Ok(found.located(source, state))
 }
 
-fn length(source: &Source) -> Result<u64, AppError> {
+fn length(source: &Source) -> Result<u64, Error> {
     Ok(source
         .file
         .metadata()
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
         .len())
 }
 
-fn end(source: &Source, length: u64, cancel: &AtomicBool) -> Result<u64, AppError> {
+fn end(source: &Source, length: u64, cancel: &AtomicBool) -> Result<u64, Error> {
     let mut budget = PROOF_BYTES;
     file::end_of_line(&source.file, length, &mut budget, cancel)
 }
@@ -308,7 +308,7 @@ fn exact(
     generation: &str,
     length: u64,
     evidence: &ObservedAsyncQuestion,
-) -> Result<Option<Observation>, AppError> {
+) -> Result<Option<Observation>, Error> {
     let start = evidence.key.anchor.opening;
     if start >= length || !file::boundary(&source.file, start)? {
         return Ok(None);
@@ -316,7 +316,7 @@ fn exact(
     let mut budget = ASYNC_FORM_BYTES;
     let end = match lines.next(start, length, &mut budget) {
         Ok(end) => end,
-        Err(AppError::PayloadTooLarge) => return Ok(None),
+        Err(Error::PayloadTooLarge) => return Ok(None),
         Err(error) => return Err(error),
     };
     let bytes = raw_record(lines, start, end, ASYNC_FORM_BYTES)?;
@@ -341,7 +341,7 @@ fn recent(
     cancel: &AtomicBool,
     generation: &str,
     complete: u64,
-) -> Result<Vec<Observation>, AppError> {
+) -> Result<Vec<Observation>, Error> {
     let mut output = Vec::new();
     let mut answers = HashSet::new();
     let mut seen = HashSet::new();
@@ -354,7 +354,7 @@ fn recent(
         }
         let start = match lines.previous(offset - 1, &mut budget) {
             Ok(start) => start,
-            Err(AppError::PayloadTooLarge) => break,
+            Err(Error::PayloadTooLarge) => break,
             Err(error) => return Err(error),
         };
         if offset - start <= ANSWER_BYTES {
@@ -382,10 +382,10 @@ fn answered_after(
     lines: &mut file::Lines<'_>,
     complete: u64,
     key: &QuestionKey,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let mut proof = ReplyProof::new(key);
     check_replies(source, lines, complete, std::slice::from_mut(&mut proof))?;
-    proof.answered.ok_or(AppError::Unavailable)
+    proof.answered.ok_or(Error::Unavailable)
 }
 
 fn check_replies(
@@ -393,7 +393,7 @@ fn check_replies(
     lines: &mut file::Lines<'_>,
     complete: u64,
     proofs: &mut [ReplyProof],
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let mut offset = complete;
     let mut budget = PROOF_BYTES;
     for _ in 0..PROOF_RECORDS {
@@ -426,7 +426,7 @@ fn check_replies(
         }
         offset = start;
     }
-    Err(AppError::Unavailable)
+    Err(Error::Unavailable)
 }
 
 fn answer_address(bytes: &[u8], source: &Source) -> Option<String> {
@@ -453,20 +453,15 @@ fn address(key: &QuestionKey) -> String {
     format!("{}:{}", key.turn, key.item)
 }
 
-fn raw_record(
-    lines: &file::Lines<'_>,
-    start: u64,
-    end: u64,
-    limit: u64,
-) -> Result<Vec<u8>, AppError> {
+fn raw_record(lines: &file::Lines<'_>, start: u64, end: u64, limit: u64) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     lines
         .input(start, end)
         .take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
     if bytes.len() as u64 > limit {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     Ok(bytes)
 }

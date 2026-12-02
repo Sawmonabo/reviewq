@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
+use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_utils::fs::AbsolutePath;
 
 mod attention;
@@ -28,6 +30,17 @@ pub use hook_trust::{HookRevocation, approve_hooks, revoke_hooks};
 /// ReviewQ installs, and the name Codex reports its startup under.
 pub const MCP_SERVER: &str = "reviewq";
 
+/// Codex answered with an error or a reply ReviewQ cannot read, so asking again gets the same
+/// answer.
+const UNUSABLE: Error = Error::Provider(ProviderProblem {
+    provider: "codex",
+    kind: ProblemKind::Unusable,
+    message: Cow::Borrowed(
+        "Codex answered with an error or a reply ReviewQ cannot read. Check that Codex and ReviewQ are up to date.",
+    ),
+    retry_after: None,
+});
+
 pub struct Codex {
     executable: PathBuf,
     profile: AbsolutePath,
@@ -49,14 +62,12 @@ impl Codex {
         executable: PathBuf,
         profile: PathBuf,
         turn_settings: Option<(String, String)>,
-    ) -> Result<Self, AppError> {
-        let executable = executable
-            .canonicalize()
-            .map_err(|_| AppError::Unavailable)?;
+    ) -> Result<Self, Error> {
+        let executable = executable.canonicalize().map_err(|_| Error::Unavailable)?;
         if !executable.is_file() {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
-        let profile = profile.canonicalize().map_err(|_| AppError::Unavailable)?;
+        let profile = profile.canonicalize().map_err(|_| Error::Unavailable)?;
         let owner = connection::home_owner(&profile)?;
         if turn_settings.as_ref().is_some_and(|(model, effort)| {
             model.is_empty()
@@ -67,7 +78,7 @@ impl Codex {
                     "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
                 )
         }) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self {
             connection: connection::Connection::new(executable.clone(), profile.clone(), owner),
@@ -77,7 +88,7 @@ impl Codex {
             last_hook_check: Default::default(),
             question_proofs: tokio::sync::Semaphore::new(4),
             capacity: tokio::sync::Mutex::new(None),
-            profile: AbsolutePath::from_canonical(profile).map_err(|_| AppError::InvalidRequest)?,
+            profile: AbsolutePath::from_canonical(profile).map_err(|_| Error::InvalidRequest)?,
             turn_settings,
             turn_lookups: turn_lookup::TurnLookups::default(),
             document: Default::default(),

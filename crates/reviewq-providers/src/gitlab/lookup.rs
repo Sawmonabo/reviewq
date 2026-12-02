@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use percent_encoding::percent_decode_str;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::git_hosting::MrIdentity;
 use reviewq_core::queue::ReviewSource;
 use reviewq_core::sources::{
@@ -36,25 +36,25 @@ impl GitLab {
     pub(super) async fn read_authenticated_review_head(
         &self,
         identity: MrIdentity,
-    ) -> Result<AuthenticatedReviewHead, AppError> {
+    ) -> Result<AuthenticatedReviewHead, Error> {
         if identity.origin() != &self.identity {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let actor = self.observe_authenticated_actor().await?;
         if self.account.is_some_and(|expected| expected != actor) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let payload = self
             .merge_request_payload(&identity.project_id().to_string(), identity.iid())
             .await?;
         let row: MergeRequestHead =
-            serde_json::from_slice(&payload).map_err(|_| AppError::Unavailable)?;
+            serde_json::from_slice(&payload).map_err(|_| Error::Unavailable)?;
         if row.project_id != identity.project_id().get() || row.iid != identity.iid().get() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(AuthenticatedReviewHead {
             identity,
-            head_sha: row.sha.parse().map_err(|_| AppError::Unavailable)?,
+            head_sha: row.sha.parse().map_err(|_| Error::Unavailable)?,
             state: merge_request_state(&row.state)?,
             authenticated_actor: actor,
         })
@@ -64,12 +64,12 @@ impl GitLab {
         &self,
         projects: Vec<ConfiguredProject>,
         url: String,
-    ) -> Result<UnverifiedTrack, AppError> {
+    ) -> Result<UnverifiedTrack, Error> {
         if url.len() > 2_048 || url.trim() != url {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let Target::Web(url) = Target::parse(&url)? else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         let (path, iid) = self.web_address(&url)?;
         let projects = projects
@@ -87,18 +87,18 @@ impl GitLab {
     }
 
     /// Checks and reads a `resolve` target without a provider call.
-    pub(super) fn named(&self, target: &str) -> Result<ReviewTarget, AppError> {
+    pub(super) fn named(&self, target: &str) -> Result<ReviewTarget, Error> {
         if target.len() > 2_048 || target.is_empty() || target.trim() != target {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let (path, iid) = match Target::parse(target)? {
             Target::Ticket(key) => {
                 // Only a key Jira could issue: the stored history keeps no other, so a key
                 // such as `ABC-0123` would be looked for among open merge requests alone.
                 if !crate::jira::valid_issue_key(&key) {
-                    return Err(AppError::InvalidRequest);
+                    return Err(Error::InvalidRequest);
                 }
-                let key = key.parse().map_err(|_| AppError::InvalidRequest)?;
+                let key = key.parse().map_err(|_| Error::InvalidRequest)?;
                 return Ok(ReviewTarget::Ticket(key));
             }
             Target::Web(url) => {
@@ -118,9 +118,9 @@ impl GitLab {
         &self,
         projects: Vec<ConfiguredProject>,
         address: MergeRequestAddress,
-    ) -> Result<ReviewSource, AppError> {
+    ) -> Result<ReviewSource, Error> {
         if address.origin != self.identity {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let projects = projects
             .into_iter()
@@ -139,35 +139,35 @@ impl GitLab {
         projects: Vec<ProjectId>,
         path: &str,
         iid: MergeRequestIid,
-    ) -> Result<(ProjectId, MergeRequest), AppError> {
+    ) -> Result<(ProjectId, MergeRequest), Error> {
         if projects.is_empty() || !valid_path(path) {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let row = match self.merge_request_at(path, iid).await {
             Ok(row) => row,
-            Err(AppError::NotFound) => return Err(AppError::NotFound),
+            Err(Error::NotFound) => return Err(Error::NotFound),
             Err(error) => {
                 // A project that is unreadable, renamed or not configured stays not found, as
                 // when its project was read first; only then does the failure stand.
                 let project = self.project_by_path(path).await?;
-                let id = ProjectId::try_from(project.id).map_err(|_| AppError::Unavailable)?;
+                let id = ProjectId::try_from(project.id).map_err(|_| Error::Unavailable)?;
                 if project.path_with_namespace != path || !projects.contains(&id) {
-                    return Err(AppError::NotFound);
+                    return Err(Error::NotFound);
                 }
                 return Err(error);
             }
         };
-        let id = ProjectId::try_from(row.project_id).map_err(|_| AppError::Unavailable)?;
+        let id = ProjectId::try_from(row.project_id).map_err(|_| Error::Unavailable)?;
         if !projects.contains(&id) || project_path(&row)? != path {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         Ok((id, row))
     }
 
-    pub(super) async fn project_by_path(&self, path: &str) -> Result<Project, AppError> {
+    pub(super) async fn project_by_path(&self, path: &str) -> Result<Project, Error> {
         let mut url = self.url("api/v4/projects/")?;
         url.path_segments_mut()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .pop_if_empty()
             .push(path);
         self.project_metadata(url).await
@@ -177,10 +177,10 @@ impl GitLab {
         &self,
         project: ProjectId,
         iid: MergeRequestIid,
-    ) -> Result<MergeRequest, AppError> {
+    ) -> Result<MergeRequest, Error> {
         let row = self.merge_request_at(&project.to_string(), iid).await?;
         if row.project_id != project.get() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(row)
     }
@@ -190,12 +190,11 @@ impl GitLab {
         &self,
         project: &str,
         iid: MergeRequestIid,
-    ) -> Result<MergeRequest, AppError> {
+    ) -> Result<MergeRequest, Error> {
         let bytes = self.merge_request_payload(project, iid).await?;
-        let row: MergeRequest =
-            serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+        let row: MergeRequest = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if row.iid != iid.get() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(row)
     }
@@ -204,63 +203,63 @@ impl GitLab {
         &self,
         project: &str,
         iid: MergeRequestIid,
-    ) -> Result<Vec<u8>, AppError> {
+    ) -> Result<Vec<u8>, Error> {
         let mut url = self.url("api/v4/projects/")?;
         url.path_segments_mut()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .pop_if_empty()
             .push(project)
             .extend(["merge_requests", &iid.to_string()]);
         self.get(url, METADATA_LIMIT).await.map(|(_, bytes)| bytes)
     }
 
-    fn web_address<'a>(&self, url: &'a Url) -> Result<(Cow<'a, str>, MergeRequestIid), AppError> {
+    fn web_address<'a>(&self, url: &'a Url) -> Result<(Cow<'a, str>, MergeRequestIid), Error> {
         if url.origin() != self.origin.origin() {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let (path, iid) = url
             .path()
             .strip_prefix('/')
             .and_then(|raw| raw.rsplit_once("/-/merge_requests/"))
-            .ok_or(AppError::InvalidRequest)?;
+            .ok_or(Error::InvalidRequest)?;
         let path = percent_decode_str(path)
             .decode_utf8()
-            .map_err(|_| AppError::InvalidRequest)?;
-        Ok((path, iid.parse().map_err(|_| AppError::InvalidRequest)?))
+            .map_err(|_| Error::InvalidRequest)?;
+        Ok((path, iid.parse().map_err(|_| Error::InvalidRequest)?))
     }
 }
 
 /// The current full path of the row's project, from its `references.full`
 /// (`group/project!iid`).
-pub(super) fn project_path(row: &MergeRequest) -> Result<String, AppError> {
-    let full = &row.references.as_ref().ok_or(AppError::Unavailable)?.full;
+pub(super) fn project_path(row: &MergeRequest) -> Result<String, Error> {
+    let full = &row.references.as_ref().ok_or(Error::Unavailable)?.full;
     match Target::parse(full) {
         Ok(Target::Project { path, iid }) if iid.get() == row.iid => Ok(path.to_owned()),
-        _ => Err(AppError::Unavailable),
+        _ => Err(Error::Unavailable),
     }
 }
 
 impl<'a> Target<'a> {
-    fn parse(target: &'a str) -> Result<Self, AppError> {
+    fn parse(target: &'a str) -> Result<Self, Error> {
         if let Ok(url) = Url::parse(target) {
             if !url.username().is_empty()
                 || url.password().is_some()
                 || !matches!(url.scheme(), "http" | "https")
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             return Ok(Self::Web(url));
         }
         if let Some((project, iid)) = target.rsplit_once('!') {
             if !valid_path(project) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             return Ok(Self::Project {
                 path: project,
-                iid: iid.parse().map_err(|_| AppError::InvalidRequest)?,
+                iid: iid.parse().map_err(|_| Error::InvalidRequest)?,
             });
         }
-        let (prefix, number) = target.split_once('-').ok_or(AppError::InvalidRequest)?;
+        let (prefix, number) = target.split_once('-').ok_or(Error::InvalidRequest)?;
         if prefix.is_empty()
             || prefix.len() > 40
             || number.is_empty()
@@ -268,7 +267,7 @@ impl<'a> Target<'a> {
             || !prefix.bytes().all(|byte| byte.is_ascii_alphanumeric())
             || !number.bytes().all(|byte| byte.is_ascii_digit())
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self::Ticket(target.to_ascii_uppercase()))
     }

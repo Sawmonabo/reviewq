@@ -3,7 +3,9 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use crate::access::AppFuture;
+use futures_util::future::BoxFuture;
+
+use crate::Error;
 
 /// How this ReviewQ process was started.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,18 +49,24 @@ pub trait SystemControl: Send + Sync {
     /// How this process was started; it never changes while it runs.
     fn mode(&self) -> SystemMode;
 
-    fn facts(&self) -> AppFuture<'_, SystemFacts>;
+    fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>>;
 
     /// Turns starting at login on or off without starting or stopping the service, and returns
     /// the state read back from systemd.
-    fn set_start_at_login(&self, enabled: bool) -> AppFuture<'_, Result<bool, SystemRefusal>>;
+    fn set_start_at_login(
+        &self,
+        enabled: bool,
+    ) -> BoxFuture<'_, Result<Result<bool, SystemRefusal>, Error>>;
 
     /// Stops the service: it finishes its open replies, this one included, then exits.
-    fn quit(&self) -> AppFuture<'_, Result<(), SystemRefusal>>;
+    fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>>;
 
     /// Checks that an uninstall can run, then starts it as a job outside the service, which
     /// it stops.
-    fn uninstall(&self, delete_data: bool) -> AppFuture<'_, Result<(), SystemRefusal>>;
+    fn uninstall(
+        &self,
+        delete_data: bool,
+    ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>>;
 }
 
 impl Display for SystemRefusal {

@@ -2,7 +2,8 @@ use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::history::FilePosition;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::{
@@ -17,8 +18,8 @@ pub(super) fn offer(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     generation: String,
-) -> Result<Option<ClaudeOffer>, AppError> {
-    let now = unix_millis().ok_or(AppError::Internal)?;
+) -> Result<Option<ClaudeOffer>, Error> {
+    let now = unix_millis().ok_or(Error::Internal)?;
     let key = lead.session_key().as_str();
     if let Some((id, fence, prior, authorized, expired, state)) = tx
         .query_row(
@@ -43,7 +44,7 @@ pub(super) fn offer(
     {
         let offer = ClaudeOffer {
             id: parse(&id)?,
-            fence: fence.try_into().map_err(|_| AppError::Internal)?,
+            fence: fence.try_into().map_err(|_| Error::Internal)?,
             generation: prior,
         };
         if expired && state == "dispatching" {
@@ -101,7 +102,7 @@ pub(super) fn read(
     db: &Connection,
     lead: LeadTarget,
     offer: &ClaudeOffer,
-) -> Result<ClaudeSend, AppError> {
+) -> Result<ClaudeSend, Error> {
     allow_target(
         db,
         &Actor::native_session(lead.binding().identity().clone()),
@@ -126,18 +127,18 @@ pub(super) fn read(
             },
         )
         .optional()?
-        .ok_or(AppError::Conflict)?;
+        .ok_or(Error::Conflict)?;
     let anchor = match anchor {
         (Some(source_generation), Some(offset), Some(witness)) => Some(ClaudeAnchor {
             source_generation,
             file: FilePosition {
-                offset: offset.try_into().map_err(|_| AppError::Internal)?,
-                high_water: offset.try_into().map_err(|_| AppError::Internal)?,
-                witness: witness.try_into().map_err(|_| AppError::Internal)?,
+                offset: offset.try_into().map_err(|_| Error::Internal)?,
+                high_water: offset.try_into().map_err(|_| Error::Internal)?,
+                witness: witness.try_into().map_err(|_| Error::Internal)?,
             },
         }),
         (None, None, None) => None,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     let ready = fresh(db, &lead, &offer.generation)?.1;
     let claim = delivery::existing_dispatch(db, offer.id.clone(), offer.fence, lead)?;
@@ -154,11 +155,11 @@ pub(super) fn authorize(
     offer: ClaudeOffer,
     anchor: ClaudeAnchor,
     checked: Option<ReadyWorkflow>,
-) -> Result<DeliveryClaim, AppError> {
+) -> Result<DeliveryClaim, Error> {
     let db = &**tx;
     let send = read(db, lead.clone(), &offer)?;
     if send.anchor.is_some() || !fresh(db, &lead, &offer.generation)?.0 {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if let DeliveryWork::Dispatch {
         workflow: Some(guard),
@@ -166,11 +167,11 @@ pub(super) fn authorize(
     } = &send.claim.work
         && (checked.as_ref() != Some(&guard.ready) || checked != send.ready)
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     delivery::authorize_dispatch(db, send.claim.clone())?;
     if anchor.file.offset != anchor.file.high_water {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let changed = db.execute(
         "UPDATE claude_deliveries SET
@@ -178,15 +179,15 @@ pub(super) fn authorize(
          WHERE delivery_id=?1 AND fence=?6 AND authorized_at_ms IS NULL AND finished_kind IS NULL",
         params![
             offer.id.as_str(),
-            unix_millis().ok_or(AppError::Internal)?,
+            unix_millis().ok_or(Error::Internal)?,
             anchor.source_generation,
-            i64::try_from(anchor.file.offset).map_err(|_| AppError::InvalidRequest)?,
+            i64::try_from(anchor.file.offset).map_err(|_| Error::InvalidRequest)?,
             anchor.file.witness.as_slice(),
             offer.fence.as_sqlite_integer()
         ],
     )?;
     if changed != 1 {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(send.claim)
 }
@@ -196,7 +197,7 @@ pub(super) fn finish(
     lead: LeadTarget,
     offer: ClaudeOffer,
     result: ClaudeDeliveryResult,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let send = read(tx, lead, &offer)?;
     let (observation, finished) = match result {
         ClaudeDeliveryResult::Deferred if send.anchor.is_none() => {
@@ -219,7 +220,7 @@ pub(super) fn finish(
         ClaudeDeliveryResult::Uncertain if send.anchor.is_some() => {
             (DeliveryObservation::Uncertain, None)
         }
-        _ => return Err(AppError::Conflict),
+        _ => return Err(Error::Conflict),
     };
     let state: String = tx.query_row(
         "SELECT state FROM messages WHERE message_id=?1",
@@ -233,14 +234,14 @@ pub(super) fn finish(
             return Ok(());
         }
         if !confirmed_late_drop && !matches!(observation, DeliveryObservation::Started { .. }) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let changed = tx.execute(
             "UPDATE outbox SET claim_kind='reconcile' WHERE delivery_id=?1 AND fence=?2 AND claim_kind IS NULL",
             params![offer.id.as_str(),offer.fence.as_sqlite_integer()],
         )?;
         if changed != 1 {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         claim.work = DeliveryWork::Reconcile {
             cursor: None,
@@ -266,7 +267,7 @@ pub(super) fn replay(
     lead: LeadTarget,
     offer: ClaudeOffer,
     outcome: ClaudeDeliveryAck,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     allow_target(
         db,
         &Actor::native_session(lead.binding().identity().clone()),
@@ -292,7 +293,7 @@ pub(super) fn replay(
         }
     };
     if !same {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(true)
 }
@@ -301,7 +302,7 @@ pub(super) fn fresh(
     db: &Connection,
     lead: &LeadTarget,
     generation: &str,
-) -> Result<(bool, Option<ReadyWorkflow>), AppError> {
+) -> Result<(bool, Option<ReadyWorkflow>), Error> {
     let value = db.query_row(
         "SELECT s.host_activity='idle' AND s.host_questions=0,c.model,c.effort,c.latest_prompt_id,
                 c.latest_prompt_turn_id

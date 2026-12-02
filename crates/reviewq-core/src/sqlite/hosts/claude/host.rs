@@ -4,7 +4,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::ClaudeHost;
 
 /// How far apart two reports of one generation must be before the host they both name is
@@ -54,7 +54,7 @@ pub(super) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Cl
 /// The generation of `session`'s stored companion when its trusted host is proven dead, which
 /// every report checks first: a report of that generation is refused, since a generation lives
 /// in one process, and a report of another takes the session over at once.
-pub(super) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, AppError> {
+pub(super) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, Error> {
     let found = db
         .prepare_cached(&format!(
             "SELECT c.generation, {COLUMNS} FROM claude_companions c

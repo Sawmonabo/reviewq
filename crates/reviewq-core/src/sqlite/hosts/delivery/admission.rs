@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::labels::purpose_label;
 use super::{by_id, emit_delivery};
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{LeadTarget, SessionTarget};
@@ -28,23 +29,23 @@ pub(in crate::sqlite::hosts) fn admit(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: SubmitMessage,
-) -> Result<Snapshot<DeliveryReceipt>, AppError> {
+) -> Result<Snapshot<DeliveryReceipt>, Error> {
     let registered = validate_target(tx, &actor, input.target.target())?;
     if registered != input.target {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if input.purpose.requires_new_turn()
         || (input.purpose == MessagePurpose::ReportFeedback) != input.report_ref.is_some()
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let digest = request_digest(&input);
     let key = actor_key(&actor);
     if let Some((delivery, existing)) = find_receipt(tx, &key, OPERATION, &input.submission_id)? {
         if digest.as_slice() != existing {
-            return Err(AppError::IdempotencyConflict);
+            return Err(Error::IdempotencyConflict);
         }
-        return snapshot(tx, by_id(tx, &delivery)?.ok_or(AppError::Internal)?.receipt);
+        return snapshot(tx, by_id(tx, &delivery)?.ok_or(Error::Internal)?.receipt);
     }
     crate::sqlite::hosts::recovery::cancel(
         tx,
@@ -93,7 +94,7 @@ pub(in crate::sqlite::hosts) fn insert_intent(
     digest: &[u8; 32],
     current_report: Option<&ReceiptId>,
     batch_id: Option<&str>,
-) -> Result<(DeliveryId, i64), AppError> {
+) -> Result<(DeliveryId, i64), Error> {
     let delivery_id: DeliveryId = parse(&Uuid::new_v4().to_string())?;
     let key = actor_key(actor);
     tx.execute(
@@ -113,8 +114,8 @@ pub(in crate::sqlite::hosts) fn insert_intent(
     let offset = quote
         .map(|quote| i64::try_from(quote.offset()))
         .transpose()
-        .map_err(|_| AppError::Internal)?;
-    let time = unix_millis().ok_or(AppError::Internal)?;
+        .map_err(|_| Error::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     tx.execute(
         "INSERT INTO messages(message_id, actor_key, operation, submission_id, run_id, session_key, purpose,
                              body, receipt_id, report_hash, current_receipt_id, quoted_text, quoted_offset,
@@ -140,13 +141,13 @@ pub(in crate::sqlite::hosts) fn replay(
     db: &Connection,
     actor: Actor,
     input: MessageReplay,
-) -> Result<Option<Snapshot<DeliveryReceipt>>, AppError> {
+) -> Result<Option<Snapshot<DeliveryReceipt>>, Error> {
     let Some((id, stored_digest)) =
         find_receipt(db, &actor_key(&actor), OPERATION, &input.submission)?
     else {
         return Ok(None);
     };
-    let receipt = by_id(db, &id)?.ok_or(AppError::Internal)?.receipt;
+    let receipt = by_id(db, &id)?.ok_or(Error::Internal)?.receipt;
     let lead = validate_target(db, &actor, &receipt.target)?;
     if lead.review_id() != &input.review
         || input
@@ -162,7 +163,7 @@ pub(in crate::sqlite::hosts) fn replay(
         .as_slice()
             != stored_digest
     {
-        return Err(AppError::IdempotencyConflict);
+        return Err(Error::IdempotencyConflict);
     }
     snapshot(db, receipt).map(Some)
 }
@@ -172,13 +173,13 @@ pub(in crate::sqlite::hosts) fn read_receipt(
     actor: Actor,
     target: SessionTarget,
     submission_id: SubmissionId,
-) -> Result<Snapshot<DeliveryReceipt>, AppError> {
+) -> Result<Snapshot<DeliveryReceipt>, Error> {
     validate_target(connection, &actor, &target)?;
     let (id, _) = find_receipt(connection, &actor_key(&actor), OPERATION, &submission_id)?
-        .ok_or(AppError::NotFound)?;
-    let receipt = by_id(connection, &id)?.ok_or(AppError::Internal)?.receipt;
+        .ok_or(Error::NotFound)?;
+    let receipt = by_id(connection, &id)?.ok_or(Error::Internal)?.receipt;
     if receipt.target != target {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     snapshot(connection, receipt)
 }
@@ -187,10 +188,10 @@ pub(super) fn validate_target(
     connection: &Connection,
     actor: &Actor,
     target: &SessionTarget,
-) -> Result<LeadTarget, AppError> {
-    let lead = lead_for_run(connection, target.run_id())?.ok_or(AppError::NotFound)?;
+) -> Result<LeadTarget, Error> {
+    let lead = lead_for_run(connection, target.run_id())?.ok_or(Error::NotFound)?;
     if lead.target() != target {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     allow_target(connection, actor, &lead)?;
     Ok(lead)
@@ -201,7 +202,7 @@ pub(in crate::sqlite::hosts) fn find_receipt(
     key: &[u8; 32],
     operation: &str,
     submission: &SubmissionId,
-) -> Result<Option<(DeliveryId, Vec<u8>)>, AppError> {
+) -> Result<Option<(DeliveryId, Vec<u8>)>, Error> {
     let row = connection.query_row(
         "SELECT d.message_id, m.request_digest FROM mutation_receipts m
          JOIN messages d ON d.actor_key=m.actor_key AND d.operation=m.operation AND d.submission_id=m.submission_id

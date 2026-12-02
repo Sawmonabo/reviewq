@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{ChangeSource, PatchFileSelection, PatchPagePreview, SelectedPatch};
 use reviewq_core::git_hosting::MrIdentity;
 
@@ -12,7 +12,7 @@ impl GitLab {
         revision: String,
         ordinal: u32,
         hint: Option<String>,
-    ) -> Result<SelectedPatch, AppError> {
+    ) -> Result<SelectedPatch, Error> {
         // The REST index validates the exact file identity and brackets its scan
         // with ref checks. A matching lease owns the bytes from that same scan.
         let page = self
@@ -25,7 +25,7 @@ impl GitLab {
                 Some(PatchPagePreview::Selected),
             )
             .await?;
-        let mut file = page.items.into_iter().next().ok_or(AppError::NotFound)?;
+        let mut file = page.items.into_iter().next().ok_or(Error::NotFound)?;
         let mut text = file.preview.take();
         if text.is_none()
             && let Some(metrics) = &file.metrics
@@ -47,7 +47,7 @@ impl GitLab {
                 .is_some_and(|body| body.etag == metrics.etag)
         {
             let bytes = patch.body.read(0, metrics.byte_length).await?;
-            text = Some(String::from_utf8(bytes).map_err(|_| AppError::Unavailable)?);
+            text = Some(String::from_utf8(bytes).map_err(|_| Error::Unavailable)?);
         }
         Ok(SelectedPatch {
             revision: page.revision,

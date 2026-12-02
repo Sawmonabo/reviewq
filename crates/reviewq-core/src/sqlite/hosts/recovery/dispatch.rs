@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
-use crate::access::AppError;
+use crate::Error;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
 use crate::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
@@ -37,10 +37,7 @@ const READY: &str = "
                 (SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
        )))";
 
-pub(super) fn reserve(
-    tx: &mut WriteTransaction<'_>,
-    input: PreparedRecovery,
-) -> Result<(), AppError> {
+pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) -> Result<(), Error> {
     let PreparedRecovery {
         candidate,
         authorization,
@@ -59,7 +56,7 @@ pub(super) fn reserve(
         || authorization.kind != RecoveryKind::ModelCapacity
             && candidate.prior_capacity.as_ref() == Some(&authorization.capacity)
     {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let occupied: i64 = db.query_row(
         "SELECT count(*) FROM recovery_episodes WHERE state IN ('queued','uncertain')",
@@ -67,9 +64,9 @@ pub(super) fn reserve(
         |row| row.get(0),
     )?;
     if occupied >= 2 {
-        return Err(AppError::Busy);
+        return Err(Error::Busy);
     }
-    let now = unix_millis().ok_or(AppError::Internal)?;
+    let now = unix_millis().ok_or(Error::Internal)?;
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM recovery_episodes e JOIN reviews r USING(review_id)
            WHERE e.episode_id=?1 AND e.run_id=?2 AND e.lead_session_key=?3 AND e.revision=?4
@@ -88,7 +85,7 @@ pub(super) fn reserve(
         |row| row.get(0),
     )?;
     if !eligible {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let mut prompt = format!(
         "Resume the interrupted private ReviewQ review using the previously established scope. Continue the unfinished analysis. {PRIVATE_WORK} Close the review with {} once it is complete.",
@@ -129,7 +126,7 @@ pub(crate) fn current(
     lead: &LeadTarget,
     submission: &SubmissionId,
     auth: &RecoveryAuthorization,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     if !preferences(db)?.automatic {
         return Ok(false);
     }
@@ -155,7 +152,7 @@ pub(crate) fn current(
 pub(crate) fn read_authorization(
     db: &Connection,
     id: &str,
-) -> Result<RecoveryAuthorization, AppError> {
+) -> Result<RecoveryAuthorization, Error> {
     let (turn,root,kind,account,capacity,provider)=db.query_row(
         "SELECT failed_turn_id,root_turn_id,kind,account_hash,capacity_hash,model_provider FROM recovery_episodes WHERE episode_id=?1",
         [id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
@@ -176,7 +173,7 @@ pub(crate) fn requirements(
     db: &Connection,
     identity: MrIdentity,
     auth: &RecoveryAuthorization,
-) -> Result<WorkflowRequirements, AppError> {
+) -> Result<WorkflowRequirements, Error> {
     let reviewer: String = db.query_row(
         "SELECT reviewer_id FROM recovery_episodes WHERE episode_id=?1",
         [&auth.episode],
@@ -184,7 +181,7 @@ pub(crate) fn requirements(
     )?;
     Ok(WorkflowRequirements {
         identity,
-        reviewer_id: reviewer.parse().map_err(|_| AppError::Internal)?,
+        reviewer_id: reviewer.parse().map_err(|_| Error::Internal)?,
         requirement: WorkflowRequirement::Recovery,
     })
 }
@@ -193,19 +190,19 @@ pub(crate) fn refresh_allowance(
     db: &Connection,
     claim: &DeliveryClaim,
     hash: &ReportHash,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let DeliveryWork::Dispatch {
         workflow: Some(guard),
         ..
     } = &claim.work
     else {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     };
     let WorkflowBinding::Recovery(auth) = &guard.binding else {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     };
     if claim.purpose != MessagePurpose::CodexRecovery {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     db.execute(
         "UPDATE recovery_episodes AS e SET capacity_hash=?3 WHERE episode_id=?1 AND delivery_id=?2
@@ -224,7 +221,7 @@ pub(crate) fn advance(
     auth: &RecoveryAuthorization,
     result: &DeliveryOutcome,
     at: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let (state, reason, turn) = match result {
         DeliveryOutcome::Started(input) => ("started", None, Some(input.turn_id.as_str())),
         DeliveryOutcome::Uncertain => ("uncertain", Some("recovery_delivery_uncertain"), None),

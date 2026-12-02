@@ -3,7 +3,8 @@
 //! `read_agent_transcript`. Each reads through the store or history read the browser uses, so
 //! the actor's scope and the session's history checks are the browser's.
 
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::reports::{
     self as app, Collection, ContextKey, ContextPosition, ContextRequest, Descriptor,
     FindingSelection, ReportPosition,
@@ -40,7 +41,7 @@ pub(super) async fn findings(
     entry: &Entry,
     actor: Actor,
     args: GetFindings,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let (review, target_session) = match resolve(entry, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
@@ -69,13 +70,13 @@ pub(super) async fn findings(
         .as_deref()
         .map(|token| {
             let page: FindingsCursor = endpoint.decode_cursor(purpose.as_bytes(), token)?;
-            Ok::<_, AppError>(ContextPosition {
+            Ok::<_, Error>(ContextPosition {
                 report: app::ReportReference {
                     receipt_id: parse(&page.receipt)?,
                     hash: parse(&page.hash)?,
                 },
                 disposition_version: Revision::try_from(page.revision)
-                    .map_err(|_| AppError::CursorExpired)?,
+                    .map_err(|_| Error::CursorExpired)?,
                 key: ContextKey::Identity(page.after),
             })
         })
@@ -115,7 +116,7 @@ pub(super) async fn findings(
     for item in context.items {
         let key = item.key();
         let ContextKey::Identity(id) = key else {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         };
         items.push((finding(item)?, id));
     }
@@ -139,7 +140,7 @@ pub(super) async fn findings(
 /// One finding as `get_findings` returns it. `card` is the range of its card in this
 /// version's text, in code points, which `get_review` reads with `report.kind` `section`; a
 /// retired finding's card is in the parent version.
-fn finding(item: Descriptor) -> Result<Value, AppError> {
+fn finding(item: Descriptor) -> Result<Value, Error> {
     let Descriptor::Finding {
         id,
         title,
@@ -152,9 +153,9 @@ fn finding(item: Descriptor) -> Result<Value, AppError> {
         outcome,
     } = item
     else {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     };
-    let details = details.ok_or(AppError::Internal)?;
+    let details = details.ok_or(Error::Internal)?;
     Ok(json!({
         "findingId": id,
         "title": title,
@@ -190,7 +191,7 @@ pub(super) async fn versions(
     run: RunId,
     cursor: Option<String>,
     limit: Option<u16>,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let limit = page_limit(limit, DEFAULT_VERSIONS)?;
     let purpose = format!("mcp-report-versions:{limit}:{run}");
     let endpoint = &entry.auth.endpoint;
@@ -199,7 +200,7 @@ pub(super) async fn versions(
         .map(|token| {
             let (time, receipt): (i64, String) =
                 endpoint.decode_cursor(purpose.as_bytes(), token)?;
-            Ok::<_, AppError>(ReportPosition {
+            Ok::<_, Error>(ReportPosition {
                 published_at_ms: time,
                 receipt_id: parse(&receipt)?,
             })
@@ -216,8 +217,8 @@ pub(super) async fn versions(
         .into_iter()
         .map(|item| {
             let position = (item.published_at_ms, item.reference.receipt_id.to_string());
-            let value = serde_json::to_value(summary(item)?).map_err(|_| AppError::Internal)?;
-            Ok::<_, AppError>((value, position))
+            let value = serde_json::to_value(summary(item)?).map_err(|_| Error::Internal)?;
+            Ok::<_, Error>((value, position))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cursor = |position: &(i64, String)| endpoint.encode_cursor(purpose.as_bytes(), position);
@@ -243,7 +244,7 @@ pub(super) async fn search(
     query: &str,
     cursor: Option<&str>,
     direction: Option<Direction>,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let (run, session) = target;
     let reverse = matches!(direction, Some(Direction::Older));
     let (page, _) = history::search(entry, actor, run, session, query, cursor, reverse).await?;
@@ -269,12 +270,12 @@ pub(super) async fn search(
     }))
 }
 
-fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, AppError> {
+fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, Error> {
     let limit = limit.unwrap_or(default);
     (1..=MAX_PAGE)
         .contains(&limit)
         .then_some(limit)
-        .ok_or(AppError::InvalidRequest)
+        .ok_or(Error::InvalidRequest)
 }
 
 /// A cursor page through `fit`: a shortened page continues after its last item, so the
@@ -283,9 +284,9 @@ fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, AppError> {
 fn fit_items<P>(
     items: &[(Value, P)],
     more: bool,
-    cursor: impl Fn(&P) -> Result<String, AppError>,
+    cursor: impl Fn(&P) -> Result<String, Error>,
     project: impl Fn(Vec<&Value>, Option<String>) -> Value,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     fit(items.len(), |count| {
         let kept = &items[..count];
         let next = match kept.last() {

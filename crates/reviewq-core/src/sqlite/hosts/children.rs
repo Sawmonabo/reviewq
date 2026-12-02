@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::{activity_columns, bytes, metadata};
-use crate::access::AppError;
+use crate::Error;
 use crate::history::HistorySession;
 use crate::hosts::identity::HostProvider;
 use crate::notifications::DiscoveredChildren;
@@ -15,7 +15,7 @@ pub(crate) fn record(
     db: &Connection,
     parent: &HistorySession,
     page: DiscoveredChildren,
-) -> Result<Vec<SessionKey>, AppError> {
+) -> Result<Vec<SessionKey>, Error> {
     let parent_key = parent.target.session_key().as_str();
     let run = parent.target.run_id().as_str();
     let owner = parent.binding.identity();

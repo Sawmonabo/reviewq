@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
-use reviewq_core::access::{AppError, Part};
+use reviewq_core::Error;
 use reviewq_core::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
 use reviewq_core::launch::LaunchProgress;
 use reviewq_protocol::ids::AgentSessionId;
@@ -35,6 +35,7 @@ use reach::Sightings;
 pub(super) use served::{Reply, Served};
 pub(super) use tool_startups::Tools;
 
+use super::UNUSABLE;
 use super::live::Live;
 use super::questions::Questions;
 
@@ -172,11 +173,11 @@ enum Effect {
 }
 
 impl Effect {
-    async fn check(self, questions: &Mutex<Questions>) -> Result<(), AppError> {
+    async fn check(self, questions: &Mutex<Questions>) -> Result<(), Error> {
         match self {
             Self::Delivery(guard, question_source) => {
                 if let Some(question) = guard.async_question() {
-                    let path = question_source.ok_or(AppError::Unavailable)?;
+                    let path = question_source.ok_or(Error::Unavailable)?;
                     if !crate::history::verify_pending_async_question(
                         question.session.clone(),
                         path,
@@ -184,7 +185,7 @@ impl Effect {
                     )
                     .await?
                     {
-                        return Err(AppError::PreconditionFailed);
+                        return Err(Error::PreconditionFailed);
                     }
                 }
                 let pending = if guard.is_followup() {
@@ -205,10 +206,10 @@ impl Effect {
     }
 }
 
-fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<AgentSessionId>, AppError> {
+fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<AgentSessionId>, Error> {
     Ok(questions
         .lock()
-        .map_err(|_| AppError::Internal)?
+        .map_err(|_| Error::Internal)?
         .pending_threads())
 }
 
@@ -218,17 +219,17 @@ pub(super) enum AnswerError {
 }
 
 pub(super) enum CallError {
-    BeforeSend(AppError),
-    Denied(AppError),
-    Remote(AppError),
+    BeforeSend(Error),
+    Denied(Error),
+    Remote(Error),
     Uncertain,
 }
 
 impl CallError {
-    fn app(self) -> AppError {
+    fn app(self) -> Error {
         match self {
             Self::BeforeSend(error) | Self::Denied(error) | Self::Remote(error) => error,
-            Self::Uncertain => AppError::Unavailable,
+            Self::Uncertain => Error::Unavailable,
         }
     }
 }
@@ -299,11 +300,11 @@ impl Connection {
         &self,
         thread: &str,
         request: Option<&str>,
-    ) -> Result<Vec<QuestionForm>, AppError> {
+    ) -> Result<Vec<QuestionForm>, Error> {
         Ok(self
             .questions
             .lock()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .list(thread, request))
     }
 
@@ -311,11 +312,11 @@ impl Connection {
     /// burst fills it. The answer must be written by `write_by`, this wait, its reservation
     /// and its check included. Taken before the answer is reserved, so a queue that stays full
     /// refuses the answer as `Busy` with nothing reserved and nothing to settle.
-    pub(super) async fn answer_slot(&self, write_by: Instant) -> Result<AnswerSlot, AppError> {
+    pub(super) async fn answer_slot(&self, write_by: Instant) -> Result<AnswerSlot, Error> {
         match timeout_at(write_by, self.guarded.clone().reserve_owned()).await {
             Ok(Ok(permit)) => Ok(AnswerSlot { permit, write_by }),
-            Ok(Err(_)) => Err(AppError::Unavailable),
-            Err(_) => Err(AppError::Busy),
+            Ok(Err(_)) => Err(Error::Unavailable),
+            Err(_) => Err(Error::Busy),
         }
     }
 
@@ -325,7 +326,7 @@ impl Connection {
         &self,
         method: &'static str,
         params: Value,
-    ) -> Result<Reply, AppError> {
+    ) -> Result<Reply, Error> {
         self.round_trip(method, params, None, None)
             .await
             .map_err(CallError::app)
@@ -340,12 +341,12 @@ impl Connection {
         method: &'static str,
         params: Value,
         write_by: Option<Instant>,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         let (frame, _) = self
             .round_trip(method, params, None, write_by)
             .await
             .map_err(CallError::app)?;
-        serde_json::from_value(rpc_result(frame)?).map_err(|_| AppError::Unavailable)
+        serde_json::from_value(rpc_result(frame)?).map_err(|_| Error::Unavailable)
     }
 
     /// Like `read`, for a catalogue a launch checks: an error Codex answered, other than the
@@ -356,17 +357,17 @@ impl Connection {
         method: &'static str,
         params: Value,
         write_by: Option<Instant>,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         let (frame, _) = self
             .round_trip(method, params, None, write_by)
             .await
             .map_err(CallError::app)?;
         super::catalog::passing_error(&frame).map_or(Ok(()), Err)?;
         let value = rpc_result(frame).map_err(|error| match error {
-            AppError::Unavailable => AppError::Unusable(Part::Codex),
+            Error::Unavailable => UNUSABLE,
             error => error,
         })?;
-        serde_json::from_value(value).map_err(|_| AppError::Unusable(Part::Codex))
+        serde_json::from_value(value).map_err(|_| UNUSABLE)
     }
 
     /// Submits a delivery, written only by `write_by`: past it the delivery is answered
@@ -443,15 +444,15 @@ impl Connection {
         };
         match queued {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => return Err(CallError::BeforeSend(AppError::Unavailable)),
-            Err(_) => return Err(CallError::BeforeSend(AppError::Busy)),
+            Ok(Err(_)) => return Err(CallError::BeforeSend(Error::Unavailable)),
+            Err(_) => return Err(CallError::BeforeSend(Error::Busy)),
         }
         // A request the loop dropped or never reached is unsent unless the loop took it to
         // write; only then may it have been sent.
         match timeout_at(answer_by(write_by), receive).await {
             Ok(Ok(reply)) => reply,
-            Ok(Err(_)) if mark.0.withdraw() => Err(CallError::BeforeSend(AppError::Unavailable)),
-            Err(_) if mark.0.withdraw() => Err(CallError::BeforeSend(AppError::Busy)),
+            Ok(Err(_)) if mark.0.withdraw() => Err(CallError::BeforeSend(Error::Unavailable)),
+            Err(_) if mark.0.withdraw() => Err(CallError::BeforeSend(Error::Busy)),
             Ok(Err(_)) | Err(_) => Err(CallError::Uncertain),
         }
     }
@@ -526,7 +527,7 @@ impl Daemon {
             }
             let connected = timeout(DEADLINE, async {
                 let (stream, bound) = self.open().await?;
-                Ok::<_, AppError>((self.handshake(stream).await, bound))
+                Ok::<_, Error>((self.handshake(stream).await, bound))
             })
             .await;
             let (reached, connected) = match connected {
@@ -535,7 +536,7 @@ impl Daemon {
                     socket,
                 ),
                 Ok(Err(error)) => (Reach::Unknown, Err(error)),
-                Err(_) => (Reach::Unknown, Err(AppError::Unavailable)),
+                Err(_) => (Reach::Unknown, Err(Error::Unavailable)),
             };
             if let Ok(mut current) = reach.lock() {
                 *current = reached;
@@ -543,7 +544,7 @@ impl Daemon {
             let Ok((mut socket, home)) = connected else {
                 let _ = first
                     .into_reply()
-                    .send(Err(CallError::BeforeSend(AppError::Unavailable)));
+                    .send(Err(CallError::BeforeSend(Error::Unavailable)));
                 continue;
             };
             let session = Arc::new(Served::new(home.join("hooks.json")));
@@ -573,7 +574,7 @@ impl Daemon {
     }
 
     /// Connects to the profile's daemon socket and reads when it was bound.
-    async fn open(&self) -> Result<(UnixStream, Option<SystemTime>), AppError> {
+    async fn open(&self) -> Result<(UnixStream, Option<SystemTime>), Error> {
         let discovery = self.discover().await?;
         let socket_path = self.verified_socket(&discovery.socket_path).await?;
         let bound = tokio::fs::metadata(&socket_path)
@@ -582,14 +583,14 @@ impl Daemon {
             .and_then(|socket| socket.modified().ok());
         let stream = UnixStream::connect(socket_path)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         Ok((stream, bound))
     }
 
     /// Opens the session on `stream` and returns it with the Codex home the daemon names.
-    async fn handshake(&self, stream: UnixStream) -> Result<(Socket, PathBuf), AppError> {
-        if stream.peer_cred().map_err(|_| AppError::Unavailable)?.uid() != self.owner {
-            return Err(AppError::Forbidden);
+    async fn handshake(&self, stream: UnixStream) -> Result<(Socket, PathBuf), Error> {
+        if stream.peer_cred().map_err(|_| Error::Unavailable)?.uid() != self.owner {
+            return Err(Error::Forbidden);
         }
 
         let config = WebSocketConfig::default()
@@ -598,58 +599,58 @@ impl Daemon {
             .max_write_buffer_size(256 * 1024);
         let (mut ws, _) = client_async_with_config("ws://localhost/", stream, Some(config))
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         let result = exchange(&mut ws, 1, "initialize", initialize_params())
             .await
-            .map_err(|_| AppError::Unavailable)??;
+            .map_err(|_| Error::Unavailable)??;
         let (home, initialized) = accept_initialize(result, &self.profile)?;
         send(&mut ws, initialized)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         Ok((ws, home))
     }
 
-    async fn verified_socket(&self, locator: &Path) -> Result<PathBuf, AppError> {
-        let parent = locator.parent().ok_or(AppError::Forbidden)?;
+    async fn verified_socket(&self, locator: &Path) -> Result<PathBuf, Error> {
+        let parent = locator.parent().ok_or(Error::Forbidden)?;
         if !parent.starts_with(&self.profile)
             || tokio::fs::canonicalize(parent).await.ok().as_deref() != Some(parent)
         {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         let metadata = tokio::fs::symlink_metadata(locator)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if metadata.uid() != self.owner {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         if metadata.file_type().is_socket() {
             return Ok(locator.into());
         }
         if !metadata.is_symlink() {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         // Codex uses a private short socket path when it publishes a Unix locator.
         let target = tokio::fs::canonicalize(locator)
             .await
-            .map_err(|_| AppError::Unavailable)?;
-        let target_parent = target.parent().ok_or(AppError::Forbidden)?;
+            .map_err(|_| Error::Unavailable)?;
+        let target_parent = target.parent().ok_or(Error::Forbidden)?;
         let directory = tokio::fs::metadata(target_parent)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         let socket = tokio::fs::symlink_metadata(&target)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if directory.uid() != self.owner
             || directory.mode() & 0o777 != 0o700
             || socket.uid() != self.owner
             || !socket.file_type().is_socket()
         {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(target)
     }
 
-    async fn discover(&self) -> Result<Discovery, AppError> {
+    async fn discover(&self) -> Result<Discovery, Error> {
         let mut child = Command::new(&self.executable)
             .args(["app-server", "daemon", "version"])
             .current_dir(Path::new("/"))
@@ -659,32 +660,32 @@ impl Daemon {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| AppError::Unavailable)?;
-        let stdout = child.stdout.take().ok_or(AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
+        let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
         let mut bytes = Vec::new();
         stdout
             .take(DISCOVERY_LIMIT + 1)
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if bytes.len() as u64 > DISCOVERY_LIMIT
             || !child
                 .wait()
                 .await
-                .map_err(|_| AppError::Unavailable)?
+                .map_err(|_| Error::Unavailable)?
                 .success()
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let discovery: Discovery =
-            serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+            serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if discovery.status != "running"
             || discovery
                 .app_server_version
                 .as_deref()
                 .is_none_or(str::is_empty)
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(discovery)
     }
@@ -693,10 +694,10 @@ impl Daemon {
 /// The user whose Codex daemon ReviewQ may talk to for the Codex home `profile`, a real
 /// path: its owner, and only for a folder no other user can write to. The one rule for both
 /// ways ReviewQ talks to a daemon, the service's connection and a single request.
-pub(super) fn home_owner(profile: &Path) -> Result<u32, AppError> {
-    let metadata = std::fs::metadata(profile).map_err(|_| AppError::Unavailable)?;
+pub(super) fn home_owner(profile: &Path) -> Result<u32, Error> {
+    let metadata = std::fs::metadata(profile).map_err(|_| Error::Unavailable)?;
     if !metadata.is_dir() || metadata.mode() & 0o022 != 0 {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     Ok(metadata.uid())
 }
@@ -709,7 +710,7 @@ pub(super) async fn request_once(
     profile: &Path,
     method: &str,
     params: Value,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let owner = home_owner(profile)?;
     let daemon = Daemon {
         executable: executable.into(),
@@ -720,7 +721,7 @@ pub(super) async fn request_once(
     let (mut socket, _) = daemon.handshake(stream).await?;
     let reply = exchange(&mut socket, 2, method, params)
         .await
-        .map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
     let _ = socket.close(None).await;
     reply
 }
@@ -730,7 +731,7 @@ async fn exchange(
     id: u64,
     method: &str,
     params: Value,
-) -> Result<Result<Value, AppError>, ()> {
+) -> Result<Result<Value, Error>, ()> {
     send(socket, json!({"id":id,"method":method,"params":params})).await?;
     loop {
         let Some(frame) = receive_frame(socket).await? else {
@@ -754,19 +755,16 @@ pub(super) fn initialize_params() -> Value {
 /// Accepts an `initialize` result only from a server whose Codex home leads to the real path
 /// `profile`, and returns that home as the server names it with the `initialized`
 /// notification to send next.
-pub(super) fn accept_initialize(
-    result: Value,
-    profile: &Path,
-) -> Result<(PathBuf, Value), AppError> {
+pub(super) fn accept_initialize(result: Value, profile: &Path) -> Result<(PathBuf, Value), Error> {
     let initialized: Initialized =
-        serde_json::from_value(result).map_err(|_| AppError::Unavailable)?;
+        serde_json::from_value(result).map_err(|_| Error::Unavailable)?;
     if initialized.codex_home.canonicalize().ok().as_deref() != Some(profile) {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     Ok((initialized.codex_home, json!({"method":"initialized"})))
 }
 
-pub(super) fn rpc_result(mut frame: Value) -> Result<Value, AppError> {
+pub(super) fn rpc_result(mut frame: Value) -> Result<Value, Error> {
     if let Some(result) = frame
         .as_object_mut()
         .and_then(|object| object.remove("result"))
@@ -774,8 +772,8 @@ pub(super) fn rpc_result(mut frame: Value) -> Result<Value, AppError> {
         return Ok(result);
     }
     Err(match frame.pointer("/error/code").and_then(Value::as_i64) {
-        Some(-32600 | -32602) => AppError::NotFound,
-        _ => AppError::Unavailable,
+        Some(-32600 | -32602) => Error::NotFound,
+        _ => Error::Unavailable,
     })
 }
 

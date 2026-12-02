@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::hosts::{
     DeliveryObservation, DispatchGuard, MessageBody, ObservedInput, ReportRef,
@@ -63,10 +63,10 @@ fn submitted(
 ) -> Option<DeliveryObservation> {
     Some(match result {
         Err(CallError::BeforeSend(_)) => DeliveryObservation::NotSubmitted,
-        Err(CallError::Denied(AppError::Busy | AppError::Unavailable)) => {
+        Err(CallError::Denied(Error::Busy | Error::Unavailable)) => {
             DeliveryObservation::NotSubmitted
         }
-        Err(CallError::Denied(AppError::PreconditionFailed)) if answers_question => {
+        Err(CallError::Denied(Error::PreconditionFailed)) if answers_question => {
             DeliveryObservation::QuestionAlreadyAnswered
         }
         Err(CallError::Denied(_)) => DeliveryObservation::Rejected,
@@ -131,7 +131,7 @@ impl Codex {
         let head = if automatic {
             match guard.verify_workflow_source().await {
                 Ok(head) => Some(head),
-                Err(AppError::Conflict | AppError::StaleRevision | AppError::Forbidden) => {
+                Err(Error::Conflict | Error::StaleRevision | Error::Forbidden) => {
                     return Err(DeliveryObservation::Rejected);
                 }
                 Err(_) => return Err(DeliveryObservation::NotSubmitted),
@@ -146,7 +146,7 @@ impl Codex {
         };
         let mut thread = match thread {
             Ok(thread) => thread,
-            Err(AppError::Conflict | AppError::Forbidden) if question.is_some() => {
+            Err(Error::Conflict | Error::Forbidden) if question.is_some() => {
                 return Err(DeliveryObservation::Rejected);
             }
             Err(_) => return Err(DeliveryObservation::NotSubmitted),
@@ -173,11 +173,11 @@ impl Codex {
             thread = match resumed {
                 Ok(resumed) => resumed,
                 Err(
-                    AppError::Conflict
-                    | AppError::StaleRevision
-                    | AppError::NotFound
-                    | AppError::Forbidden
-                    | AppError::PreconditionFailed,
+                    Error::Conflict
+                    | Error::StaleRevision
+                    | Error::NotFound
+                    | Error::Forbidden
+                    | Error::PreconditionFailed,
                 ) if followup => return Err(DeliveryObservation::Rejected),
                 Err(_) => return Err(DeliveryObservation::NotSubmitted),
             };
@@ -256,7 +256,7 @@ impl Codex {
                         }
                         return Err(DeliveryObservation::Rejected);
                     }
-                    Err(AppError::Conflict | AppError::StaleRevision) => {
+                    Err(Error::Conflict | Error::StaleRevision) => {
                         return Err(DeliveryObservation::Rejected);
                     }
                     _ => return Err(DeliveryObservation::NotSubmitted),

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::{
     ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeTurnResult,
     DeliveryWork, ObservedInput,
@@ -31,9 +31,9 @@ pub(super) struct Offer {
 }
 
 impl Offer {
-    pub(super) fn from_offer(value: ClaudeOffer) -> Result<Self, AppError> {
+    pub(super) fn from_offer(value: ClaudeOffer) -> Result<Self, Error> {
         if value.fence.get() > 9_007_199_254_740_991 {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         Ok(Self {
             delivery_id: value.id.to_string(),
@@ -42,13 +42,10 @@ impl Offer {
         })
     }
 
-    fn checked(self) -> Result<ClaudeOffer, AppError> {
+    fn checked(self) -> Result<ClaudeOffer, Error> {
         Ok(ClaudeOffer {
             id: parse(&self.delivery_id)?,
-            fence: self
-                .fence
-                .try_into()
-                .map_err(|_| AppError::InvalidRequest)?,
+            fence: self.fence.try_into().map_err(|_| Error::InvalidRequest)?,
             generation: self.generation,
         })
     }
@@ -83,26 +80,26 @@ pub(super) async fn check(
 ) -> Result<Json<Success<Effect>>, ApiError> {
     let command: Check = bridge.command(&bytes, 16_384)?;
     if !entry.sends_allowed {
-        return Err(AppError::Unavailable.into());
+        return Err(Error::Unavailable.into());
     }
     let (lead, session) = verified_context(&entry, command.context).await?;
     require_companion(&entry, &headers, lead.session_key()).await?;
-    let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+    let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     let offer = command.offer.checked()?;
     let pending = entry
         .store
         .claude_delivery(lead.clone(), offer.clone())
         .await?;
     if pending.anchor.is_some() {
-        return Err(AppError::Conflict.into());
+        return Err(Error::Conflict.into());
     }
     let DeliveryWork::Dispatch { workflow, .. } = &pending.claim.work else {
-        return Err(AppError::Conflict.into());
+        return Err(Error::Conflict.into());
     };
     let ready = if let Some(guard) = workflow {
-        let current = pending.ready.ok_or(AppError::Unavailable)?;
+        let current = pending.ready.ok_or(Error::Unavailable)?;
         if current != guard.ready {
-            return Err(AppError::StaleRevision.into());
+            return Err(Error::StaleRevision.into());
         }
         let requirements = entry.store.workflow_requirements(&pending.claim).await?;
         let source = entry.source_reader().await?;
@@ -126,7 +123,7 @@ pub(super) async fn check(
         ..
     } = claim.work
     else {
-        return Err(AppError::Conflict.into());
+        return Err(Error::Conflict.into());
     };
     let report_context = report_ref.map(|reference| {
         let mut context = format!(
@@ -293,7 +290,7 @@ pub(super) async fn hook(
 ) -> Result<Response, ApiError> {
     let command: Hook = bridge.command(&bytes, 16_384)?;
     if !entry.sends_allowed && !command.sends_nothing() {
-        return Err(AppError::Unavailable.into());
+        return Err(Error::Unavailable.into());
     }
     let command = match command {
         Hook::Delivery(delivery) => delivery,
@@ -321,7 +318,7 @@ pub(super) async fn hook(
         Hook::Child(child) => {
             let (root, history) = verified_context(&entry, child.context).await?;
             require_companion(&entry, &headers, root.session_key()).await?;
-            let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+            let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
             let (status, phase) = child.status.facts();
             let proof = companion
                 .prove_child(
@@ -332,7 +329,7 @@ pub(super) async fn hook(
                         sequence: child.sequence,
                         parent: child.parent_id.as_deref().map(parse).transpose()?,
                         cwd: AbsolutePath::from_canonical(child.child_cwd)
-                            .map_err(|_| AppError::InvalidRequest)?,
+                            .map_err(|_| Error::InvalidRequest)?,
                         activity: reviewq_core::hosts::HostActivity {
                             phase,
                             has_questions: false,
@@ -382,7 +379,7 @@ pub(super) async fn hook(
             entry_id: parse(entry_id)?,
             turn_id: parse(turn_id)?,
         })),
-        Outcome::Started { .. } => return Err(AppError::Forbidden.into()),
+        Outcome::Started { .. } => return Err(Error::Forbidden.into()),
     };
     if let Some(replay) = replay
         && entry
@@ -402,7 +399,7 @@ pub(super) async fn hook(
             turn_id,
         } => {
             if origin != "reviewq" {
-                return Err(AppError::Forbidden.into());
+                return Err(Error::Forbidden.into());
             }
             let input = ObservedInput {
                 entry_id: parse(&entry_id)?,
@@ -412,11 +409,11 @@ pub(super) async fn hook(
                 .store
                 .claude_delivery(lead.clone(), offer.clone())
                 .await?;
-            let anchor = pending.anchor.ok_or(AppError::Conflict)?;
+            let anchor = pending.anchor.ok_or(Error::Conflict)?;
             let DeliveryWork::Dispatch { text, .. } = pending.claim.work else {
-                return Err(AppError::Conflict.into());
+                return Err(Error::Conflict.into());
             };
-            let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+            let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
             companion
                 .confirm_prompt(session, anchor.clone(), input.entry_id.clone(), text)
                 .await?;
@@ -463,10 +460,10 @@ async fn read_back_hook(entry: &Entry, context: &ClaudeCommand) -> Result<Respon
 async fn ledger_session(
     entry: &Entry,
     context: &ClaudeCommand,
-) -> Result<Option<HookSession>, AppError> {
+) -> Result<Option<HookSession>, Error> {
     match registered_lead(entry, context).await {
         Ok((lead, ..)) => Ok(Some(HookSession::Claude(lead.session_key().clone()))),
-        Err(AppError::NotFound) => Ok(None),
+        Err(Error::NotFound) => Ok(None),
         Err(error) => Err(error),
     }
 }

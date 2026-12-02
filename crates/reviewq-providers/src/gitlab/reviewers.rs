@@ -1,7 +1,7 @@
 //! Authenticated GitLab people search and saved reviewer identity reads.
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::settings::{CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer};
 use serde::Deserialize;
 
@@ -20,12 +20,9 @@ struct User {
 }
 
 impl GitLab {
-    pub(crate) async fn reviewer_catalog(
-        &self,
-        query: CatalogQuery,
-    ) -> Result<CatalogPage, AppError> {
+    pub(crate) async fn reviewer_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         if !query.states.is_empty() || query.offset >= MAX_PAGES {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let Some(term) = query.text.as_deref().map(str::trim) else {
             let start = query.offset as usize * PAGE_SIZE;
@@ -43,7 +40,7 @@ impl GitLab {
         let number = term.strip_prefix('#').unwrap_or(term);
         if !number.is_empty() && number.bytes().all(|ch| ch.is_ascii_digit()) {
             if query.offset != 0 {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let id = number.parse::<u64>().ok().filter(|id| valid_id(*id));
             return Ok(CatalogPage {
@@ -87,9 +84,9 @@ impl GitLab {
             .append_pair("page", &page.to_string())
             .append_pair("per_page", &PAGE_SIZE.to_string());
         let (headers, body) = self.get(url, METADATA_LIMIT).await?;
-        let people: Vec<User> = serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+        let people: Vec<User> = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         if people.len() > PAGE_SIZE {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let next = next_page(&headers, page)?
             .filter(|_| !people.is_empty() && page < MAX_PAGES)
@@ -122,30 +119,30 @@ impl GitLab {
         Ok(CatalogPage { items, next })
     }
 
-    async fn reviewer(&self, id: u64) -> Result<Option<CatalogItem>, AppError> {
+    async fn reviewer(&self, id: u64) -> Result<Option<CatalogItem>, Error> {
         if !valid_id(id) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let (_, body) = match self
             .get(self.url(&format!("api/v4/users/{id}"))?, METADATA_LIMIT)
             .await
         {
             Ok(response) => response,
-            Err(AppError::NotFound) => return Ok(None),
+            Err(Error::NotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let person: User = serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+        let person: User = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         if person.id != id {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         person.into_item().map(Some)
     }
 }
 
 impl User {
-    fn into_item(self) -> Result<CatalogItem, AppError> {
+    fn into_item(self) -> Result<CatalogItem, Error> {
         if !valid_id(self.id) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(CatalogItem {
             id: self.id.to_string(),

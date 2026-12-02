@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 
 use super::SprintPair;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::settings::scope::WorkspaceScope;
 use crate::sources::{ScopedSprint, TicketSourceReader};
@@ -21,20 +23,20 @@ pub trait SprintStore: Send + Sync {
         actor: Actor,
         settings: Revision,
         pairs: Vec<SprintPair>,
-    ) -> AppFuture<'_, Snapshot<Vec<SprintPair>>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>>;
     fn publish_sprints(
         &self,
         actor: Actor,
         settings: Revision,
         loaded: Vec<LoadedSprint>,
-    ) -> AppFuture<'_, Snapshot<Vec<SprintPair>>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Vec<SprintPair>>, Error>>;
 }
 
 pub async fn collect_sprint_pairs(
     source: &dyn TicketSourceReader,
     scope: &WorkspaceScope,
     pairs: Vec<SprintPair>,
-) -> Result<Vec<LoadedSprint>, AppError> {
+) -> Result<Vec<LoadedSprint>, Error> {
     let mut requested = BTreeMap::<u64, BTreeSet<u64>>::new();
     for pair in pairs {
         requested.entry(pair.board).or_default().insert(pair.sprint);
@@ -50,13 +52,13 @@ pub async fn collect_sprint_pairs(
                     && item.selection.enabled
                     && item.board_type == BoardType::Scrum
             })
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         let mut offset = 0;
         for _ in 0..2000 {
             let page = source.sprints(board, offset, true).await?;
             for sprint in page.items {
                 if sprint.board != board {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 if !ids.remove(&sprint.id) {
                     continue;
@@ -67,7 +69,7 @@ pub async fn collect_sprint_pairs(
                     .collect::<BTreeSet<_>>();
                 total += keys.len();
                 if total > 16_384 {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
                 loaded.push(LoadedSprint {
                     sprint,
@@ -78,15 +80,15 @@ pub async fn collect_sprint_pairs(
                 break;
             }
             let Some(next) = page.next else {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             };
             if next <= offset {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             offset = next;
         }
         if !ids.is_empty() {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
     }
     Ok(loaded)

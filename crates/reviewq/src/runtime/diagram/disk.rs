@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::reports::{DRAWING_RECIPE, DrawingOutput, MAX_DRAWING_BYTES};
 use reviewq_protocol::ids::ReportHash;
 use sha2::{Digest, Sha256};
@@ -103,8 +103,8 @@ impl Disk {
         })
     }
 
-    pub(super) fn font(&self, hash: &ReportHash) -> Result<Option<ReportHash>, AppError> {
-        let ready = self.ready.try_lock().map_err(|_| AppError::Unavailable)?;
+    pub(super) fn font(&self, hash: &ReportHash) -> Result<Option<ReportHash>, Error> {
+        let ready = self.ready.try_lock().map_err(|_| Error::Unavailable)?;
         Ok(ready
             .iter()
             .rev()
@@ -112,47 +112,40 @@ impl Disk {
             .map(|saved| saved.key.font.clone()))
     }
 
-    pub(super) fn publish(
-        &self,
-        source: ReportHash,
-        output: DrawingOutput,
-    ) -> Result<(), AppError> {
+    pub(super) fn publish(&self, source: ReportHash, output: DrawingOutput) -> Result<(), Error> {
         let bytes = output.svg.len();
         if bytes > MAX_DRAWING_BYTES || !super::svg::valid(&output.svg) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let key = Key {
             source,
             font: output.font,
             svg: checksum(&output.svg),
         };
-        let mut ready = self.ready.lock().map_err(|_| AppError::Internal)?;
+        let mut ready = self.ready.lock().map_err(|_| Error::Internal)?;
         if ready.iter().any(|saved| {
             !saved.expired() && saved.key.source == key.source && saved.key.font == key.font
         }) {
             return Ok(());
         }
         trim(&self.root, &mut ready, 1, bytes)?;
-        let root = private_directory(self.root.clone(), true).ok_or(AppError::Unavailable)?;
+        let root = private_directory(self.root.clone(), true).ok_or(Error::Unavailable)?;
         let mut stage = tempfile::Builder::new()
             .prefix(STAGE)
             .tempfile_in(root)
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         stage
             .write_all(output.svg.as_bytes())
-            .map_err(|_| AppError::Unavailable)?;
-        stage
-            .as_file()
-            .sync_all()
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
+        stage.as_file().sync_all().map_err(|_| Error::Unavailable)?;
         let published = stage
             .as_file()
             .metadata()
             .and_then(|meta| meta.modified())
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         stage
             .persist(self.root.join(key.filename()))
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         ready.push(Saved {
             key,
             bytes,
@@ -161,14 +154,14 @@ impl Disk {
         Ok(())
     }
 
-    pub(super) fn read(&self, source: &ReportHash, font: &ReportHash) -> Result<String, AppError> {
-        let mut ready = self.ready.lock().map_err(|_| AppError::Internal)?;
+    pub(super) fn read(&self, source: &ReportHash, font: &ReportHash) -> Result<String, Error> {
+        let mut ready = self.ready.lock().map_err(|_| Error::Internal)?;
         let index = ready
             .iter()
             .position(|saved| {
                 !saved.expired() && saved.key.source == *source && saved.key.font == *font
             })
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         let saved = &ready[index];
         let svg = read(&self.root.join(saved.key.filename()))
             .ok()
@@ -176,15 +169,15 @@ impl Disk {
         let Some((text, _)) = svg else {
             discard(&self.root, saved)?;
             ready.remove(index);
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         };
         let saved = ready.remove(index);
         ready.push(saved);
         Ok(text)
     }
 
-    pub(super) fn expire(&self) -> Result<(), AppError> {
-        let mut ready = self.ready.lock().map_err(|_| AppError::Internal)?;
+    pub(super) fn expire(&self) -> Result<(), Error> {
+        let mut ready = self.ready.lock().map_err(|_| Error::Internal)?;
         trim(&self.root, &mut ready, 0, 0)
     }
 }
@@ -197,7 +190,7 @@ impl Saved {
     }
 }
 
-fn trim(root: &Path, ready: &mut Vec<Saved>, reserve: usize, bytes: usize) -> Result<(), AppError> {
+fn trim(root: &Path, ready: &mut Vec<Saved>, reserve: usize, bytes: usize) -> Result<(), Error> {
     let mut at = 0;
     while at < ready.len() {
         if ready[at].expired() {
@@ -215,11 +208,11 @@ fn trim(root: &Path, ready: &mut Vec<Saved>, reserve: usize, bytes: usize) -> Re
     Ok(())
 }
 
-fn discard(root: &Path, saved: &Saved) -> Result<(), AppError> {
+fn discard(root: &Path, saved: &Saved) -> Result<(), Error> {
     match fs::remove_file(root.join(saved.key.filename())) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(AppError::Unavailable),
+        Err(_) => Err(Error::Unavailable),
     }
 }
 

@@ -5,7 +5,7 @@ use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::insert_notification;
-use crate::access::AppError;
+use crate::Error;
 use crate::notifications::Observation;
 use crate::sources::{WorkflowDiscussion, WorkflowSnapshot};
 use crate::sqlite::queue::parse;
@@ -15,7 +15,7 @@ pub(crate) fn observe_head(
     review: &ReviewId,
     head: &GitSha,
     updated_at: i64,
-) -> Result<Option<NotificationId>, AppError> {
+) -> Result<Option<NotificationId>, Error> {
     let prior: Option<(String, i64, i64)> = db
         .query_row(
             "SELECT sha,updated_at_ms,version FROM notification_gitlab_heads WHERE review_id=?1",
@@ -70,7 +70,7 @@ pub(crate) fn collect(
     review: &ReviewId,
     snapshot: &WorkflowSnapshot,
     reviewers: &BTreeSet<u64>,
-) -> Result<Vec<NotificationId>, AppError> {
+) -> Result<Vec<NotificationId>, Error> {
     let mut events = Vec::new();
     if let Some(id) = observe_head(
         db,
@@ -149,7 +149,7 @@ struct Compare<'a> {
 }
 
 impl Compare<'_> {
-    fn discussion(&mut self, discussion: &WorkflowDiscussion) -> Result<(), AppError> {
+    fn discussion(&mut self, discussion: &WorkflowDiscussion) -> Result<(), Error> {
         let Some(first_owned) = discussion
             .notes
             .iter()
@@ -225,7 +225,7 @@ impl Compare<'_> {
         discussion: &WorkflowDiscussion,
         root: &str,
         prior: Option<(bool, i64)>,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let Some(resolved) = discussion.resolution.resolved() else {
             return Ok(());
         };
@@ -269,7 +269,7 @@ impl Compare<'_> {
         note_id: Option<&str>,
         hash: Option<&str>,
         version: i64,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         if let Some(id) = observe(
             self.db,
             self.review,
@@ -302,7 +302,7 @@ pub(crate) fn occurrence_for(
     note: Option<u64>,
     hash: Option<&str>,
     observed: i64,
-) -> Result<Option<NotificationId>, AppError> {
+) -> Result<Option<NotificationId>, Error> {
     let found: Option<String> = db.prepare_cached(
         "SELECT n.notification_id FROM notification_gitlab_evidence g JOIN notifications n USING(notification_id)
          WHERE g.review_id=?1 AND g.discussion_id=?2 AND g.note_id IS ?3 AND g.sha256 IS ?4 AND n.kind=?5
@@ -319,7 +319,7 @@ fn observe(
     event_ref: Option<String>,
     version: i64,
     at: i64,
-) -> Result<Option<NotificationId>, AppError> {
+) -> Result<Option<NotificationId>, Error> {
     let label = match kind {
         NotificationKind::NewHead => "New code after review",
         NotificationKind::ApprovalWithdrawn => "Your GitLab approval was withdrawn",
@@ -327,7 +327,7 @@ fn observe(
         NotificationKind::EditedReply => "A reply on a review discussion changed",
         NotificationKind::Resolved => "A review discussion was resolved",
         NotificationKind::Reopened => "A review discussion was reopened",
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     insert_notification(
         db,
@@ -346,8 +346,8 @@ fn observe(
     )
 }
 
-fn next_version(version: i64, changed: bool) -> Result<i64, AppError> {
+fn next_version(version: i64, changed: bool) -> Result<i64, Error> {
     version
         .checked_add(i64::from(changed))
-        .ok_or(AppError::Internal)
+        .ok_or(Error::Internal)
 }

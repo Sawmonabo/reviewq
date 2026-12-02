@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, stream};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::events::Replay;
 use reviewq_protocol::events::{Invalidation, ResetEvent, ResetReason};
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -30,22 +30,22 @@ pub(super) async fn feed(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     entry.auth.browser_actor(&headers, false)?;
     if headers.get_all("last-event-id").iter().count() > 1 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let after = match headers.get("last-event-id") {
-        Some(value) => Some(value.to_str().map_err(|_| AppError::InvalidRequest)?),
+        Some(value) => Some(value.to_str().map_err(|_| Error::InvalidRequest)?),
         None => query.after.as_deref(),
     };
     let updates = entry.commits.clone();
     let after = match after {
-        Some(value) => value.parse().map_err(|_| AppError::InvalidRequest)?,
+        Some(value) => value.parse().map_err(|_| Error::InvalidRequest)?,
         None => entry.committed()?,
     };
     let permit = entry
         .event_slots
         .clone()
         .try_acquire_owned()
-        .map_err(|_| AppError::Busy)?;
+        .map_err(|_| Error::Busy)?;
     let feed = Feed {
         shutdown: entry.shutdown.clone(),
         entry,

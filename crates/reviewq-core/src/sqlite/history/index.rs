@@ -1,7 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::history_session;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::history::{
     FilePosition, HistoryBookmark, HistorySession, PromptGroup, PromptOverviewCheckpoint,
     PromptPosition, SourceAnchor,
@@ -13,7 +14,7 @@ pub(super) fn read(
     db: &Connection,
     source: &HistorySession,
     start_offset: u64,
-) -> Result<Option<PromptOverviewCheckpoint>, AppError> {
+) -> Result<Option<PromptOverviewCheckpoint>, Error> {
     ensure_source(db, source)?;
     let key = source.target.session_key().as_str();
     let mut prepared = db.prepare_cached(
@@ -38,7 +39,7 @@ pub(super) fn read(
     let next = match row.get::<_, Option<i64>>(4)? {
         None => None,
         Some(offset) => Some(PromptPosition {
-            next_ordinal: total.checked_add(1).ok_or(AppError::Internal)?,
+            next_ordinal: total.checked_add(1).ok_or(Error::Internal)?,
             bookmark: HistoryBookmark::File(FilePosition {
                 offset: integer(offset)?,
                 high_water: pinned,
@@ -81,7 +82,7 @@ pub(super) fn remember(
     source: &HistorySession,
     expected: Option<SourceAnchor>,
     checkpoint: PromptOverviewCheckpoint,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     ensure_source(db, source)?;
     let key = source.target.session_key().as_str();
     let start = sql(checkpoint.start_offset)?;
@@ -103,7 +104,7 @@ pub(super) fn remember(
         || checkpoint.first_ordinal == 0
         || checkpoint.total < checkpoint.first_ordinal - 1
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let next = checkpoint
         .next
@@ -137,7 +138,7 @@ pub(super) fn remember(
             || group.first < checkpoint.first_ordinal
             || group.last > checkpoint.total
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         insert.execute(params![
             key,
@@ -162,7 +163,7 @@ pub(super) fn remember(
     Ok(())
 }
 
-fn ensure_source(db: &Connection, source: &HistorySession) -> Result<(), AppError> {
+fn ensure_source(db: &Connection, source: &HistorySession) -> Result<(), Error> {
     let current = history_session(
         db,
         &Actor::local_operator(),
@@ -170,17 +171,17 @@ fn ensure_source(db: &Connection, source: &HistorySession) -> Result<(), AppErro
         source.target.session_key().clone(),
     )?;
     if current != *source {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(())
 }
 
-fn integer(value: i64) -> Result<u64, AppError> {
-    u64::try_from(value).map_err(|_| AppError::Internal)
+fn integer(value: i64) -> Result<u64, Error> {
+    u64::try_from(value).map_err(|_| Error::Internal)
 }
-fn sql(value: u64) -> Result<i64, AppError> {
-    i64::try_from(value).map_err(|_| AppError::InvalidRequest)
+fn sql(value: u64) -> Result<i64, Error> {
+    i64::try_from(value).map_err(|_| Error::InvalidRequest)
 }
-fn witness(bytes: Vec<u8>) -> Result<[u8; 32], AppError> {
-    bytes.try_into().map_err(|_| AppError::Internal)
+fn witness(bytes: Vec<u8>) -> Result<[u8; 32], Error> {
+    bytes.try_into().map_err(|_| Error::Internal)
 }

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
@@ -12,7 +13,8 @@ use reviewq_protocol::ids::{
 };
 use reviewq_protocol::labelled;
 
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::queue::ReviewSource;
 use crate::sources::ReviewSourceReader;
@@ -100,14 +102,18 @@ pub trait DecisionStore: Send + Sync {
         &self,
         actor: Actor,
         input: TerminalDecision,
-    ) -> AppFuture<'_, Option<Snapshot<DecisionResult>>>;
+    ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>>;
 
     fn read_decision_replay(
         &self,
         actor: Actor,
         input: DecisionRequest,
-    ) -> AppFuture<'_, Option<Snapshot<DecisionResult>>>;
-    fn decision_source(&self, actor: Actor, review: ReviewId) -> AppFuture<'_, ReviewSource>;
+    ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>>;
+    fn decision_source(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+    ) -> BoxFuture<'_, Result<ReviewSource, Error>>;
     fn commit_decision(
         &self,
         actor: Actor,
@@ -115,7 +121,7 @@ pub trait DecisionStore: Send + Sync {
         prior: ReviewSource,
         observed: ReviewSource,
         checkpoint: Option<Frontier>,
-    ) -> AppFuture<'_, Snapshot<DecisionResult>>;
+    ) -> BoxFuture<'_, Result<Snapshot<DecisionResult>, Error>>;
 }
 
 #[derive(Default)]
@@ -142,15 +148,15 @@ impl Checkpoints {
         review: ReviewId,
         settings: Revision,
         frontier: Frontier,
-    ) -> Result<(), AppError> {
-        let mut book = self.entries.lock().map_err(|_| AppError::Internal)?;
+    ) -> Result<(), Error> {
+        let mut book = self.entries.lock().map_err(|_| Error::Internal)?;
         book.retain(|_, entry| entry.issued.elapsed() <= MAX_AGE);
         if book.len() >= RETAINED_CHECKPOINTS {
             let oldest = book
                 .iter()
                 .min_by_key(|(_, entry)| entry.issued)
                 .map(|(id, _)| id.clone())
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             book.remove(&oldest);
         }
         book.insert(
@@ -166,13 +172,8 @@ impl Checkpoints {
         Ok(())
     }
 
-    fn resolve(
-        &self,
-        id: &str,
-        actor: &Actor,
-        input: &DecisionRequest,
-    ) -> Result<Frontier, AppError> {
-        let book = self.entries.lock().map_err(|_| AppError::Internal)?;
+    fn resolve(&self, id: &str, actor: &Actor, input: &DecisionRequest) -> Result<Frontier, Error> {
+        let book = self.entries.lock().map_err(|_| Error::Internal)?;
         let captured = book
             .get(id)
             .filter(|value| {
@@ -181,7 +182,7 @@ impl Checkpoints {
                     && value.review == input.review
                     && value.settings == input.expected_settings
             })
-            .ok_or(AppError::Conflict)?;
+            .ok_or(Error::Conflict)?;
         Ok(captured.frontier.clone())
     }
 }
@@ -192,9 +193,9 @@ pub async fn execute_decision(
     checkpoints: &Checkpoints,
     actor: Actor,
     input: DecisionRequest,
-) -> Result<Snapshot<DecisionResult>, AppError> {
+) -> Result<Snapshot<DecisionResult>, Error> {
     if input.disposition.is_none() && input.checkpoint_id.is_none() {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     if let Some(previous) = store
         .read_decision_replay(actor.clone(), input.clone())
@@ -211,14 +212,14 @@ pub async fn execute_decision(
         .decision_source(actor.clone(), input.review.clone())
         .await?;
     let current = source
-        .ok_or(AppError::Unavailable)?
+        .ok_or(Error::Unavailable)?
         .review(prior.identity.clone())
         .await?;
     if current.identity != prior.identity || current.head_sha != input.source_sha {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if current.state != MergeRequestState::Open {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     store
         .commit_decision(actor, input, prior, current, checkpoint)

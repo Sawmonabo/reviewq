@@ -16,7 +16,7 @@ use super::calls::{self, submit_json};
 use super::passes::{self, RUN_TARGET};
 use super::sequence;
 use crate::Core;
-use crate::access::AppError;
+use crate::Error;
 use crate::followups::ResultKind;
 use crate::hosts::identity::LeadTarget;
 use crate::ledger::{
@@ -37,7 +37,7 @@ use crate::sqlite::workspace::advance_queue;
 pub(super) fn commit(
     tx: &mut WriteTransaction<'_>,
     commit: PublishCommit,
-) -> Result<PublishOutcome, AppError> {
+) -> Result<PublishOutcome, Error> {
     let PublishCommit { guard, kind } = commit;
     let db = &**tx;
     let run = guard.lead.run_id().as_str();
@@ -70,7 +70,7 @@ pub(super) fn commit(
     // 3. The authority, or a closing call's pass or batch changed.
     let authority = for_project(db, &identity_for_review(db, guard.lead.review_id())?)?;
     if authority.as_ref() != Some(&guard.authority) {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let closing = match kind {
         CommitKind::Update(version) => return update(tx, &guard, *version),
@@ -79,7 +79,7 @@ pub(super) fn commit(
     if pass_id != guard.pass
         || pass.as_ref().and_then(|row| row.batch.as_ref()) != guard.batch.as_ref()
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     // 4. The assessments must cover the frozen batch.
     let manifest = guard
@@ -110,8 +110,8 @@ fn update(
     tx: &mut WriteTransaction<'_>,
     guard: &SnapshotGuard,
     version: NewVersion,
-) -> Result<PublishOutcome, AppError> {
-    let time = unix_millis().ok_or(AppError::Internal)?;
+) -> Result<PublishOutcome, Error> {
+    let time = unix_millis().ok_or(Error::Internal)?;
     let (receipt, _) = store_version(tx, guard, &version, time)?;
     finish(
         tx,
@@ -128,14 +128,14 @@ fn close(
     guard: &SnapshotGuard,
     closing: ClosingCommit,
     manifest: Option<&FrozenManifest>,
-) -> Result<PublishOutcome, AppError> {
+) -> Result<PublishOutcome, Error> {
     let ClosingCommit {
         call,
         summary,
         assessments,
         version,
     } = closing;
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let run = guard.lead.run_id().as_str();
     let (receipt, sha256, ready, outcome) = match &version {
         Some(version) => {
@@ -149,7 +149,7 @@ fn close(
             )
         }
         None => {
-            let receipt = guard.head.clone().ok_or(AppError::Conflict)?;
+            let receipt = guard.head.clone().ok_or(Error::Conflict)?;
             let sha256: String = tx
                 .prepare_cached(
                     "SELECT a.sha256 FROM report_versions v JOIN artifacts a USING(artifact_id)
@@ -217,7 +217,7 @@ fn store_version(
     guard: &SnapshotGuard,
     version: &NewVersion,
     time: i64,
-) -> Result<(ReceiptId, ReportHash), AppError> {
+) -> Result<(ReceiptId, ReportHash), Error> {
     let run = guard.lead.run_id().as_str();
     let receipt: ReceiptId = parse(&Uuid::new_v4().to_string())?;
     let artifact = Uuid::new_v4().to_string();
@@ -299,10 +299,10 @@ fn store_version(
 
 /// The version's finding, section and outcome rows. Each card's columns come from the record
 /// at the guarded sequence.
-fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Result<(), AppError> {
+fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Result<(), Error> {
     let text = &version.composed.text;
-    let evidence = |range: &std::ops::Range<usize>| -> Result<String, AppError> {
-        let slice = text.get(range.clone()).ok_or(AppError::Internal)?;
+    let evidence = |range: &std::ops::Range<usize>| -> Result<String, Error> {
+        let slice = text.get(range.clone()).ok_or(Error::Internal)?;
         Ok(
             ReportHash::from_sha256(Sha256::digest(slice.as_bytes()).into())
                 .as_str()
@@ -325,7 +325,7 @@ fn rows(db: &Connection, run: &str, receipt: &str, version: &NewVersion) -> Resu
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .optional()?
-            .ok_or(AppError::Internal)?;
+            .ok_or(Error::Internal)?;
         finding.execute(params![
             run,
             receipt,
@@ -385,7 +385,7 @@ fn finish(
     receipt: &str,
     time: i64,
     ready: Option<Ready>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let run = lead.run_id().as_str();
     let mut alerts = failures::resolve(tx, run, receipt, time)?;
     alerts.extend(failures::unresolved_alerts(
@@ -442,6 +442,6 @@ fn finish(
 }
 
 /// Builds the display index of a version that just committed.
-pub(super) async fn index(store: &Core, run: RunId, receipt: ReceiptId) -> Result<(), AppError> {
+pub(super) async fn index(store: &Core, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
     store.cache_report_display(run, receipt).await
 }

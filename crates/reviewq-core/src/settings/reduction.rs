@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use reviewq_protocol::ids::numbers::Revision;
 
 use super::{ConnectionSources, DraftConnection, SavedCredentials, TokenChange};
-use crate::access::AppError;
+use crate::Error;
 use crate::settings::scope::{DefaultSkills, Provider, WorkspaceDraft, WorkspaceScope};
 
 /// A subset of the already verified workspace. Only the local proof builds this value.
@@ -22,9 +22,9 @@ pub fn local_reduction(
     gitlab: &DraftConnection,
     jira: &DraftConnection,
     draft: &WorkspaceDraft,
-) -> Result<Option<ReducedWorkspace>, AppError> {
+) -> Result<Option<ReducedWorkspace>, Error> {
     if current.revision != expected {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     for (provider, input) in [(Provider::GitLab, gitlab), (Provider::Jira, jira)] {
         if !matches!(input.token, TokenChange::Keep) {

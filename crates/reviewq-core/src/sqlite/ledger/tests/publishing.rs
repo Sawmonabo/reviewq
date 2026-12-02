@@ -16,7 +16,8 @@ use super::{
     SHA, activity, call, companion, fields, file_notes, lead, lead_idle, managing, open, run, short,
 };
 use crate::Core;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::followups::{NextAction, ResultKind};
 use crate::ledger::publish::{settle_due, submit_review};
 use crate::ledger::{
@@ -185,7 +186,7 @@ fn publish_is_conditional() {
         let completed: (String, String) = store
             .store()
             .read(|db| {
-                Ok::<_, AppError>(db.query_row(
+                Ok::<_, Error>(db.query_row(
                     "SELECT b.state, r.kind FROM followup_batches b
                      JOIN followup_results r USING(review_id, batch_id) WHERE b.batch_id='batch'",
                     [],
@@ -217,7 +218,7 @@ fn publish_is_conditional() {
         // That update shows F-02 with no proposed comment, so even a call that would only
         // restate it is refused.
         let uncommented = "Each finding still open needs a proposed comment before the review is submitted. Please draft one for the finding listed at the end with save_finding: give id, expectedRevision and proposedComment, and replyToNote when the comment answers an existing GitLab comment. A comment must be concise and brief. Then call submit_review again. Everything already saved is kept. Still without one: F-02.";
-        let Err(AppError::InvalidFields(errors)) = restate(&store, "close-restating").await else {
+        let Err(Error::InvalidFields(errors)) = restate(&store, "close-restating").await else {
             panic!("a missing comment is a field error");
         };
         assert_eq!(
@@ -229,7 +230,7 @@ fn publish_is_conditional() {
         );
         // A full review is refused, keeping every record, until the sections it needs are saved
         // and every finding still open has a proposed comment.
-        let Err(AppError::InvalidFields(errors)) =
+        let Err(Error::InvalidFields(errors)) =
             finish_full_review(&store, "close-without-notes").await
         else {
             panic!("missing notes are a field error");
@@ -456,7 +457,7 @@ async fn file(store: &Core, id: &str, title: &str, commented: bool) {
 }
 
 /// The lead's `submit_review` with `fullReview`, through the app's closing checks.
-async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReceipt, AppError> {
+async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReceipt, Error> {
     let input = SubmitReview {
         verdict: Some(Verdict::RequestChanges),
         revision: Some(RevisionEvidence::Exact(SHA.parse().unwrap())),
@@ -467,7 +468,7 @@ async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReceipt, App
 }
 
 /// The lead's `submit_review` with no input, which restates the current version.
-async fn restate(store: &Core, id: &str) -> Result<SubmitReceipt, AppError> {
+async fn restate(store: &Core, id: &str) -> Result<SubmitReceipt, Error> {
     let input = SubmitReview {
         verdict: None,
         revision: None,
@@ -498,7 +499,7 @@ async fn change(store: &Core, id: &str, revision: i64, patch: FindingPatch) {
 
 /// The finding IDs a full review closed with `id` names as left untouched, in order.
 async fn untouched(store: &Core, id: &str) -> Vec<String> {
-    let Err(AppError::InvalidFields(errors)) = finish_full_review(store, id).await else {
+    let Err(Error::InvalidFields(errors)) = finish_full_review(store, id).await else {
         panic!("a skipped finding is a field error");
     };
     errors
@@ -522,7 +523,7 @@ async fn versions(store: &Core) -> Vec<String> {
                  ORDER BY c.depth DESC",
             )?;
             let kinds = statement.query_map([], |row| row.get(0))?;
-            Ok::<_, AppError>(kinds.collect::<Result<_, _>>()?)
+            Ok::<_, Error>(kinds.collect::<Result<_, _>>()?)
         })
         .await
         .unwrap()

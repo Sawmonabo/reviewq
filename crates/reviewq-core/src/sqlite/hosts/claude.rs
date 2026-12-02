@@ -1,5 +1,6 @@
 use std::os::unix::ffi::OsStrExt;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::SessionKey;
@@ -9,7 +10,8 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{activity_columns, allow_target};
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
@@ -33,7 +35,7 @@ impl Core {
     /// runtime calls it at startup and every `WATCH_TICK`, and it reads the watch each time
     /// even with no companion stored, so a longer gap between readings means ReviewQ was not
     /// running.
-    pub async fn end_companions(&self) -> Result<(), AppError> {
+    pub async fn end_companions(&self) -> Result<(), Error> {
         self.0.companions.now();
         let ending = self
             .store()
@@ -62,7 +64,7 @@ impl Core {
                         ending.push((parse(&run)?, parse(&session)?, generation, silent));
                     }
                 }
-                Ok::<_, AppError>(ending)
+                Ok::<_, Error>(ending)
             })
             .await?;
         if ending.is_empty() {
@@ -85,9 +87,9 @@ impl ClaudeStore for Core {
         lead: LeadTarget,
         address: ClaudeQuestionAddress,
         invalidate: bool,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, AppError> {
+            let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, Error> {
                 workflow::ensure_lead(db, &lead)?;
                 let active: bool = db.prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM claude_companions c JOIN sessions s USING(session_key)
@@ -98,7 +100,7 @@ impl ClaudeStore for Core {
                     lead.session_key().as_str(), address.generation, address.turn.as_str(),
                 ], |row| row.get(0))?;
                 if !active {
-                    return Err(AppError::StaleRevision);
+                    return Err(Error::StaleRevision);
                 }
                 Ok(lead)
             };
@@ -123,13 +125,13 @@ impl ClaudeStore for Core {
         &self,
         actor: Actor,
         target: SessionTarget,
-    ) -> AppFuture<'_, Option<bool>> {
+    ) -> BoxFuture<'_, Result<Option<bool>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
-                    let lead = lead_for_run(db, target.run_id())?.ok_or(AppError::NotFound)?;
+                    let lead = lead_for_run(db, target.run_id())?.ok_or(Error::NotFound)?;
                     if lead.target() != &target {
-                        return Err(AppError::NotFound);
+                        return Err(Error::NotFound);
                     }
                     allow_target(db, &actor, &lead)?;
                     if lead.binding().identity().provider() != HostProvider::Claude {
@@ -148,11 +150,14 @@ impl ClaudeStore for Core {
         })
     }
 
-    fn pending_claude_launch(&self, context: crate::hosts::ClaudeContext) -> AppFuture<'_, bool> {
+    fn pending_claude_launch(
+        &self,
+        context: crate::hosts::ClaudeContext,
+    ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             self.store().read(move |db| {
                 let profile = context.profile.as_path().as_os_str().as_bytes();
-                let reserved_profile = serde_json::to_string(profile).map_err(|_| AppError::Internal)?;
+                let reserved_profile = serde_json::to_string(profile).map_err(|_| Error::Internal)?;
                 // The provisional hint only drives the companion's bounded startup retries.
                 // Linkage still requires the exact registered native identity and transcript.
                 Ok(db.query_row(
@@ -171,7 +176,7 @@ impl ClaudeStore for Core {
                     params![
                         context.session_id.as_str(),
                         context.cwd.as_path().as_os_str().as_bytes(),
-                        unix_millis().ok_or(AppError::Internal)?.saturating_sub(30_000),
+                        unix_millis().ok_or(Error::Internal)?.saturating_sub(30_000),
                         profile,
                         reserved_profile,
                     ],
@@ -186,7 +191,7 @@ impl ClaudeStore for Core {
         &self,
         lead: LeadTarget,
         event: crate::hosts::ClaudeClassicEvent,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| classic::record(tx, lead, event))
@@ -198,7 +203,7 @@ impl ClaudeStore for Core {
         &self,
         lead: LeadTarget,
         child: crate::hosts::ProvenClaudeChild,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| child::record(tx, lead, child))
@@ -210,7 +215,7 @@ impl ClaudeStore for Core {
         &self,
         lead: LeadTarget,
         generation: String,
-    ) -> AppFuture<'_, Option<crate::hosts::ClaudeOffer>> {
+    ) -> BoxFuture<'_, Result<Option<crate::hosts::ClaudeOffer>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| delivery::offer(tx, lead, generation))
@@ -222,7 +227,7 @@ impl ClaudeStore for Core {
         &self,
         lead: LeadTarget,
         offer: crate::hosts::ClaudeOffer,
-    ) -> AppFuture<'_, crate::hosts::ClaudeSend> {
+    ) -> BoxFuture<'_, Result<crate::hosts::ClaudeSend, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| delivery::read(db, lead, &offer))
@@ -236,7 +241,7 @@ impl ClaudeStore for Core {
         offer: crate::hosts::ClaudeOffer,
         anchor: crate::hosts::ClaudeAnchor,
         checked_workflow: Option<crate::workflow::ReadyWorkflow>,
-    ) -> AppFuture<'_, crate::hosts::DeliveryClaim> {
+    ) -> BoxFuture<'_, Result<crate::hosts::DeliveryClaim, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| delivery::authorize(tx, lead, offer, anchor, checked_workflow))
@@ -249,7 +254,7 @@ impl ClaudeStore for Core {
         lead: LeadTarget,
         offer: crate::hosts::ClaudeOffer,
         outcome: crate::hosts::ClaudeDeliveryAck,
-    ) -> AppFuture<'_, bool> {
+    ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| delivery::replay(db, lead, offer, outcome))
@@ -262,7 +267,7 @@ impl ClaudeStore for Core {
         lead: LeadTarget,
         offer: crate::hosts::ClaudeOffer,
         result: crate::hosts::ClaudeDeliveryResult,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| delivery::finish(tx, lead, offer, result))
@@ -275,7 +280,7 @@ impl ClaudeStore for Core {
         session: SessionKey,
         proof: Option<[u8; 32]>,
         admit_gone: bool,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store().read(move |db| {
                 let (stored, gone, known): (Option<Vec<u8>>, Option<bool>, bool) = db
@@ -291,7 +296,7 @@ impl ClaudeStore for Core {
                     Some(stored) if proof.is_some_and(|proof| stored == proof) => Ok(()),
                     Some(_) if admit_gone && gone == Some(true) => Ok(()),
                     None if admit_gone || !known => Ok(()),
-                    _ => Err(AppError::Unauthorized),
+                    _ => Err(Error::Unauthorized),
                 }
             })
             .await
@@ -302,7 +307,7 @@ impl ClaudeStore for Core {
         &self,
         lead: LeadTarget,
         observation: ClaudeHeartbeat,
-    ) -> AppFuture<'_, Snapshot<ClaudeHeartbeatResult>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ClaudeHeartbeatResult>, Error>> {
         Box::pin(async move {
             observation.validate()?;
             self.store()
@@ -316,24 +321,24 @@ fn heartbeat(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     observation: ClaudeHeartbeat,
-) -> Result<Result<Snapshot<ClaudeHeartbeatResult>, AppError>, AppError> {
+) -> Result<Result<Snapshot<ClaudeHeartbeatResult>, Error>, Error> {
     let db = &**tx;
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
         || lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
     {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     allow_target(db, &Actor::native_session(native.clone()), &lead)?;
     let key = lead.session_key().as_str();
-    let now = unix_millis().ok_or(AppError::Internal)?;
+    let now = unix_millis().ok_or(Error::Internal)?;
     // A stored companion whose trusted host is proven dead ends now. A report of its own
     // generation, as from a helper that outlived the process, is refused; another generation
     // takes the session over at once.
     if let Some(generation) = host::dead_generation(db, key)? {
         classic::store_ended(tx, lead.run_id(), lead.session_key(), &generation, false)?;
         if generation == observation.generation {
-            return Ok(Err(AppError::StaleRevision));
+            return Ok(Err(Error::StaleRevision));
         }
     }
     let db = &**tx;
@@ -384,7 +389,7 @@ fn heartbeat(
             host_pid, host_start, host_boot, host_namespace, binds, observation.proof.as_slice()],
     )?;
     if recorded == 0 {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let mut visible = !was_connected;
     let mut attention = Vec::new();

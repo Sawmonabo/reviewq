@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::reading::table::paged::{self, Index};
 use reviewq_core::reading::table::{self, Column, Inline, MIN_TABLE_BYTES};
 use reviewq_core::reports::{
@@ -81,9 +81,9 @@ impl Cache {
         hash: ReportHash,
         bytes: u64,
         mut read_chunk: impl FnMut(u64) -> F + Send,
-    ) -> Result<Option<Arc<Index>>, AppError>
+    ) -> Result<Option<Arc<Index>>, Error>
     where
-        F: Future<Output = Result<Option<Vec<u8>>, AppError>> + Send,
+        F: Future<Output = Result<Option<Vec<u8>>, Error>> + Send,
     {
         if !(MIN_TABLE_BYTES as u64..=paged::MAX_INDEXED_BYTES).contains(&bytes) {
             return Ok(None);
@@ -103,7 +103,7 @@ impl Cache {
             let mut digest = Sha256::new();
             let mut seen = 0;
             while let Some(raw) = chunks.blocking_recv() {
-                let text = std::str::from_utf8(&raw).map_err(|_| AppError::Internal)?;
+                let text = std::str::from_utf8(&raw).map_err(|_| Error::Internal)?;
                 seen += raw.len() as u64;
                 digest.update(&raw);
                 builder.push(text);
@@ -112,16 +112,16 @@ impl Cache {
                 }
             }
             if seen != bytes || ReportHash::from_sha256(digest.finalize().into()) != expected {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             Ok(builder.finish().map(Arc::new))
         });
         let mut sent = 0;
         let mut ordinal = 0;
         while sent < bytes {
-            let chunk = read_chunk(ordinal).await?.ok_or(AppError::CursorExpired)?;
+            let chunk = read_chunk(ordinal).await?.ok_or(Error::CursorExpired)?;
             if chunk.is_empty() || sent + chunk.len() as u64 > bytes {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             sent += chunk.len() as u64;
             if input.send(chunk).await.is_err() {
@@ -130,7 +130,7 @@ impl Cache {
             ordinal += 1;
         }
         drop(input);
-        let index = worker.await.map_err(|_| AppError::Unavailable)??;
+        let index = worker.await.map_err(|_| Error::Unavailable)??;
         *cache = Some(IndexedTable {
             hash,
             at: Instant::now(),

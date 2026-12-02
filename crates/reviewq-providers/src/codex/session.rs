@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, NativeHistoryPage, NativePosition};
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
 use reviewq_core::hosts::{
@@ -53,12 +54,12 @@ pub(super) enum ThreadStatus {
 }
 
 impl NativeHost for Codex {
-    fn prove(&self, native_id: AgentSessionId) -> AppFuture<'_, HostProof> {
+    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>> {
         Box::pin(async move {
             validate_native_id(&native_id)?;
             let thread = self.read_thread(&native_id).await?;
             if !thread.is_lead() {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             self.proof(thread, native_id).await
         })
@@ -69,7 +70,7 @@ impl NativeHost for Codex {
         target: HistorySession,
         position: NativePosition,
         limit: u16,
-    ) -> AppFuture<'_, NativeHistoryPage> {
+    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
         Box::pin(self.read_history(target, position, limit))
     }
 
@@ -79,7 +80,7 @@ impl NativeHost for Codex {
         reference: reviewq_core::history::RpcContentRef,
         offset: u64,
         limit: u32,
-    ) -> AppFuture<'_, reviewq_core::history::NativeContent> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeContent, Error>> {
         Box::pin(self.read_item_content(target, reference, offset, limit))
     }
 
@@ -88,21 +89,21 @@ impl NativeHost for Codex {
         target: HistorySession,
         reference: reviewq_core::history::RpcContentRef,
         query: reviewq_core::history::document::Query,
-    ) -> AppFuture<'_, reviewq_core::history::document::Window> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::document::Window, Error>> {
         Box::pin(self.read_item_document(target, reference, query))
     }
 
     fn history_stamp(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, reviewq_core::history::NativeRpcStamp> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
         Box::pin(self.read_history_stamp(target, false))
     }
 
     fn history_search_stamp(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, reviewq_core::history::NativeRpcStamp> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeRpcStamp, Error>> {
         Box::pin(self.read_history_stamp(target, true))
     }
 
@@ -110,7 +111,7 @@ impl NativeHost for Codex {
         &self,
         target: HistorySession,
         input: reviewq_core::history::search::rpc::RpcSearchQuery,
-    ) -> AppFuture<'_, reviewq_core::history::search::rpc::RpcSearchPage> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::search::rpc::RpcSearchPage, Error>> {
         Box::pin(self.search_rpc_history(target, input))
     }
 
@@ -119,9 +120,12 @@ impl NativeHost for Codex {
         target: HistorySession,
         source: Option<(AbsolutePath, reviewq_core::history::SourceAnchor)>,
         generation: String,
-    ) -> AppFuture<
+    ) -> BoxFuture<
         '_,
-        Option<tokio::sync::broadcast::Receiver<reviewq_core::history::NativeLiveSignal>>,
+        Result<
+            Option<tokio::sync::broadcast::Receiver<reviewq_core::history::NativeLiveSignal>>,
+            Error,
+        >,
     > {
         Box::pin(self.open_history_signals(target, source, generation))
     }
@@ -129,7 +133,7 @@ impl NativeHost for Codex {
     fn history_plan(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, reviewq_core::history::NativePlan> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativePlan, Error>> {
         Box::pin(self.read_current_plan(target))
     }
 
@@ -137,7 +141,7 @@ impl NativeHost for Codex {
         &self,
         target: HistorySession,
         query: reviewq_core::history::NavigationQuery,
-    ) -> AppFuture<'_, reviewq_core::history::NativeNavigation> {
+    ) -> BoxFuture<'_, Result<reviewq_core::history::NativeNavigation, Error>> {
         Box::pin(self.read_prompt_navigation(target, query))
     }
 
@@ -147,15 +151,22 @@ impl NativeHost for Codex {
         id: InputId,
         anchor: Option<(NativePosition, String)>,
         limit: u16,
-    ) -> AppFuture<'_, NativeHistoryPage> {
+    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
         Box::pin(self.read_around_item(target, id, anchor, limit))
     }
 
-    fn interruptible_turn(&self, target: LeadTarget) -> AppFuture<'_, Option<TurnId>> {
+    fn interruptible_turn(
+        &self,
+        target: LeadTarget,
+    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>> {
         Box::pin(async move { self.active_managed_turn(&target).await })
     }
 
-    fn observe_interrupt(&self, target: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
+    fn observe_interrupt(
+        &self,
+        target: LeadTarget,
+        turn: TurnId,
+    ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(self.observe_exact_interrupt(target, turn))
     }
 
@@ -163,7 +174,7 @@ impl NativeHost for Codex {
         &self,
         target: LeadTarget,
         turn: TurnId,
-    ) -> AppFuture<'_, reviewq_core::hosts::recovery::InterruptState> {
+    ) -> BoxFuture<'_, Result<reviewq_core::hosts::recovery::InterruptState, Error>> {
         Box::pin(self.stop_exact_turn(target, turn))
     }
 
@@ -189,11 +200,11 @@ impl NativeHost for Codex {
         Box::pin(self.find_input(target, delivery, cursor, require_new_turn, latest_only))
     }
 
-    fn approve_hooks(&self) -> AppFuture<'_, HookApproval> {
+    fn approve_hooks(&self) -> BoxFuture<'_, Result<HookApproval, Error>> {
         Box::pin(self.approve_own_hooks())
     }
 
-    fn hooks_live(&self, thread: AgentSessionId) -> AppFuture<'_, LiveHooks> {
+    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
         Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
     }
 }
@@ -203,7 +214,7 @@ impl Codex {
         &self,
         thread: Thread,
         native_id: AgentSessionId,
-    ) -> Result<HostProof, AppError> {
+    ) -> Result<HostProof, Error> {
         self.prove_thread(thread, native_id, None).await
     }
 
@@ -212,19 +223,19 @@ impl Codex {
         thread: Thread,
         native_id: AgentSessionId,
         parent: Option<reviewq_core::history::HistoryParent>,
-    ) -> Result<HostProof, AppError> {
+    ) -> Result<HostProof, Error> {
         validate_native_id(&native_id)?;
         if thread.id != native_id.as_str()
             || thread.parent_thread_id.as_deref()
                 != parent.as_ref().map(|owner| owner.native_id.as_str())
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let metadata = thread.metadata();
         let cwd = tokio::fs::canonicalize(&thread.cwd)
             .await
             .unwrap_or(thread.cwd);
-        let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| AppError::Unavailable)?;
+        let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Unavailable)?;
         let binding = NativeBinding::new(
             NativeIdentity::new(HostProvider::Codex, self.profile.clone(), native_id),
             cwd,
@@ -243,26 +254,26 @@ impl Codex {
         })
     }
 
-    pub(super) async fn verified_thread(&self, lead: &LeadTarget) -> Result<Thread, AppError> {
+    pub(super) async fn verified_thread(&self, lead: &LeadTarget) -> Result<Thread, Error> {
         let expected = lead.binding().identity();
         if expected.profile() != &self.profile || expected.provider() != HostProvider::Codex {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let thread = self.read_thread(expected.native_id()).await?;
         if canonical_cwd(thread.cwd.clone()).await? != *lead.binding().cwd() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(thread)
     }
 
-    pub(super) async fn retained_thread(&self, lead: &LeadTarget) -> Result<Thread, AppError> {
+    pub(super) async fn retained_thread(&self, lead: &LeadTarget) -> Result<Thread, Error> {
         let expected = lead.binding().identity();
         if expected.profile() != &self.profile || expected.provider() != HostProvider::Codex {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let thread = self.read_thread(expected.native_id()).await?;
         if !retained_cwd(&thread, lead.binding().cwd()).await? {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(thread)
     }
@@ -270,10 +281,10 @@ impl Codex {
     pub(super) async fn bound_history_thread(
         &self,
         session: &HistorySession,
-    ) -> Result<Thread, AppError> {
+    ) -> Result<Thread, Error> {
         let identity = session.binding.identity();
         if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let thread = self.read_thread(identity.native_id()).await?;
         if thread.parent_thread_id.as_deref()
@@ -283,12 +294,12 @@ impl Codex {
                 .map(|parent| parent.native_id.as_str())
             || !retained_cwd(&thread, session.binding.cwd()).await?
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(thread)
     }
 
-    pub(super) async fn read_thread(&self, native_id: &AgentSessionId) -> Result<Thread, AppError> {
+    pub(super) async fn read_thread(&self, native_id: &AgentSessionId) -> Result<Thread, Error> {
         let found: ThreadRead = self
             .connection
             .read(
@@ -298,7 +309,7 @@ impl Codex {
             )
             .await?;
         if found.thread.id != native_id.as_str() {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(found.thread)
     }
@@ -311,12 +322,12 @@ impl Codex {
         thread: &Thread,
         followup: Option<FollowupResume>,
         by: Instant,
-    ) -> Result<Thread, AppError> {
+    ) -> Result<Thread, Error> {
         if followup
             .as_ref()
             .is_some_and(|guard| guard.thread().as_str() != thread.id)
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         let resumed: ThreadRead = self
             .connection
@@ -325,40 +336,37 @@ impl Codex {
         if resumed.thread.id != thread.id
             || canonical_cwd(resumed.thread.cwd.clone()).await? != *lead.binding().cwd()
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         Ok(resumed.thread)
     }
 }
 
-pub(super) async fn retained_cwd(
-    thread: &Thread,
-    expected: &AbsolutePath,
-) -> Result<bool, AppError> {
+pub(super) async fn retained_cwd(thread: &Thread, expected: &AbsolutePath) -> Result<bool, Error> {
     if thread.cwd == expected.as_path() {
         return Ok(true);
     }
     Ok(canonical_cwd(thread.cwd.clone()).await? == *expected)
 }
 
-pub(super) async fn canonical_cwd(path: PathBuf) -> Result<AbsolutePath, AppError> {
+pub(super) async fn canonical_cwd(path: PathBuf) -> Result<AbsolutePath, Error> {
     let cwd = tokio::fs::canonicalize(path)
         .await
-        .map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
     if !tokio::fs::metadata(&cwd)
         .await
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
         .is_dir()
     {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
-    AbsolutePath::from_canonical(cwd).map_err(|_| AppError::Unavailable)
+    AbsolutePath::from_canonical(cwd).map_err(|_| Error::Unavailable)
 }
 
-fn validate_native_id(id: &AgentSessionId) -> Result<(), AppError> {
-    let value = Uuid::parse_str(id.as_str()).map_err(|_| AppError::InvalidRequest)?;
+fn validate_native_id(id: &AgentSessionId) -> Result<(), Error> {
+    let value = Uuid::parse_str(id.as_str()).map_err(|_| Error::InvalidRequest)?;
     if value.is_nil() || value.hyphenated().to_string() != id.as_str() {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(())
 }

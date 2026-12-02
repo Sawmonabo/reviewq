@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_core::history::document::MAX_INDEX_BYTES;
 use reviewq_core::history::search::index::{
@@ -177,16 +177,16 @@ struct Budget<'a> {
 }
 
 impl<'a> Budget<'a> {
-    fn check(&self) -> Result<(), AppError> {
+    fn check(&self) -> Result<(), Error> {
         check_cancel(self.cancel)?;
         if Instant::now() >= self.deadline {
-            return Err(AppError::Busy);
+            return Err(Error::Busy);
         }
         Ok(())
     }
-    fn charge(&mut self, bytes: u64) -> Result<(), AppError> {
+    fn charge(&mut self, bytes: u64) -> Result<(), Error> {
         self.check()?;
-        self.left = self.left.checked_sub(bytes).ok_or(AppError::Busy)?;
+        self.left = self.left.checked_sub(bytes).ok_or(Error::Busy)?;
         Ok(())
     }
     fn guard<R: Read>(&self, read: R) -> Guarded<'a, R> {
@@ -227,7 +227,7 @@ fn build(
     key: [u8; 32],
     store: &dyn SearchIndex,
     stop: &AtomicBool,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let source = indexed.native;
     let observation = indexed.observation;
     // Leave room for visibility proof lookbacks and overlapping escape-safe reads.
@@ -245,7 +245,7 @@ fn build(
         let mut source_bytes =
             work.guard(file::input(&source.file, 0, previous.covered_through, stop));
         io::copy(&mut source_bytes, &mut DigestWriter(&mut prefix))
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         verify_observation(source, observation)?;
         if <[u8; 32]>::from(prefix.clone().finalize()) == previous.prefix_hash {
             Some(previous)
@@ -268,7 +268,7 @@ fn build(
         let start = index.covered_through();
         let end = match lines.next(start, observation.high_water, &mut work.left) {
             Ok(end) => end,
-            Err(AppError::PayloadTooLarge) => break,
+            Err(Error::PayloadTooLarge) => break,
             Err(error) => return Err(error),
         };
         let mut with_record = prefix.clone();
@@ -282,8 +282,8 @@ fn build(
             &mut with_record,
         ) {
             Ok(()) => prefix = with_record,
-            Err(AppError::PayloadTooLarge) => capped = true,
-            Err(AppError::Busy) => break,
+            Err(Error::PayloadTooLarge) => capped = true,
+            Err(Error::Busy) => break,
             Err(error) => return Err(error),
         }
     }
@@ -308,7 +308,7 @@ fn index_record(
     work: &mut Budget<'_>,
     index: &mut dyn CandidateWriter,
     prefix: &mut Sha256,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let source = indexed.native;
     let bytes = span.end - span.start;
     work.charge(bytes)?;
@@ -324,11 +324,11 @@ fn index_record(
             source.root_session.as_ref(),
         )
     } else {
-        Err(AppError::PayloadTooLarge)
+        Err(Error::PayloadTooLarge)
     };
     let remainder = io::copy(&mut input, &mut io::sink());
     work.check()?;
-    remainder.map_err(|_| AppError::Unavailable)?;
+    remainder.map_err(|_| Error::Unavailable)?;
     index.begin_record(span.start)?;
     if record
         .as_ref()
@@ -429,7 +429,7 @@ fn cover_document(
     index: &mut dyn CandidateWriter,
     work: &mut Budget<'_>,
     left: &mut u64,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let mut offset = 0;
     loop {
         // A window may decode part of both enclosing escape-safe checkpoints.
@@ -449,7 +449,7 @@ fn cover_document(
             document::Reader::Index,
         ) {
             Ok(projection) => projection,
-            Err(AppError::NotFound | AppError::Busy | AppError::Unavailable) => {
+            Err(Error::NotFound | Error::Busy | Error::Unavailable) => {
                 work.check()?;
                 return Ok(false);
             }
@@ -485,7 +485,7 @@ struct BodyProjection<'a> {
 }
 
 impl BodyProjection<'_> {
-    fn cover(self, index: &mut dyn CandidateWriter, work: &Budget<'_>) -> Result<bool, AppError> {
+    fn cover(self, index: &mut dyn CandidateWriter, work: &Budget<'_>) -> Result<bool, Error> {
         let mark = self.body.markdown;
         let mut sink = Chunks {
             index,
@@ -500,7 +500,7 @@ impl BodyProjection<'_> {
                 native_string::visit(&self.source.file, field.span, |text| {
                     work.check()?;
                     sink.write_all(text.as_bytes())
-                        .map_err(|_| AppError::Unavailable)
+                        .map_err(|_| Error::Unavailable)
                 })
                 .is_ok()
             }
@@ -548,13 +548,13 @@ struct Chunks<'a> {
     index: &'a mut dyn CandidateWriter,
     bytes: Vec<u8>,
     mark: bool,
-    error: Option<AppError>,
+    error: Option<Error>,
     total: u64,
     eligible: bool,
 }
 
 impl Chunks<'_> {
-    fn flush_chunk(&mut self, final_chunk: bool) -> Result<(), AppError> {
+    fn flush_chunk(&mut self, final_chunk: bool) -> Result<(), Error> {
         let text = file::readable_prefix(&self.bytes)?;
         let folded = FoldedText::new(text);
         if folded.as_str().contains('\0') {

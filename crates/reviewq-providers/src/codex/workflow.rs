@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::hosts::DispatchGuard;
 use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::workflow::{
@@ -17,15 +18,21 @@ use super::session::{Thread, ThreadStatus};
 mod tests;
 
 impl NativeWorkflowProof for Codex {
-    fn dispatch_readiness(&self, lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn dispatch_readiness(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         Box::pin(async move { self.dispatch_thread_readiness(&lead, false).await })
     }
 
-    fn followup_readiness(&self, lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn followup_readiness(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         Box::pin(async move { self.dispatch_thread_readiness(&lead, true).await })
     }
 
-    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             let thread = self.retained_thread(&lead).await?;
             if !matches!(thread.status, ThreadStatus::Idle) {
@@ -49,24 +56,24 @@ impl NativeWorkflowProof for Codex {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> AppFuture<'_, NativeCall> {
+    ) -> BoxFuture<'_, Result<NativeCall, Error>> {
         Box::pin(async move {
             let (thread, active) = self.active_workflow_turn(&lead, turn.as_ref()).await?;
-            let index = call_position(&active, &call_id).ok_or(AppError::NotFound)?;
+            let index = call_position(&active, &call_id).ok_or(Error::NotFound)?;
             if !matches!(&active.items[index], Item::CommandExecution { status, .. } if status == "inProgress")
             {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
             let (generation, position) = workflow_source(&lead, &thread, &call_id, None).await?;
             if active.items[index + 1..]
                 .iter()
                 .any(|item| matches!(item, Item::UserMessage { .. }))
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             Ok(NativeCall {
                 lead,
-                turn_id: active.id.parse().map_err(|_| AppError::Unavailable)?,
+                turn_id: active.id.parse().map_err(|_| Error::Unavailable)?,
                 call_id,
                 source_generation: generation,
                 source_position: position,
@@ -81,7 +88,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         followup: bool,
-    ) -> Result<WorkflowReadiness, AppError> {
+    ) -> Result<WorkflowReadiness, Error> {
         let Ok(thread) = self.verified_thread(lead).await else {
             return Ok(WorkflowReadiness::Held(WorkflowHold::ProviderUnavailable));
         };
@@ -96,7 +103,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         thread: &Thread,
-    ) -> Result<WorkflowReadiness, AppError> {
+    ) -> Result<WorkflowReadiness, Error> {
         use WorkflowReadiness::{Held, Ready};
         if !thread.is_lead() {
             return Ok(Held(WorkflowHold::ProviderUnavailable));
@@ -118,15 +125,15 @@ impl Codex {
         thread: &Thread,
         guard: &DispatchGuard,
         by: Instant,
-    ) -> Result<Thread, AppError> {
-        let expected = &guard.workflow().ok_or(AppError::Forbidden)?.ready;
+    ) -> Result<Thread, Error> {
+        let expected = &guard.workflow().ok_or(Error::Forbidden)?.ready;
         self.verify_saved_followup(lead, thread, expected).await?;
         let current = self.verified_thread(lead).await?;
         if !current.is_lead()
             || current.path != thread.path
             || !matches!(current.status, ThreadStatus::NotLoaded)
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         let resumed = self
             .resume_exact_thread(lead, &current, Some(guard.followup_resume()?), by)
@@ -140,12 +147,12 @@ impl Codex {
         lead: &LeadTarget,
         thread: &Thread,
         expected: &ReadyWorkflow,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         if !matches!(thread.status, ThreadStatus::NotLoaded)
             || !matches!(self.followup_thread_readiness(lead, thread).await?,
                 WorkflowReadiness::Ready(ready) if ready == *expected)
         {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
         Ok(())
     }
@@ -154,10 +161,10 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         turn: Option<&TurnId>,
-    ) -> Result<(Thread, Turn), AppError> {
+    ) -> Result<(Thread, Turn), Error> {
         let thread = self.verified_thread(lead).await?;
         if !matches!(thread.status, ThreadStatus::Active { .. }) {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let active = self
             .turns(&thread.id, None, false, 1, true)
@@ -167,7 +174,7 @@ impl Codex {
             .filter(|native| {
                 native.status == "inProgress" && turn.is_none_or(|turn| native.id == turn.as_str())
             })
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         Ok((thread, active))
     }
 
@@ -175,7 +182,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         thread: &Thread,
-    ) -> Result<WorkflowReadiness, AppError> {
+    ) -> Result<WorkflowReadiness, Error> {
         self.workflow_readiness(lead, thread, None).await
     }
     pub(super) async fn workflow_readiness(
@@ -183,7 +190,7 @@ impl Codex {
         lead: &LeadTarget,
         thread: &Thread,
         failed: Option<&TurnId>,
-    ) -> Result<WorkflowReadiness, AppError> {
+    ) -> Result<WorkflowReadiness, Error> {
         use WorkflowReadiness::Held;
         match &thread.status {
             ThreadStatus::Idle => {}
@@ -202,7 +209,7 @@ impl Codex {
         lead: &LeadTarget,
         thread: &Thread,
         failed: Option<&TurnId>,
-    ) -> Result<WorkflowReadiness, AppError> {
+    ) -> Result<WorkflowReadiness, Error> {
         use WorkflowReadiness::{Held, Ready};
         let mut page = self.turns(&thread.id, None, false, 1, true).await?;
         let Some(turn) = page.data.pop() else {
@@ -210,7 +217,7 @@ impl Codex {
         };
         match failed {
             Some(id) if turn.id != id.as_str() || turn.status != "failed" => {
-                return Err(AppError::StaleRevision);
+                return Err(Error::StaleRevision);
             }
             None if turn.status != "completed" => return Ok(Held(WorkflowHold::ActiveWork)),
             _ => {}
@@ -223,7 +230,7 @@ impl Codex {
                     ..
                 } if !questions.is_empty() => return Ok(Held(WorkflowHold::PendingNativeInput)),
                 Item::UserMessage { id, .. } => {
-                    latest = Some(id.parse().map_err(|_| AppError::Unavailable)?);
+                    latest = Some(id.parse().map_err(|_| Error::Unavailable)?);
                     break;
                 }
                 _ => {}
@@ -258,19 +265,19 @@ impl Codex {
             effort,
             latest_user_turn_id: latest
                 .as_ref()
-                .map(|_| turn.id.parse().map_err(|_| AppError::Unavailable))
+                .map(|_| turn.id.parse().map_err(|_| Error::Unavailable))
                 .transpose()?,
             latest_user_entry_id: latest,
         }))
     }
 }
 
-fn verify_resumed_followup(saved: &Thread, resumed: &Thread) -> Result<(), AppError> {
+fn verify_resumed_followup(saved: &Thread, resumed: &Thread) -> Result<(), Error> {
     if !resumed.is_lead()
         || resumed.path != saved.path
         || !matches!(resumed.status, ThreadStatus::Idle)
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(())
 }
@@ -280,8 +287,8 @@ async fn workflow_source(
     thread: &Thread,
     call_id: &str,
     position: Option<u64>,
-) -> Result<(String, u64), AppError> {
-    let path = thread.path.as_ref().ok_or(AppError::Unavailable)?;
+) -> Result<(String, u64), Error> {
+    let path = thread.path.as_ref().ok_or(Error::Unavailable)?;
     crate::history::codex_opening(
         lead.binding().clone(),
         path.clone(),
@@ -297,12 +304,12 @@ fn call_position(turn: &Turn, call_id: &str) -> Option<usize> {
             if id == call_id && matches!(source.as_deref(), Some("agent" | "unifiedExecStartup")) && action_command(command)))
 }
 
-fn request_address(turn: &Turn, index: usize) -> Result<Option<InputId>, AppError> {
+fn request_address(turn: &Turn, index: usize) -> Result<Option<InputId>, Error> {
     turn.items[..index]
         .iter()
         .rev()
         .find_map(|item| match item {
-            Item::UserMessage { id, .. } => Some(id.parse().map_err(|_| AppError::Unavailable)),
+            Item::UserMessage { id, .. } => Some(id.parse().map_err(|_| Error::Unavailable)),
             _ => None,
         })
         .transpose()

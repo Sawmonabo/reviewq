@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::queue::{MAX_QUEUE_PAGE, RunCardsFilter, RunCardsPosition};
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::queue::RunStage;
@@ -53,11 +53,11 @@ pub(super) async fn runs(
     let stage = query.stage;
     let search = query.q.unwrap_or_default();
     if search.chars().count() > 200 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let limit = query.limit.unwrap_or(50);
     if !(1..=MAX_QUEUE_PAGE).contains(&limit) {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let filter = signature(&(
         stage.map(RunStage::as_str),
@@ -72,7 +72,7 @@ pub(super) async fn runs(
         .map(|token| {
             let position: RunPosition = endpoint.decode_cursor(RUNS, token)?;
             if position.filter != filter {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             Ok(RunCardsPosition {
                 context: position.context.try_into()?,
@@ -108,7 +108,7 @@ pub(super) async fn runs(
                     review: position.review.to_string(),
                 },
             )?;
-            PageCursor::new(&token).map_err(|_| AppError::Internal)
+            PageCursor::new(&token).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let items = page
@@ -121,11 +121,11 @@ pub(super) async fn runs(
                 run_ids: item.runs.into_iter().collect(),
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     let counts = page.value.counts;
     Ok(Json(success(
         dto::runs::RunCards {
-            page: Page::new(items, next).ok_or(AppError::Internal)?,
+            page: Page::new(items, next).ok_or(Error::Internal)?,
             stage_counts: dto::runs::StageCounts {
                 needs_input: count(counts.needs_input)?,
                 working: count(counts.working)?,
@@ -138,7 +138,7 @@ pub(super) async fn runs(
     )?))
 }
 
-fn signature(value: &impl Serialize) -> Result<[u8; 32], AppError> {
-    let bytes = serde_json::to_vec(value).map_err(|_| AppError::Internal)?;
+fn signature(value: &impl Serialize) -> Result<[u8; 32], Error> {
+    let bytes = serde_json::to_vec(value).map_err(|_| Error::Internal)?;
     Ok(Sha256::digest(bytes).into())
 }

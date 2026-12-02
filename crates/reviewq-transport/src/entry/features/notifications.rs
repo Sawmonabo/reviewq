@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
 use reviewq_core::notifications::{
     self as app, InboxPosition, InboxView, MAX_INBOX_PAGE, NotificationAction,
@@ -42,13 +42,13 @@ struct InboxCursor {
 }
 
 impl InboxCursor {
-    fn app(self) -> Result<InboxPosition, AppError> {
+    fn app(self) -> Result<InboxPosition, Error> {
         Ok(InboxPosition {
             scope: self.scope,
             limit: self.limit,
             view: app_view(self.view),
             watermark: self.watermark,
-            revision: Revision::try_from(self.revision).map_err(|_| AppError::CursorExpired)?,
+            revision: Revision::try_from(self.revision).map_err(|_| Error::CursorExpired)?,
             occurred_at_ms: self.occurred_at_ms,
             source: parse(&self.source)?,
             id: parse(&self.id)?,
@@ -94,7 +94,7 @@ pub(super) async fn list(
     let next = stored
         .value
         .next
-        .map(|position| -> Result<_, AppError> {
+        .map(|position| -> Result<_, Error> {
             let token = endpoint.encode_cursor(
                 SCOPE,
                 &InboxCursor {
@@ -108,7 +108,7 @@ pub(super) async fn list(
                     id: position.id.to_string(),
                 },
             )?;
-            PageCursor::new(&token).map_err(|_| AppError::Internal)
+            PageCursor::new(&token).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let items = stored
@@ -117,7 +117,7 @@ pub(super) async fn list(
         .into_iter()
         .map(notification)
         .collect::<Result<Vec<_>, _>>()?;
-    let page = Page::new(items, next).ok_or(AppError::Internal)?;
+    let page = Page::new(items, next).ok_or(Error::Internal)?;
     Ok(Json(success(
         dto::NotificationPage {
             page,
@@ -133,7 +133,7 @@ pub(super) async fn list(
     )?))
 }
 
-fn review_context(value: app::ReviewContext) -> Result<dto::ReviewContext, AppError> {
+fn review_context(value: app::ReviewContext) -> Result<dto::ReviewContext, Error> {
     Ok(dto::ReviewContext {
         review_id: value.review_id.clone(),
         title: value.title,
@@ -154,7 +154,7 @@ pub(super) async fn update(
 ) -> Result<Json<Success<dto::StateResult>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: dto::StateRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let action = match input.action {
         dto::NotificationAction::Read => NotificationAction::Read,
         dto::NotificationAction::Unread => NotificationAction::Unread,
@@ -171,12 +171,12 @@ pub(super) async fn update(
 
 pub(in crate::entry) fn project_change(
     stored: Snapshot<app::InboxChange>,
-) -> Result<Success<dto::StateResult>, AppError> {
+) -> Result<Success<dto::StateResult>, Error> {
     let affected_ids = stored
         .value
         .affected
         .iter()
-        .map(|id| ResourceId::new(id.as_str()).map_err(|_| AppError::Internal))
+        .map(|id| ResourceId::new(id.as_str()).map_err(|_| Error::Internal))
         .collect::<Result<Vec<_>, _>>()?;
     success(
         dto::StateResult {
@@ -194,15 +194,15 @@ fn app_view(view: dto::InboxView) -> InboxView {
     }
 }
 
-fn counts(value: app::UnreadCounts) -> Result<dto::UnreadCounts, AppError> {
+fn counts(value: app::UnreadCounts) -> Result<dto::UnreadCounts, Error> {
     Ok(dto::UnreadCounts {
         unread_event_count: count(value.event_count)?,
         unread_mr_count: count(value.mr_count)?,
     })
 }
 
-fn notification(value: app::Notification) -> Result<dto::Notification, AppError> {
-    let time = |time| Timestamp::from_unix_milliseconds(time).ok_or(AppError::Internal);
+fn notification(value: app::Notification) -> Result<dto::Notification, Error> {
+    let time = |time| Timestamp::from_unix_milliseconds(time).ok_or(Error::Internal);
     let tab = match value.kind {
         NotificationKind::Reply
         | NotificationKind::EditedReply
@@ -219,7 +219,7 @@ fn notification(value: app::Notification) -> Result<dto::Notification, AppError>
         _ => Tab::Overview,
     };
     Ok(dto::Notification {
-        id: ResourceId::new(value.id.as_str()).map_err(|_| AppError::Internal)?,
+        id: ResourceId::new(value.id.as_str()).map_err(|_| Error::Internal)?,
         source: value.source,
         kind: value.kind,
         review_id: value.review.clone(),
@@ -228,7 +228,7 @@ fn notification(value: app::Notification) -> Result<dto::Notification, AppError>
         label: value.label,
         event_ref: value
             .event_ref
-            .map(|id| ResourceId::new(&id).map_err(|_| AppError::Internal))
+            .map(|id| ResourceId::new(&id).map_err(|_| Error::Internal))
             .transpose()?,
         occurred_at: time(value.occurred_at_ms)?,
         read_at: value.read_at_ms.map(time).transpose()?,

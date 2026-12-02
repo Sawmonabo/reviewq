@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{Discussion, DiscussionDraft, DiscussionScope};
 use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -91,7 +91,7 @@ impl DiscussionCache {
         mr_id: Option<u64>,
         scope: &DiscussionScope,
         deadline: Deadline,
-    ) -> Result<(Place, Arc<Observation>), AppError> {
+    ) -> Result<(Place, Arc<Observation>), Error> {
         let mut turn = self.uses.turn(deadline);
         loop {
             if let Some(found) = self.find_or_open(source, mr_id, scope, &mut turn)? {
@@ -108,8 +108,8 @@ impl DiscussionCache {
         mr_id: Option<u64>,
         scope: &DiscussionScope,
         turn: &mut Turn<'_>,
-    ) -> Result<Option<(Place, Arc<Observation>)>, AppError> {
-        let mut entries = self.entries.lock().map_err(|_| AppError::Internal)?;
+    ) -> Result<Option<(Place, Arc<Observation>)>, Error> {
+        let mut entries = self.entries.lock().map_err(|_| Error::Internal)?;
         let now = Instant::now();
         entries.retain(|entry| entry.observation.expires > now);
         if let Some(index) = entries.iter().position(|entry| entry.source == *source) {
@@ -124,10 +124,10 @@ impl DiscussionCache {
                     .as_ref()
                     .is_some_and(|id| !same || id != &existing.observation.id)
             {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             if same {
-                let mut entry = entries.remove(index).ok_or(AppError::Internal)?;
+                let mut entry = entries.remove(index).ok_or(Error::Internal)?;
                 let place = entry.place.upgrade().or_else(|| {
                     let place = turn.take()?;
                     entry.place = Arc::downgrade(&place);
@@ -142,7 +142,7 @@ impl DiscussionCache {
             }
         }
         if scope.observation.is_some() {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let Some(place) = turn.take() else {
             return Ok(None);
@@ -154,7 +154,7 @@ impl DiscussionCache {
             let index = entries
                 .iter()
                 .position(|entry| entry.place.strong_count() == 0)
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             entries.remove(index);
         }
         let observation = Arc::new(Observation {
@@ -182,8 +182,8 @@ impl DiscussionCache {
         source: &MrIdentity,
         scope: &DiscussionScope,
         observation: &Arc<Observation>,
-    ) -> Result<(), AppError> {
-        let entries = self.entries.lock().map_err(|_| AppError::Internal)?;
+    ) -> Result<(), Error> {
+        let entries = self.entries.lock().map_err(|_| Error::Internal)?;
         if observation.expires > Instant::now()
             && entries.iter().any(|entry| {
                 &entry.source == source
@@ -193,7 +193,7 @@ impl DiscussionCache {
         {
             Ok(())
         } else {
-            Err(AppError::CursorExpired)
+            Err(Error::CursorExpired)
         }
     }
 
@@ -202,8 +202,8 @@ impl DiscussionCache {
         source: &MrIdentity,
         started: Instant,
         current: &[Option<[u8; 32]>],
-    ) -> Result<bool, AppError> {
-        let mut entries = self.entries.lock().map_err(|_| AppError::Internal)?;
+    ) -> Result<bool, Error> {
+        let mut entries = self.entries.lock().map_err(|_| Error::Internal)?;
         let Some(index) = entries.iter().position(|entry| entry.source == *source) else {
             return Ok(false);
         };
@@ -214,7 +214,7 @@ impl DiscussionCache {
         let changed = scope
             .pages
             .lock()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .iter()
             .any(|slot| {
                 let Some(read) = slot
@@ -249,7 +249,7 @@ impl Observation {
         page: u32,
         limit: u16,
         deadline: Deadline,
-    ) -> Result<(Option<Place>, PageCell), AppError> {
+    ) -> Result<(Option<Place>, PageCell), Error> {
         let mut turn = self.page_uses.turn(deadline);
         loop {
             if let Some(found) = self.page_slot((page, limit), &mut turn)? {
@@ -264,11 +264,11 @@ impl Observation {
         &self,
         address: (u32, u16),
         turn: &mut Turn<'_>,
-    ) -> Result<Option<(Option<Place>, PageCell)>, AppError> {
-        let mut pages = self.pages.lock().map_err(|_| AppError::Internal)?;
+    ) -> Result<Option<(Option<Place>, PageCell)>, Error> {
+        let mut pages = self.pages.lock().map_err(|_| Error::Internal)?;
         pages.retain(|item| item.value.initialized() || item.place.strong_count() > 0);
         if let Some(index) = pages.iter().position(|item| item.address == address) {
-            let mut item = pages.remove(index).ok_or(AppError::Internal)?;
+            let mut item = pages.remove(index).ok_or(Error::Internal)?;
             let place = if item.value.initialized() {
                 Some(None)
             } else if let Some(place) = item.place.upgrade() {
@@ -291,7 +291,7 @@ impl Observation {
             let index = pages
                 .iter()
                 .position(|item| item.place.strong_count() == 0)
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             pages.remove(index);
         }
         let slot = Arc::new(OnceCell::const_new());
@@ -303,8 +303,8 @@ impl Observation {
         Ok(Some((Some(place), slot)))
     }
 
-    pub(super) fn trim(&self) -> Result<(), AppError> {
-        let mut pages = self.pages.lock().map_err(|_| AppError::Internal)?;
+    pub(super) fn trim(&self) -> Result<(), Error> {
+        let mut pages = self.pages.lock().map_err(|_| Error::Internal)?;
         let drafts = self.drafts.get().map_or(0, |drafts| drafts.weight);
         let mut remaining = RETAINED_BYTES.saturating_sub(drafts);
         for index in (0..pages.len()).rev() {

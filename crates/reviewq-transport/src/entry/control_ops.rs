@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::decisions::{DecisionRequest, TerminalDecision};
 use reviewq_core::notifications::NotificationAction;
 use reviewq_protocol::api::decisions as decision_dto;
@@ -38,14 +39,14 @@ pub(super) async fn review(
 async fn decide(
     entry: &Entry,
     bytes: &[u8],
-) -> Result<Success<decision_dto::DecisionResult>, AppError> {
+) -> Result<Success<decision_dto::DecisionResult>, Error> {
     let body: decision_dto::TerminalDecision =
-        serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)?;
     if body.target.is_empty()
         || body.target.len() > 2048
         || body.target.chars().any(char::is_control)
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let actor = Actor::local_operator();
     let submission: SubmissionId = parse(body.submission_id.as_str())?;
@@ -68,7 +69,7 @@ async fn decide(
     }
     let review = match targets::resolve(entry, &actor, &body.target).await? {
         ResolvedReview::Review(id, _) => id,
-        ResolvedReview::Alternatives(_) => return Err(AppError::Conflict),
+        ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
     };
     let snapshot = entry
         .store
@@ -100,7 +101,7 @@ pub(super) async fn ack(
 ) -> Result<Response, ApiError> {
     let proof = authenticate(&entry, &uri, &headers, &bytes)?;
     let result = async {
-        let body: Ack = serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        let body: Ack = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
         let ids = body
             .ids
             .iter()
@@ -130,10 +131,7 @@ pub(super) async fn codex_hooks(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let target = uri
-        .path_and_query()
-        .ok_or(AppError::InvalidRequest)?
-        .as_str();
+    let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
     let proof = entry.auth.control("GET", target, &headers, b"")?;
     let result = async {
         let stop_hook_reported = entry.store.codex_stop_hook_reported().await?;
@@ -148,11 +146,8 @@ fn authenticate<'a>(
     uri: &'a Uri,
     headers: &HeaderMap,
     bytes: &[u8],
-) -> Result<ControlRequest<'a>, AppError> {
-    let target = uri
-        .path_and_query()
-        .ok_or(AppError::InvalidRequest)?
-        .as_str();
+) -> Result<ControlRequest<'a>, Error> {
+    let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
     entry.auth.control("POST", target, headers, bytes)
 }
 
@@ -160,7 +155,7 @@ pub(super) fn signed(
     entry: &Entry,
     proof: &ControlRequest<'_>,
     success_status: StatusCode,
-    result: Result<impl Serialize, AppError>,
+    result: Result<impl Serialize, Error>,
 ) -> Result<Response, ApiError> {
     let mut headers = HeaderMap::new();
     let (status, body) = match result {
@@ -173,7 +168,7 @@ pub(super) fn signed(
             (status, serde_json::to_vec(&failure))
         }
     };
-    let body = body.map_err(|_| AppError::Internal)?;
+    let body = body.map_err(|_| Error::Internal)?;
     headers.insert(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static("application/json"),

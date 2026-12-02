@@ -8,7 +8,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_protocol::tools::deadlines::{
     ADMISSION_LIMIT, NOT_STARTED, ToolDeadline, unknown_tool_deadline,
 };
@@ -146,7 +147,7 @@ async fn authenticate(
     )
     .await
     else {
-        return ApiError::from(AppError::Busy).into_response();
+        return ApiError::from(Error::Busy).into_response();
     };
     let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
     let admitted = match (headers.next(), headers.next()) {
@@ -290,12 +291,12 @@ fn deadline_of(name: &str) -> ToolDeadline {
     tools::Tool::from_name(name).map_or_else(unknown_tool_deadline, tools::Tool::deadline)
 }
 
-fn bounded_result(value: &Value) -> Result<CallToolResult, AppError> {
-    let text = serde_json::to_string(value).map_err(|_| AppError::Internal)?;
+fn bounded_result(value: &Value) -> Result<CallToolResult, Error> {
+    let text = serde_json::to_string(value).map_err(|_| Error::Internal)?;
     let result = CallToolResult::success(vec![ContentBlock::text(text)]);
-    let encoded = serde_json::to_vec(&result).map_err(|_| AppError::Internal)?;
+    let encoded = serde_json::to_vec(&result).map_err(|_| Error::Internal)?;
     if encoded.len() > MAX_MANAGEMENT_RESULT_BYTES {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     Ok(result)
 }

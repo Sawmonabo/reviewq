@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::actions::{
     ActionDeclaration, CommentTarget, Intent, declare_publication, reconcile_publication,
 };
@@ -27,11 +27,7 @@ const MAX_RECONCILE_BODY_BYTES: usize = 64 * 1024;
 
 /// A Claude lead's action call comes only from its plugin, which proves it; a Codex lead's
 /// comes from ReviewQ's own command in that lead's shell.
-async fn from_plugin(
-    entry: &Entry,
-    headers: &HeaderMap,
-    lead: &LeadTarget,
-) -> Result<(), AppError> {
+async fn from_plugin(entry: &Entry, headers: &HeaderMap, lead: &LeadTarget) -> Result<(), Error> {
     if lead.binding().identity().provider() == HostProvider::Claude {
         require_companion(entry, headers, lead.session_key()).await?;
     }
@@ -45,9 +41,9 @@ pub(in crate::entry::features) async fn declare(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<dto::PublicationAction>>, ApiError> {
     let command: dto::DeclareCommand = bridge.command(&bytes, MAX_DECLARE_BODY_BYTES)?;
-    let encoded = serde_json::to_vec(&command.declaration).map_err(|_| AppError::Internal)?;
+    let encoded = serde_json::to_vec(&command.declaration).map_err(|_| Error::Internal)?;
     if encoded.len() > 64 * 1024 {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(Error::PayloadTooLarge.into());
     }
     let proof = entry.workflow.proof.as_ref();
     let source = entry.source_reader().await?;
@@ -75,7 +71,7 @@ pub(in crate::entry::features) async fn declare(
             native.request_entry_id.as_ref().map(|id| id.as_str()) != Some(requested.as_str())
         })
     {
-        return Err(AppError::NotFound.into());
+        return Err(Error::NotFound.into());
     }
     let declaration = ActionDeclaration {
         intent: match command.declaration.intent {
@@ -90,7 +86,7 @@ pub(in crate::entry::features) async fn declare(
             .comments
             .into_iter()
             .map(|target| {
-                Ok::<_, AppError>(CommentTarget {
+                Ok::<_, Error>(CommentTarget {
                     hash: parse(target.body_sha256.as_str())?,
                     discussion: target.discussion_id.map(|id| id.as_str().to_owned()),
                 })
@@ -128,7 +124,7 @@ pub(in crate::entry::features) async fn reconcile(
         .verify_active_call(lead.clone(), None, command.call_id.as_str().to_owned())
         .await?;
     if verified.lead != lead || verified.call_id != command.call_id.as_str() {
-        return Err(AppError::NotFound.into());
+        return Err(Error::NotFound.into());
     }
     if let Some(stored) =
         reconcile_publication(entry.store.as_ref(), proof, source.as_ref(), verified).await?

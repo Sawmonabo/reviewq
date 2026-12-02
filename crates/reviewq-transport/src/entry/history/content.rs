@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::history::{ContentReference, FileContentRef, NativePosition, RpcContentRef};
 use reviewq_protocol::api::transcripts::{
     TranscriptAvailability, TranscriptContent, TranscriptContentResponse, TranscriptText,
@@ -53,18 +54,18 @@ impl Locator {
         token: &str,
         run: &RunId,
         session: &SessionKey,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let reference: Self = endpoint.decode_cursor(TOKEN, token)?;
         if reference.run != run.as_str()
             || reference.session != session.as_str()
             || reference.offset != 0
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok(reference)
     }
 
-    pub(super) fn source(&self) -> Result<ContentReference, AppError> {
+    pub(super) fn source(&self) -> Result<ContentReference, Error> {
         let entry = parse(&self.item)?;
         let generation = self.generation.clone();
         let part = self.part;
@@ -127,7 +128,7 @@ pub(in crate::entry) async fn read_content(
     session: SessionKey,
     input: ContentQuery,
     limit: u32,
-) -> Result<TranscriptContentResponse, AppError> {
+) -> Result<TranscriptContentResponse, Error> {
     let endpoint = &entry.auth.endpoint;
     let reference = Locator::decode(endpoint, &input.reference, &run, &session)?;
     let offset = if let Some(cursor) = input.cursor {
@@ -135,7 +136,7 @@ pub(in crate::entry) async fn read_content(
         let offset = next.offset;
         next.offset = 0;
         if next != reference {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         offset
     } else {
@@ -156,14 +157,14 @@ pub(in crate::entry) async fn read_content(
             entry
                 .host
                 .as_ref()
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .history_content(source.value.clone(), verified, offset, limit)
                 .await
         }
     };
     let (generation, text, next, reset) = match result {
         Ok(result) => (result.generation, result.text, result.next_offset, false),
-        Err(AppError::CursorExpired) => {
+        Err(Error::CursorExpired) => {
             let current =
                 super::native_page(entry, source.value.clone(), NativePosition::default(), 1)
                     .await?;
@@ -178,7 +179,7 @@ pub(in crate::entry) async fn read_content(
         .value
         != source.value
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let next_cursor = next
         .map(|offset| {
@@ -191,11 +192,11 @@ pub(in crate::entry) async fn read_content(
         TranscriptContent {
             run_id: run.clone(),
             session_key: session.clone(),
-            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| AppError::Internal)?,
-            generation: TranscriptGeneration::new(&generation).map_err(|_| AppError::Internal)?,
+            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| Error::Internal)?,
+            generation: TranscriptGeneration::new(&generation).map_err(|_| Error::Internal)?,
             availability: TranscriptAvailability::Available,
-            offset: SafeCount::new(offset).ok_or(AppError::Internal)?,
-            text: TranscriptText::new(text).ok_or(AppError::Internal)?,
+            offset: SafeCount::new(offset).ok_or(Error::Internal)?,
+            text: TranscriptText::new(text).ok_or(Error::Internal)?,
             complete: next_cursor.is_none() && !reset,
             next_cursor,
             reset,
@@ -210,7 +211,7 @@ pub(super) fn reference(
     run: &RunId,
     session: &SessionKey,
     source: &ContentReference,
-) -> Result<TranscriptCursor, AppError> {
+) -> Result<TranscriptCursor, Error> {
     ranged_reference(endpoint, run, session, source, 0)
 }
 
@@ -220,7 +221,7 @@ pub(super) fn ranged_reference(
     session: &SessionKey,
     source: &ContentReference,
     offset: u64,
-) -> Result<TranscriptCursor, AppError> {
+) -> Result<TranscriptCursor, Error> {
     let (generation, item, part, position) = match source {
         ContentReference::File(source) => (
             &source.generation,
@@ -254,6 +255,6 @@ pub(super) fn ranged_reference(
     )
 }
 
-fn encode(endpoint: &ServiceEndpoint, locator: &Locator) -> Result<TranscriptCursor, AppError> {
-    TranscriptCursor::new(&endpoint.encode_cursor(TOKEN, locator)?).map_err(|_| AppError::Internal)
+fn encode(endpoint: &ServiceEndpoint, locator: &Locator) -> Result<TranscriptCursor, Error> {
+    TranscriptCursor::new(&endpoint.encode_cursor(TOKEN, locator)?).map_err(|_| Error::Internal)
 }

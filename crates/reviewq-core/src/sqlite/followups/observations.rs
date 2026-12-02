@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::access::AppError;
+use crate::Error;
 use crate::followups::Selection;
 use crate::sources::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
 use crate::sqlite::queue::lead_for_run;
@@ -22,20 +22,20 @@ pub(super) fn verified_threads<'a>(
     snapshot: &'a WorkflowSnapshot,
     selections: &'a [Selection],
     reviewers: &BTreeSet<u64>,
-) -> Result<Vec<VerifiedThread<'a>>, AppError> {
+) -> Result<Vec<VerifiedThread<'a>>, Error> {
     let mut output = Vec::new();
     for selection in selections {
         let discussion = snapshot
             .discussions
             .iter()
             .find(|row| row.id == selection.discussion_id)
-            .ok_or(AppError::Conflict)?;
+            .ok_or(Error::Conflict)?;
         for original in &selection.original_note_ids {
             let note = discussion
                 .notes
                 .iter()
                 .find(|note| note.id == *original && reviewers.contains(&note.author))
-                .ok_or(AppError::Conflict)?;
+                .ok_or(Error::Conflict)?;
             output.push(VerifiedThread {
                 note,
                 discussion,
@@ -49,12 +49,12 @@ pub(super) fn verified_threads<'a>(
 pub(crate) fn monitored_reviewers(
     db: &Connection,
     authenticated: u64,
-) -> Result<BTreeSet<u64>, AppError> {
+) -> Result<BTreeSet<u64>, Error> {
     let mut statement = db.prepare_cached("SELECT reviewer_id FROM settings_reviewers")?;
     let reviewers = statement.query_map([], |row| row.get::<_, i64>(0))?;
     let mut output = reviewers
-        .map(|value| u64::try_from(value?).map_err(|_| AppError::Internal))
-        .collect::<Result<BTreeSet<_>, AppError>>()?;
+        .map(|value| u64::try_from(value?).map_err(|_| Error::Internal))
+        .collect::<Result<BTreeSet<_>, Error>>()?;
     output.insert(authenticated);
     Ok(output)
 }
@@ -82,7 +82,7 @@ pub(super) fn save_selection(
     review: &ReviewId,
     generation: Revision,
     threads: Vec<VerifiedThread<'_>>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     for thread in &threads {
         save_thread(db, review, generation, thread, true, None)?;
     }
@@ -98,7 +98,7 @@ pub(super) fn add_reviewer_threads(
     reviewers: &BTreeSet<u64>,
     previous_complete_at: Option<i64>,
     selected: bool,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let threads: Vec<_> = reviewer_threads(snapshot, reviewers).collect();
     let mut count: i64 = db.query_row(
         "SELECT count(*) FROM followup_threads WHERE review_id=?1 AND generation=?2",
@@ -117,7 +117,7 @@ pub(super) fn add_reviewer_threads(
         }
         count += 1;
         if count > i64::from(crate::followups::MAX_SELECTED_NOTES) {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         save_thread(
             db,
@@ -139,7 +139,7 @@ fn save_thread(
     thread: &VerifiedThread<'_>,
     selected: bool,
     previous_complete_at: Option<i64>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let original = thread.note.id.to_string();
     let through = previous_complete_at.map(|previous| previous.max(thread.note.created_at_ms));
     let fingerprint = through.is_none().then(|| fingerprint(thread.discussion));
@@ -190,7 +190,7 @@ fn save_notes(
     original: &str,
     discussion: &WorkflowDiscussion,
     through_ms: Option<i64>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let mut insert = db.prepare_cached(
         "INSERT INTO followup_note_baselines(review_id,generation,original_note_id,note_id,reviewer_id,body_sha256)
          VALUES(?1,?2,?3,?4,?5,?6)
@@ -238,7 +238,7 @@ fn selected(
     db: &Connection,
     review: &ReviewId,
     generation: Revision,
-) -> Result<Vec<SelectionRow>, AppError> {
+) -> Result<Vec<SelectionRow>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT original_note_id, discussion_version, reviewer_id FROM followup_threads
          WHERE review_id=?1 AND generation=?2 AND selected=1 ORDER BY original_note_id LIMIT 501",
@@ -255,7 +255,7 @@ fn selected(
     )?;
     let output = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     if output.len() > 500 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     Ok(output)
 }
@@ -263,15 +263,9 @@ fn selected(
 fn exact_discussion<'a>(
     row: &SelectionRow,
     snapshot: &'a WorkflowSnapshot,
-) -> Result<&'a WorkflowDiscussion, AppError> {
-    let id = row
-        .original
-        .parse::<u64>()
-        .map_err(|_| AppError::Internal)?;
-    let reviewer = row
-        .reviewer
-        .parse::<u64>()
-        .map_err(|_| AppError::Internal)?;
+) -> Result<&'a WorkflowDiscussion, Error> {
+    let id = row.original.parse::<u64>().map_err(|_| Error::Internal)?;
+    let reviewer = row.reviewer.parse::<u64>().map_err(|_| Error::Internal)?;
     snapshot
         .discussions
         .iter()
@@ -281,7 +275,7 @@ fn exact_discussion<'a>(
                 .iter()
                 .any(|note| note.id == id && note.author == reviewer)
         })
-        .ok_or(AppError::Conflict)
+        .ok_or(Error::Conflict)
 }
 
 pub(super) fn require_known_threads(
@@ -290,14 +284,14 @@ pub(super) fn require_known_threads(
     generation: Revision,
     snapshot: &WorkflowSnapshot,
     reviewers: &BTreeSet<u64>,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     for row in selected(db, review, generation)? {
         if !row
             .reviewer
             .parse::<u64>()
             .is_ok_and(|actor| reviewers.contains(&actor))
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         exact_discussion(&row, snapshot)?;
     }
@@ -312,10 +306,10 @@ pub(super) fn review_now(
     submission: &str,
     snapshot: &WorkflowSnapshot,
     time: i64,
-) -> Result<String, AppError> {
+) -> Result<String, Error> {
     let selection = selected(db, review, generation)?;
     if selection.is_empty() {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let batch = batch(db, review, run, generation, time, true)?;
     let mut by_discussion: HashMap<&String, String> = HashMap::new();
@@ -350,7 +344,7 @@ fn batch(
     generation: Revision,
     time: i64,
     manual: bool,
-) -> Result<String, AppError> {
+) -> Result<String, Error> {
     let ready = if manual {
         time
     } else {
@@ -375,9 +369,9 @@ fn batch(
         )?;
         return Ok(existing);
     }
-    let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
+    let lead = lead_for_run(db, run)?.ok_or(Error::NotFound)?;
     if lead.review_id() != review {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     let id = Uuid::new_v4().to_string();
     db.execute(
@@ -396,7 +390,7 @@ fn link_original(
     generation: Revision,
     observation: &str,
     original: &str,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     db.prepare_cached(
         "INSERT INTO followup_observation_origins(review_id,observation_id,generation,original_note_id)
          VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
@@ -409,7 +403,7 @@ pub(super) fn same_enrollment(
     review: &ReviewId,
     generation: Revision,
     requested: &[VerifiedThread<'_>],
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let mut statement = db.prepare_cached(
         "SELECT t.original_note_id,t.discussion_id,
           (SELECT json_group_array(f.finding_id) FROM (SELECT finding_id
@@ -423,7 +417,7 @@ pub(super) fn same_enrollment(
         let original: String = row.get(0)?;
         let discussion: Option<String> = row.get(1)?;
         let findings: Vec<String> = serde_json::from_str(crate::sqlite::queue::text(row, 2)?)
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         current.insert(original, (discussion, findings));
     }
     let next: BTreeMap<_, _> = requested
@@ -441,12 +435,7 @@ pub(super) fn same_enrollment(
     Ok(current == next)
 }
 
-fn attach(
-    db: &Connection,
-    review: &ReviewId,
-    batch: &str,
-    observation: &str,
-) -> Result<(), AppError> {
+fn attach(db: &Connection, review: &ReviewId, batch: &str, observation: &str) -> Result<(), Error> {
     db.prepare_cached(
         "INSERT INTO followup_members(review_id,batch_id,observation_id)
          VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
@@ -462,7 +451,7 @@ pub(super) fn carry_pending(
     to: Revision,
     run: &RunId,
     time: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let old = db
         .query_row(
             "SELECT batch_id,manual_requested FROM followup_batches
@@ -487,7 +476,7 @@ pub(crate) fn retry_batch(
     review: &ReviewId,
     old: &str,
     time: i64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let current = db.query_row(
         "SELECT m.run_id,m.generation,b.manual_requested FROM followup_batches b
          JOIN followup_monitors m USING(review_id) JOIN reviews r USING(review_id)
@@ -520,7 +509,7 @@ fn transfer(
     generation: Revision,
     time: i64,
     manual: bool,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let mut statement = db.prepare_cached(
         "SELECT o.observation_id,o.generation,o.discussion_id,o.discussion_version,o.occurrence_key,
             o.kind,o.actor_id,o.note_id,o.observed_at_ms,
@@ -541,7 +530,7 @@ fn transfer(
     while let Some(row) = rows.next()? {
         let prior: String = row.get(0)?;
         let mut origins: Vec<String> = serde_json::from_str(crate::sqlite::queue::text(row, 9)?)
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         origins.sort_unstable();
         let Some(original) = origins.first() else {
             continue;
@@ -590,7 +579,7 @@ pub(super) fn adopt_remote(
     snapshot: &WorkflowSnapshot,
     reviewers: &BTreeSet<u64>,
     time: i64,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     use reviewq_protocol::api::notifications::NotificationKind;
     let mut changed = false;
     let mut batch_id = None;
@@ -616,9 +605,9 @@ pub(super) fn adopt_remote(
         let version = row
             .version
             .parse::<u64>()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .checked_add(1)
-            .ok_or(AppError::Internal)?;
+            .ok_or(Error::Internal)?;
         let mut observed = Vec::new();
         if let (Some(prior), Some(resolved)) = (previous.1, discussion.resolution.resolved())
             && prior != resolved

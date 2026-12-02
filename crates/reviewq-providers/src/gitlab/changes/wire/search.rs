@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::PatchMetrics;
 use reviewq_protocol::api::changes::PatchAvailability;
 use struson::reader::{JsonReader, JsonStreamReader};
@@ -13,13 +13,13 @@ pub(in crate::gitlab::changes) fn find_matches(
     first: u32,
     limit: u16,
     search: SearchPage,
-) -> Result<SearchBatch, AppError> {
+) -> Result<SearchBatch, Error> {
     let mut reader = JsonStreamReader::new(wire);
     reader.begin_array().map_err(invalid)?;
     let mut batch = SearchBatch::default();
     while reader.has_next().map_err(invalid)? {
         if batch.files == u32::from(limit) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let ordinal = first + batch.files;
         batch.files += 1;
@@ -48,7 +48,7 @@ pub(in crate::gitlab::changes) fn find_matches(
 fn scan(
     mut string: impl Read,
     hunt: &mut super::super::search::Rows<'_>,
-) -> Result<(PatchMetrics, (), PatchAvailability), AppError> {
+) -> Result<(PatchMetrics, (), PatchAvailability), Error> {
     let mut metrics = BodyScan::new();
     let mut bytes = [0; 64 * 1024];
     let mut prefix = [0; 16];

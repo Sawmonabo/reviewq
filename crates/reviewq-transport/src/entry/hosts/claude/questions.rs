@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::{ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionStatus};
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;
@@ -25,14 +25,14 @@ struct Address {
 }
 
 impl Address {
-    fn checked(self) -> Result<ClaudeQuestionAddress, AppError> {
+    fn checked(self) -> Result<ClaudeQuestionAddress, Error> {
         if self.generation.len() != 32
             || !self
                 .generation
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(ClaudeQuestionAddress {
             generation: self.generation,
@@ -59,17 +59,17 @@ pub(super) async fn watch(
 ) -> Result<Json<Success<Option<ClaudeQuestionAnswers>>>, ApiError> {
     let command: Watch = bridge.command(&bytes, 64 * 1024)?;
     if !entry.sends_allowed {
-        return Err(AppError::Unavailable.into());
+        return Err(Error::Unavailable.into());
     }
     let address = command.address.checked()?;
     let (lead, session) = verified_context(&entry, command.context).await?;
     require_companion(&entry, &headers, lead.session_key()).await?;
-    let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+    let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     entry
         .store
         .fence_claude_question(lead.clone(), address.clone(), false)
         .await?;
-    let input = serde_json::to_vec(&command.input).map_err(|_| AppError::InvalidRequest)?;
+    let input = serde_json::to_vec(&command.input).map_err(|_| Error::InvalidRequest)?;
     let receiver = companion.open_question(session.clone(), address.clone(), &input)?;
     if let Err(error) = entry
         .store
@@ -128,7 +128,7 @@ pub(super) async fn finish(
     let address = command.address.checked()?;
     let (lead, session) = verified_context(&entry, command.context).await?;
     require_companion(&entry, &headers, lead.session_key()).await?;
-    let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+    let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     entry
         .store
         .fence_claude_question(lead.clone(), address.clone(), false)

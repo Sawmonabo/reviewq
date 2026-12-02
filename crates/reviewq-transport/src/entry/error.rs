@@ -4,7 +4,7 @@ use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::{AppError, SourceProblem};
+use reviewq_core::Error;
 use reviewq_protocol::reply::{ErrorBody, ErrorCode, Failure};
 use reviewq_protocol::tools::field_errors::{FieldError, bounded_field_errors};
 use serde::Deserialize;
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(super) enum ApiError {
-    Application(AppError),
+    Application(Error),
     // The proof gate rejected the request before performing the operation.
     BrowserProofRejected,
     // The tool input broke these schema or value rules; the agent corrects them in its turn.
@@ -38,7 +38,7 @@ impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequestParts<S> for ApiPath
         Path::from_request_parts(parts, state)
             .await
             .map(|Path(value)| Self(value))
-            .map_err(|_| AppError::InvalidRequest.into())
+            .map_err(|_| Error::InvalidRequest.into())
     }
 }
 
@@ -49,7 +49,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
         Query::from_request_parts(parts, state)
             .await
             .map(|Query(value)| Self(value))
-            .map_err(|_| AppError::InvalidRequest.into())
+            .map_err(|_| Error::InvalidRequest.into())
     }
 }
 
@@ -62,24 +62,19 @@ impl<S: Send + Sync> FromRequest<S> for ApiBytes {
             .map(Self)
             .map_err(|error| {
                 if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    AppError::PayloadTooLarge
+                    Error::PayloadTooLarge
                 } else {
-                    AppError::InvalidRequest
+                    Error::InvalidRequest
                 }
                 .into()
             })
     }
 }
 
-impl From<AppError> for ApiError {
-    fn from(error: AppError) -> Self {
+impl From<Error> for ApiError {
+    fn from(error: Error) -> Self {
         match error {
-            AppError::InvalidFields(errors) => Self::InvalidFields(
-                errors
-                    .into_iter()
-                    .map(|error| FieldError::new(error.path, error.message))
-                    .collect(),
-            ),
+            Error::InvalidFields(errors) => Self::InvalidFields(errors),
             error => Self::Application(error),
         }
     }
@@ -97,17 +92,17 @@ impl IntoResponse for ApiError {
                 }
                 response
             }
-            Self::InvalidFields(errors) => field_errors(AppError::InvalidRequest, &capped(errors)),
+            Self::InvalidFields(errors) => field_errors(Error::InvalidRequest, &capped(errors)),
             Self::Refused(message) => {
                 let (status, failure) = refused(message);
                 (status, Json(failure)).into_response()
             }
             Self::BrowserProofRejected => {
-                let (status, failure) = failure(AppError::Forbidden);
+                let (status, failure) = failure(Error::Forbidden);
                 (status, [("x-reviewq-csrf-rejected", "1")], Json(failure)).into_response()
             }
             Self::Unanswered(sentence) => {
-                let (status, mut failure) = failure(AppError::Busy);
+                let (status, mut failure) = failure(Error::Busy);
                 failure.error.message = sentence.to_owned();
                 let body = serde_json::json!({
                     "cursor": failure.cursor,
@@ -120,7 +115,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn field_errors(error: AppError, errors: &[FieldError]) -> Response {
+fn field_errors(error: Error, errors: &[FieldError]) -> Response {
     let (status, failure) = failure(error);
     let body = serde_json::json!({
         "cursor": failure.cursor,
@@ -137,7 +132,7 @@ pub(super) fn tool_error_text(error: ApiError) -> String {
     let (_status, failure) = match error {
         ApiError::InvalidFields(errors) => return field_error_text(&capped(errors)),
         ApiError::Application(error) => failure(error),
-        ApiError::BrowserProofRejected => failure(AppError::Forbidden),
+        ApiError::BrowserProofRejected => failure(Error::Forbidden),
         ApiError::Refused(message) => refused(message),
         ApiError::Unanswered(sentence) => return sentence.to_owned(),
     };
@@ -146,7 +141,7 @@ pub(super) fn tool_error_text(error: ApiError) -> String {
 
 /// The text a model reads when a tool call fails with `error`, the text the MCP server gives for
 /// it. The Claude bridge uses it for a call it refuses before sending, such as one too large.
-pub fn refusal_text(error: AppError) -> String {
+pub fn refusal_text(error: Error) -> String {
     tool_error_text(error.into())
 }
 
@@ -179,7 +174,7 @@ pub fn field_error_text(errors: &[FieldError]) -> String {
     if errors.is_empty() || errors.iter().any(|error| !error.path.is_empty()) {
         lines.push(format!(
             "{} Correct these fields and call again.",
-            AppError::InvalidFields(Vec::new())
+            Error::InvalidFields(Vec::new())
         ));
     }
     lines.extend(errors.iter().map(|error| {
@@ -201,103 +196,49 @@ fn capped(errors: Vec<FieldError>) -> Vec<FieldError> {
 
 /// The common `409` conflict reply, carrying `message` in place of the generic text.
 fn refused(message: String) -> (StatusCode, Failure) {
-    let (status, mut failure) = failure(AppError::Conflict);
+    let (status, mut failure) = failure(Error::Conflict);
     failure.error.message = message;
     (status, failure)
 }
 
-pub(super) fn failure(error: AppError) -> (StatusCode, Failure) {
-    let (status, code) = match error {
-        AppError::InvalidRequest | AppError::InvalidFields(_) => {
-            (StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
-        }
-        AppError::TicketUnverified => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorCode::TicketUnverified,
-        ),
-        AppError::Unauthorized => (StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized),
-        AppError::Forbidden => (StatusCode::FORBIDDEN, ErrorCode::Forbidden),
-        AppError::NotFound | AppError::SessionFolderTooLarge => {
-            (StatusCode::NOT_FOUND, ErrorCode::NotFound)
-        }
-        AppError::Conflict => (StatusCode::CONFLICT, ErrorCode::Conflict),
-        AppError::StaleRevision => (StatusCode::CONFLICT, ErrorCode::StaleRevision),
-        AppError::IdempotencyConflict => (StatusCode::CONFLICT, ErrorCode::IdempotencyConflict),
-        AppError::CursorExpired => (StatusCode::CONFLICT, ErrorCode::CursorExpired),
-        AppError::PreconditionFailed => (
-            StatusCode::PRECONDITION_FAILED,
-            ErrorCode::PreconditionFailed,
-        ),
-        AppError::OutdatedTool => (StatusCode::PRECONDITION_FAILED, ErrorCode::OutdatedTool),
-        AppError::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::PayloadTooLarge),
-        AppError::RangeNotSatisfiable => (
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            ErrorCode::RangeNotSatisfiable,
-        ),
-        AppError::Busy => (StatusCode::TOO_MANY_REQUESTS, ErrorCode::Busy),
-        AppError::Unavailable
-        | AppError::Unfinished
-        | AppError::LookupTooSlow
-        | AppError::GitUnanswered => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
-        AppError::Source(problem) => source_status(problem),
-        AppError::Unusable(_) => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
-        AppError::NotConnected => (StatusCode::PRECONDITION_FAILED, ErrorCode::NotConnected),
-        AppError::NotStartedInTime => (StatusCode::GONE, ErrorCode::Expired),
-        AppError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
-    };
+pub(super) fn failure(error: Error) -> (StatusCode, Failure) {
     (
-        status,
+        status(error.code()),
         Failure {
             cursor: None,
-            error: ErrorBody {
-                code,
-                message: error.to_string(),
-                retryable: match error {
-                    AppError::Busy
-                    | AppError::Unavailable
-                    | AppError::Unfinished
-                    | AppError::LookupTooSlow
-                    | AppError::GitUnanswered => true,
-                    AppError::Source(problem) => source_retryable(problem),
-                    _ => false,
-                },
-            },
+            error: ErrorBody::from(&error),
         },
     )
 }
 
 /// The `Retry-After` header for a reply that fails with `error`: whole seconds, rounded up,
 /// when GitLab or Jira named how long ReviewQ must wait.
-pub(super) fn retry_after(error: &AppError) -> Option<HeaderValue> {
-    let AppError::Source(problem) = error else {
-        return None;
-    };
-    let wait = problem.retry_after()?;
+pub(super) fn retry_after(error: &Error) -> Option<HeaderValue> {
+    let wait = error.retry_after()?;
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     Some(HeaderValue::from(seconds.max(1)))
 }
 
-/// The reply status and code for a GitLab or Jira problem: an address to correct is a bad
-/// request; a wait is `busy`, the service rate-limiting ReviewQ; a web page that refused the
-/// request is `forbidden`, a token problem until shown otherwise; a wrong saved address, a
-/// gateway page or a bot check is an unavailable service.
-fn source_status(problem: SourceProblem) -> (StatusCode, ErrorCode) {
-    match problem {
-        SourceProblem::Address(_) => (StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest),
-        SourceProblem::Wait(..) => (StatusCode::TOO_MANY_REQUESTS, ErrorCode::Busy),
-        SourceProblem::RefusedPage(_) | SourceProblem::Refused(_) => {
-            (StatusCode::FORBIDDEN, ErrorCode::Forbidden)
+/// The reply status of each code: every code has one.
+fn status(code: ErrorCode) -> StatusCode {
+    match code {
+        ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
+        ErrorCode::TicketUnverified => StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+        ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::Conflict
+        | ErrorCode::StaleRevision
+        | ErrorCode::IdempotencyConflict
+        | ErrorCode::CursorExpired => StatusCode::CONFLICT,
+        ErrorCode::PreconditionFailed | ErrorCode::OutdatedTool | ErrorCode::NotConnected => {
+            StatusCode::PRECONDITION_FAILED
         }
-        SourceProblem::WrongAddress(_)
-        | SourceProblem::GatewayPage
-        | SourceProblem::BotCheck(_) => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
+        ErrorCode::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorCode::RangeNotSatisfiable => StatusCode::RANGE_NOT_SATISFIABLE,
+        ErrorCode::Busy => StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Expired => StatusCode::GONE,
+        ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
-}
-
-/// Whether trying again can succeed without the person changing Settings.
-fn source_retryable(problem: SourceProblem) -> bool {
-    matches!(
-        problem,
-        SourceProblem::BotCheck(_) | SourceProblem::GatewayPage | SourceProblem::Wait(..)
-    )
 }

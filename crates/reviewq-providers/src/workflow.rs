@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
 use reviewq_protocol::ids::TurnId;
@@ -27,7 +28,7 @@ impl Workflows {
         self
     }
 
-    fn reader(&self, lead: &LeadTarget) -> Result<&dyn NativeWorkflowProof, AppError> {
+    fn reader(&self, lead: &LeadTarget) -> Result<&dyn NativeWorkflowProof, Error> {
         match lead.binding().identity().provider() {
             HostProvider::Codex => self
                 .codex
@@ -35,10 +36,14 @@ impl Workflows {
                 .map(|codex| codex as &dyn NativeWorkflowProof),
             HostProvider::Claude => self.claude.as_deref(),
         }
-        .ok_or(AppError::Unavailable)
+        .ok_or(Error::Unavailable)
     }
 
-    fn readiness(&self, lead: LeadTarget, followup: bool) -> AppFuture<'_, WorkflowReadiness> {
+    fn readiness(
+        &self,
+        lead: LeadTarget,
+        followup: bool,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         Box::pin(async move {
             match self.reader(&lead) {
                 Ok(reader) if followup => reader.followup_readiness(lead).await,
@@ -56,12 +61,15 @@ impl NativeWorkflowProof for Workflows {
     fn prepare_recovery(
         &self,
         candidate: &reviewq_core::hosts::recovery::Candidate,
-    ) -> AppFuture<
+    ) -> BoxFuture<
         '_,
-        (
-            reviewq_core::hosts::recovery::RecoveryAuthorization,
-            reviewq_core::workflow::ReadyWorkflow,
-        ),
+        Result<
+            (
+                reviewq_core::hosts::recovery::RecoveryAuthorization,
+                reviewq_core::workflow::ReadyWorkflow,
+            ),
+            Error,
+        >,
     > {
         let lead = candidate.lead.clone();
         let id = candidate.episode.id.clone();
@@ -72,7 +80,7 @@ impl NativeWorkflowProof for Workflows {
         Box::pin(async move {
             self.codex
                 .as_ref()
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .prepare_continuation(&lead, id, turn, kind, (account, provider), false)
                 .await
         })
@@ -81,13 +89,13 @@ impl NativeWorkflowProof for Workflows {
     fn observe_attention(
         &self,
         target: reviewq_core::notifications::TrackedNative,
-    ) -> AppFuture<'_, Option<reviewq_core::notifications::NativeAttention>> {
+    ) -> BoxFuture<'_, Result<Option<reviewq_core::notifications::NativeAttention>, Error>> {
         Box::pin(async move {
             match target.session.binding.identity().provider() {
                 HostProvider::Codex => {
                     self.codex
                         .as_ref()
-                        .ok_or(AppError::Unavailable)?
+                        .ok_or(Error::Unavailable)?
                         .attention(target)
                         .await
                 }
@@ -96,15 +104,21 @@ impl NativeWorkflowProof for Workflows {
         })
     }
 
-    fn dispatch_readiness(&self, lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn dispatch_readiness(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         self.readiness(lead, false)
     }
 
-    fn followup_readiness(&self, lead: LeadTarget) -> AppFuture<'_, WorkflowReadiness> {
+    fn followup_readiness(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
         self.readiness(lead, true)
     }
 
-    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> AppFuture<'_, bool> {
+    fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move { self.reader(&lead)?.ended_and_idle(lead, turn).await })
     }
 
@@ -113,7 +127,7 @@ impl NativeWorkflowProof for Workflows {
         lead: LeadTarget,
         turn: Option<TurnId>,
         call_id: String,
-    ) -> AppFuture<'_, NativeCall> {
+    ) -> BoxFuture<'_, Result<NativeCall, Error>> {
         Box::pin(async move {
             self.reader(&lead)?
                 .verify_active_call(lead, turn, call_id)

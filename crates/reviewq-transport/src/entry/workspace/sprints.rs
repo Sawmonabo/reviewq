@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::queue::{SprintPair, collect_sprint_pairs};
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::provider::UpstreamIdDto;
@@ -19,18 +19,18 @@ pub(in crate::entry) async fn load(
 ) -> Result<Json<dto::sprints::LoadSprintsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let query: dto::sprints::LoadSprintsRequest =
-        serde_json::from_slice(&body).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&body).map_err(|_| Error::InvalidRequest)?;
     if query.pairs.is_empty() || query.pairs.len() > 32 {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let expected = query.expected_revision;
     let _permit =
         tokio::time::timeout(std::time::Duration::from_secs(30), entry.sprint_load.lock())
             .await
-            .map_err(|_| AppError::Busy)?;
+            .map_err(|_| Error::Busy)?;
     let active = entry.active_source().await?;
     if active.revision != expected {
-        return Err(AppError::StaleRevision.into());
+        return Err(Error::StaleRevision.into());
     }
     let pairs = query
         .pairs
@@ -48,7 +48,7 @@ pub(in crate::entry) async fn load(
     let loaded = if missing.is_empty() {
         Vec::new()
     } else {
-        let source = active.tickets.ok_or(AppError::Unavailable)?;
+        let source = active.tickets.ok_or(Error::Unavailable)?;
         collect_sprint_pairs(source.as_ref(), &active.scope, missing).await?
     };
     let saved = entry.store.publish_sprints(actor, expected, loaded).await?;
@@ -66,9 +66,9 @@ pub(in crate::entry) async fn load(
     )?))
 }
 
-pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, AppError> {
+pub(super) fn project(pair: SprintPair) -> Result<dto::sprints::SprintPair, Error> {
     Ok(dto::sprints::SprintPair {
-        board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| AppError::Internal)?,
-        sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| AppError::Internal)?,
+        board_id: UpstreamIdDto::try_from(pair.board).map_err(|_| Error::Internal)?,
+        sprint_id: UpstreamIdDto::try_from(pair.sprint).map_err(|_| Error::Internal)?,
     })
 }

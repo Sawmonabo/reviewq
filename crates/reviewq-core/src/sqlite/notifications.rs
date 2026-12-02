@@ -5,12 +5,14 @@ mod desktop;
 pub(crate) mod gitlab;
 pub(crate) mod native;
 
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::notifications::{
     InboxChange, InboxItem, InboxPage, InboxPosition, InboxStore, InboxView, MAX_INBOX_PAGE,
     MAX_INBOX_SELECTION, Notification, NotificationAction, ReviewContext, UnreadCounts,
 };
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::{MAX_INVALIDATION_KEYS, ResourceKey};
 use reviewq_protocol::ids::NotificationId;
 use reviewq_protocol::ids::numbers::Revision;
@@ -27,7 +29,7 @@ impl InboxStore for Core {
         &self,
         actor: Actor,
         id: NotificationId,
-    ) -> AppFuture<'_, Snapshot<InboxItem>> {
+    ) -> BoxFuture<'_, Result<Snapshot<InboxItem>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| snapshot(tx, inbox_item(tx, actor, id)?))
@@ -41,10 +43,10 @@ impl InboxStore for Core {
         view: InboxView,
         after: Option<InboxPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<InboxPage>> {
+    ) -> BoxFuture<'_, Result<Snapshot<InboxPage>, Error>> {
         Box::pin(async move {
             if !(1..=MAX_INBOX_PAGE).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| snapshot(tx, page(tx, actor, view, after, limit)?))
@@ -57,10 +59,10 @@ impl InboxStore for Core {
         actor: Actor,
         action: NotificationAction,
         ids: Vec<NotificationId>,
-    ) -> AppFuture<'_, Snapshot<InboxChange>> {
+    ) -> BoxFuture<'_, Result<Snapshot<InboxChange>, Error>> {
         Box::pin(async move {
             if ids.is_empty() || ids.len() > MAX_INBOX_SELECTION {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let mut deduplicated = HashSet::new();
             let ids: Vec<_> = ids
@@ -80,7 +82,7 @@ impl InboxStore for Core {
                         .prepare_cached(&authorized_sql)?
                         .query_row(params![scope_code, scope_id, selection], |row| row.get(0))?;
                     if approved != ids.len() as i64 {
-                        return Err(AppError::NotFound);
+                        return Err(Error::NotFound);
                     }
                     let (affected, stage_changed) = assign(tx, action, ids, &selection)?;
                     if !affected.is_empty() {
@@ -120,7 +122,7 @@ const NOTIFICATION_COLUMNS: &str = "n.notification_id, n.source, n.kind, n.revie
     (SELECT d.reason FROM desktop_members m JOIN desktop_receipts d USING(receipt_id)
      WHERE m.notification_id=n.notification_id)";
 
-fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<InboxItem, AppError> {
+fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<InboxItem, Error> {
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
     let sql = format!(
         "SELECT {NOTIFICATION_COLUMNS}, n.dismissed_at_ms IS NOT NULL
@@ -129,12 +131,12 @@ fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<Inbox
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![scope_code, scope_id, id.as_str()])?;
-    let row = rows.next()?.ok_or(AppError::NotFound)?;
+    let row = rows.next()?.ok_or(Error::NotFound)?;
     let (item, dismissed) = (decode(row)?, row.get(13)?);
     drop(rows);
     let review_context = review_contexts(db, std::slice::from_ref(&item), i64::MAX)?
         .pop()
-        .ok_or(AppError::Internal)?;
+        .ok_or(Error::Internal)?;
     Ok(InboxItem {
         item,
         review_context,
@@ -143,9 +145,9 @@ fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<Inbox
 }
 
 /// The JSON array of `ids` that the inbox statements select from.
-fn selection(ids: &[NotificationId]) -> Result<String, AppError> {
+fn selection(ids: &[NotificationId]) -> Result<String, Error> {
     serde_json::to_string(&ids.iter().map(|id| id.as_str()).collect::<Vec<_>>())
-        .map_err(|_| AppError::Internal)
+        .map_err(|_| Error::Internal)
 }
 
 /// Dismisses notifications whose cause is over, as the reviewer's own dismissal does, and
@@ -153,7 +155,7 @@ fn selection(ids: &[NotificationId]) -> Result<String, AppError> {
 pub(crate) fn withdraw(
     db: &Connection,
     ids: Vec<NotificationId>,
-) -> Result<Vec<NotificationId>, AppError> {
+) -> Result<Vec<NotificationId>, Error> {
     if ids.is_empty() {
         return Ok(ids);
     }
@@ -168,7 +170,7 @@ fn assign(
     action: NotificationAction,
     ids: Vec<NotificationId>,
     selection: &str,
-) -> Result<(Vec<NotificationId>, bool), AppError> {
+) -> Result<(Vec<NotificationId>, bool), Error> {
     let (field, only_if) = match action {
         NotificationAction::Read => ("read_at_ms=?2", "AND read_at_ms IS NULL"),
         NotificationAction::Unread => ("read_at_ms=NULL", "AND read_at_ms IS NOT NULL"),
@@ -182,7 +184,7 @@ fn assign(
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = match action {
         NotificationAction::Unread => statement.query([selection])?,
-        _ => statement.query(params![selection, unix_millis().ok_or(AppError::Internal)?])?,
+        _ => statement.query(params![selection, unix_millis().ok_or(Error::Internal)?])?,
     };
     let mut updates = HashSet::<NotificationId>::new();
     let mut stage_changed = false;
@@ -217,7 +219,7 @@ fn page(
     view: InboxView,
     after: Option<InboxPosition>,
     limit: u16,
-) -> Result<InboxPage, AppError> {
+) -> Result<InboxPage, Error> {
     use sha2::{Digest, Sha256};
 
     let (scope_code, scope_id) = define_scope(scope(db, &actor)?);
@@ -230,14 +232,14 @@ fn page(
         [],
         |row| row.get::<_, i64>(0),
     )?)
-    .map_err(|_| AppError::Internal)?;
+    .map_err(|_| Error::Internal)?;
     let (watermark, time, source, id) = if let Some(position) = &after {
         if position.scope != scope_key
             || position.revision != revision
             || position.limit != limit
             || position.view != view
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         (
             position.watermark,
@@ -304,7 +306,7 @@ fn review_contexts(
     db: &Connection,
     items: &[Notification],
     watermark: i64,
-) -> Result<Vec<ReviewContext>, AppError> {
+) -> Result<Vec<ReviewContext>, Error> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
@@ -314,7 +316,7 @@ fn review_contexts(
         .map(|item| item.review.as_str())
         .filter(|id| seen.insert(*id))
         .collect::<Vec<_>>();
-    let selected = serde_json::to_string(&reviews).map_err(|_| AppError::Internal)?;
+    let selected = serde_json::to_string(&reviews).map_err(|_| Error::Internal)?;
     let mut statement = db.prepare_cached(
         "SELECT r.review_id,r.title,r.project_path,r.iid,
                 (SELECT json_group_array(json_array(ticket_key,title)) FROM (
@@ -337,7 +339,7 @@ fn review_contexts(
     let mut contexts = Vec::with_capacity(reviews.len());
     while let Some(row) = rows.next()? {
         let tickets = serde_json::from_str::<Vec<(String, String)>>(text(row, 4)?)
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         let ticket_keys = tickets
             .iter()
             .map(|(key, _)| parse(key))
@@ -350,23 +352,23 @@ fn review_contexts(
             iid: row
                 .get::<_, i64>(3)?
                 .try_into()
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             ticket_keys,
             our_comments: row
                 .get::<_, i64>(5)?
                 .try_into()
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             unread_replies: row
                 .get::<_, i64>(6)?
                 .try_into()
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             personal_approval: row.get(7)?,
         });
     }
     Ok(contexts)
 }
 
-fn decode(row: &Row<'_>) -> Result<Notification, AppError> {
+fn decode(row: &Row<'_>) -> Result<Notification, Error> {
     Ok(Notification {
         id: parse(text(row, 0)?)?,
         source: parse(text(row, 1)?)?,
@@ -397,7 +399,7 @@ fn counts(
     scope: i64,
     scope_id: &str,
     watermark: i64,
-) -> Result<UnreadCounts, AppError> {
+) -> Result<UnreadCounts, Error> {
     let sql = format!(
         "SELECT count(*), count(DISTINCT n.review_id) {JOIN_SCOPE} AND {SCOPE_PREDICATE} AND n.read_at_ms IS NULL"
     );
@@ -406,8 +408,8 @@ fn counts(
             Ok((row.get(0)?, row.get(1)?))
         })?;
     Ok(UnreadCounts {
-        event_count: u64::try_from(events).map_err(|_| AppError::Internal)?,
-        mr_count: u64::try_from(mrs).map_err(|_| AppError::Internal)?,
+        event_count: u64::try_from(events).map_err(|_| Error::Internal)?,
+        mr_count: u64::try_from(mrs).map_err(|_| Error::Internal)?,
     })
 }
 
@@ -415,7 +417,7 @@ fn counts(
 pub(crate) fn publish(
     tx: &mut reviewq_store::WriteTransaction<'_>,
     ids: &[NotificationId],
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -438,7 +440,7 @@ pub(crate) fn publish(
 pub(crate) fn insert_notification(
     db: &Connection,
     input: crate::notifications::Observation,
-) -> Result<Option<NotificationId>, AppError> {
+) -> Result<Option<NotificationId>, Error> {
     let id = uuid::Uuid::new_v4().to_string();
     let changed = db.execute(
         "INSERT INTO notifications(notification_id, source, occurrence_id, kind, review_id, run_id,

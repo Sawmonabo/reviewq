@@ -6,7 +6,8 @@ use super::{
     CACHED_ITEM_FROM, ITEM_COLUMNS, ITEM_FROM, ReadScope, SCOPE_PREDICATE, allow_review, cached,
     identity_for_review, parse, provider, queue_item, scope, settings_revision, text,
 };
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::queue::{
     FindingMatch, ManagementFilter, ManagementReviews, ManagementRuns, QueueItem, RunSummary,
 };
@@ -49,10 +50,10 @@ pub(super) fn reviews(
     search: String,
     offset: u32,
     limit: u16,
-) -> Result<ManagementReviews, AppError> {
+) -> Result<ManagementReviews, Error> {
     // The dashboard's queue search takes the same length and folds the same way.
     if search.chars().count() > 200 {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let search = search.to_lowercase();
     let access = scope(tx, &actor)?;
@@ -79,7 +80,7 @@ pub(super) fn reviews(
         let reviews = statement.query_map([&search], |row| row.get(0))?;
         reviews.collect::<Result<_, _>>()?
     };
-    let found = serde_json::to_string(&found).map_err(|_| AppError::Internal)?;
+    let found = serde_json::to_string(&found).map_err(|_| Error::Internal)?;
     // `MR_SEARCH` names `:search` after `?1` and `?2`, so SQLite numbers it 3.
     let selected =
         format!("{SCOPE_PREDICATE} AND ({source}) AND ({MR_SEARCH} OR {FINDING_SEARCH})");
@@ -110,7 +111,7 @@ pub(super) fn reviews(
     Ok(ManagementReviews {
         items,
         findings,
-        total: total.try_into().map_err(|_| AppError::Internal)?,
+        total: total.try_into().map_err(|_| Error::Internal)?,
         sync: read_sync(tx, settings)?,
         settings,
     })
@@ -122,9 +123,9 @@ fn finding_matches(
     tx: &Connection,
     items: &[QueueItem],
     search: &str,
-) -> Result<Vec<FindingMatch>, AppError> {
+) -> Result<Vec<FindingMatch>, Error> {
     let ids: Vec<&str> = items.iter().map(|item| item.review_id.as_str()).collect();
-    let ids = serde_json::to_string(&ids).map_err(|_| AppError::Internal)?;
+    let ids = serde_json::to_string(&ids).map_err(|_| Error::Internal)?;
     let mut statement = tx.prepare_cached(FINDING_MATCHES)?;
     let mut rows = statement.query(params![ids, search])?;
     let mut found = Vec::new();
@@ -148,14 +149,14 @@ pub(super) fn runs(
     review: ReviewId,
     offset: u32,
     limit: u16,
-) -> Result<ManagementRuns, AppError> {
+) -> Result<ManagementRuns, Error> {
     let access = scope(tx, &actor)?;
     let mr = identity_for_review(tx, &review)?;
     allow_review(tx, access, &review, &mr)?;
     let sql = format!("SELECT {ITEM_COLUMNS} {ITEM_FROM} WHERE r.review_id=?1");
     let mut statement = tx.prepare_cached(&sql)?;
     let mut found = statement.query([review.as_str()])?;
-    let mut item = queue_item(found.next()?.ok_or(AppError::NotFound)?)?;
+    let mut item = queue_item(found.next()?.ok_or(Error::NotFound)?)?;
     drop(found);
     super::focus::hydrate(tx, std::iter::once(&mut item))?;
     let mut statement = tx.prepare_cached(
@@ -178,7 +179,7 @@ pub(super) fn runs(
     })
 }
 
-fn run(row: &Row<'_>) -> Result<RunSummary, AppError> {
+fn run(row: &Row<'_>) -> Result<RunSummary, Error> {
     Ok(RunSummary {
         run_id: parse(text(row, 0)?)?,
         started_at_ms: row.get(1)?,

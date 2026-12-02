@@ -5,7 +5,7 @@ use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::Core;
-use crate::access::AppError;
+use crate::Error;
 use crate::git_hosting::GitLabOrigin;
 use crate::sources::{HistoryPage, ProjectHistoryRow, ProjectHistoryStore};
 use crate::workspace::ConfiguredProject;
@@ -47,7 +47,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
                     "INSERT INTO configured_projects VALUES('https://git.example',1)",
                     [],
                 )?;
-                Ok::<_, AppError>(())
+                Ok::<_, Error>(())
             })
             .await
             .unwrap();
@@ -143,13 +143,13 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
             .store()
             .write(|tx| {
                 tx.execute("UPDATE source_history_projects SET valid=0", [])?;
-                Ok::<_, AppError>(())
+                Ok::<_, Error>(())
             })
             .await
             .unwrap();
         assert!(matches!(
             save(Some(3_000), vec![row(3, 3_500, true, "RQ-3")], 3_500, None).await,
-            Err(AppError::Conflict)
+            Err(Error::Conflict)
         ));
         store
             .store()
@@ -158,13 +158,13 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
                     "UPDATE service_state SET settings_revision=settings_revision+1",
                     [],
                 )?;
-                Ok::<_, AppError>(())
+                Ok::<_, Error>(())
             })
             .await
             .unwrap();
         assert!(matches!(
             save(None, vec![row(3, 3_500, true, "RQ-3")], 3_500, None).await,
-            Err(AppError::StaleRevision)
+            Err(Error::StaleRevision)
         ));
         assert_eq!(position().await, (None, None));
     });

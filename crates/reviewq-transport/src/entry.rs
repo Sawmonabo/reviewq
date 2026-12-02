@@ -8,7 +8,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::actions::{ActionCommandStore, ActionStore};
 use reviewq_core::changes::DiscussionEpochStore;
 use reviewq_core::decisions::{Checkpoints, DecisionStore};
@@ -244,7 +245,7 @@ pub fn router(
     host: Option<Arc<dyn NativeHost>>,
     file_history: Arc<dyn NativeHistoryReader>,
     runtime: ServiceRuntime<'_>,
-) -> Result<Router, AppError> {
+) -> Result<Router, Error> {
     let entry = Arc::new(Entry {
         store,
         source,
@@ -523,7 +524,7 @@ async fn wait_out_pause<F: Future<Output = Option<Duration>>>(
 
 async fn guard(State(entry): State<Arc<Entry>>, request: Request, next: Next) -> Response {
     if !entry.auth.allowed_host(request.headers()) {
-        return ApiError::from(AppError::Forbidden).into_response();
+        return ApiError::from(Error::Forbidden).into_response();
     }
     if let Some(target) =
         entry
@@ -536,7 +537,7 @@ async fn guard(State(entry): State<Arc<Entry>>, request: Request, next: Next) ->
                 [(header::LOCATION, location)],
             )
                 .into_response(),
-            Err(_) => ApiError::from(AppError::Forbidden).into_response(),
+            Err(_) => ApiError::from(Error::Forbidden).into_response(),
         };
     }
     let private = request.uri().path().starts_with("/api/") || request.uri().path() == "/mcp";
@@ -568,7 +569,7 @@ async fn guard(State(entry): State<Arc<Entry>>, request: Request, next: Next) ->
 }
 
 async fn api_not_found() -> ApiError {
-    AppError::NotFound.into()
+    Error::NotFound.into()
 }
 
 async fn status(
@@ -576,10 +577,7 @@ async fn status(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let target = uri
-        .path_and_query()
-        .ok_or(AppError::InvalidRequest)?
-        .as_str();
+    let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
     let proof = entry.auth.control("GET", target, &headers, b"")?;
     let queue = entry.store.queue_readiness(Actor::local_operator()).await?;
     let active = entry.active_source().await?;
@@ -588,7 +586,7 @@ async fn status(
             &entry,
             &proof,
             axum::http::StatusCode::OK,
-            Err::<Success<Status>, _>(AppError::StaleRevision),
+            Err::<Success<Status>, _>(Error::StaleRevision),
         );
     }
     let endpoint = &entry.auth.endpoint;
@@ -609,7 +607,7 @@ async fn status(
         },
         cursor: queue.cursor,
     };
-    let body = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
+    let body = serde_json::to_vec(&response).map_err(|_| Error::Internal)?;
     let mut response_headers = HeaderMap::new();
     response_headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
     endpoint.response_proof(&proof, 200, &mut response_headers, &body)?;
@@ -628,11 +626,11 @@ async fn browser_proof(
 
 impl Entry {
     /// The newest event cursor the store has committed.
-    fn committed(&self) -> Result<EventCursor, AppError> {
-        EventCursor::try_from(*self.commits.borrow()).map_err(|_| AppError::Internal)
+    fn committed(&self) -> Result<EventCursor, Error> {
+        EventCursor::try_from(*self.commits.borrow()).map_err(|_| Error::Internal)
     }
 
-    async fn head(&self) -> Result<EventCursor, AppError> {
+    async fn head(&self) -> Result<EventCursor, Error> {
         let snapshot = self
             .store
             .workspace_context(Actor::local_operator())

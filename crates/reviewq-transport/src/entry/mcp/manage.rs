@@ -7,7 +7,8 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::managing::{MAX_MANAGEMENT_REQUEST_BYTES, ManageRequest};
 use reviewq_protocol::tools::{Tool, ToolGroup};
@@ -44,7 +45,7 @@ pub(super) async fn call(
     tool: Tool,
     input: JsonObject,
     until: Instant,
-) -> Result<Value, AppError> {
+) -> Result<Value, Error> {
     let result = match tool {
         Tool::SearchReviews => operations::list(entry, actor, arguments(input)?).await,
         Tool::GetReview => operations::get(entry, actor, arguments(input)?).await,
@@ -60,7 +61,7 @@ pub(super) async fn call(
         | Tool::ReadDraft
         | Tool::SubmitReview
         | Tool::WaitForUser
-        | Tool::TrackPosting => Err(AppError::InvalidRequest),
+        | Tool::TrackPosting => Err(Error::InvalidRequest),
     }?;
     Ok(result)
 }
@@ -76,7 +77,7 @@ async fn route(
     let request: ManageRequest = bridge.command(&bytes, MAX_ROUTE_BODY_BYTES)?;
     let tool = Tool::from_name(&request.tool)
         .filter(|tool| tool.group() == ToolGroup::Managing)
-        .ok_or(AppError::InvalidRequest)?;
+        .ok_or(Error::InvalidRequest)?;
     // The deadline runs from the request's arrival, before its body was read.
     let result = in_turn(&entry, tool.name(), bridge.arrived, async {
         let until = cut(tool.name(), bridge.arrived);
@@ -88,6 +89,6 @@ async fn route(
     Ok(Json(success(result, entry.committed()?)?))
 }
 
-fn arguments<T: DeserializeOwned>(object: JsonObject) -> Result<T, AppError> {
-    serde_json::from_value(Value::Object(object)).map_err(|_| AppError::InvalidRequest)
+fn arguments<T: DeserializeOwned>(object: JsonObject) -> Result<T, Error> {
+    serde_json::from_value(Value::Object(object)).map_err(|_| Error::InvalidRequest)
 }

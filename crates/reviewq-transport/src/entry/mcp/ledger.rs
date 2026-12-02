@@ -5,7 +5,7 @@
 
 use std::str::FromStr;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::ledger::{CallBinding, HostSession};
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::tools::{self, MAX_LEDGER_RESULT_BYTES, TOOLS, ToolGroup};
@@ -56,27 +56,27 @@ pub(super) async fn call(
 ) -> Result<CallToolResult, ApiError> {
     let binding = binding(meta)?;
     let result = ledger::call(entry, binding, tool, &Value::Object(input)).await?;
-    let text = serde_json::to_string(&result).map_err(|_| AppError::Internal)?;
+    let text = serde_json::to_string(&result).map_err(|_| Error::Internal)?;
     if text.len() > MAX_LEDGER_RESULT_BYTES {
-        return Err(AppError::PayloadTooLarge.into());
+        return Err(Error::PayloadTooLarge.into());
     }
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
-fn binding(meta: &RequestMetaObject) -> Result<CallBinding, AppError> {
+fn binding(meta: &RequestMetaObject) -> Result<CallBinding, Error> {
     let thread = meta
         .get(THREAD_ID)
         .and_then(Value::as_str)
-        .ok_or(AppError::Forbidden)?;
+        .ok_or(Error::Forbidden)?;
     let call_id = meta
         .get(CALL_ID)
         .and_then(Value::as_str)
         .and_then(|id| ResourceId::new(id).ok())
-        .ok_or(AppError::Forbidden)?;
+        .ok_or(Error::Forbidden)?;
     let turn_metadata = meta.get(TURN_METADATA).and_then(Value::as_object);
     Ok(CallBinding {
         session: HostSession::Codex {
-            thread: thread.parse().map_err(|_| AppError::InvalidRequest)?,
+            thread: thread.parse().map_err(|_| Error::InvalidRequest)?,
             parent: turn_field(turn_metadata, PARENT_THREAD_ID)?,
         },
         call_id: call_id.as_str().to_owned(),
@@ -86,10 +86,10 @@ fn binding(meta: &RequestMetaObject) -> Result<CallBinding, AppError> {
 
 /// A string field of the turn metadata, parsed; `None` when the metadata or the field is
 /// absent.
-fn turn_field<T: FromStr>(metadata: Option<&JsonObject>, key: &str) -> Result<Option<T>, AppError> {
+fn turn_field<T: FromStr>(metadata: Option<&JsonObject>, key: &str) -> Result<Option<T>, Error> {
     metadata
         .and_then(|metadata| metadata.get(key))
         .and_then(Value::as_str)
-        .map(|value| value.parse().map_err(|_| AppError::InvalidRequest))
+        .map(|value| value.parse().map_err(|_| Error::InvalidRequest))
         .transpose()
 }

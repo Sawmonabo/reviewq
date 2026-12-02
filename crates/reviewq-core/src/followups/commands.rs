@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SubmissionId};
 
 use super::{MAX_SELECTED_NOTES, MonitorState, Preferences};
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::sources::{ReviewSourceReader, WorkflowSnapshot};
@@ -71,24 +73,24 @@ pub trait FollowupCommands: Send + Sync {
         &self,
         actor: Actor,
         input: UpdatePreferences,
-    ) -> AppFuture<'_, Snapshot<Preferences>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Preferences>, Error>>;
     fn read_monitor_replay(
         &self,
         actor: Actor,
         input: MonitorReplay,
-    ) -> AppFuture<'_, Option<Snapshot<MonitorReceipt>>>;
+    ) -> BoxFuture<'_, Result<Option<Snapshot<MonitorReceipt>>, Error>>;
     fn monitor_source(
         &self,
         actor: Actor,
         review: ReviewId,
-    ) -> AppFuture<'_, (MrIdentity, Revision)>;
+    ) -> BoxFuture<'_, Result<(MrIdentity, Revision), Error>>;
     fn commit_monitor(
         &self,
         actor: Actor,
         input: MonitorRequest,
         settings: Revision,
         observation: Option<WorkflowSnapshot>,
-    ) -> AppFuture<'_, Snapshot<MonitorReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<MonitorReceipt>, Error>>;
 }
 
 pub async fn execute_monitor_command(
@@ -96,7 +98,7 @@ pub async fn execute_monitor_command(
     sources: Option<&dyn ReviewSourceReader>,
     actor: Actor,
     input: MonitorRequest,
-) -> Result<Snapshot<MonitorReceipt>, AppError> {
+) -> Result<Snapshot<MonitorReceipt>, Error> {
     validate(&input.command)?;
     if let Some(previous) = store
         .read_monitor_replay(actor.clone(), MonitorReplay::Resolved(input.clone()))
@@ -112,7 +114,7 @@ pub async fn execute_monitor_command(
     } else {
         Some(
             sources
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .workflow_snapshot(identity)
                 .await?,
         )
@@ -122,7 +124,7 @@ pub async fn execute_monitor_command(
         .await
 }
 
-fn validate(command: &MonitorCommand) -> Result<(), AppError> {
+fn validate(command: &MonitorCommand) -> Result<(), Error> {
     let MonitorCommand::Configure {
         state, selections, ..
     } = command
@@ -130,7 +132,7 @@ fn validate(command: &MonitorCommand) -> Result<(), AppError> {
         return Ok(());
     };
     if *state == MonitorState::Archived || selections.len() > usize::from(MAX_SELECTED_NOTES) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let mut notes = HashSet::new();
     let mut discussions = HashSet::new();
@@ -146,11 +148,11 @@ fn validate(command: &MonitorCommand) -> Result<(), AppError> {
                 .iter()
                 .any(|id| id.is_empty() || id.len() > 64 || id.chars().any(char::is_control))
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         for id in &selection.original_note_ids {
             if *id == 0 || !notes.insert(id) || notes.len() > usize::from(MAX_SELECTED_NOTES) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
         }
     }

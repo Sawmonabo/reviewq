@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{PatchSourceCursor, PatchSourceTarget};
 use reviewq_protocol::api::changes::PatchSide;
 
@@ -182,7 +182,7 @@ impl SourceIndex {
         &self,
         body: &mut impl SourceRead,
         target: PatchSourceTarget,
-    ) -> Result<Row, AppError> {
+    ) -> Result<Row, Error> {
         let index = match target {
             PatchSourceTarget::Row { row, .. } if row < self.total.row => self
                 .checkpoints
@@ -198,16 +198,16 @@ impl SourceIndex {
                 side: PatchSide::New,
                 line,
             } if !self.new_disordered => self.checkpoints.partition_point(|p| p.new.seen < line),
-            PatchSourceTarget::Line { .. } => return Err(AppError::Unavailable),
-            _ => return Err(AppError::RangeNotSatisfiable),
+            PatchSourceTarget::Line { .. } => return Err(Error::Unavailable),
+            _ => return Err(Error::RangeNotSatisfiable),
         };
         let mut mark = self
             .checkpoints
-            .get(index.checked_sub(1).ok_or(AppError::NotFound)?)
+            .get(index.checked_sub(1).ok_or(Error::NotFound)?)
             .copied()
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         if let Some(row) = self.long_row(mark.at.byte) {
-            return row.matches(target).then_some(row).ok_or(AppError::NotFound);
+            return row.matches(target).then_some(row).ok_or(Error::NotFound);
         }
         let end = self
             .checkpoints
@@ -225,7 +225,7 @@ impl SourceIndex {
             }
             mark = row.after;
         }
-        Err(AppError::NotFound)
+        Err(Error::NotFound)
     }
 
     pub(super) fn long_row(&self, start: usize) -> Option<Row> {

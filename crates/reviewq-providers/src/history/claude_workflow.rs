@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{HistorySession, VisibleKind};
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_protocol::ids::InputId;
@@ -88,7 +88,7 @@ pub(crate) fn claude_workflow_opening(
     session: &HistorySession,
     call_id: &str,
     cancelled: &AtomicBool,
-) -> Result<ClaudeOpening, AppError> {
+) -> Result<ClaudeOpening, Error> {
     scan(&source(session, cancelled)?, call_id, cancelled)
 }
 
@@ -99,7 +99,7 @@ fn host_notice(text: &Value) -> bool {
     })
 }
 
-fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<ClaudeOpening, AppError> {
+fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<ClaudeOpening, Error> {
     let mut budget = SCAN_BYTES;
     let mut end = complete_end(source, &mut budget, cancelled)?;
     // Inputs Claude took off its queue after the rows already scanned, by text.
@@ -149,8 +149,8 @@ fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<Claude
                 _ => None,
             };
             match refused {
-                Some(Refusal::Conflict) => return Err(AppError::Conflict),
-                Some(Refusal::OutdatedTool) => return Err(AppError::OutdatedTool),
+                Some(Refusal::Conflict) => return Err(Error::Conflict),
+                Some(Refusal::OutdatedTool) => return Err(Error::OutdatedTool),
                 None => {}
             }
             if row.kind != "assistant"
@@ -172,22 +172,18 @@ fn scan(source: &Source, call_id: &str, cancelled: &AtomicBool) -> Result<Claude
     })
 }
 
-fn source(session: &HistorySession, cancelled: &AtomicBool) -> Result<Source, AppError> {
+fn source(session: &HistorySession, cancelled: &AtomicBool) -> Result<Source, Error> {
     if session.binding.identity().provider() != HostProvider::Claude || session.parent.is_some() {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
-    locator::locate(session, cancelled)?.ok_or(AppError::NotFound)
+    locator::locate(session, cancelled)?.ok_or(Error::NotFound)
 }
 
-fn complete_end(
-    source: &Source,
-    budget: &mut u64,
-    cancelled: &AtomicBool,
-) -> Result<u64, AppError> {
+fn complete_end(source: &Source, budget: &mut u64, cancelled: &AtomicBool) -> Result<u64, Error> {
     let length = source
         .file
         .metadata()
-        .map_err(|_| AppError::Unavailable)?
+        .map_err(|_| Error::Unavailable)?
         .len();
     file::end_of_line(&source.file, length, budget, cancelled)
 }
@@ -197,16 +193,16 @@ fn row(
     start: u64,
     end: u64,
     cancelled: &AtomicBool,
-) -> Result<Option<Row>, AppError> {
-    let length = end.checked_sub(start).ok_or(AppError::Internal)?;
+) -> Result<Option<Row>, Error> {
+    let length = end.checked_sub(start).ok_or(Error::Internal)?;
     if length > MAX_ROW {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     let mut bytes = Vec::with_capacity(length as usize);
     file::input(&source.file, start, end, cancelled)
         .read_to_end(&mut bytes)
-        .map_err(|_| AppError::Unavailable)?;
-    let row: Row = serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
+    let row: Row = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
     Ok(
         (!row.is_sidechain && row.session_id.as_deref() == Some(source.native_id.as_str()))
             .then_some(row),
@@ -277,13 +273,13 @@ mod tests {
         for refused in ["toolu_search", "toolu_shell"] {
             assert!(matches!(
                 scan(&source, refused, &cancelled),
-                Err(AppError::Conflict)
+                Err(Error::Conflict)
             ));
         }
         // A plugin loaded before the current tools calls the action tool by its old name.
         assert!(matches!(
             scan(&source, "toolu_old", &cancelled),
-            Err(AppError::OutdatedTool)
+            Err(Error::OutdatedTool)
         ));
         // A background task's notice handed to the running turn, and a slash command the user
         // queued, are no input.
@@ -308,7 +304,7 @@ mod tests {
         writeln!(file, "{queued}").unwrap();
         assert!(matches!(
             scan(&source, "toolu_action", &cancelled),
-            Err(AppError::Conflict)
+            Err(Error::Conflict)
         ));
     }
 }

@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_core::history::document::{Position, Query, WindowResult};
 use reviewq_core::history::search::SearchPoint;
@@ -13,10 +13,7 @@ use super::{MatchSource, Matches};
 use crate::history::documents::{self, Documents};
 use crate::history::locator::Source;
 
-pub(super) fn scan(
-    matches: &mut Matches<'_>,
-    reader: &MatchSource<'_, '_>,
-) -> Result<bool, AppError> {
+pub(super) fn scan(matches: &mut Matches<'_>, reader: &MatchSource<'_, '_>) -> Result<bool, Error> {
     if matches.body.bytes > MAX_INDEXED_BYTES {
         return Ok(false);
     }
@@ -37,7 +34,7 @@ pub(super) fn scan(
         Reader::Search(reader.waits),
     ) {
         Ok(projection) => projection,
-        Err(AppError::NotFound) => {
+        Err(Error::NotFound) => {
             matches.partial = true;
             return Ok(true);
         }
@@ -51,7 +48,7 @@ pub(super) fn scan(
         .window
         .is_some_and(|at| at != projection.proof.byte_start)
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     matches.point.window = Some(projection.proof.byte_start);
     matches.document = Some(projection.proof);
@@ -122,7 +119,7 @@ pub(super) fn read(
     offset: u64,
     cancel: &AtomicBool,
     reader: Reader<'_>,
-) -> Result<Projection, AppError> {
+) -> Result<Projection, Error> {
     let claim = match reader {
         Reader::Search(budget) => budget.spend(|deadline| {
             documents.claim_blocking(owner.clone(), reference.clone(), deadline, cancel)
@@ -138,7 +135,7 @@ pub(super) fn read(
             .handle
             .clone()
             .try_lock_owned()
-            .map_err(|_| AppError::Busy)?,
+            .map_err(|_| Error::Busy)?,
     };
     let window = documents::read(
         &mut cached,

@@ -567,8 +567,9 @@ async fn retire_codex_hooks(paths: &Paths) -> Result<Vec<PathBuf>, Failure> {
                 config.display()
             ),
             Err(error) => eprintln!(
-                "ReviewQ could not remove Codex's approval of its hooks from {} ({error}).",
-                config.display()
+                "ReviewQ could not remove Codex's approval of its hooks from {}. {}",
+                config.display(),
+                with_full_stop(&error.to_string())
             ),
         }
     }

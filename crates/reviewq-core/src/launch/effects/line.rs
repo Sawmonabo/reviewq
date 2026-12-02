@@ -21,7 +21,8 @@ use super::{
     LaunchInput, LaunchRecord, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher,
     QueuedCancel,
 };
-use crate::access::{Actor, ActorScope, AppError, SourceProblem};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::hosts::identity::HostProvider;
 
 mod gate;
@@ -45,24 +46,6 @@ const FAILURES_KEPT: usize = 256;
 /// `LAUNCH_WAIT` in milliseconds.
 const LONGEST_WAIT_MS: i64 = LAUNCH_WAIT.as_millis() as i64;
 
-/// Whether a launch that failed with `error` before anything reached the host can start if it
-/// tries again unchanged: ReviewQ, the host or GitLab was busy or unreachable for now. These
-/// are the errors the service answers as retryable. Any other is final: a retry of the same
-/// request cannot change it, as for `Unusable`, a part that answers the same way each time.
-pub fn passing(error: &AppError) -> bool {
-    matches!(
-        error,
-        AppError::Busy
-            | AppError::Unavailable
-            | AppError::Unfinished
-            | AppError::LookupTooSlow
-            | AppError::GitUnanswered
-            | AppError::Source(
-                SourceProblem::Wait(..) | SourceProblem::GatewayPage | SourceProblem::BotCheck(_)
-            )
-    )
-}
-
 /// What a launch that failed for a passing reason waits out, as far as the step that failed
 /// tells: its agent host, GitLab, or ReviewQ itself being busy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,7 +57,7 @@ pub enum Cause {
 
 /// A launch's preparation that failed with `error` at a step that waits on `on`.
 pub struct Blocked {
-    pub error: AppError,
+    pub error: Error,
     pub on: Cause,
 }
 
@@ -92,7 +75,7 @@ pub enum Stage {
     Withdrawn,
     /// Ended. A failure is kept for `FAILURES_KEPT` later failures; nothing was saved then
     /// unless the store shows the attempt.
-    Ended(Box<Result<LaunchStart, AppError>>),
+    Ended(Box<Result<LaunchStart, Error>>),
 }
 
 struct Place {
@@ -240,7 +223,7 @@ impl LaunchLine {
         actor: Actor,
         request: LaunchRequest,
         prepare: impl Fn() -> F + Send + Sync + 'static,
-    ) -> Result<Entered, AppError>
+    ) -> Result<Entered, Error>
     where
         F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
     {
@@ -256,20 +239,20 @@ impl LaunchLine {
         };
         tokio::spawn(async move { line.admit(launch, prepare).await })
             .await
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
     }
 
     async fn admit<F>(
         self,
         launch: task::Launch,
         prepare: impl Fn() -> F + Send + Sync + 'static,
-    ) -> Result<Entered, AppError>
+    ) -> Result<Entered, Error>
     where
         F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
     {
         let door = self.door.clone().lock_owned().await;
         if self.slots.is_closed() {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let key = (
             launch.actor.scope().clone(),
@@ -306,8 +289,8 @@ impl LaunchLine {
     /// Gives the launch `key` its place, or joins the one it has. Its slot is asked for here,
     /// under the lock, so launches take slots in the order they entered; one whose host's gate
     /// is closed waits there instead.
-    fn place(&self, key: Key, launch: &task::Launch, since_ms: i64) -> Result<Placed, AppError> {
-        let mut places = self.places.lock().map_err(|_| AppError::Internal)?;
+    fn place(&self, key: Key, launch: &task::Launch, since_ms: i64) -> Result<Placed, Error> {
+        let mut places = self.places.lock().map_err(|_| Error::Internal)?;
         if let Some(place) = places.known.get(&key)
             && !matches!(*place.stage.borrow(), Stage::Ended(_))
         {
@@ -321,7 +304,7 @@ impl LaunchLine {
         let slot = match held {
             Some(_) => Slot::Gate,
             None => match Slot::ask(&self.slots) {
-                Slot::Closed => return Err(AppError::Unavailable),
+                Slot::Closed => return Err(Error::Unavailable),
                 slot => slot,
             },
         };
@@ -359,30 +342,30 @@ impl LaunchLine {
         actor: &Actor,
         review: &ReviewId,
         submission: &SubmissionId,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let _door = self.door.lock().await;
         let key = (actor.scope().clone(), submission.clone());
         let place = self
             .places
             .lock()
-            .map_err(|_| AppError::Internal)?
+            .map_err(|_| Error::Internal)?
             .known
             .get(&key)
             .cloned();
         match &place {
-            Some(place) if &place.review != review => return Err(AppError::NotFound),
+            Some(place) if &place.review != review => return Err(Error::NotFound),
             Some(place) if !matches!(*place.stage.borrow(), Stage::Queued(_)) => {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             Some(_) => {}
             None => match store
                 .launch_record(actor.clone(), Some(review.clone()), submission.clone())
                 .await?
             {
-                LaunchRecord::Saved(_) => return Err(AppError::Conflict),
+                LaunchRecord::Saved(_) => return Err(Error::Conflict),
                 // Saved in line and not entered again yet, as at startup.
                 LaunchRecord::Queued(_) => {}
-                LaunchRecord::Unknown => return Err(AppError::NotFound),
+                LaunchRecord::Unknown => return Err(Error::NotFound),
             },
         }
         // The saved state changes first, so a store that cannot save it leaves the launch as
@@ -392,8 +375,8 @@ impl LaunchLine {
             .await?
         {
             QueuedCancel::Cancelled => {}
-            QueuedCancel::Claimed => return Err(AppError::Conflict),
-            QueuedCancel::Missing => return Err(AppError::NotFound),
+            QueuedCancel::Claimed => return Err(Error::Conflict),
+            QueuedCancel::Missing => return Err(Error::NotFound),
         }
         if let Some(place) = place {
             // The one point a waiting launch is withdrawn or starts. One that started first
@@ -406,7 +389,7 @@ impl LaunchLine {
                 waiting
             });
             if withdrawn {
-                let mut places = self.places.lock().map_err(|_| AppError::Internal)?;
+                let mut places = self.places.lock().map_err(|_| Error::Internal)?;
                 remove(&mut places.known, &key, &place);
             }
         }
@@ -515,11 +498,11 @@ impl End {
         }
     }
 
-    fn finish(mut self, result: Result<LaunchStart, AppError>) {
+    fn finish(mut self, result: Result<LaunchStart, Error>) {
         self.settle(result);
     }
 
-    fn settle(&mut self, result: Result<LaunchStart, AppError>) {
+    fn settle(&mut self, result: Result<LaunchStart, Error>) {
         let Some(place) = self.place.take() else {
             return;
         };
@@ -543,7 +526,7 @@ impl End {
 
 impl Drop for End {
     fn drop(&mut self) {
-        self.settle(Err(AppError::Internal));
+        self.settle(Err(Error::Internal));
     }
 }
 
@@ -575,17 +558,17 @@ impl Entered {
     }
 
     /// How the launch ended; one withdrawn meanwhile is `NotFound`, as nothing of it is left.
-    pub async fn ended(mut self) -> Result<LaunchStart, AppError> {
-        self.watch(false).await.unwrap_or(Err(AppError::NotFound))
+    pub async fn ended(mut self) -> Result<LaunchStart, Error> {
+        self.watch(false).await.unwrap_or(Err(Error::NotFound))
     }
 
     /// How the launch ended, or `None` once it is back in line after it held a slot, or
     /// withdrawn: a launch that waits out a passing failure is not waited for.
-    pub async fn settled(mut self) -> Option<Result<LaunchStart, AppError>> {
+    pub async fn settled(mut self) -> Option<Result<LaunchStart, Error>> {
         self.watch(true).await
     }
 
-    async fn watch(&mut self, requeued: bool) -> Option<Result<LaunchStart, AppError>> {
+    async fn watch(&mut self, requeued: bool) -> Option<Result<LaunchStart, Error>> {
         let mut ran = false;
         loop {
             match &*self.stage.borrow_and_update() {
@@ -598,7 +581,7 @@ impl Entered {
             if self.stage.changed().await.is_err() {
                 return Some(match &*self.stage.borrow() {
                     Stage::Ended(result) => (**result).clone(),
-                    _ => Err(AppError::Internal),
+                    _ => Err(Error::Internal),
                 });
             }
         }

@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{NotificationId, ReportHash, SessionKey};
@@ -9,7 +10,8 @@ use sha2::{Digest, Sha256};
 
 use super::{insert_notification, publish};
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::history::HistorySession;
 use crate::hosts::NativeSessionMetadata;
 use crate::hosts::identity::{HostProvider, SessionTarget};
@@ -22,7 +24,10 @@ use crate::sqlite::queue::parse;
 use crate::sqlite::workspace::advance_queue;
 
 impl NativeAttentionStore for Core {
-    fn tracked_native(&self, after: Option<SessionKey>) -> AppFuture<'_, Vec<TrackedNative>> {
+    fn tracked_native(
+        &self,
+        after: Option<SessionKey>,
+    ) -> BoxFuture<'_, Result<Vec<TrackedNative>, Error>> {
         Box::pin(async move { self.store().read(move |db| tracked(db, after)).await })
     }
 
@@ -30,7 +35,7 @@ impl NativeAttentionStore for Core {
         &self,
         target: HistorySession,
         observed: NativeAttention,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| record(tx, target, observed))
@@ -42,7 +47,7 @@ impl NativeAttentionStore for Core {
 /// One page of tracked Codex sessions: the ones after `after` in key order, continuing from
 /// the first once the end is reached, so a poll observes a page whenever any session is
 /// tracked and no session twice in one page.
-fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNative>, AppError> {
+fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedNative>, Error> {
     let idle_decides = crate::sqlite::ledger::passes::awaits_idle_lead("s.run_id");
     let mut statement = db.prepare_cached(&format!(
         "SELECT s.run_id,s.session_key,f.native_turn_id,s.child_scan_cursor,s.child_scan_archived,x.started_at_ms,
@@ -88,7 +93,7 @@ fn record(
     tx: &mut WriteTransaction<'_>,
     session: HistorySession,
     observed: NativeAttention,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let target = &session.target;
     let db = &**tx;
     let current = history_session(
@@ -98,7 +103,7 @@ fn record(
         target.session_key().clone(),
     )?;
     if session != current || session.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let configured: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews r JOIN configured_projects p USING(origin,project_id)
@@ -107,7 +112,7 @@ fn record(
         |row| row.get(0),
     )?;
     if !configured {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let (mut phase, questions) = crate::sqlite::hosts::activity_columns(observed.activity);
     // Only an observation that read no thread carries no metadata: a thread read always
@@ -211,19 +216,19 @@ pub(crate) fn insert(
     provider: HostProvider,
     target: &SessionTarget,
     event: NativeOccurrence,
-) -> Result<Option<NotificationId>, AppError> {
+) -> Result<Option<NotificationId>, Error> {
     if event.native_ref.is_empty()
         || event.native_ref.len() > 512
         || event.native_ref.chars().any(char::is_control)
     {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let label = match event.kind {
         NotificationKind::AgentQuestion => "An agent has a question",
         NotificationKind::AgentPermission => "An agent is waiting on permission",
         NotificationKind::AgentFailure => "An agent turn failed",
         NotificationKind::Quota => "Codex usage is limited",
-        _ => return Err(AppError::InvalidRequest),
+        _ => return Err(Error::InvalidRequest),
     };
     let source = match provider {
         HostProvider::Claude => NotificationSource::Claude,
@@ -249,9 +254,7 @@ pub(crate) fn insert(
             session: Some(target.session_key().clone()),
             event_ref: Some(event.native_ref),
             label: label.to_owned(),
-            occurred_at_ms: event
-                .at_ms
-                .unwrap_or(unix_millis().ok_or(AppError::Internal)?),
+            occurred_at_ms: event.at_ms.unwrap_or(unix_millis().ok_or(Error::Internal)?),
             desktop_episode: event.desktop_episode,
         },
     )

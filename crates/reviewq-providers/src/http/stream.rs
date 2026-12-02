@@ -1,6 +1,6 @@
 use std::io::{self, Cursor, Read};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use tokio::sync::mpsc;
 
 use super::{Response, ResponseReader};
@@ -11,8 +11,8 @@ impl Response {
     /// Feeds a synchronous decoder directly, with one queued chunk and no response spool.
     pub(crate) async fn decode<T: Send + 'static>(
         mut self,
-        decode: impl FnOnce(ResponseReader) -> Result<T, AppError> + Send + 'static,
-    ) -> Result<T, AppError> {
+        decode: impl FnOnce(ResponseReader) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
         self.check_body_length()?;
         let (sender, receiver) = mpsc::channel(1);
         let pump = async move {
@@ -33,7 +33,7 @@ impl Response {
             }))
         });
         let (_, decoded) = tokio::try_join!(pump, async {
-            worker.await.map_err(|_| AppError::Unavailable)?
+            worker.await.map_err(|_| Error::Unavailable)?
         })?;
         Ok(decoded)
     }

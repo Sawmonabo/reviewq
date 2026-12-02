@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use reviewq_core::Core;
-use reviewq_core::access::AppFuture;
+use reviewq_core::Error;
 use reviewq_core::notifications::{
     DESKTOP, DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop,
 };
@@ -73,7 +74,10 @@ pub(super) fn start(
 }
 
 impl DesktopNotifier for Desktop {
-    fn notify<'a>(&'a self, claim: &'a DesktopClaim) -> AppFuture<'a, DesktopOutcome> {
+    fn notify<'a>(
+        &'a self,
+        claim: &'a DesktopClaim,
+    ) -> BoxFuture<'a, Result<DesktopOutcome, Error>> {
         Box::pin(async move {
             let offer = self.browser.offer(claim).await;
             let refreshed;

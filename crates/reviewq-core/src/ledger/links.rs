@@ -5,7 +5,7 @@ use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{GitSha, TicketKey};
 use url::Url;
 
-use crate::access::AppError;
+use crate::Error;
 
 /// Most ticket links the report's first line holds.
 pub const MAX_TICKET_LINKS: usize = 3;
@@ -30,7 +30,7 @@ impl ReportLinks {
         project_path: &str,
         iid: MergeRequestIid,
         jira_origin: Option<&str>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let project = appended(&base(origin)?, project_path.split('/'));
         let merge_request = appended(&project, ["-", "merge_requests", &iid.to_string()]);
         let jira = jira_origin.map(base).transpose()?;
@@ -91,11 +91,11 @@ impl ReportLinks {
 }
 
 /// `origin` parsed, or `Internal` when it is not a URL that can hold a path.
-fn base(origin: &str) -> Result<Url, AppError> {
+fn base(origin: &str) -> Result<Url, Error> {
     Url::parse(origin)
         .ok()
         .filter(|url| !url.cannot_be_a_base())
-        .ok_or(AppError::Internal)
+        .ok_or(Error::Internal)
 }
 
 /// `url` with `segments` appended after its path, each percent-encoded, and no empty segment

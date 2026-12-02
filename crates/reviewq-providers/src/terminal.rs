@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{NativeTerminal, TerminalHandoff, TerminalInstruction};
@@ -37,7 +38,11 @@ impl Terminal {
 }
 
 impl NativeTerminal for Terminal {
-    fn terminal(&self, session: HistorySession, open: bool) -> AppFuture<'_, TerminalHandoff> {
+    fn terminal(
+        &self,
+        session: HistorySession,
+        open: bool,
+    ) -> BoxFuture<'_, Result<TerminalHandoff, Error>> {
         Box::pin(async move {
             use TerminalHandoff::Instruction;
             if session.parent.is_some() {
@@ -55,7 +60,7 @@ impl NativeTerminal for Terminal {
             if !uuid::Uuid::parse_str(id)
                 .is_ok_and(|value| !value.is_nil() && value.hyphenated().to_string() == id)
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             let (provider, root_variable) = match native.provider() {
                 HostProvider::Codex => (self.codex.as_ref(), "CODEX_HOME"),
@@ -66,7 +71,7 @@ impl NativeTerminal for Terminal {
             };
             let profile = tokio::fs::canonicalize(&provider.profile)
                 .await
-                .map_err(|_| AppError::Unavailable)?;
+                .map_err(|_| Error::Unavailable)?;
             if profile != native.profile().as_path() {
                 return Ok(Instruction(TerminalInstruction::ConfigureProvider));
             }
@@ -107,8 +112,8 @@ impl NativeTerminal for Terminal {
             argv.extend([utf8(&executable)?, operation, &argument]);
             let command = format!(
                 "cd {} && {}",
-                shlex::try_quote(cwd).map_err(|_| AppError::Unavailable)?,
-                shlex::try_join(argv.iter().copied()).map_err(|_| AppError::Unavailable)?
+                shlex::try_quote(cwd).map_err(|_| Error::Unavailable)?,
+                shlex::try_join(argv.iter().copied()).map_err(|_| Error::Unavailable)?
             );
             let opened = if open && let Some(distro) = &self.wsl_distribution {
                 open_in_windows_terminal(distro, cwd, &argv).await
@@ -120,6 +125,6 @@ impl NativeTerminal for Terminal {
     }
 }
 
-fn utf8(path: &Path) -> Result<&str, AppError> {
-    path.to_str().ok_or(AppError::Unavailable)
+fn utf8(path: &Path) -> Result<&str, Error> {
+    path.to_str().ok_or(Error::Unavailable)
 }

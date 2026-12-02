@@ -1,8 +1,10 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_protocol::ids::{ReviewId, TicketKey};
 
 use super::ReviewSource;
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::sources::TicketIdentity;
 
@@ -29,10 +31,10 @@ pub trait TrackingStore: Send + Sync {
         &self,
         actor: Actor,
         input: TrackReview,
-    ) -> AppFuture<'_, Snapshot<TrackedReviewReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<TrackedReviewReceipt>, Error>>;
     fn ticket_authority(
         &self,
         actor: Actor,
         key: TicketKey,
-    ) -> AppFuture<'_, Snapshot<TicketAuthority>>;
+    ) -> BoxFuture<'_, Result<Snapshot<TicketAuthority>, Error>>;
 }

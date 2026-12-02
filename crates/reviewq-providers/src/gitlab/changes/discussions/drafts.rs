@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     DiscussionDraft, DiscussionDrafts, DiscussionScope, DiscussionTarget, NoteAddress,
     PatchRevision,
@@ -34,9 +34,9 @@ impl GitLab {
         &self,
         source: MrIdentity,
         scope: DiscussionScope,
-    ) -> Result<DiscussionDrafts, AppError> {
+    ) -> Result<DiscussionDrafts, Error> {
         let (revision, mr_id) = self.discussion_context(&source, &scope.revision).await?;
-        let id = valid_id(mr_id).ok_or(AppError::Unavailable)?;
+        let id = valid_id(mr_id).ok_or(Error::Unavailable)?;
         let (_place, observation) = self
             .discussions
             .observe(&source, mr_id, &scope, tokio::time::Instant::now() + LONG)
@@ -51,7 +51,7 @@ impl GitLab {
                     .map_err(lost_observation)?
                     != *witness
                 {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
             } else {
                 let mut rows: Vec<Draft> = self
@@ -60,7 +60,7 @@ impl GitLab {
                     .map_err(lost_observation)?;
                 rows.sort_unstable_by_key(|row| row.id);
                 if content_fingerprint(&rows)? != cached.fingerprint {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
             }
             self.discussions.check(&source, &scope, &observation)?;
@@ -76,7 +76,7 @@ impl GitLab {
                 let (account, user) = self.draft_account().await?;
                 let mut rows: Vec<Draft> = self.read_note(&source, "draft_notes", None).await?;
                 if rows.len() > MAX_DRAFTS {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
                 let mut seen = HashSet::new();
                 rows.sort_unstable_by_key(|row| row.id);
@@ -85,18 +85,18 @@ impl GitLab {
                 let mut items = Vec::with_capacity(rows.len());
                 for row in rows {
                     if !seen.insert(row.id) {
-                        return Err(AppError::Unavailable);
+                        return Err(Error::Unavailable);
                     }
                     match draft(row, id, account, &user.label, &revision) {
                         Ok(item) => items.push(item),
-                        Err(AppError::PayloadTooLarge) => limited = true,
+                        Err(Error::PayloadTooLarge) => limited = true,
                         Err(error) => return Err(error),
                     }
                 }
                 self.confirm_discussion_context(&source, &revision.id, mr_id)
                     .await?;
                 let weight = items.iter().map(cache::draft_bytes).sum();
-                Ok::<_, AppError>(cache::Drafts {
+                Ok::<_, Error>(cache::Drafts {
                     items: Arc::from(items),
                     weight,
                     limited,
@@ -118,7 +118,7 @@ impl GitLab {
         source: MrIdentity,
         scope: DiscussionScope,
         address: NoteAddress,
-    ) -> Result<DiscussionTarget, AppError> {
+    ) -> Result<DiscussionTarget, Error> {
         let (revision, mr_id) = self.discussion_context(&source, &scope.revision).await?;
         let (_place, observation) = self
             .discussions
@@ -127,25 +127,25 @@ impl GitLab {
         let result = match address {
             NoteAddress::Published(id) => {
                 if !valid_discussion_id(&id) {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 let row: UpstreamDiscussion =
                     self.read_note(&source, "discussions", Some(&id)).await?;
                 if row.id != id {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 DiscussionTarget::Published(
-                    project(row, &source, &revision)?.ok_or(AppError::NotFound)?,
+                    project(row, &source, &revision)?.ok_or(Error::NotFound)?,
                 )
             }
             NoteAddress::Draft(id) => {
                 let (account, user) = self.draft_account().await?;
-                let mr_id = valid_id(mr_id).ok_or(AppError::Unavailable)?;
+                let mr_id = valid_id(mr_id).ok_or(Error::Unavailable)?;
                 let row: Draft = self
                     .read_note(&source, "draft_notes", Some(&id.to_string()))
                     .await?;
                 if row.id != id {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 let mut personal =
                     draft(row, mr_id, account, &user.label, &revision).map_err(lost_observation)?;
@@ -162,8 +162,8 @@ impl GitLab {
                                 personal.outdated = thread.outdated;
                             }
                         }
-                        Ok(_) => return Err(AppError::CursorExpired),
-                        Err(AppError::NotFound | AppError::PayloadTooLarge) => {}
+                        Ok(_) => return Err(Error::CursorExpired),
+                        Err(Error::NotFound | Error::PayloadTooLarge) => {}
                         Err(error) => return Err(error),
                     }
                 }
@@ -176,11 +176,11 @@ impl GitLab {
         Ok(result)
     }
 
-    async fn draft_account(&self) -> Result<(u64, Identity), AppError> {
-        let account = self.account.ok_or(AppError::Forbidden)?;
+    async fn draft_account(&self) -> Result<(u64, Identity), Error> {
+        let account = self.account.ok_or(Error::Forbidden)?;
         let user = self.current_user().await?;
         if user.id.parse::<u64>().ok() != Some(account) {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok((account, user))
     }
@@ -190,7 +190,7 @@ impl GitLab {
         source: &MrIdentity,
         collection: &str,
         id: Option<&str>,
-    ) -> Result<T, AppError> {
+    ) -> Result<T, Error> {
         let mut url = self.url(&format!(
             "api/v4/projects/{}/merge_requests/{}/{collection}",
             source.project_id(),
@@ -198,11 +198,11 @@ impl GitLab {
         ))?;
         if let Some(id) = id {
             url.path_segments_mut()
-                .map_err(|_| AppError::Internal)?
+                .map_err(|_| Error::Internal)?
                 .push(id);
         }
         let (_, body) = self.get(url, MAX_DISCUSSION_BYTES).await?;
-        serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
     }
 }
 
@@ -212,9 +212,9 @@ fn draft(
     account: u64,
     author: &str,
     revision: &PatchRevision,
-) -> Result<DiscussionDraft, AppError> {
+) -> Result<DiscussionDraft, Error> {
     if wire.author_id != account || wire.merge_request_id != mr_id {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if valid_id(Some(wire.id)).is_none()
         || wire
@@ -222,10 +222,10 @@ fn draft(
             .as_deref()
             .is_some_and(|id| !valid_discussion_id(id))
     {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     if wire.note.len() > 64 * 1024 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     let fingerprint = content_fingerprint(&wire)?;
     let position = wire.position.filter(|wire| {
@@ -246,7 +246,7 @@ fn draft(
             serde_json::from_value::<Position>(wire)
                 .ok()
                 .and_then(|position| position.anchor())
-                .ok_or(AppError::Unavailable)
+                .ok_or(Error::Unavailable)
         })
         .transpose()?;
     let outdated = anchor.as_ref().is_some_and(|anchor| {
@@ -266,9 +266,9 @@ fn draft(
     })
 }
 
-fn lost_observation(error: AppError) -> AppError {
-    if error.refuses_access() || matches!(error, AppError::NotFound | AppError::PayloadTooLarge) {
-        AppError::CursorExpired
+fn lost_observation(error: Error) -> Error {
+    if error.refuses_access() || matches!(error, Error::NotFound | Error::PayloadTooLarge) {
+        Error::CursorExpired
     } else {
         error
     }

@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use reqwest::header::HeaderMap;
-use reviewq_core::access::{AppError, Service, SourceProblem};
+use reviewq_core::Error;
+use reviewq_core::access::{GITLAB, JIRA};
+use reviewq_core::error::{ProblemKind, ProviderProblem};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::{Instant, timeout};
@@ -24,7 +26,7 @@ async fn rate_window_pauses_only_when_spent() {
     let network = SourceNetwork::new().unwrap();
 
     let (_, body) = network
-        .bounded_response(Service::GitLab, url.clone(), HeaderMap::new(), 64, None)
+        .bounded_response(&GITLAB, url.clone(), HeaderMap::new(), 64, None)
         .await
         .unwrap();
     assert_eq!(body, b"{}");
@@ -32,9 +34,14 @@ async fn rate_window_pauses_only_when_spent() {
     assert!(network.paused_for(&url) > Duration::from_secs(500));
 
     let waited = network
-        .bounded_response(Service::GitLab, url, HeaderMap::new(), 64, None)
+        .bounded_response(&GITLAB, url, HeaderMap::new(), 64, None)
         .await;
-    let Some(AppError::Source(SourceProblem::Wait(Service::GitLab, Some(left)))) = waited.err()
+    let Some(Error::Provider(ProviderProblem {
+        provider: "gitlab",
+        kind: ProblemKind::RateLimited,
+        retry_after: Some(left),
+        ..
+    })) = waited.err()
     else {
         panic!("the paused call did not fail with GitLab's wait and its length");
     };
@@ -54,7 +61,7 @@ async fn paused_origin_holds_no_permit() {
     let (gitlab, served) = serve(vec!["HTTP/1.1 200 OK\r\n".into()]).await;
     let network = Arc::new(SourceNetwork::new().unwrap());
     network
-        .bounded_response(Service::Jira, jira.clone(), HeaderMap::new(), 64, None)
+        .bounded_response(&JIRA, jira.clone(), HeaderMap::new(), 64, None)
         .await
         .unwrap();
     assert!(network.paused_for(&jira) > Duration::from_secs(5));
@@ -63,7 +70,7 @@ async fn paused_origin_holds_no_permit() {
             let (network, url) = (network.clone(), jira.clone());
             tokio::spawn(async move {
                 network
-                    .bounded_response(Service::Jira, url, HeaderMap::new(), 64, None)
+                    .bounded_response(&JIRA, url, HeaderMap::new(), 64, None)
                     .await
             })
         })
@@ -73,7 +80,7 @@ async fn paused_origin_holds_no_permit() {
     let started = Instant::now();
     timeout(
         Duration::from_secs(2),
-        network.bounded_response(Service::GitLab, gitlab, HeaderMap::new(), 64, None),
+        network.bounded_response(&GITLAB, gitlab, HeaderMap::new(), 64, None),
     )
     .await
     .expect("GitLab waited behind Jira's pause")

@@ -5,7 +5,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::{OptionalExtension, params};
 
 use super::workflow::ensure_lead;
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::ProvenClaudeChild;
 use crate::hosts::identity::LeadTarget;
 use crate::sqlite::queue::parse;
@@ -15,7 +15,7 @@ pub(super) fn record(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     child: ProvenClaudeChild,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let db = &**tx;
     ensure_lead(db, &lead)?;
     let root = lead.binding().identity();
@@ -24,7 +24,7 @@ pub(super) fn record(
         || root.provider() != native.provider()
         || native.native_id() == root.native_id()
     {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let profile = root.profile().as_path().as_os_str().as_bytes();
     let run = lead.run_id().as_str();
@@ -32,7 +32,7 @@ pub(super) fn record(
         db.query_row(
             "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND profile=?2 AND native_id=?3",
             params![run,profile,parent.as_str()], |row| row.get::<_, String>(0),
-        ).optional()?.ok_or(AppError::NotFound)?
+        ).optional()?.ok_or(Error::NotFound)?
     } else {
         lead.session_key().to_string()
     };
@@ -41,9 +41,9 @@ pub(super) fn record(
         params![lead.session_key().as_str(), child.generation],
         |row| row.get(0),
     )?;
-    let sequence = i64::try_from(child.sequence).map_err(|_| AppError::InvalidRequest)?;
+    let sequence = i64::try_from(child.sequence).map_err(|_| Error::InvalidRequest)?;
     if !live || sequence <= 0 {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let (phase, _) = super::super::activity_columns(Some(child.activity));
     let id = native.native_id().as_str();
@@ -51,7 +51,7 @@ pub(super) fn record(
     let source = child.source.as_path().as_os_str().as_bytes();
     let key = format!("claude:{}:{id}", root.native_id());
     if key == parent {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let changed = db.execute(
         "INSERT INTO sessions(session_key,run_id,provider,profile,native_id,cwd,source_path,host_activity,parent_session_key)
@@ -73,7 +73,7 @@ pub(super) fn record(
         "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND profile=?2 AND native_id=?3
            AND cwd=?4 AND source_path=?5 AND parent_session_key=?6",
         params![run,profile,id,cwd,source,parent], |row| row.get::<_,String>(0),
-    ).optional()?.ok_or(AppError::Conflict)?;
+    ).optional()?.ok_or(Error::Conflict)?;
     let accepted = db.execute(
         "INSERT INTO claude_children(session_key,companion_generation,sequence) VALUES(?1,?2,?3)
          ON CONFLICT(session_key) DO UPDATE SET companion_generation=excluded.companion_generation,sequence=excluded.sequence

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::PatchPathCursor;
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::ids::{FileId, PageCursor, ReviewId};
@@ -43,7 +43,7 @@ pub(in crate::entry) async fn paths(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let review_id = parse_review(&review)?;
     if !valid_revision(&query.revision) {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let source = read_source(&entry, &actor, &review_id).await?;
     let settings_revision = source.context.revision.get();
@@ -53,7 +53,7 @@ pub(in crate::entry) async fn paths(
             || position.settings_revision != settings_revision
             || position.revision != query.revision
         {
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
         Some(PatchPathCursor {
             page: position.page,
@@ -63,11 +63,7 @@ pub(in crate::entry) async fn paths(
     } else {
         None
     };
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let response = provider
         .paths(
             source.value.identity.clone(),
@@ -89,7 +85,7 @@ pub(in crate::entry) async fn paths(
                 partial: cursor.partial,
             };
             PageCursor::new(&entry.auth.endpoint.encode_cursor(PATH_CURSOR, &position)?)
-                .map_err(|_| AppError::Internal)
+                .map_err(|_| Error::Internal)
         })
         .transpose()?;
     let items = response
@@ -99,17 +95,17 @@ pub(in crate::entry) async fn paths(
             Ok(dto::PatchPath {
                 old_path: path.old_path,
                 new_path: path.new_path,
-                lookup_key: FileId::new(&path.lookup_key).map_err(|_| AppError::Internal)?,
+                lookup_key: FileId::new(&path.lookup_key).map_err(|_| Error::Internal)?,
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     Ok(Json(Success {
         cursor: source.cursor,
         data: dto::PatchPaths {
-            review_id: ReviewId::new(&review).map_err(|_| AppError::Internal)?,
+            review_id: ReviewId::new(&review).map_err(|_| Error::Internal)?,
             revision: patch_revision(&response.revision.id)?,
             partial: response.partial,
-            page: Page::new(items, next).ok_or(AppError::Internal)?,
+            page: Page::new(items, next).ok_or(Error::Internal)?,
         },
     }))
 }

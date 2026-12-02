@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::document::{Position, Query as DocumentQuery};
 use reviewq_core::history::search::document::{occurrences, project};
 use reviewq_core::history::search::rpc::{
@@ -28,13 +28,13 @@ impl Codex {
         &self,
         session: HistorySession,
         query: RpcSearchQuery,
-    ) -> Result<RpcSearchPage, AppError> {
+    ) -> Result<RpcSearchPage, Error> {
         let _slot =
             reviewq_utils::wait::permit_until(&READS, tokio::time::Instant::now() + LONG).await?;
         let observation = self.read_history_stamp(session.clone(), true).await?;
         let at = if let Some((saved, position)) = query.from {
             if saved != observation {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             position
         } else {
@@ -52,13 +52,13 @@ impl Codex {
                 .read_history_projected(session.clone(), at.page.clone(), limit, false)
                 .await;
             match result {
-                Err(AppError::Unavailable) if at.entry.is_none() && limit > 1 => limit /= 2,
+                Err(Error::Unavailable) if at.entry.is_none() && limit > 1 => limit /= 2,
                 result => break result?,
             }
         };
         let page = projected.page;
         if page.generation != observation.generation {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let mut entries = page.entries.iter().collect::<Vec<_>>();
         if query.reverse {
@@ -71,7 +71,7 @@ impl Codex {
                 entries
                     .iter()
                     .position(|item| item.id == entry.id)
-                    .ok_or(AppError::CursorExpired)
+                    .ok_or(Error::CursorExpired)
             })
             .transpose()?
             .unwrap_or(0);
@@ -81,7 +81,7 @@ impl Codex {
             page.newer
         };
         if continuation.as_ref() == Some(&at.page) {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let mut output = RpcSearchPage {
             observation,
@@ -106,7 +106,7 @@ impl Codex {
             }
         }
         if self.read_history_stamp(session, true).await? != output.observation {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok(output)
     }
@@ -143,8 +143,8 @@ async fn search_entry(
     literal: &Literal,
     reverse: bool,
     output: &mut RpcSearchPage,
-) -> Result<Option<RpcSearchPoint>, AppError> {
-    let turn = entry.turn.as_ref().ok_or(AppError::Unavailable)?;
+) -> Result<Option<RpcSearchPoint>, Error> {
+    let turn = entry.turn.as_ref().ok_or(Error::Unavailable)?;
     let mut bodies = if entry.parts.is_empty() {
         vec![Body {
             part: None,
@@ -181,7 +181,7 @@ async fn search_entry(
     };
     let same_entry = at.entry.as_ref().is_some_and(|saved| saved.id == entry.id);
     if same_entry && at.entry.as_ref() != Some(&witness) {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     for body in bodies {
         let key = body.key();
@@ -264,7 +264,7 @@ async fn search_entry(
                     .window
                     .is_some_and(|at| at != projection.proof.byte_start)
                 {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 point.window = Some(projection.proof.byte_start);
                 markdown = projection.proof.mode != DocumentMatchMode::Source;
@@ -311,7 +311,7 @@ async fn search_entry(
             } else {
                 matcher.hits.back()
             }
-            .ok_or(AppError::Internal)?;
+            .ok_or(Error::Internal)?;
             let mut point = hit.point.clone();
             if !reverse {
                 point.byte += 1;

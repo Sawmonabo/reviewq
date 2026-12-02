@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::hosts::ObservedInput;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::launch::{
@@ -71,7 +72,7 @@ impl NativeLauncher for Codex {
         &self,
         target: LeadTarget,
         id: DeliveryId,
-    ) -> AppFuture<'_, LaunchReadback<ObservedInput>> {
+    ) -> BoxFuture<'_, Result<LaunchReadback<ObservedInput>, Error>> {
         Box::pin(async move {
             if let Some(input) = self.launch_input(target.clone(), id).await? {
                 return Ok(LaunchReadback::Started(input));
@@ -245,8 +246,8 @@ impl Codex {
                 // Nothing was sent: a busy ReviewQ, or a Codex daemon it could not reach, leaves
                 // the launch to be started again, and any other refusal ends it.
                 Err(
-                    CallError::BeforeSend(AppError::Busy | AppError::Unavailable)
-                    | CallError::Denied(AppError::Busy),
+                    CallError::BeforeSend(Error::Busy | Error::Unavailable)
+                    | CallError::Denied(Error::Busy),
                 ) => {
                     return Err(NativeLaunchResult::NotStarted);
                 }
@@ -302,8 +303,8 @@ impl Codex {
                 .await;
             match started {
                 Err(
-                    CallError::BeforeSend(AppError::Busy | AppError::Unavailable)
-                    | CallError::Denied(AppError::Busy),
+                    CallError::BeforeSend(Error::Busy | Error::Unavailable)
+                    | CallError::Denied(Error::Busy),
                 ) if Instant::now() + pause < turn_by => {
                     sleep(pause).await;
                     pause = (pause * 2).min(TURN_RETRY_LAST_PAUSE);
@@ -340,7 +341,7 @@ impl Codex {
         &self,
         lead: LeadTarget,
         id: DeliveryId,
-    ) -> Result<Option<ObservedInput>, AppError> {
+    ) -> Result<Option<ObservedInput>, Error> {
         let identity = lead.binding().identity();
         if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
             return Ok(None);

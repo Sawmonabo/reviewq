@@ -9,9 +9,9 @@ use reviewq_protocol::api::reports::{Coverage, Verdict, VersionKind};
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId, TicketKey, TurnId};
+use reviewq_protocol::tools::field_errors::FieldError;
 
 use super::{Caller, FindingRecord, NoteRecord, OpenPass, PassId, ReportLinks};
-use crate::access::FieldError;
 use crate::followups::ResultKind;
 use crate::hosts::identity::LeadTarget;
 use crate::reports::{
@@ -285,7 +285,7 @@ pub struct Span {
 }
 
 /// How a publish commit ended, by the rules `LedgerStore::commit_publish` states; a refused
-/// commit is `Err(AppError::Conflict)` instead.
+/// commit is `Err(Error::Conflict)` instead.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PublishOutcome {
     /// The version was stored under this receipt.

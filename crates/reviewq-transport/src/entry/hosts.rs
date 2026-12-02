@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::hosts::{
     ClaudeContext, HookApproval, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
@@ -54,11 +54,11 @@ pub(super) async fn link(
     let command: LinkCommand = bridge.command(&bytes, 4_096)?;
     protocol(command.protocol_version)?;
     let source = entry.source_reader().await?;
-    let host = entry.host.as_deref().ok_or(AppError::Unavailable)?;
+    let host = entry.host.as_deref().ok_or(Error::Unavailable)?;
     let thread: AgentSessionId = command
         .thread_id
         .parse()
-        .map_err(|_| AppError::InvalidRequest)?;
+        .map_err(|_| Error::InvalidRequest)?;
     let linked = link_codex(
         entry.store.as_ref(),
         source.as_ref(),
@@ -81,17 +81,12 @@ pub(super) async fn codex_registration(
 ) -> Result<Json<Success<ReviewSelection>>, ApiError> {
     let input: CodexAddress = bridge.command(&bytes, 4096)?;
     protocol(input.protocol_version)?;
-    let host = entry.host.as_deref().ok_or(AppError::Unavailable)?;
+    let host = entry.host.as_deref().ok_or(Error::Unavailable)?;
     let proof = host
-        .prove(
-            input
-                .thread_id
-                .parse()
-                .map_err(|_| AppError::InvalidRequest)?,
-        )
+        .prove(input.thread_id.parse().map_err(|_| Error::InvalidRequest)?)
         .await?;
     let registered = entry.store.lookup_native_lead(proof.binding).await?;
-    let lead = registered.value.ok_or(AppError::NotFound)?;
+    let lead = registered.value.ok_or(Error::NotFound)?;
     Ok(Json(super::pages::success(
         selection(&lead)?,
         registered.cursor,
@@ -110,15 +105,12 @@ pub(super) struct ClaudeCommand {
 }
 
 impl ClaudeCommand {
-    fn context(&self) -> Result<ClaudeContext, AppError> {
-        fn absolute(path: std::path::PathBuf) -> Result<AbsolutePath, AppError> {
-            AbsolutePath::from_canonical(path).map_err(|_| AppError::InvalidRequest)
+    fn context(&self) -> Result<ClaudeContext, Error> {
+        fn absolute(path: std::path::PathBuf) -> Result<AbsolutePath, Error> {
+            AbsolutePath::from_canonical(path).map_err(|_| Error::InvalidRequest)
         }
         Ok(ClaudeContext {
-            session_id: self
-                .session_id
-                .parse()
-                .map_err(|_| AppError::InvalidRequest)?,
+            session_id: self.session_id.parse().map_err(|_| Error::InvalidRequest)?,
             profile: absolute(self.profile.clone())?,
             cwd: absolute(self.cwd.clone())?,
             transcript: self.transcript.clone().map(absolute).transpose()?,
@@ -142,12 +134,12 @@ pub(super) async fn claude_registration(
     let command: ClaudeCommand = bridge.command(&bytes, 16_384)?;
     protocol(command.protocol_version)?;
     if command.target.is_some() {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let context = command.context()?;
-    let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+    let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     if !companion.accepts_profile(&context.profile) {
-        return Err(AppError::Forbidden.into());
+        return Err(Error::Forbidden.into());
     }
     let registered = match claude::verified_context(&entry, command).await {
         Ok((lead, _)) => Some(
@@ -156,7 +148,7 @@ pub(super) async fn claude_registration(
                 .lookup_native_lead(lead.binding().clone())
                 .await?,
         ),
-        Err(AppError::NotFound) => None,
+        Err(Error::NotFound) => None,
         Err(error) => return Err(error.into()),
     };
     let (registration, cursor) = match registered {
@@ -187,10 +179,10 @@ pub(super) async fn claude_link(
 ) -> Result<Response, ApiError> {
     let command: ClaudeCommand = bridge.command(&bytes, 16_384)?;
     protocol(command.protocol_version)?;
-    let companion = entry.claude.as_deref().ok_or(AppError::Unavailable)?;
+    let companion = entry.claude.as_deref().ok_or(Error::Unavailable)?;
     let source = entry.source_reader().await?;
     let proof = companion.prove(command.context()?).await?;
-    let target = command.target.ok_or(AppError::InvalidRequest)?;
+    let target = command.target.ok_or(Error::InvalidRequest)?;
     claude::require_companion_to_link(&entry, &headers, &proof.binding).await?;
     let linked = link_proven(entry.store.as_ref(), source.as_ref(), proof, target).await?;
     link_response(linked, None)
@@ -198,7 +190,7 @@ pub(super) async fn claude_link(
 
 fn protocol(version: u16) -> Result<(), ApiError> {
     if version != 1 {
-        return Err(AppError::PreconditionFailed.into());
+        return Err(Error::PreconditionFailed.into());
     }
     Ok(())
 }
@@ -235,7 +227,7 @@ fn link_response(
     let registered = match result {
         NativeLink::Linked(registered) => registered,
         NativeLink::Ambiguous(candidates) => {
-            let (_, failure) = super::error::failure(AppError::Conflict);
+            let (_, failure) = super::error::failure(Error::Conflict);
             return Ok((
                 StatusCode::CONFLICT,
                 Json(AmbiguousTarget {
@@ -289,7 +281,7 @@ async fn codex_hooks_notice(
 
 /// Whether trusted hooks call for the restart notice in a conversation the daemon showed as
 /// `shown`, from which no hook has reported.
-fn restart_owed(shown: Result<LiveHooks, AppError>) -> bool {
+fn restart_owed(shown: Result<LiveHooks, Error>) -> bool {
     match shown {
         Ok(LiveHooks::NotRunning) => true,
         Ok(LiveHooks::Unconfirmed { predates_trust }) => predates_trust,
@@ -325,7 +317,7 @@ impl CodexHookReports {
     }
 }
 
-fn selection(target: &LeadTarget) -> Result<ReviewSelection, AppError> {
+fn selection(target: &LeadTarget) -> Result<ReviewSelection, Error> {
     Ok(ReviewSelection::WithLead {
         review_id: target.review_id().clone(),
         run_id: target.run_id().clone(),

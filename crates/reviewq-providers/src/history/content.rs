@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{FileContentRef, NativeContent};
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::tools::deadlines::LONG;
@@ -50,7 +50,7 @@ impl Streams {
         source: Source,
         offset: u64,
         limit: usize,
-    ) -> Result<NativeContent, AppError> {
+    ) -> Result<NativeContent, Error> {
         let _reader =
             wait::owned_until(self.readers.clone(), tokio::time::Instant::now() + LONG).await?;
         let key = (session, reference.clone());
@@ -67,7 +67,7 @@ impl Streams {
             current.take();
             *current = Some(Read::start(source, reference, offset, None).await?);
         }
-        let read = current.as_mut().ok_or(AppError::Internal)?;
+        let read = current.as_mut().ok_or(Error::Internal)?;
         let result = read.next(offset, limit).await;
         if result.is_err() {
             current.take();
@@ -75,8 +75,8 @@ impl Streams {
         result
     }
 
-    fn slot(&self, key: Key) -> Result<Arc<AsyncMutex<Option<Read>>>, AppError> {
-        let mut active = self.active.lock().map_err(|_| AppError::Internal)?;
+    fn slot(&self, key: Key) -> Result<Arc<AsyncMutex<Option<Read>>>, Error> {
+        let mut active = self.active.lock().map_err(|_| Error::Internal)?;
         active.retain(|_, slot| {
             slot.touched.elapsed() < RETAIN_FOR || Arc::strong_count(&slot.read) > 1
         });
@@ -86,7 +86,7 @@ impl Streams {
                 .filter(|(_, slot)| Arc::strong_count(&slot.read) == 1)
                 .min_by_key(|(_, slot)| slot.touched)
                 .map(|(key, _)| key.clone())
-                .ok_or(AppError::Internal)?;
+                .ok_or(Error::Internal)?;
             active.remove(&oldest);
         }
         let slot = active.entry(key).or_insert_with(|| Slot {
@@ -103,7 +103,7 @@ struct Read {
     at: u64,
     length: u64,
     buffer: Vec<u8>,
-    output: mpsc::Receiver<Result<Vec<u8>, AppError>>,
+    output: mpsc::Receiver<Result<Vec<u8>, Error>>,
     previous: Option<(u64, usize, NativeContent)>,
     cancelled: Arc<AtomicBool>,
 }
@@ -120,7 +120,7 @@ impl Read {
         reference: FileContentRef,
         offset: u64,
         expected_record: Option<[u8; 32]>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         let generation = reference.generation.clone();
         let (metadata, ready) = oneshot::channel();
         let (publish, output) = mpsc::channel(2);
@@ -132,7 +132,7 @@ impl Read {
             let prepared = match file::content_source(&source, &reference, &cancel) {
                 Ok(prepared) if offset <= prepared.bytes => prepared,
                 Ok(_) => {
-                    let _ = metadata.send(Err(AppError::InvalidRequest));
+                    let _ = metadata.send(Err(Error::InvalidRequest));
                     return;
                 }
                 Err(error) => {
@@ -177,10 +177,10 @@ impl Read {
             {
                 let _ = write.flush();
             } else {
-                let _ = write.send(Err(AppError::CursorExpired));
+                let _ = write.send(Err(Error::CursorExpired));
             }
         });
-        let length = ready.await.map_err(|_| AppError::Unavailable)??;
+        let length = ready.await.map_err(|_| Error::Unavailable)??;
         guard.0.take();
         Ok(Self {
             generation,
@@ -193,7 +193,7 @@ impl Read {
         })
     }
 
-    async fn next(&mut self, offset: u64, limit: usize) -> Result<NativeContent, AppError> {
+    async fn next(&mut self, offset: u64, limit: usize) -> Result<NativeContent, Error> {
         if let Some((from, prior_limit, response)) = &self.previous
             && (*from, *prior_limit) == (offset, limit)
         {
@@ -203,7 +203,7 @@ impl Read {
         self.fill(requested).await?;
         let prefix = file::readable_prefix(&self.buffer[..requested])?;
         if requested > 0 && prefix.is_empty() {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let count = prefix.len();
         let text = prefix.to_owned();
@@ -218,9 +218,9 @@ impl Read {
         Ok(reply)
     }
 
-    async fn fill(&mut self, requested: usize) -> Result<(), AppError> {
+    async fn fill(&mut self, requested: usize) -> Result<(), Error> {
         while self.buffer.len() < requested {
-            let part = self.output.recv().await.ok_or(AppError::Unavailable)??;
+            let part = self.output.recv().await.ok_or(Error::Unavailable)??;
             self.buffer.extend(part);
         }
         Ok(())
@@ -252,7 +252,7 @@ impl Drop for CancelOnDrop {
 }
 
 struct Writer {
-    send: mpsc::Sender<Result<Vec<u8>, AppError>>,
+    send: mpsc::Sender<Result<Vec<u8>, Error>>,
     runtime: tokio::runtime::Handle,
     buffer: Vec<u8>,
     skip: u64,
@@ -261,7 +261,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn send(&self, bytes: Result<Vec<u8>, AppError>) -> io::Result<()> {
+    fn send(&self, bytes: Result<Vec<u8>, Error>) -> io::Result<()> {
         self.runtime
             .block_on(async { tokio::time::timeout(RETAIN_FOR, self.send.send(bytes)).await })
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "history reader timed out"))?

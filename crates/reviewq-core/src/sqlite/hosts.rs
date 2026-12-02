@@ -2,6 +2,7 @@
 
 use std::os::unix::ffi::OsStrExt;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, RunId, SessionKey, SubmissionId};
 use reviewq_store::WriteTransaction;
@@ -10,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::Core;
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::{
@@ -37,7 +39,7 @@ impl Core {
     /// Reopens claims left by the previous exclusive profile owner: read-only reconciliation
     /// for an attempt that may have reached the host, and a new dispatch for one that provably
     /// did not. Answers it left reserved become uncertain.
-    pub async fn recover_delivery_claims(&self) -> Result<(), AppError> {
+    pub async fn recover_delivery_claims(&self) -> Result<(), Error> {
         self.store().write(|tx| {
             tx.execute("UPDATE managed_interrupts SET state='uncertain' WHERE state='reserved'",[])?;
             // No answer is still being sent after a restart. One left reserved may have been
@@ -45,12 +47,12 @@ impl Core {
             tx.execute(
                 "UPDATE question_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
                  WHERE state='submitting'",
-                [unix_millis().ok_or(AppError::Internal)?],
+                [unix_millis().ok_or(Error::Internal)?],
             )?;
             let recovered = tx.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
                  WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM claude_deliveries WHERE finished_kind IS NULL)",
-                [unix_millis().ok_or(AppError::Internal)?],
+                [unix_millis().ok_or(Error::Internal)?],
             )?;
             if recovered > 0 {
                 tx.touch(crate::hosts::DELIVERY);
@@ -66,7 +68,7 @@ impl LeadStore for Core {
         &self,
         actor: Actor,
         input: RegisterLead,
-    ) -> AppFuture<'_, Snapshot<LeadTarget>> {
+    ) -> BoxFuture<'_, Result<Snapshot<LeadTarget>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| register(tx, actor, input))
@@ -79,13 +81,13 @@ impl LeadStore for Core {
         actor: Actor,
         run_id: RunId,
         session_key: SessionKey,
-    ) -> AppFuture<'_, Snapshot<LeadTarget>> {
+    ) -> BoxFuture<'_, Result<Snapshot<LeadTarget>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| {
-                    let target = lead_for_run(tx, &run_id)?.ok_or(AppError::NotFound)?;
+                    let target = lead_for_run(tx, &run_id)?.ok_or(Error::NotFound)?;
                     if target.session_key() != &session_key {
-                        return Err(AppError::NotFound);
+                        return Err(Error::NotFound);
                     }
                     allow_target(tx, &actor, &target)?;
                     snapshot(tx, target)
@@ -98,7 +100,7 @@ impl LeadStore for Core {
         &self,
         actor: Actor,
         input: SubmitMessage,
-    ) -> AppFuture<'_, Snapshot<DeliveryReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<DeliveryReceipt>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| delivery::admit(tx, actor, input))
@@ -110,7 +112,7 @@ impl LeadStore for Core {
         &self,
         actor: Actor,
         input: MessageReplay,
-    ) -> AppFuture<'_, Option<Snapshot<DeliveryReceipt>>> {
+    ) -> BoxFuture<'_, Result<Option<Snapshot<DeliveryReceipt>>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| delivery::replay(db, actor, input))
@@ -121,14 +123,14 @@ impl LeadStore for Core {
     fn lookup_native_lead(
         &self,
         binding: NativeBinding,
-    ) -> AppFuture<'_, Snapshot<Option<LeadTarget>>> {
+    ) -> BoxFuture<'_, Result<Snapshot<Option<LeadTarget>>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| {
                     let target = native_lead(tx, binding.identity())?;
                     if let Some(target) = &target {
                         if target.binding() != &binding {
-                            return Err(AppError::Forbidden);
+                            return Err(Error::Forbidden);
                         }
                         allow_target(
                             tx,
@@ -147,7 +149,7 @@ impl LeadStore for Core {
         actor: Actor,
         target: SessionTarget,
         submission_id: SubmissionId,
-    ) -> AppFuture<'_, Snapshot<DeliveryReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<DeliveryReceipt>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| delivery::read_receipt(tx, actor, target, submission_id))
@@ -160,10 +162,10 @@ impl LeadStore for Core {
         provider: HostProvider,
         after: Option<DeliveryRecoveryCursor>,
         limit: u16,
-    ) -> AppFuture<'_, Vec<RecoverableDelivery>> {
+    ) -> BoxFuture<'_, Result<Vec<RecoverableDelivery>, Error>> {
         Box::pin(async move {
             if !(1..=MAX_RECOVERY_LIMIT).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| delivery::recoverable(tx, provider, after, limit))
@@ -171,7 +173,10 @@ impl LeadStore for Core {
         })
     }
 
-    fn next_delivery_due(&self, provider: HostProvider) -> AppFuture<'_, Option<i64>> {
+    fn next_delivery_due(
+        &self,
+        provider: HostProvider,
+    ) -> BoxFuture<'_, Result<Option<i64>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| delivery::next_due(tx, provider))
@@ -183,7 +188,7 @@ impl LeadStore for Core {
         &self,
         delivery_id: DeliveryId,
         expected_state: RecoverableDeliveryState,
-    ) -> AppFuture<'_, Option<DeliveryClaim>> {
+    ) -> BoxFuture<'_, Result<Option<DeliveryClaim>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| delivery::claim(tx, delivery_id, expected_state))
@@ -191,7 +196,7 @@ impl LeadStore for Core {
         })
     }
 
-    fn authorize_dispatch(&self, claim: DeliveryClaim) -> AppFuture<'_, ()> {
+    fn authorize_dispatch(&self, claim: DeliveryClaim) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
@@ -206,7 +211,7 @@ impl LeadStore for Core {
         &self,
         claim: DeliveryClaim,
         pending_threads: Vec<AgentSessionId>,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
@@ -220,7 +225,7 @@ impl LeadStore for Core {
     fn workflow_requirements(
         &self,
         claim: &DeliveryClaim,
-    ) -> AppFuture<'_, crate::workflow::WorkflowRequirements> {
+    ) -> BoxFuture<'_, Result<crate::workflow::WorkflowRequirements, Error>> {
         let claim = claim.clone();
         Box::pin(async move {
             self.store()
@@ -233,7 +238,7 @@ impl LeadStore for Core {
         &self,
         claim: DeliveryClaim,
         observation: DeliveryObservation,
-    ) -> AppFuture<'_, DeliveryReceipt> {
+    ) -> BoxFuture<'_, Result<DeliveryReceipt, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| delivery::finish(tx, claim, observation))
@@ -246,9 +251,9 @@ pub(crate) fn register(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: RegisterLead,
-) -> Result<Snapshot<LeadTarget>, AppError> {
+) -> Result<Snapshot<LeadTarget>, Error> {
     if crate::sqlite::workspace::settings_revision(tx)? != input.expected_settings {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let identity = NativeIdentity::new(input.provider, input.profile, input.native_id);
     let binding = NativeBinding::new(identity, input.cwd);
@@ -256,12 +261,12 @@ pub(crate) fn register(
         ActorScope::LocalOperator => {}
         ActorScope::Agent => {
             if !configured(tx, &input.review.identity)? {
-                return Err(AppError::NotFound);
+                return Err(Error::NotFound);
             }
         }
         ActorScope::NativeSession(native) => {
             if native != binding.identity() || !configured(tx, &input.review.identity)? {
-                return Err(AppError::Forbidden);
+                return Err(Error::Forbidden);
             }
         }
     }
@@ -275,7 +280,7 @@ pub(crate) fn register(
         if target.binding() != &binding
             || identity_for_review(tx, target.review_id())? != input.review.identity
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         if let Some(source) = &input.native_source {
             tx.execute(
@@ -323,14 +328,14 @@ pub(crate) fn register(
         .optional()?
         .is_some();
     if session_key_used {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
 
     let (review_id, _) = save_review(tx, &input.review, false)?;
     let run_id: RunId = parse(&Uuid::new_v4().to_string())?;
     tx.execute(
         "INSERT INTO runs(run_id, review_id, lead_session_key, started_at_ms) VALUES (?1, ?2, ?3, ?4)",
-        params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), unix_millis().ok_or(AppError::Internal)?],
+        params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), unix_millis().ok_or(Error::Internal)?],
     )?;
     let (phase, questions) = activity_columns(input.activity);
     tx.execute(
@@ -369,7 +374,7 @@ pub(crate) fn register(
     snapshot(tx, target)
 }
 
-fn native_lead(tx: &Connection, identity: &NativeIdentity) -> Result<Option<LeadTarget>, AppError> {
+fn native_lead(tx: &Connection, identity: &NativeIdentity) -> Result<Option<LeadTarget>, Error> {
     let existing = tx.query_row(
         "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND profile=?2 AND native_id=?3",
         params![provider_label(identity.provider()), bytes(identity.profile()), identity.native_id().as_str()],
@@ -379,9 +384,9 @@ fn native_lead(tx: &Connection, identity: &NativeIdentity) -> Result<Option<Lead
         return Ok(None);
     };
     if parent.is_some() {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
-    let target = lead_for_run(tx, &parse(&run)?)?.ok_or(AppError::Conflict)?;
+    let target = lead_for_run(tx, &parse(&run)?)?.ok_or(Error::Conflict)?;
     Ok(Some(target))
 }
 
@@ -393,18 +398,14 @@ fn row_exists(_: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn allow_target(
-    connection: &Connection,
-    actor: &Actor,
-    target: &LeadTarget,
-) -> Result<(), AppError> {
+fn allow_target(connection: &Connection, actor: &Actor, target: &LeadTarget) -> Result<(), Error> {
     let access = scope(connection, actor)?;
     let source = identity_for_review(connection, target.review_id())?;
     allow_review(connection, access, target.review_id(), &source)?;
     if let ActorScope::NativeSession(identity) = actor.scope()
         && identity != target.binding().identity()
     {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     Ok(())
 }
@@ -419,7 +420,7 @@ pub(crate) fn record_activity(
     session: &str,
     phase: Option<&str>,
     questions: bool,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let before = db
         .prepare_cached(
             "SELECT s.run_id, s.host_activity, r.lead_session_key IS s.session_key
@@ -447,13 +448,13 @@ pub(crate) fn record_activity(
             crate::sqlite::ledger::passes::lead_started(
                 db,
                 &run,
-                unix_millis().ok_or(AppError::Internal)?,
+                unix_millis().ok_or(Error::Internal)?,
             )?;
         } else if phase == Some("failed") {
             crate::sqlite::ledger::passes::mark_started(
                 db,
                 &run,
-                unix_millis().ok_or(AppError::Internal)?,
+                unix_millis().ok_or(Error::Internal)?,
             )?;
         }
     }

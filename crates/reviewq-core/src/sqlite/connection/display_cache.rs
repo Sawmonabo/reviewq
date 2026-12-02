@@ -4,14 +4,13 @@ use reviewq_protocol::ids::{ReceiptId, RunId};
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::access::AppError;
+use crate::Error;
 use crate::reports::{DisplayFallback, DisplayIndex};
 pub(crate) use window::Builds;
 
 use crate::Core;
 use crate::sqlite::reports::{read_markdown, version};
 use reviewq_store::CacheSpec;
-use reviewq_store::Error;
 
 mod layout;
 mod window;
@@ -63,12 +62,12 @@ CREATE TABLE display_spans (
 /// A failed read or build of the display index: the store's own error, which the cache reads
 /// to decide whether the file is damaged, or the report's refusal.
 enum Failure {
-    Store(Error),
-    Report(AppError),
+    Store(reviewq_store::Error),
+    Report(Error),
 }
 
-impl From<Error> for Failure {
-    fn from(error: Error) -> Self {
+impl From<reviewq_store::Error> for Failure {
+    fn from(error: reviewq_store::Error) -> Self {
         Self::Store(error)
     }
 }
@@ -79,13 +78,13 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
-impl From<AppError> for Failure {
-    fn from(error: AppError) -> Self {
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
         Self::Report(error)
     }
 }
 
-impl From<Failure> for AppError {
+impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Store(error) => error.into(),
@@ -103,12 +102,12 @@ impl Core {
         &self,
         run: RunId,
         receipt: ReceiptId,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         // Read the text on the normal reader and release its queue slot before opening or
         // writing the independent cache.
         let source = self
             .store()
-            .read(move |tx| -> Result<_, AppError> {
+            .read(move |tx| -> Result<_, Error> {
                 let version = version(tx, &run, &receipt)?;
                 if version.summary.stats.require_markdown_budget().is_err() {
                     return Ok(None);
@@ -135,7 +134,7 @@ fn publish(
     index_format: u32,
     index: DisplayIndex,
 ) -> Result<(), Failure> {
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "DELETE FROM display_entries WHERE published_at_ms < ?1",

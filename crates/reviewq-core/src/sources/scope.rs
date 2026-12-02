@@ -8,7 +8,8 @@ use super::{
     MAX_PUBLICATION_REVIEWS, RefreshAttempt, ReviewSourceReader, ScopedTicket, SourceRefreshStore,
     TicketSourceReader,
 };
-use crate::access::{AppError, Service};
+use crate::Error;
+use crate::access::{GITLAB, JIRA};
 use crate::git_hosting::MrIdentity;
 use crate::queue::{LoadedSprint, ReviewSource};
 use crate::settings::scope::{BoardScope, WorkspaceScope};
@@ -78,7 +79,7 @@ pub(super) async fn collect(
     scope: &WorkspaceScope,
     projects: Vec<ConfiguredProject>,
     attempt: RefreshAttempt,
-) -> Result<SourceObservation, AppError> {
+) -> Result<SourceObservation, Error> {
     let mut observation = SourceObservation::default();
     let mut requirements = HashMap::<ProjectId, HashMap<TicketKey, Vec<u64>>>::new();
     let mut total_associations = 0;
@@ -87,14 +88,14 @@ pub(super) async fn collect(
         let board_id = board.selection.board_id;
         let mut issues = issues(jira, board, None).await.map_err(by_jira)?;
         if observation.issues.len() + issues.len() > MAX_ISSUES {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         for project in scope.projects_for(board) {
             let keys = requirements.entry(project).or_default();
             for key in issues.keys() {
                 total_associations += 1;
                 if total_associations > MAX_ASSOCIATIONS {
-                    return Err(AppError::PayloadTooLarge);
+                    return Err(Error::PayloadTooLarge);
                 }
                 keys.entry(key.clone()).or_default().push(board_id);
             }
@@ -102,15 +103,15 @@ pub(super) async fn collect(
         if board.board_type == BoardType::Scrum {
             let sprints = active_sprints(jira, board_id).await.map_err(by_jira)?;
             if observation.sprints.len() + sprints.len() > MAX_SPRINTS {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             for sprint in sprints {
                 let members = self::issues(jira, board, Some(sprint.id)).await;
                 for key in members.map_err(by_jira)?.keys() {
-                    let issue = issues.get_mut(key).ok_or(AppError::Conflict)?;
+                    let issue = issues.get_mut(key).ok_or(Error::Conflict)?;
                     total_memberships += 1;
                     if total_memberships > MAX_ASSOCIATIONS {
-                        return Err(AppError::PayloadTooLarge);
+                        return Err(Error::PayloadTooLarge);
                     }
                     issue.sprint_ids.push(sprint.id);
                 }
@@ -168,13 +169,13 @@ pub(super) async fn collect(
         }
     }
     if !requirements.is_empty() {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     for identity in store.retained_reviews(attempt).await? {
         if !observation.reviews.contains_key(&identity) {
             match gitlab.review(identity).await {
                 Ok(review) => observation.owned.push(review),
-                Err(AppError::NotFound) => (),
+                Err(Error::NotFound) => (),
                 Err(error) => return Err(by_gitlab(error)),
             }
         }
@@ -206,17 +207,17 @@ pub(super) async fn collect(
         } else {
             match issues(jira, board, Some(sprint.id)).await {
                 Ok(issues) => issues.into_keys().collect(),
-                Err(AppError::NotFound) => {
+                Err(Error::NotFound) => {
                     observation.retired_sprints.push((sprint.board, sprint.id));
                     continue;
                 }
-                Err(error @ AppError::StaleRevision) => return Err(error),
+                Err(error @ Error::StaleRevision) => return Err(error),
                 Err(_) => continue,
             }
         };
         loaded_count += tickets.len();
         if loaded_count > MAX_ASSOCIATIONS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         observation
             .loaded_sprints
@@ -226,27 +227,27 @@ pub(super) async fn collect(
 }
 
 /// A refusal from a refresh's GitLab read, named as GitLab's for the stored failure.
-fn by_gitlab(error: AppError) -> AppError {
-    error.refused_by(Service::GitLab)
+fn by_gitlab(error: Error) -> Error {
+    error.refused_by(&GITLAB)
 }
 
 /// A refusal from a refresh's Jira read, named as Jira's for the stored failure.
-fn by_jira(error: AppError) -> AppError {
-    error.refused_by(Service::Jira)
+fn by_jira(error: Error) -> Error {
+    error.refused_by(&JIRA)
 }
 
 pub(crate) async fn issues(
     jira: &dyn TicketSourceReader,
     board: &BoardScope,
     sprint: Option<u64>,
-) -> Result<HashMap<TicketKey, ScopedIssue>, AppError> {
+) -> Result<HashMap<TicketKey, ScopedIssue>, Error> {
     let mut issues = HashMap::new();
     let mut seen = HashSet::new();
     let mut next = None;
     for _ in 0..MAX_PAGES {
         let page = jira.issues(board.clone(), sprint, next, 100).await?;
         if issues.len() + page.items.len() > MAX_ISSUES {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         for ticket in page.items {
             let key = ticket.key.clone();
@@ -259,35 +260,35 @@ pub(crate) async fn issues(
                 },
             );
             if previous.is_some() {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
         }
         let Some(token) = page.continuation else {
             return Ok(issues);
         };
         if !seen.insert(token.clone()) {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         next = Some(token);
     }
-    Err(AppError::PayloadTooLarge)
+    Err(Error::PayloadTooLarge)
 }
 
 async fn active_sprints(
     jira: &dyn TicketSourceReader,
     board: u64,
-) -> Result<Vec<ScopedSprint>, AppError> {
+) -> Result<Vec<ScopedSprint>, Error> {
     let mut sprints = Vec::new();
     let mut seen = HashSet::new();
     let mut offset = 0;
     for _ in 0..MAX_PAGES {
         let page = jira.sprints(board, offset, false).await?;
         if sprints.len() + page.items.len() > MAX_SPRINTS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         for sprint in page.items {
             if sprint.board != board || !seen.insert(sprint.id) {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             sprints.push(sprint);
         }
@@ -295,11 +296,11 @@ async fn active_sprints(
             return Ok(sprints);
         };
         if next <= offset {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
         offset = next;
     }
-    Err(AppError::PayloadTooLarge)
+    Err(Error::PayloadTooLarge)
 }
 
 fn matches_for(
@@ -323,20 +324,20 @@ fn add_match(
     review: ReviewSource,
     selections: HashSet<ScopedMatch>,
     matches: &mut usize,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     if selections.is_empty() {
         return Ok(());
     }
     *matches += selections.len();
     if *matches > MAX_ASSOCIATIONS || observation.reviews.len() >= MAX_PUBLICATION_REVIEWS {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     if observation
         .reviews
         .insert(review.identity.clone(), (review, selections))
         .is_some()
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(())
 }

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use percent_encoding::percent_decode_str;
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::settings::scope::Identity;
 use reviewq_core::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, ProjectView};
 use reviewq_protocol::ids::provider::ProjectId;
@@ -26,14 +26,14 @@ struct User {
 }
 
 impl GitLab {
-    pub(crate) async fn verify_project(&self, id: ProjectId) -> Result<String, AppError> {
+    pub(crate) async fn verify_project(&self, id: ProjectId) -> Result<String, Error> {
         Ok(self.project(id).await?.path_with_namespace)
     }
-    pub(crate) async fn current_user(&self) -> Result<Identity, AppError> {
+    pub(crate) async fn current_user(&self) -> Result<Identity, Error> {
         let (_, body) = self.get(self.url("api/v4/user")?, METADATA_LIMIT).await?;
-        let user: User = serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+        let user: User = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         if !(1..=i64::MAX as u64).contains(&user.id) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let label = crate::settings::safe_label(&user.username, 512)?;
         Ok(Identity {
@@ -42,15 +42,12 @@ impl GitLab {
         })
     }
 
-    pub(crate) async fn project_catalog(
-        &self,
-        query: CatalogQuery,
-    ) -> Result<CatalogPage, AppError> {
+    pub(crate) async fn project_catalog(&self, query: CatalogQuery) -> Result<CatalogPage, Error> {
         let CatalogKind::Projects(view) = query.kind else {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         };
         if query.offset >= 2000 || !query.states.is_empty() {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let text = query
             .text
@@ -75,7 +72,7 @@ impl GitLab {
                     return Ok(exact);
                 }
             } else if !search_namespaces {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
         }
         let page = query.offset + 1;
@@ -96,21 +93,21 @@ impl GitLab {
         }
         let (headers, body) = self.get(url, METADATA_LIMIT).await?;
         let projects: Vec<Project> =
-            serde_json::from_slice(&body).map_err(|_| AppError::Unavailable)?;
+            serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
         if projects.len() > 100 {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let mut ids = HashSet::with_capacity(projects.len());
         let items = projects
             .into_iter()
             .map(|project| {
-                let id = ProjectId::try_from(project.id).map_err(|_| AppError::Unavailable)?;
+                let id = ProjectId::try_from(project.id).map_err(|_| Error::Unavailable)?;
                 if !ids.insert(id) {
-                    return Err(AppError::Unavailable);
+                    return Err(Error::Unavailable);
                 }
                 project_item(id, project.path_with_namespace)
             })
-            .collect::<Result<Vec<_>, AppError>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         let next = match headers.get("x-next-page") {
             None => None,
             Some(value) if value.is_empty() => None,
@@ -125,31 +122,31 @@ impl GitLab {
             {
                 Some(page)
             }
-            _ => return Err(AppError::Unavailable),
+            _ => return Err(Error::Unavailable),
         };
         Ok(CatalogPage { items, next })
     }
 
-    fn project_lookup<'a>(&self, text: &'a str) -> Result<Option<ProjectLookup<'a>>, AppError> {
+    fn project_lookup<'a>(&self, text: &'a str) -> Result<Option<ProjectLookup<'a>>, Error> {
         if let Some(id) = numeric_lookup(text.strip_prefix('#').unwrap_or(text)) {
             return Ok(Some(id));
         }
         if text.starts_with("//") {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         if text.contains("://") {
-            let url = Url::parse(text).map_err(|_| AppError::InvalidRequest)?;
+            let url = Url::parse(text).map_err(|_| Error::InvalidRequest)?;
             if url.scheme() == "ssh" {
                 let path = self
                     .ssh_project_path(&url)
-                    .map_err(|_| AppError::InvalidRequest)?;
+                    .map_err(|_| Error::InvalidRequest)?;
                 return clone_lookup(path).map(Some);
             }
             if url.origin() != self.origin.origin()
                 || !url.username().is_empty()
                 || url.password().is_some()
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             let path = url.path().trim_matches('/');
             let path = path.split_once("/-/").map_or(path, |(path, _)| path);
@@ -161,7 +158,7 @@ impl GitLab {
         if text.starts_with("git@") {
             let path = self
                 .scp_project_path(text)
-                .map_err(|_| AppError::InvalidRequest)?;
+                .map_err(|_| Error::InvalidRequest)?;
             return clone_lookup(path).map(Some);
         }
         let path = trim_git_suffix(text.trim_end_matches('/'));
@@ -175,15 +172,15 @@ impl GitLab {
         &self,
         target: ProjectLookup<'_>,
         view: ProjectView,
-    ) -> Result<CatalogPage, AppError> {
+    ) -> Result<CatalogPage, Error> {
         let result = match &target {
             ProjectLookup::Id(Some(id)) => self.project(*id).await,
-            ProjectLookup::Id(None) => Err(AppError::NotFound),
+            ProjectLookup::Id(None) => Err(Error::NotFound),
             ProjectLookup::Path { path, .. } => self.project_by_path(path).await,
         };
         let project = match result {
             Ok(project) => project,
-            Err(AppError::NotFound) => {
+            Err(Error::NotFound) => {
                 return Ok(CatalogPage {
                     items: Vec::new(),
                     next: None,
@@ -194,9 +191,9 @@ impl GitLab {
         if let ProjectLookup::Path { path, .. } = target
             && !project.path_with_namespace.eq_ignore_ascii_case(&path)
         {
-            return Err(AppError::Conflict);
+            return Err(Error::Conflict);
         }
-        let id = ProjectId::try_from(project.id).map_err(|_| AppError::Unavailable)?;
+        let id = ProjectId::try_from(project.id).map_err(|_| Error::Unavailable)?;
         let mut item = project_item(id, project.path_with_namespace)?;
         if view != ProjectView::All && !self.project_in_view(id, view).await? {
             item.outside_view = Some(true);
@@ -207,7 +204,7 @@ impl GitLab {
         })
     }
 
-    async fn project_in_view(&self, id: ProjectId, view: ProjectView) -> Result<bool, AppError> {
+    async fn project_in_view(&self, id: ProjectId, view: ProjectView) -> Result<bool, Error> {
         let mut url = self.url("api/v4/projects")?;
         apply_view(&mut url, view);
         {
@@ -223,29 +220,29 @@ impl GitLab {
         }
         let (headers, bytes) = self.get(url, METADATA_LIMIT).await?;
         let projects: Vec<Project> =
-            serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+            serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if next_page(&headers, 1)?.is_some() {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         match projects.as_slice() {
             [] => Ok(false),
             [project] if project.id == id.get() => Ok(true),
-            _ => Err(AppError::Unavailable),
+            _ => Err(Error::Unavailable),
         }
     }
 }
 
-fn clone_lookup(path: &str) -> Result<ProjectLookup<'static>, AppError> {
+fn clone_lookup(path: &str) -> Result<ProjectLookup<'static>, Error> {
     let escaped = path.to_ascii_lowercase();
     if escaped.contains("%2f") || escaped.contains("%5c") {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let decoded = percent_decode_str(path.trim_matches('/'))
         .decode_utf8()
-        .map_err(|_| AppError::InvalidRequest)?;
+        .map_err(|_| Error::InvalidRequest)?;
     let path = trim_git_suffix(&decoded);
     if !catalog_project_path(path) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(ProjectLookup::Path {
         path: Cow::Owned(path.to_owned()),
@@ -281,7 +278,7 @@ fn apply_view(url: &mut Url, view: ProjectView) {
     url.query_pairs_mut().append_pair(parameter, "true");
 }
 
-fn project_item(id: ProjectId, path: String) -> Result<CatalogItem, AppError> {
+fn project_item(id: ProjectId, path: String) -> Result<CatalogItem, Error> {
     let path = crate::settings::safe_label(&path, 512)?;
     Ok(CatalogItem {
         id: id.to_string(),

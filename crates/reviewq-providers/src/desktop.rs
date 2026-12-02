@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use reviewq_core::access::AppFuture;
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::notifications::{DesktopClaim, DesktopNotifier};
 use reviewq_platform::desktop::{DesktopOutcome, notify_send};
 use url::Url;
@@ -28,7 +29,10 @@ impl LinuxDesktopNotifier {
 }
 
 impl DesktopNotifier for LinuxDesktopNotifier {
-    fn notify<'a>(&'a self, claim: &'a DesktopClaim) -> AppFuture<'a, DesktopOutcome> {
+    fn notify<'a>(
+        &'a self,
+        claim: &'a DesktopClaim,
+    ) -> BoxFuture<'a, Result<DesktopOutcome, Error>> {
         Box::pin(async move {
             let message = Message::new(self.browser, claim);
             Ok(notify_send(&self.executable, &message.body, &message.url).await)

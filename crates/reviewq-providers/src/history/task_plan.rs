@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{NativeTask, TaskStatus};
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
 use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
@@ -19,14 +19,14 @@ pub(super) fn read(
     binding: &NativeBinding,
     source: &Source,
     cancel: &AtomicBool,
-) -> Result<Option<Vec<NativeTask>>, AppError> {
+) -> Result<Option<Vec<NativeTask>>, Error> {
     if source.provider != HostProvider::Claude || source.root_session.is_some() {
         return Ok(None);
     }
     let session = source.native_id.as_str();
-    let exact = uuid::Uuid::parse_str(session).map_err(|_| AppError::Unavailable)?;
+    let exact = uuid::Uuid::parse_str(session).map_err(|_| Error::Unavailable)?;
     if exact.hyphenated().to_string() != session || exact.is_nil() {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     let root = open_path(binding.identity().profile().as_path())?;
     let dir = match fs::openat2(
@@ -38,24 +38,24 @@ pub(super) fn read(
     ) {
         Ok(dir) => File::from(dir),
         Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(_) => return Err(AppError::Unavailable),
+        Err(_) => return Err(Error::Unavailable),
     };
     let owner = rustix::process::getuid().as_raw();
-    let prior = dir.metadata().map_err(|_| AppError::Unavailable)?;
+    let prior = dir.metadata().map_err(|_| Error::Unavailable)?;
     if prior.uid() != owner {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let mut tasks = Vec::new();
     let mut inspected = 0;
-    for item in Dir::read_from(&dir).map_err(|_| AppError::Unavailable)? {
+    for item in Dir::read_from(&dir).map_err(|_| Error::Unavailable)? {
         inspected += 1;
         if inspected > MAX_TASKS * 2 {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         if cancel.load(Ordering::Relaxed) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        let item = item.map_err(|_| AppError::Unavailable)?;
+        let item = item.map_err(|_| Error::Unavailable)?;
         let Ok(name) = item.file_name().to_str() else {
             continue;
         };
@@ -69,7 +69,7 @@ pub(super) fn read(
             continue;
         }
         if tasks.len() >= MAX_TASKS {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         let file = File::from(
             fs::openat(
@@ -78,28 +78,28 @@ pub(super) fn read(
                 OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
-            .map_err(|_| AppError::Unavailable)?,
+            .map_err(|_| Error::Unavailable)?,
         );
-        let first = file.metadata().map_err(|_| AppError::Unavailable)?;
+        let first = file.metadata().map_err(|_| Error::Unavailable)?;
         if !first.is_file() || first.uid() != owner || first.len() > MAX_FILE {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let mut bytes = Vec::new();
         (&file)
             .take(MAX_FILE + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| AppError::Unavailable)?;
-        let last = file.metadata().map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
+        let last = file.metadata().map_err(|_| Error::Unavailable)?;
         if bytes.len() as u64 != first.len() || changed(&first, &last) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        let task: Native = serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+        let task: Native = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if task.id != id.to_string()
             || task.subject.is_empty()
             || task.subject.len() > 256
             || task.subject.chars().any(char::is_control)
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let status = match task.status {
             Status::Pending => TaskStatus::Pending,
@@ -115,8 +115,8 @@ pub(super) fn read(
             },
         ));
     }
-    if changed(&prior, &dir.metadata().map_err(|_| AppError::Unavailable)?) {
-        return Err(AppError::Unavailable);
+    if changed(&prior, &dir.metadata().map_err(|_| Error::Unavailable)?) {
+        return Err(Error::Unavailable);
     }
     tasks.sort_unstable_by_key(|(id, _)| *id);
     Ok(Some(tasks.into_iter().map(|(_, task)| task).collect()))
@@ -138,7 +138,7 @@ fn changed(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     )
 }
 
-fn open_path(path: &Path) -> Result<File, AppError> {
+fn open_path(path: &Path) -> Result<File, Error> {
     fs::openat2(
         fs::CWD,
         path,
@@ -147,7 +147,7 @@ fn open_path(path: &Path) -> Result<File, AppError> {
         ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
     )
     .map(File::from)
-    .map_err(|_| AppError::Unavailable)
+    .map_err(|_| Error::Unavailable)
 }
 
 #[derive(Deserialize)]

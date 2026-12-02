@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::reports::{
     DISPLAY_INDEX_FORMAT, DisplayBlockKind, DisplayWindowPosition, DisplayWindowState,
     ReportReference,
@@ -65,7 +65,7 @@ pub(in crate::entry) async fn read(
             .zip(query.byte_end)
             .is_some_and(|(from, to)| from < table_end && table_end <= to)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let endpoint = &entry.auth.endpoint;
     let position = match (
@@ -85,7 +85,7 @@ pub(in crate::entry) async fn read(
             with_layout,
         },
         (Some(from), Some(to), None, false) => DisplayWindowPosition::Exact { from, to },
-        _ => return Err(AppError::InvalidRequest.into()),
+        _ => return Err(Error::InvalidRequest.into()),
     };
     let stored = entry
         .store
@@ -143,15 +143,15 @@ pub(in crate::entry) async fn read(
         },
         stored.cursor,
     )?;
-    let mut bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
+    let mut bytes = serde_json::to_vec(&response).map_err(|_| Error::Internal)?;
     if bytes.len() > MAX_WINDOW_JSON_BYTES
         && let dto::DisplayResult::Ready { blocks, .. } = &mut response.data.result
     {
         remove_tables(blocks);
-        bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
+        bytes = serde_json::to_vec(&response).map_err(|_| Error::Internal)?;
     }
     if bytes.len() > MAX_WINDOW_JSON_BYTES {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }

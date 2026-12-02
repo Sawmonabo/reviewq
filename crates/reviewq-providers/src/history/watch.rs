@@ -1,5 +1,6 @@
+use futures_util::future::BoxFuture;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::Error;
 use reviewq_core::history::NativeHistoryWatch;
 use tokio::sync::mpsc;
 
@@ -11,13 +12,13 @@ struct NativeFileWatch {
 }
 
 impl NativeHistoryWatch for NativeFileWatch {
-    fn changed(&mut self) -> AppFuture<'_, bool> {
+    fn changed(&mut self) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move { Ok(self.receiver.recv().await.is_some()) })
     }
 }
 
 /// Watch exact verified file changes, including replacement in its parent.
-pub(super) fn watch(source: Source) -> Result<Box<dyn NativeHistoryWatch>, AppError> {
+pub(super) fn watch(source: Source) -> Result<Box<dyn NativeHistoryWatch>, Error> {
     let (publish, receiver) = mpsc::channel(1);
     let path = source.path;
     let filter = path.clone();
@@ -33,13 +34,13 @@ pub(super) fn watch(source: Source) -> Result<Box<dyn NativeHistoryWatch>, AppEr
             let _ = publish.try_send(());
         }
     })
-    .map_err(|_| AppError::Unavailable)?;
+    .map_err(|_| Error::Unavailable)?;
     watcher
         .watch(
-            path.parent().ok_or(AppError::NotFound)?,
+            path.parent().ok_or(Error::NotFound)?,
             RecursiveMode::NonRecursive,
         )
-        .map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
     Ok(Box::new(NativeFileWatch {
         _watcher: watcher,
         receiver,

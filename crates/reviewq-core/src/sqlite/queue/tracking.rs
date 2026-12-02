@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -5,7 +6,8 @@ use rusqlite::{Connection, params};
 
 use super::{check_observation, save_observations, source_for_review};
 use crate::Core;
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::queue::{TicketAuthority, TrackReview, TrackedReviewReceipt, TrackingStore};
@@ -16,23 +18,23 @@ impl TrackingStore for Core {
         &self,
         actor: Actor,
         input: TrackReview,
-    ) -> AppFuture<'_, Snapshot<TrackedReviewReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<TrackedReviewReceipt>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store().write(move |tx| {
                 let db = &**tx;
                 if settings_revision(db)? != input.settings {
-                    return Err(AppError::StaleRevision);
+                    return Err(Error::StaleRevision);
                 }
                 if !configured(db, &input.review.identity)? {
-                    return Err(AppError::NotFound);
+                    return Err(Error::NotFound);
                 }
                 check_observation(db, input.before, &input.review)?;
                 let id = save_observations(tx, std::slice::from_ref(&input.review))?
-                    .into_iter().next().ok_or(AppError::Internal)?;
+                    .into_iter().next().ok_or(Error::Internal)?;
                 let review = source_for_review(tx, &id)?;
                 if review.head_sha != input.review.head_sha {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 let mut changed = tx.execute(
                     "INSERT INTO review_tracking VALUES (?1) ON CONFLICT DO NOTHING",
@@ -50,7 +52,7 @@ impl TrackingStore for Core {
                             "SELECT title=?3 FROM retained_review_tickets WHERE review_id=?1 AND ticket_key=?2"
                         )?.query_row(params![id.as_str(),ticket.key.as_str(),ticket.title],|row|row.get::<_,bool>(0))?;
                         if !same {
-                            return Err(AppError::StaleRevision);
+                            return Err(Error::StaleRevision);
                         }
                     }
                     changed |= affected;
@@ -68,7 +70,7 @@ impl TrackingStore for Core {
         &self,
         actor: Actor,
         key: TicketKey,
-    ) -> AppFuture<'_, Snapshot<TicketAuthority>> {
+    ) -> BoxFuture<'_, Result<Snapshot<TicketAuthority>, Error>> {
         Box::pin(async move {
             operator(&actor)?;
             self.store().read(move |db| {
@@ -77,7 +79,7 @@ impl TrackingStore for Core {
                      OR EXISTS(SELECT 1 FROM retained_review_tickets WHERE ticket_key=?1)",
                 )?.query_row([key.as_str()], |row| row.get::<_, bool>(0))?;
                 if !present {
-                    return Err(AppError::NotFound);
+                    return Err(Error::NotFound);
                 }
                 let project = key.as_str().rsplit_once('-').map_or("", |(project, _)| project);
                 let mut stmt = db.prepare_cached(
@@ -108,7 +110,7 @@ impl TrackingStore for Core {
 pub(crate) fn retain_current_tickets(
     db: &Connection,
     observed: Option<EventCursor>,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let changed = db.execute(
         "INSERT INTO retained_review_tickets(review_id,ticket_key,title,verified_cursor)
          SELECT si.review_id,si.ticket_key,min(i.title),coalesce(?1,0) FROM scoped_review_issues si

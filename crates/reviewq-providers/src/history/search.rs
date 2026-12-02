@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::search::{
     HistorySearch, MAX_SEARCH_HITS, SearchPage, SearchPoint, SourceObservation,
 };
@@ -55,14 +55,14 @@ pub(super) fn read(
     large: &mut LargeRecords,
     documents: &Arc<Documents>,
     acceleration: Option<&Acceleration>,
-) -> Result<SearchPage, AppError> {
+) -> Result<SearchPage, Error> {
     let Request {
         owner,
         query,
         waits,
     } = request;
     let mut budget = file::READ_BUDGET;
-    let metadata = source.file.metadata().map_err(|_| AppError::Unavailable)?;
+    let metadata = source.file.metadata().map_err(|_| Error::Unavailable)?;
     let complete = file::end_of_line(&source.file, metadata.len(), &mut budget, cancel)?;
     let observation = observed(source, &metadata, complete);
     let generation = file::generation(source)?;
@@ -71,7 +71,7 @@ pub(super) fn read(
         .as_ref()
         .is_some_and(|cursor| cursor.observation != observation)
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let mut lines = Lines::new(&source.file, cancel);
     let mut index = acceleration.and_then(|acceleration| {
@@ -111,7 +111,7 @@ pub(super) fn read(
             }
         }
         if at.record >= complete || !file::boundary(&source.file, at.record)? {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let prepared = large.take(owner, &output.observation, at.record);
         let end = if let Some(window) = &prepared {
@@ -195,7 +195,7 @@ pub(super) fn confirm(
     source: &Source,
     observation: &SourceObservation,
     reference: &FileContentRef,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     verify_observation(source, observation)?;
     file::verify_content(source, reference)
 }
@@ -237,14 +237,14 @@ pub(super) fn observed(source: &Source, stamp: &Metadata, high_water: u64) -> So
 pub(super) fn verify_observation(
     source: &Source,
     expected: &SourceObservation,
-) -> Result<(), AppError> {
-    let descriptor = source.file.metadata().map_err(|_| AppError::Unavailable)?;
-    let path = fs::symlink_metadata(&source.path).map_err(|_| AppError::CursorExpired)?;
+) -> Result<(), Error> {
+    let descriptor = source.file.metadata().map_err(|_| Error::Unavailable)?;
+    let path = fs::symlink_metadata(&source.path).map_err(|_| Error::CursorExpired)?;
     if !path.is_file()
         || observed(source, &descriptor, expected.high_water) != *expected
         || observed(source, &path, expected.high_water) != *expected
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(())
 }
@@ -267,20 +267,20 @@ impl Body {
         self.tool_call.is_none() && self.bytes > CONTENT_BYTES
     }
 
-    fn source_range(&self, record: Range<u64>) -> Result<Option<NativeValue>, AppError> {
+    fn source_range(&self, record: Range<u64>) -> Result<Option<NativeValue>, Error> {
         self.native_value
             .as_ref()
             .map(|value| {
                 let start = record
                     .start
                     .checked_add(value.span.start)
-                    .ok_or(AppError::CursorExpired)?;
+                    .ok_or(Error::CursorExpired)?;
                 let end = record
                     .start
                     .checked_add(value.span.end)
-                    .ok_or(AppError::CursorExpired)?;
+                    .ok_or(Error::CursorExpired)?;
                 if start >= end || end > record.end {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 Ok(NativeValue {
                     span: start..end,
@@ -291,7 +291,7 @@ impl Body {
     }
 }
 
-fn bodies(source: &Source, record: &Record) -> Result<Vec<Body>, AppError> {
+fn bodies(source: &Source, record: &Record) -> Result<Vec<Body>, Error> {
     if record.parts.is_empty() {
         return Ok(vec![Body {
             field: BodyField::CombinedText(record.text_blocks.clone()),
@@ -349,7 +349,7 @@ fn match_record(
     at: SearchPoint,
     query: &HistorySearch,
     output: &mut SearchPage,
-) -> Result<Option<SearchPoint>, AppError> {
+) -> Result<Option<SearchPoint>, Error> {
     let mut bodies = bodies(reader.source, &window.record)?;
     if query.reverse {
         bodies.reverse();
@@ -424,7 +424,7 @@ fn match_record(
             )?;
         }
         if query.reverse && matches.hits.len() == available {
-            let earliest = matches.hits.front().ok_or(AppError::Internal)?.point;
+            let earliest = matches.hits.front().ok_or(Error::Internal)?.point;
             matches.next = Some(earliest);
         }
         output.partial |= matches.partial;
@@ -447,7 +447,7 @@ fn scan_body(
     span: Range<u64>,
     field: Option<NativeValue>,
     repeated_bytes: &mut u64,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let MatchSource {
         source,
         lines,
@@ -558,9 +558,9 @@ fn project_body(
     .is_some_and(|current| &current.id == record)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), AppError> {
+fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
     if cancel.load(Ordering::Relaxed) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(())
 }

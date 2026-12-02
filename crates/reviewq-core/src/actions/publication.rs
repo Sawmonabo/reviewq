@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReportHash, SessionKey};
 
 use super::{Action, Approval, Evidence, Intent};
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::events::Snapshot;
 use crate::git_hosting::MrIdentity;
 use crate::hosts::identity::LeadTarget;
@@ -26,10 +27,10 @@ pub struct ActionDeclaration {
 }
 
 impl ActionDeclaration {
-    pub fn validate(&self) -> Result<(), AppError> {
+    pub fn validate(&self) -> Result<(), Error> {
         let requires_comments = matches!(self.intent, Intent::Comments | Intent::Both);
         if requires_comments == self.targets.is_empty() || self.targets.len() > 50 {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let mut distinct = HashSet::new();
         for target in &self.targets {
@@ -37,7 +38,7 @@ impl ActionDeclaration {
                 id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)
             }) || !distinct.insert((&target.hash, target.discussion.as_deref()))
             {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
         }
         Ok(())
@@ -69,15 +70,18 @@ pub struct PublicationEvidence {
 
 pub trait ActionCommandStore: Send + Sync {
     /// Returns the lead of the run whose registered lead is `session`, or `NotFound`.
-    fn run_lead(&self, session: SessionKey) -> AppFuture<'_, LeadTarget>;
+    fn run_lead(&self, session: SessionKey) -> BoxFuture<'_, Result<LeadTarget, Error>>;
 
-    fn action_source(&self, lead: LeadTarget) -> AppFuture<'_, (MrIdentity, Revision)>;
+    fn action_source(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<(MrIdentity, Revision), Error>>;
 
     fn declared_action(
         &self,
         call: NativeCall,
         digest: ReportHash,
-    ) -> AppFuture<'_, Option<Snapshot<Action>>>;
+    ) -> BoxFuture<'_, Result<Option<Snapshot<Action>>, Error>>;
 
     fn declare_action(
         &self,
@@ -86,16 +90,19 @@ pub trait ActionCommandStore: Send + Sync {
         digest: ReportHash,
         observation: WorkflowSnapshot,
         settings: Revision,
-    ) -> AppFuture<'_, Snapshot<Action>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Action>, Error>>;
 
-    fn current_action_work(&self, lead: LeadTarget) -> AppFuture<'_, Option<ActionWork>>;
+    fn current_action_work(
+        &self,
+        lead: LeadTarget,
+    ) -> BoxFuture<'_, Result<Option<ActionWork>, Error>>;
 
     fn record_action_evidence(
         &self,
         work: ActionWork,
         evidence: PublicationEvidence,
         superseded_request: bool,
-    ) -> AppFuture<'_, Snapshot<Action>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Action>, Error>>;
 }
 
 pub async fn declare_publication(
@@ -105,11 +112,11 @@ pub async fn declare_publication(
     call: NativeCall,
     input: ActionDeclaration,
     digest: ReportHash,
-) -> Result<Snapshot<Action>, AppError> {
+) -> Result<Snapshot<Action>, Error> {
     input.validate()?;
-    let request_entry = call.request_entry_id.as_ref().ok_or(AppError::Conflict)?;
+    let request_entry = call.request_entry_id.as_ref().ok_or(Error::Conflict)?;
     if request_entry.as_str().is_empty() {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if let Some(previous) = store.declared_action(call.clone(), digest.clone()).await? {
         return Ok(previous);
@@ -117,16 +124,16 @@ pub async fn declare_publication(
     let (identity, settings) = store.action_source(call.lead.clone()).await?;
     let observed = source.workflow_snapshot(identity.clone()).await?;
     if observed.review.identity != identity || observed.review.head_sha != input.reviewed_sha {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     if observed.review.state != MergeRequestState::Open {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     for target in &input.targets {
         if let Some(discussion) = &target.discussion
             && !observed.discussions.iter().any(|row| row.id == *discussion)
         {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
     }
     let current = proof
@@ -137,7 +144,7 @@ pub async fn declare_publication(
         )
         .await?;
     if current != call {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     store
         .declare_action(call, input, digest, observed, settings)
@@ -149,7 +156,7 @@ pub async fn reconcile_publication(
     proof: &dyn NativeWorkflowProof,
     source: &dyn ReviewSourceReader,
     call: NativeCall,
-) -> Result<Option<Snapshot<Action>>, AppError> {
+) -> Result<Option<Snapshot<Action>>, Error> {
     let Some(work) = store.current_action_work(call.lead.clone()).await? else {
         return Ok(None);
     };
@@ -157,7 +164,7 @@ pub async fn reconcile_publication(
     if snapshot.review.identity != work.identity
         || snapshot.authenticated_actor != work.authenticated_actor
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let current = proof
         .verify_active_call(
@@ -167,7 +174,7 @@ pub async fn reconcile_publication(
         )
         .await?;
     if current != call {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     let changed_request = call
         .request_entry_id

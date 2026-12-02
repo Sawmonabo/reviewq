@@ -1,7 +1,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{
     HistorySession, NativeHistoryPage, NativePosition, TurnWindow, VisibleEntry, VisibleKind,
     VisiblePart, VisiblePartKind,
@@ -109,7 +109,7 @@ impl Codex {
         ascending: bool,
         limit: u16,
         full: bool,
-    ) -> Result<Turns, AppError> {
+    ) -> Result<Turns, Error> {
         let sort = if ascending { "asc" } else { "desc" };
         let view = if full { "full" } else { "notLoaded" };
         let turns: Turns = self.connection.read(
@@ -127,7 +127,7 @@ impl Codex {
                 .as_ref()
                 .is_some_and(|value| value.len() > 2048)
         {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         Ok(turns)
     }
@@ -137,7 +137,7 @@ impl Codex {
         target: HistorySession,
         position: NativePosition,
         limit: u16,
-    ) -> Result<NativeHistoryPage, AppError> {
+    ) -> Result<NativeHistoryPage, Error> {
         Ok(self
             .read_history_projected(target, position, limit, true)
             .await?
@@ -150,13 +150,13 @@ impl Codex {
         mut position: NativePosition,
         limit: u16,
         previews: bool,
-    ) -> Result<ProjectedHistory, AppError> {
+    ) -> Result<ProjectedHistory, Error> {
         if !(1..=100).contains(&limit) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let thread = self.bound_history_thread(&target).await?;
         if position.file.is_some() {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let generation = self.history_generation(&thread).await?;
         let from_tail = position == NativePosition::default();
@@ -170,11 +170,11 @@ impl Codex {
             )
             .await?;
         if let Some(skip) = position.skip_turn.take() {
-            let turn = turns.data.first().ok_or(AppError::CursorExpired)?;
+            let turn = turns.data.first().ok_or(Error::CursorExpired)?;
             if turn.id != skip.as_str() {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
-            let next = turns.next_cursor.take().ok_or(AppError::CursorExpired)?;
+            let next = turns.next_cursor.take().ok_or(Error::CursorExpired)?;
             position.cursor = Some(next);
             turns = self
                 .turns(
@@ -198,11 +198,11 @@ impl Codex {
                 partial: false,
             });
         };
-        let id: TurnId = turn.id.parse().map_err(|_| AppError::Unavailable)?;
+        let id: TurnId = turn.id.parse().map_err(|_| Error::Unavailable)?;
         let (mut older, mut newer) = turn_neighbors(&position, &id, turns, from_tail);
         let in_turn = position.within.take();
         if in_turn.as_ref().is_some_and(|window| window.turn != id) {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let forward = in_turn
             .as_ref()
@@ -217,7 +217,7 @@ impl Codex {
             .item_page(&thread.id, &id, forward, cursor, anchor, limit.min(32))
             .await
         {
-            Err(AppError::Unavailable) if !previews && limit == 1 => {
+            Err(Error::Unavailable) if !previews && limit == 1 => {
                 // Metadata-only tool paging can supply the next exact cursor even
                 // when the individually requested saved tool output exceeds the wire cap.
                 let window = ItemWindow {
@@ -229,7 +229,7 @@ impl Codex {
                 };
                 match self.read_item_window(&thread.id, &id, window).await {
                     Ok(items) => items,
-                    Err(AppError::Unavailable | AppError::NotFound) => {
+                    Err(Error::Unavailable | Error::NotFound) => {
                         return Ok(ProjectedHistory {
                             page: NativeHistoryPage {
                                 generation,
@@ -269,7 +269,7 @@ impl Codex {
                     })
                 })
             })
-            .collect::<Result<Vec<_>, AppError>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         if !forward {
             entries.reverse();
         }
@@ -299,7 +299,7 @@ impl Codex {
         })
     }
 
-    pub(super) async fn history_generation(&self, thread: &Thread) -> Result<String, AppError> {
+    pub(super) async fn history_generation(&self, thread: &Thread) -> Result<String, Error> {
         let mut hash = Sha256::new();
         hash.update(self.profile.as_path().as_os_str().as_bytes());
         hash.update([0]);
@@ -308,13 +308,13 @@ impl Codex {
             && let Ok(canonical) = tokio::fs::canonicalize(path).await
         {
             if !canonical.starts_with(self.profile.as_path()) {
-                return Err(AppError::Forbidden);
+                return Err(Error::Forbidden);
             }
             let metadata = tokio::fs::metadata(&canonical)
                 .await
-                .map_err(|_| AppError::Unavailable)?;
+                .map_err(|_| Error::Unavailable)?;
             if !metadata.is_file() {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             hash.update(metadata.dev().to_be_bytes());
             hash.update(metadata.ino().to_be_bytes());
@@ -378,7 +378,7 @@ pub(super) fn visible(
     turn: &TurnId,
     started: Option<i64>,
     completed: Option<i64>,
-) -> Option<Result<VisibleEntry, AppError>> {
+) -> Option<Result<VisibleEntry, Error>> {
     let mut parts = Vec::new();
     let mut delivery_id = None;
     let (id, text, kind, at_ms) = match item {
@@ -475,7 +475,7 @@ pub(super) fn visible(
                 parts,
                 next_part: None,
             })
-            .map_err(|_| AppError::Unavailable),
+            .map_err(|_| Error::Unavailable),
     )
 }
 

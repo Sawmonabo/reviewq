@@ -12,7 +12,7 @@ mod workflow;
 pub(crate) use workflow::admit_workflow;
 pub(super) use workflow::authorize_followup_dispatch;
 
-use crate::access::AppError;
+use crate::Error;
 use crate::hosts::identity::{HostProvider, LeadTarget, SessionTarget};
 use crate::hosts::{
     DeliveryClaim, DeliveryOutcome, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryReport,
@@ -108,7 +108,7 @@ pub(super) fn recoverable(
     provider: HostProvider,
     after: Option<DeliveryRecoveryCursor>,
     limit: u16,
-) -> Result<Vec<RecoverableDelivery>, AppError> {
+) -> Result<Vec<RecoverableDelivery>, Error> {
     let (time, id) = after
         .as_ref()
         .map_or((i64::MIN, ""), |v| (v.due_at_ms, v.delivery_id.as_str()));
@@ -122,7 +122,7 @@ pub(super) fn recoverable(
         provider_label(provider),
         time,
         id,
-        unix_millis().ok_or(AppError::Internal)?,
+        unix_millis().ok_or(Error::Internal)?,
         limit
     ])?;
     let mut values = Vec::new();
@@ -136,7 +136,7 @@ pub(super) fn recoverable(
                 "queued" => RecoverableDeliveryState::Queued,
                 "dispatching" => RecoverableDeliveryState::Dispatching,
                 "uncertain" => RecoverableDeliveryState::Uncertain,
-                _ => return Err(AppError::Internal),
+                _ => return Err(Error::Internal),
             },
         });
     }
@@ -146,7 +146,7 @@ pub(super) fn recoverable(
 pub(super) fn next_due(
     connection: &Connection,
     provider: HostProvider,
-) -> Result<Option<i64>, AppError> {
+) -> Result<Option<i64>, Error> {
     let sql =
         format!("SELECT o.due_at_ms {SCHEDULE_FROM} ORDER BY o.due_at_ms, o.delivery_id LIMIT 1");
     Ok(connection
@@ -159,12 +159,12 @@ pub(super) fn claim(
     tx: &mut WriteTransaction<'_>,
     delivery_id: DeliveryId,
     expected: RecoverableDeliveryState,
-) -> Result<Option<DeliveryClaim>, AppError> {
+) -> Result<Option<DeliveryClaim>, Error> {
     let Some(delivery) = by_id(tx, &delivery_id)? else {
         return Ok(None);
     };
     let prior = recoverable_label(expected);
-    let time = unix_millis().ok_or(AppError::Internal)?;
+    let time = unix_millis().ok_or(Error::Internal)?;
     if outcome_label(&delivery.receipt.outcome) != prior
         || delivery.due_at_ms.is_none_or(|due| due > time)
     {
@@ -250,7 +250,7 @@ pub(super) fn claim(
             },
         ),
     };
-    let fence = delivery.fence.checked_add(1).ok_or(AppError::Internal)?;
+    let fence = delivery.fence.checked_add(1).ok_or(Error::Internal)?;
     let changed = tx.execute(
         "UPDATE outbox SET fence=?3, claim_kind=?4, due_at_ms=?5,
            sent_fence=CASE WHEN ?4='dispatch' THEN NULL ELSE sent_fence END
@@ -264,7 +264,7 @@ pub(super) fn claim(
         ],
     )?;
     if changed != 1 {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if state != prior {
         tx.execute(
@@ -287,14 +287,14 @@ pub(super) fn existing_dispatch(
     id: DeliveryId,
     fence: DeliveryFence,
     target: LeadTarget,
-) -> Result<DeliveryClaim, AppError> {
-    let stored = by_id(connection, &id)?.ok_or(AppError::NotFound)?;
+) -> Result<DeliveryClaim, Error> {
+    let stored = by_id(connection, &id)?.ok_or(Error::NotFound)?;
     if stored.fence != fence
         || (!matches!(stored.receipt.outcome, DeliveryOutcome::Uncertain)
             && stored.claim != Some(ClaimKind::Dispatch))
         || stored.receipt.target != *target.target()
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(DeliveryClaim {
         work: dispatch_work(connection, &stored, target.target())?,
@@ -305,21 +305,21 @@ pub(super) fn existing_dispatch(
     })
 }
 
-fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadTarget, AppError> {
+fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadTarget, Error> {
     if delivery.operation == async_answers::OPERATION {
         let session = async_answers::binding(connection, &delivery.receipt.target)?;
         return Ok(LeadTarget::new(session.target, session.binding));
     }
     let target =
-        lead_for_run(connection, delivery.receipt.target.run_id())?.ok_or(AppError::Internal)?;
+        lead_for_run(connection, delivery.receipt.target.run_id())?.ok_or(Error::Internal)?;
     if target.target() != &delivery.receipt.target {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     }
     Ok(target)
 }
 
 /// Whether the latest dispatch attempt of `delivery` was authorized to reach the host.
-fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<bool, AppError> {
+fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<bool, Error> {
     Ok(connection.query_row(
         "SELECT sent_fence IS NOT NULL FROM outbox WHERE delivery_id=?1",
         [delivery.as_str()],
@@ -328,7 +328,7 @@ fn send_authorized(connection: &Connection, delivery: &DeliveryId) -> Result<boo
 }
 
 /// Notes, just before the native send, that the claim's attempt may reach the host.
-pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), AppError> {
+pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), Error> {
     connection.execute(
         "UPDATE outbox SET sent_fence=?2 WHERE delivery_id=?1 AND fence=?2",
         params![claim.delivery_id.as_str(), claim.fence.as_sqlite_integer()],
@@ -339,20 +339,20 @@ pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Resul
 pub(super) fn authorize_dispatch(
     connection: &Connection,
     claim: DeliveryClaim,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let DeliveryWork::Dispatch { workflow, .. } = &claim.work else {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     };
     let stored = matching_claim(connection, &claim)?;
-    let now = unix_millis().ok_or(AppError::Internal)?;
+    let now = unix_millis().ok_or(Error::Internal)?;
     if stored.due_at_ms.is_none_or(|deadline| deadline <= now) {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     if !workflow_authorized(connection, &claim.target, &stored, workflow.as_deref())? {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     if claim.work != dispatch_work(connection, &stored, claim.target.target())? {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(())
 }
@@ -362,7 +362,7 @@ fn workflow_authorized(
     target: &LeadTarget,
     delivery: &Delivery,
     guard: Option<&crate::workflow::WorkflowGuard>,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     if delivery.operation == async_answers::OPERATION {
         return Ok(guard.is_none()
             && async_answers::review_open(db, target.target())?
@@ -381,13 +381,13 @@ fn workflow_authorized(
 pub(super) fn workflow_requirements(
     db: &Connection,
     claim: DeliveryClaim,
-) -> Result<crate::workflow::WorkflowRequirements, AppError> {
+) -> Result<crate::workflow::WorkflowRequirements, Error> {
     let DeliveryWork::Dispatch {
         workflow: Some(guard),
         ..
     } = &claim.work
     else {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     };
     let target = claim.target.clone();
     let guard = guard.clone();
@@ -399,7 +399,7 @@ pub(crate) fn unresolved_workflow_input(
     db: &Connection,
     lead: &LeadTarget,
     turn: &TurnId,
-) -> Result<Option<AppError>, AppError> {
+) -> Result<Option<Error>, Error> {
     let ambiguous = db
         .query_row(
             "SELECT o.uncertain_turn_id FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
@@ -417,27 +417,27 @@ pub(crate) fn unresolved_workflow_input(
         .optional()?;
     Ok(ambiguous.map(|known_turn| {
         if known_turn.is_some() {
-            AppError::Conflict
+            Error::Conflict
         } else {
-            AppError::Busy
+            Error::Busy
         }
     }))
 }
 
-fn matching_claim(connection: &Connection, claim: &DeliveryClaim) -> Result<Delivery, AppError> {
-    let delivery = by_id(connection, &claim.delivery_id)?.ok_or(AppError::NotFound)?;
+fn matching_claim(connection: &Connection, claim: &DeliveryClaim) -> Result<Delivery, Error> {
+    let delivery = by_id(connection, &claim.delivery_id)?.ok_or(Error::NotFound)?;
     let kind = ClaimKind::from_work(&claim.work);
     if delivery.claim != Some(kind)
         || delivery.fence != claim.fence
         || delivery.purpose != claim.purpose
         || registered_lead(connection, &delivery)? != claim.target
     {
-        return Err(AppError::Conflict);
+        return Err(Error::Conflict);
     }
     Ok(delivery)
 }
 
-fn by_id(connection: &Connection, delivery: &DeliveryId) -> Result<Option<Delivery>, AppError> {
+fn by_id(connection: &Connection, delivery: &DeliveryId) -> Result<Option<Delivery>, Error> {
     // Only a submitted message has an actor key, and with it a receipt.
     let query = format!(
         "SELECT {RECEIPT_COLUMNS} FROM {RECEIPT_JOIN} WHERE d.message_id=?1 AND d.actor_key IS NOT NULL"
@@ -447,7 +447,7 @@ fn by_id(connection: &Connection, delivery: &DeliveryId) -> Result<Option<Delive
     rows.next()?.map(delivery_row).transpose()
 }
 
-fn delivery_row(row: &Row<'_>) -> Result<Delivery, AppError> {
+fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
     let outcome = match text(row, 5)? {
         "queued" => DeliveryOutcome::Queued,
         "dispatching" => DeliveryOutcome::Dispatching,
@@ -457,7 +457,7 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, AppError> {
         }),
         "rejected" => DeliveryOutcome::Rejected,
         "uncertain" => DeliveryOutcome::Uncertain,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     let purpose = match text(row, 11)? {
         "user" => MessagePurpose::User,
@@ -465,18 +465,18 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, AppError> {
         "publication" => MessagePurpose::Publication,
         "thread_followup" => MessagePurpose::ThreadFollowup,
         "codex_recovery" => MessagePurpose::CodexRecovery,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     let claim = match row.get::<_, Option<String>>(12)?.as_deref() {
         Some("dispatch") => Some(ClaimKind::Dispatch),
         Some("reconcile") => Some(ClaimKind::Reconcile),
         None => None,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     let report_ref = row
         .get::<_, Option<String>>(15)?
         .map(|receipt| {
-            Ok::<_, AppError>(DeliveryReport {
+            Ok::<_, Error>(DeliveryReport {
                 receipt_id: parse(&receipt)?,
                 report_hash: parse(text(row, 16)?)?,
                 current_receipt_id: row
@@ -500,7 +500,7 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, AppError> {
         created_at_ms: row.get(6)?,
         updated_at_ms: row.get(7)?,
     };
-    let fence = DeliveryFence::try_from(row.get::<_, i64>(10)?).map_err(|_| AppError::Internal)?;
+    let fence = DeliveryFence::try_from(row.get::<_, i64>(10)?).map_err(|_| Error::Internal)?;
     let input_deadline_ms = (row.get::<_, Option<String>>(22)?.as_deref()
         == Some(AWAITING_NATIVE_INPUT))
     .then(|| receipt.updated_at_ms.saturating_add(INPUT_OBSERVATION_MS));
@@ -517,7 +517,7 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, AppError> {
         raced_input: row
             .get::<_, Option<String>>(19)?
             .map(|turn| {
-                Ok::<_, AppError>(ObservedInput {
+                Ok::<_, Error>(ObservedInput {
                     turn_id: parse(&turn)?,
                     entry_id: parse(text(row, 20)?)?,
                 })
@@ -530,14 +530,14 @@ fn dispatch_work(
     connection: &Connection,
     delivery: &Delivery,
     target: &SessionTarget,
-) -> Result<DeliveryWork, AppError> {
+) -> Result<DeliveryWork, Error> {
     let id = &delivery.receipt.delivery_id;
     let mut statement = connection.prepare_cached(
         "SELECT body, receipt_id, report_hash, quoted_text, quoted_offset FROM messages WHERE message_id=?1"
     )?;
     let mut rows = statement.query([id.as_str()])?;
-    let row = rows.next()?.ok_or(AppError::Internal)?;
-    let text_value = MessageBody::new(text(row, 0)?).map_err(|_| AppError::Internal)?;
+    let row = rows.next()?.ok_or(Error::Internal)?;
+    let text_value = MessageBody::new(text(row, 0)?).map_err(|_| Error::Internal)?;
     let report_ref = match (
         row.get::<_, Option<String>>(1)?,
         row.get::<_, Option<String>>(2)?,
@@ -548,12 +548,12 @@ fn dispatch_work(
                 row.get::<_, Option<i64>>(4)?,
             ) {
                 (Some(quoted), Some(offset)) => {
-                    let value = MessageBody::new(&quoted).map_err(|_| AppError::Internal)?;
-                    let offset = u64::try_from(offset).map_err(|_| AppError::Internal)?;
-                    Some(ReportQuote::new(value, offset).map_err(|_| AppError::Internal)?)
+                    let value = MessageBody::new(&quoted).map_err(|_| Error::Internal)?;
+                    let offset = u64::try_from(offset).map_err(|_| Error::Internal)?;
+                    Some(ReportQuote::new(value, offset).map_err(|_| Error::Internal)?)
                 }
                 (None, None) => None,
-                _ => return Err(AppError::Internal),
+                _ => return Err(Error::Internal),
             };
             Some(ReportRef {
                 receipt_id: parse(&receipt)?,
@@ -562,7 +562,7 @@ fn dispatch_work(
             })
         }
         (None, None) => None,
-        _ => return Err(AppError::Internal),
+        _ => return Err(Error::Internal),
     };
     Ok(DeliveryWork::Dispatch {
         text: text_value,
@@ -570,8 +570,7 @@ fn dispatch_work(
         workflow: workflow::read_guard(connection, id)?.map(Box::new),
         async_question: if delivery.operation == async_answers::OPERATION {
             Some(Box::new(
-                async_answers::for_delivery(connection, target, id)?
-                    .ok_or(AppError::StaleRevision)?,
+                async_answers::for_delivery(connection, target, id)?.ok_or(Error::StaleRevision)?,
             ))
         } else {
             None
@@ -579,7 +578,7 @@ fn dispatch_work(
     })
 }
 
-fn emit_delivery(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), AppError> {
+fn emit_delivery(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), Error> {
     crate::events::record(
         tx,
         &[

@@ -1,9 +1,10 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::ReportHash;
 use satteri_pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 
 use super::REPORT_MARKDOWN;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 
 const SOURCE_BYTES: usize = 64 * 1024;
 const SOURCE_CHARACTERS: usize = 30_000;
@@ -20,11 +21,15 @@ pub struct DrawingOutput {
 
 pub trait DrawingRenderer: Send + Sync {
     fn can_draw(&self, font: Option<&ReportHash>) -> bool;
-    fn draw(&self, source: String) -> AppFuture<'_, DrawingOutput>;
-    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, AppError>;
-    fn publish(&self, source: ReportHash, drawing: DrawingOutput) -> AppFuture<'_, ()>;
-    fn read(&self, source: ReportHash, font: ReportHash) -> AppFuture<'_, String>;
-    fn expire(&self) -> AppFuture<'_, ()>;
+    fn draw(&self, source: String) -> BoxFuture<'_, Result<DrawingOutput, Error>>;
+    fn ready_font(&self, source: &ReportHash) -> Result<Option<ReportHash>, Error>;
+    fn publish(
+        &self,
+        source: ReportHash,
+        drawing: DrawingOutput,
+    ) -> BoxFuture<'_, Result<(), Error>>;
+    fn read(&self, source: ReportHash, font: ReportHash) -> BoxFuture<'_, Result<String, Error>>;
+    fn expire(&self) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 /// Whether a fenced code block's info string makes it a Mermaid diagram, as the page decides:

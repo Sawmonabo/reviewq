@@ -1,11 +1,14 @@
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::changes::DiscussionResolution;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{GitSha, ReportHash, TicketKey};
 
-use crate::access::{Actor, AppError, AppFuture, Service};
+use crate::Error;
+use crate::access::{Actor, GITLAB};
 use crate::changes::ChangeSource;
+use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::queue::{ReviewLookup, ReviewSource};
@@ -34,28 +37,37 @@ pub trait ReviewSourceReader: ChangeSource {
         &self,
         project: ConfiguredProject,
         remote: String,
-    ) -> AppFuture<'_, ConfiguredProject>;
+    ) -> BoxFuture<'_, Result<ConfiguredProject, Error>>;
 
     fn verify_launch_checkout(
         &self,
         project: ConfiguredProject,
         checkout: CheckoutBinding,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn review(&self, identity: MrIdentity) -> AppFuture<'_, ReviewSource>;
+    fn review(&self, identity: MrIdentity) -> BoxFuture<'_, Result<ReviewSource, Error>>;
     fn trackable_review(
         &self,
         projects: Vec<ConfiguredProject>,
         canonical_url: String,
-    ) -> AppFuture<'_, UnverifiedTrack>;
+    ) -> BoxFuture<'_, Result<UnverifiedTrack, Error>>;
     fn authenticated_review_head(
         &self,
         identity: MrIdentity,
-    ) -> AppFuture<'_, AuthenticatedReviewHead>;
-    fn workflow_snapshot(&self, identity: MrIdentity) -> AppFuture<'_, WorkflowSnapshot>;
-    fn discovery_evidence(&self, identity: MrIdentity) -> AppFuture<'_, DiscoveryEvidence>;
+    ) -> BoxFuture<'_, Result<AuthenticatedReviewHead, Error>>;
+    fn workflow_snapshot(
+        &self,
+        identity: MrIdentity,
+    ) -> BoxFuture<'_, Result<WorkflowSnapshot, Error>>;
+    fn discovery_evidence(
+        &self,
+        identity: MrIdentity,
+    ) -> BoxFuture<'_, Result<DiscoveryEvidence, Error>>;
 
-    fn reviews(&self, project: ConfiguredProject) -> AppFuture<'_, Vec<ReviewSource>>;
+    fn reviews(
+        &self,
+        project: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<Vec<ReviewSource>, Error>>;
     /// The open merge requests of `project` that name one of `keys`, and GitLab's clock when it
     /// answered the first read of its lists. GitLab lists one it is merging apart from the
     /// others, so one that moves between the two lists while they are read is in neither; the
@@ -64,7 +76,7 @@ pub trait ReviewSourceReader: ChangeSource {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, OpenListing>;
+    ) -> BoxFuture<'_, Result<OpenListing, Error>>;
     /// The page `seek` points at of the merge requests of `project` in every state, oldest
     /// update first, and where the read after it starts. A page too large to read is read
     /// again in smaller pages, so no merge request blocks the read.
@@ -72,9 +84,12 @@ pub trait ReviewSourceReader: ChangeSource {
         &self,
         project: ConfiguredProject,
         seek: UpdateSeek,
-    ) -> AppFuture<'_, ProjectHistoryPage>;
+    ) -> BoxFuture<'_, Result<ProjectHistoryPage, Error>>;
     /// The newest update of any merge request of `project`, or `None` while it has none.
-    fn project_latest_update(&self, project: ConfiguredProject) -> AppFuture<'_, Option<i64>>;
+    fn project_latest_update(
+        &self,
+        project: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<Option<i64>, Error>>;
     /// Reads each candidate in its current state and keeps those whose title or source branch
     /// still names one of its keys, with the keys it names. A candidate GitLab no longer has
     /// is left out.
@@ -82,18 +97,18 @@ pub trait ReviewSourceReader: ChangeSource {
         &self,
         project: ConfiguredProject,
         candidates: Vec<HistoryCandidate>,
-    ) -> AppFuture<'_, Vec<MatchedReview>>;
+    ) -> BoxFuture<'_, Result<Vec<MatchedReview>, Error>>;
 
     /// Reads the merge request at `address` in one of the configured `projects`.
     fn resolve(
         &self,
         projects: Vec<ConfiguredProject>,
         address: MergeRequestAddress,
-    ) -> AppFuture<'_, ReviewSource>;
+    ) -> BoxFuture<'_, Result<ReviewSource, Error>>;
 
     /// Reads what a user-supplied target names from its text alone, with no provider call.
     /// `InvalidRequest` when malformed, `NotFound` for a URL at another origin.
-    fn named(&self, target: &str) -> Result<ReviewTarget, AppError>;
+    fn named(&self, target: &str) -> Result<ReviewTarget, Error>;
 
     /// How long GitLab's rate limit still asks ReviewQ to wait, or zero.
     fn rate_pause(&self) -> std::time::Duration;
@@ -127,7 +142,7 @@ pub async fn resolve_review(
     source: &dyn ReviewSourceReader,
     projects: Vec<ConfiguredProject>,
     target: String,
-) -> Result<ReviewResolution, AppError> {
+) -> Result<ReviewResolution, Error> {
     match source.named(&target)? {
         ReviewTarget::Ticket(key) => ticket_target::resolve(store, source, projects, key).await,
         ReviewTarget::MergeRequest(address) => {
@@ -164,15 +179,18 @@ pub trait TicketSourceReader: Send + Sync {
         &self,
         board: BoardScope,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Vec<(TicketKey, crate::queue::ArchiveMembership)>>;
-    fn issue_identity(&self, key: TicketKey) -> AppFuture<'_, Option<TicketIdentity>>;
+    ) -> BoxFuture<'_, Result<Vec<(TicketKey, crate::queue::ArchiveMembership)>, Error>>;
+    fn issue_identity(
+        &self,
+        key: TicketKey,
+    ) -> BoxFuture<'_, Result<Option<TicketIdentity>, Error>>;
     fn issue_detail(
         &self,
         key: TicketKey,
         estimate_fields: Vec<String>,
         limit: u16,
         order: CommentOrder,
-    ) -> AppFuture<'_, TicketOpening>;
+    ) -> BoxFuture<'_, Result<TicketOpening, Error>>;
     fn issue_comments(
         &self,
         key: TicketKey,
@@ -180,21 +198,21 @@ pub trait TicketSourceReader: Send + Sync {
         offset: u32,
         limit: u16,
         order: CommentOrder,
-    ) -> AppFuture<'_, TicketCommentPage>;
+    ) -> BoxFuture<'_, Result<TicketCommentPage, Error>>;
     fn invalidate_issue_details(&self, key: Option<&TicketKey>);
     fn sprints(
         &self,
         board: u64,
         offset: u32,
         include_closed: bool,
-    ) -> AppFuture<'_, scope::SprintPage>;
+    ) -> BoxFuture<'_, Result<scope::SprintPage, Error>>;
     fn issues(
         &self,
         board: BoardScope,
         sprint: Option<u64>,
         continuation: Option<String>,
         limit: u16,
-    ) -> AppFuture<'_, TicketPage>;
+    ) -> BoxFuture<'_, Result<TicketPage, Error>>;
 
     /// How long Jira's rate limit still asks ReviewQ to wait, or zero.
     fn rate_pause(&self) -> std::time::Duration;
@@ -248,54 +266,82 @@ pub enum SourceFailure {
     /// The refresh read as many pages of a project's history as one refresh reads. What it read
     /// is saved, and the next refresh goes on from there.
     CatchingUp,
-    /// GitLab or Jira answered for a reason the queue names in its own sentence. A stored
-    /// wait keeps no length: the background refresh waits it out.
-    Source(crate::access::SourceProblem),
+    /// GitLab or Jira answered for a reason the queue names in that provider's sentence. A
+    /// stored wait keeps no length: the background refresh waits it out.
+    Source {
+        provider: &'static str,
+        kind: ProblemKind,
+    },
 }
 
 impl SourceFailure {
     /// What a failed refresh records for `error`. The refresh names the service of each
-    /// refusal with [`AppError::refused_by`], so a plain refusal is not a source's.
-    pub fn of(error: &AppError) -> Self {
-        use crate::access::SourceProblem;
+    /// refusal with [`Error::refused_by`], so a plain refusal is not a source's.
+    pub fn of(error: &Error) -> Self {
         match error {
-            AppError::PayloadTooLarge => Self::TooLarge,
-            AppError::Unfinished => Self::CatchingUp,
-            AppError::Source(SourceProblem::Wait(service, _)) => {
-                Self::Source(SourceProblem::Wait(*service, None))
-            }
-            AppError::Source(SourceProblem::Address(_)) => Self::Unavailable,
-            AppError::Source(problem) => Self::Source(*problem),
+            Error::PayloadTooLarge => Self::TooLarge,
+            Error::Provider(problem) => match problem.kind {
+                ProblemKind::Unfinished => Self::CatchingUp,
+                ProblemKind::WrongAddress
+                | ProblemKind::GatewayPage
+                | ProblemKind::BotCheck
+                | ProblemKind::RefusedPage
+                | ProblemKind::Refused
+                | ProblemKind::RateLimited => Self::Source {
+                    provider: problem.provider,
+                    kind: problem.kind,
+                },
+                ProblemKind::InvalidAddress
+                | ProblemKind::Rejected
+                | ProblemKind::Unusable
+                | ProblemKind::NotConnected
+                | ProblemKind::TooSlow
+                | ProblemKind::TicketUnverified
+                | ProblemKind::CatchingUp => Self::Unavailable,
+            },
             _ => Self::Unavailable,
         }
     }
 }
 
 pub trait SourceRefreshStore: Send + Sync + ProjectHistoryStore {
-    fn refresh_sync(&self, actor: Actor, settings: Revision)
-    -> AppFuture<'_, Snapshot<SourceSync>>;
+    fn refresh_sync(
+        &self,
+        actor: Actor,
+        settings: Revision,
+    ) -> BoxFuture<'_, Result<Snapshot<SourceSync>, Error>>;
 
     /// Starts a refresh under the current settings revision, or reports an active attempt.
-    fn begin_refresh(&self, actor: Actor, revision: Revision) -> AppFuture<'_, RefreshAdmission>;
+    fn begin_refresh(
+        &self,
+        actor: Actor,
+        revision: Revision,
+    ) -> BoxFuture<'_, Result<RefreshAdmission, Error>>;
 
     fn refresh_receipt(
         &self,
         actor: Actor,
         id: EventCursor,
-    ) -> AppFuture<'_, Snapshot<RefreshReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<RefreshReceipt>, Error>>;
 
     /// Publishes a complete scan and its success together, or records a safe failure.
     fn finish_refresh(
         &self,
         attempt: RefreshAttempt,
         result: Result<SourceObservation, SourceFailure>,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn retained_reviews(&self, attempt: RefreshAttempt) -> AppFuture<'_, Vec<MrIdentity>>;
-    fn loaded_sprint_catalog(&self, attempt: RefreshAttempt) -> AppFuture<'_, Vec<ScopedSprint>>;
+    fn retained_reviews(
+        &self,
+        attempt: RefreshAttempt,
+    ) -> BoxFuture<'_, Result<Vec<MrIdentity>, Error>>;
+    fn loaded_sprint_catalog(
+        &self,
+        attempt: RefreshAttempt,
+    ) -> BoxFuture<'_, Result<Vec<ScopedSprint>, Error>>;
 
     /// Marks an unfinished attempt after the previous service process has exited.
-    fn recover_refresh(&self, actor: Actor) -> AppFuture<'_, ()>;
+    fn recover_refresh(&self, actor: Actor) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 /// Refreshes the compact queue from the currently configured projects.
@@ -304,13 +350,13 @@ pub async fn refresh_queue(
     context: ActiveSource,
     actor: Actor,
     attempt: RefreshAttempt,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let result = async {
         let workspace = store.workspace_context(actor).await?.value;
         if workspace.revision != context.revision || context.revision != attempt.settings_revision {
-            return Err(AppError::StaleRevision);
+            return Err(Error::StaleRevision);
         }
-        let reader = context.reader.as_deref().ok_or(AppError::Unavailable)?;
+        let reader = context.reader.as_deref().ok_or(Error::Unavailable)?;
         match context.tickets {
             Some(jira) => {
                 scope::collect(
@@ -342,15 +388,15 @@ pub async fn refresh_queue(
 async fn scan(
     source: &dyn ReviewSourceReader,
     projects: Vec<ConfiguredProject>,
-) -> Result<Vec<ReviewSource>, AppError> {
+) -> Result<Vec<ReviewSource>, Error> {
     let mut reviews = Vec::new();
     for project in projects {
         let records = source
             .reviews(project)
             .await
-            .map_err(|error| error.refused_by(Service::GitLab))?;
+            .map_err(|error| error.refused_by(&GITLAB))?;
         if records.len() > MAX_PUBLICATION_REVIEWS - reviews.len() {
-            return Err(AppError::PayloadTooLarge);
+            return Err(Error::PayloadTooLarge);
         }
         reviews.extend(records);
     }

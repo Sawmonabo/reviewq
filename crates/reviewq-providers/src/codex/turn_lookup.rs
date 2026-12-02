@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_protocol::ids::TurnId;
 
 use super::Codex;
@@ -28,7 +28,7 @@ impl Codex {
         &self,
         thread: &Thread,
         id: &TurnId,
-    ) -> Result<Option<Turn>, AppError> {
+    ) -> Result<Option<Turn>, Error> {
         let generation = self.history_generation(thread).await?;
         let key = (thread.id.clone(), id.clone());
         let cursor = self.turn_lookups.cursor(&key, &generation)?;
@@ -37,7 +37,7 @@ impl Codex {
             .await
         {
             Ok(page) => page,
-            Err(AppError::NotFound | AppError::CursorExpired) if cursor.is_some() => {
+            Err(Error::NotFound | Error::CursorExpired) if cursor.is_some() => {
                 self.turn_lookups.remember(key, generation, None)?;
                 return Ok(None);
             }
@@ -56,8 +56,8 @@ impl Codex {
 }
 
 impl TurnLookups {
-    fn cursor(&self, key: &Key, generation: &str) -> Result<Option<String>, AppError> {
-        let mut entries = self.0.lock().map_err(|_| AppError::Internal)?;
+    fn cursor(&self, key: &Key, generation: &str) -> Result<Option<String>, Error> {
+        let mut entries = self.0.lock().map_err(|_| Error::Internal)?;
         entries.retain(|_, value| value.at.elapsed() <= KEEP_PROGRESS);
         Ok(entries
             .get(key)
@@ -65,13 +65,8 @@ impl TurnLookups {
             .map(|value| value.cursor.clone()))
     }
 
-    fn remember(
-        &self,
-        key: Key,
-        generation: String,
-        cursor: Option<String>,
-    ) -> Result<(), AppError> {
-        let mut entries = self.0.lock().map_err(|_| AppError::Internal)?;
+    fn remember(&self, key: Key, generation: String, cursor: Option<String>) -> Result<(), Error> {
+        let mut entries = self.0.lock().map_err(|_| Error::Internal)?;
         if let Some(cursor) = cursor {
             if entries.len() >= MAX_LOOKUPS
                 && !entries.contains_key(&key)

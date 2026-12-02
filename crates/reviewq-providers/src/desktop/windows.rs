@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 
-use reviewq_core::access::AppFuture;
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::notifications::{DesktopClaim, DesktopNotifier};
 use reviewq_platform::desktop::DesktopOutcome;
 use reviewq_platform::desktop::windows::{WindowsDesktop, tag};
@@ -22,7 +23,10 @@ impl WindowsDesktopNotifier {
 }
 
 impl DesktopNotifier for WindowsDesktopNotifier {
-    fn notify<'a>(&'a self, claim: &'a DesktopClaim) -> AppFuture<'a, DesktopOutcome> {
+    fn notify<'a>(
+        &'a self,
+        claim: &'a DesktopClaim,
+    ) -> BoxFuture<'a, Result<DesktopOutcome, Error>> {
         Box::pin(async move {
             let message = Message::new(self.browser, claim);
             Ok(self

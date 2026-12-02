@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_protocol::ids::{ReviewId, TicketKey};
 
 use super::{PageContext, RunCard, SprintPair};
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::settings::scope::WorkspaceScope;
 use crate::sources::TicketSourceReader;
@@ -77,7 +79,7 @@ pub struct ArchivePage {
 }
 
 pub trait ArchiveStore: Send + Sync {
-    fn archive_scope(&self, actor: Actor) -> AppFuture<'_, Snapshot<ArchiveScope>>;
+    fn archive_scope(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<ArchiveScope>, Error>>;
     fn read_archive(
         &self,
         actor: Actor,
@@ -86,14 +88,14 @@ pub trait ArchiveStore: Send + Sync {
         metadata: Arc<ArchiveMetadata>,
         after: Option<ArchivePosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ArchivePage>>;
+    ) -> BoxFuture<'_, Result<Snapshot<ArchivePage>, Error>>;
 }
 
 pub async fn read_archive_metadata(
     scope: &WorkspaceScope,
     source: Option<&dyn TicketSourceReader>,
     targets: &[ArchiveTarget],
-) -> Result<ArchiveMetadata, AppError> {
+) -> Result<ArchiveMetadata, Error> {
     let mut boards = Vec::new();
     let mut accumulated = BTreeMap::<ReviewId, (ArchiveMembership, bool, bool)>::new();
     for board in scope.boards.iter().filter(|b| b.selection.enabled) {
@@ -113,7 +115,7 @@ pub async fn read_archive_metadata(
                 .await
             {
                 Ok(found) => Some(found.into_iter().collect::<BTreeMap<_, _>>()),
-                Err(AppError::StaleRevision) => return Err(AppError::StaleRevision),
+                Err(Error::StaleRevision) => return Err(Error::StaleRevision),
                 Err(_) => None,
             },
             Some(_) => Some(BTreeMap::new()),

@@ -1,6 +1,6 @@
 //! The app's ledger results mapped field by field to the tools' result DTOs.
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::ledger::passes::owed;
 use reviewq_core::ledger::{
     Author, FindingLine, FindingRecord, HoldReceipt, LedgerEntries, LedgerPage, NoteKey, NoteLine,
@@ -20,7 +20,7 @@ use crate::entry::features::followups::project_result_kind;
 use crate::entry::features::reports::{project_basis, project_location};
 
 /// The result of an accepted, equal or replayed record write.
-pub(super) fn receipt(receipt: RecordReceipt) -> Result<LedgerResult, AppError> {
+pub(super) fn receipt(receipt: RecordReceipt) -> Result<LedgerResult, Error> {
     Ok(match receipt {
         RecordReceipt::Finding {
             id,
@@ -52,7 +52,7 @@ pub(super) fn receipt(receipt: RecordReceipt) -> Result<LedgerResult, AppError> 
 pub(super) fn page(
     endpoint: &ServiceEndpoint,
     page: LedgerPage,
-) -> Result<reviewq_protocol::tools::reviewing::results::LedgerPage, AppError> {
+) -> Result<reviewq_protocol::tools::reviewing::results::LedgerPage, Error> {
     let cursor = page
         .next
         .map(|next| cursor::encode(endpoint, next))
@@ -89,7 +89,7 @@ pub(super) fn page(
 /// `submit_review`'s acknowledgement.
 pub(super) fn submit(
     receipt: SubmitReceipt,
-) -> Result<reviewq_protocol::tools::reviewing::results::SubmitReceipt, AppError> {
+) -> Result<reviewq_protocol::tools::reviewing::results::SubmitReceipt, Error> {
     let summary = receipt.summary;
     Ok(reviewq_protocol::tools::reviewing::results::SubmitReceipt {
         receipt_id: resource(receipt.receipt.as_str())?,
@@ -111,7 +111,7 @@ pub(super) fn held(receipt: HoldReceipt) -> HeldReceipt {
     }
 }
 
-fn pass(pass: OpenPass) -> Result<LedgerPass, AppError> {
+fn pass(pass: OpenPass) -> Result<LedgerPass, Error> {
     Ok(LedgerPass {
         kind: pass.kind,
         waiting: pass.state == PassState::Waiting,
@@ -121,14 +121,14 @@ fn pass(pass: OpenPass) -> Result<LedgerPass, AppError> {
             .map(|batch| batch.discussion_ids)
             .unwrap_or_default()
             .into_iter()
-            .map(|id| DiscussionId::new(&id).map_err(|_| AppError::Internal))
+            .map(|id| DiscussionId::new(&id).map_err(|_| Error::Internal))
             .collect::<Result<_, _>>()?,
     })
 }
 
 fn finding_line(
     line: FindingLine,
-) -> Result<reviewq_protocol::tools::reviewing::results::FindingLine, AppError> {
+) -> Result<reviewq_protocol::tools::reviewing::results::FindingLine, Error> {
     Ok(reviewq_protocol::tools::reviewing::results::FindingLine {
         id: line.id,
         revision: line.revision.get(),
@@ -151,7 +151,7 @@ fn note_line(line: NoteLine) -> reviewq_protocol::tools::reviewing::results::Not
 
 fn finding_record(
     record: FindingRecord,
-) -> Result<reviewq_protocol::tools::reviewing::results::FindingRecord, AppError> {
+) -> Result<reviewq_protocol::tools::reviewing::results::FindingRecord, Error> {
     let active = record.is_active();
     let fields = record.fields;
     let body = fields.body;
@@ -174,19 +174,19 @@ fn finding_record(
         proposed_comment: body.proposed_comment,
         reply_to_note: body
             .reply_to_note
-            .map(|note| NoteId::new(&note).map_err(|_| AppError::Internal))
+            .map(|note| NoteId::new(&note).map_err(|_| Error::Internal))
             .transpose()?,
         details: body.details,
         outcome: record
             .outcome
             .map(|outcome| {
-                Ok::<_, AppError>(RecordedOutcome {
+                Ok::<_, Error>(RecordedOutcome {
                     outcome: outcome.conclusion,
                     reason: outcome.reason,
                     discussion_ids: outcome
                         .discussion_ids
                         .into_iter()
-                        .map(|id| DiscussionId::new(&id).map_err(|_| AppError::Internal))
+                        .map(|id| DiscussionId::new(&id).map_err(|_| Error::Internal))
                         .collect::<Result<_, _>>()?,
                     checked_sha: outcome.checked_sha,
                 })
@@ -217,6 +217,6 @@ fn note_key(key: NoteKey) -> (NoteSection, Option<String>) {
     (key.section(), key.title().map(str::to_owned))
 }
 
-fn resource(value: &str) -> Result<ResourceId, AppError> {
-    ResourceId::new(value).map_err(|_| AppError::Internal)
+fn resource(value: &str) -> Result<ResourceId, Error> {
+    ResourceId::new(value).map_err(|_| Error::Internal)
 }

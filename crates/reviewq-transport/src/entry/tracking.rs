@@ -4,7 +4,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
+use reviewq_core::access::JIRA;
+use reviewq_core::error::ProblemKind;
 use reviewq_core::queue::TrackReview;
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::tickets::{TicketComment, TicketComments, TicketDetail};
@@ -74,20 +76,22 @@ pub(super) async fn track(
 ) -> Result<Json<dto::tracking::TrackReviewResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::tracking::TrackReviewRequest =
-        serde_json::from_slice(&body).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&body).map_err(|_| Error::InvalidRequest)?;
     let expected = request.expected_revision;
     let active = entry.active_source().await?;
     let scope = entry.store.workspace_context(actor.clone()).await?;
     if expected != active.revision || expected != scope.value.revision {
-        return Err(AppError::StaleRevision.into());
+        return Err(Error::StaleRevision.into());
     }
-    let source = active.reader.ok_or(AppError::Unavailable)?;
+    let source = active.reader.ok_or(Error::Unavailable)?;
     let prospective = source
         .trackable_review(scope.value.projects, request.url)
         .await?;
     let mut tickets = Vec::new();
     if !prospective.candidate_tickets.is_empty() {
-        let jira = active.tickets.ok_or(AppError::TicketUnverified)?;
+        let jira = active
+            .tickets
+            .ok_or_else(|| Error::Provider(JIRA.problem(ProblemKind::TicketUnverified, None)))?;
         for key in prospective.candidate_tickets {
             // Text such as `UTF-8` or `SHA-256` reads like a key. A candidate Jira answers no
             // issue for, because none has that key or the saved account may not see it, is
@@ -134,7 +138,7 @@ pub(super) async fn ticket(
         || (query.view == TicketView::Comments) != query.scope.is_some()
         || (query.view == TicketView::Detail && query.cursor.is_some())
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let active = entry.active_source().await?;
     let allowed = entry
@@ -142,7 +146,7 @@ pub(super) async fn ticket(
         .ticket_authority(actor.clone(), key.clone())
         .await?;
     if active.revision != allowed.value.settings {
-        return Err(AppError::StaleRevision.into());
+        return Err(Error::StaleRevision.into());
     }
     let endpoint = &entry.auth.endpoint;
     let position = query
@@ -160,7 +164,7 @@ pub(super) async fn ticket(
         .as_ref()
         .is_some_and(|scope| scope.settings != settings || scope.key != key.as_str())
     {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     if position.as_ref().is_some_and(|position| {
         position.settings != settings
@@ -172,9 +176,9 @@ pub(super) async fn ticket(
                 .as_ref()
                 .is_some_and(|scope| scope.issue != position.issue)
     }) {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
-    let provider = active.tickets.ok_or(AppError::Unavailable)?;
+    let provider = active.tickets.ok_or(Error::Unavailable)?;
     let (offset, page_limit) = position
         .as_ref()
         .map_or((0, limit), |item| (item.offset - 1, limit + 1));
@@ -209,14 +213,14 @@ pub(super) async fn ticket(
             || page.items.len() == 1
         {
             provider.invalidate_issue_details(Some(&key));
-            return Err(AppError::CursorExpired.into());
+            return Err(Error::CursorExpired.into());
         }
         page.items.remove(0);
     }
     let next = page
         .next_offset
         .map(|offset| {
-            let previous = page.items.last().ok_or(AppError::CursorExpired)?;
+            let previous = page.items.last().ok_or(Error::CursorExpired)?;
             let cursor = endpoint.encode_cursor(
                 COMMENTS,
                 &CommentPosition {
@@ -229,19 +233,19 @@ pub(super) async fn ticket(
                     order: query.order,
                 },
             )?;
-            PageCursor::new(&cursor).map_err(|_| AppError::Internal)
+            PageCursor::new(&cursor).map_err(|_| Error::Internal)
         })
         .transpose()?;
     let current = entry.store.ticket_authority(actor, key.clone()).await?;
     if current.value != allowed.value {
-        return Err(AppError::StaleRevision.into());
+        return Err(Error::StaleRevision.into());
     }
     let comments = page
         .items
         .into_iter()
         .map(|comment| {
             Ok(TicketComment {
-                id: UpstreamIdDto::try_from(comment.id).map_err(|_| AppError::Unavailable)?,
+                id: UpstreamIdDto::try_from(comment.id).map_err(|_| Error::Unavailable)?,
                 url: format!(
                     "{}?focusedCommentId={}#comment-{}",
                     page.url, comment.id, comment.id
@@ -253,7 +257,7 @@ pub(super) async fn ticket(
                 updated_at: comment.updated_at_ms.map(timestamp).transpose()?,
             })
         })
-        .collect::<Result<Vec<_>, AppError>>()?;
+        .collect::<Result<Vec<_>, Error>>()?;
     // The service signs an issue scope independently of any particular sort or page boundary.
     let comment_scope = endpoint.encode_cursor(
         TICKET_SCOPE,
@@ -263,9 +267,9 @@ pub(super) async fn ticket(
             issue: page.issue,
         },
     )?;
-    let comment_scope = PageCursor::new(&comment_scope).map_err(|_| AppError::Internal)?;
+    let comment_scope = PageCursor::new(&comment_scope).map_err(|_| Error::Internal)?;
     let key = key.clone();
-    let comments = Page::new(comments, next).ok_or(AppError::Internal)?;
+    let comments = Page::new(comments, next).ok_or(Error::Internal)?;
     let fetched_at = timestamp(page.fetched_at_ms)?;
     let comment_count = super::pages::count(u64::from(page.total))?;
     if let Some(detail) = detail {
@@ -304,6 +308,6 @@ pub(super) async fn ticket(
     }
 }
 
-fn timestamp(value: i64) -> Result<Timestamp, AppError> {
-    Timestamp::from_unix_milliseconds(value).ok_or(AppError::Unavailable)
+fn timestamp(value: i64) -> Result<Timestamp, Error> {
+    Timestamp::from_unix_milliseconds(value).ok_or(Error::Unavailable)
 }

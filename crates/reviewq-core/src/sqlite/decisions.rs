@@ -1,5 +1,6 @@
 //! Exact source and revision checks for local decisions.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
@@ -10,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
 use crate::Core;
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::decisions::{
     Decision, DecisionRequest, DecisionResult, DecisionStore, Disposition, FollowupFrontier,
     Frontier, ObservedAttention, ReportFrontier, SessionFrontier, TerminalDecision,
@@ -37,7 +39,7 @@ impl DecisionStore for Core {
         &self,
         actor: Actor,
         input: TerminalDecision,
-    ) -> AppFuture<'_, Option<Snapshot<DecisionResult>>> {
+    ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>> {
         Box::pin(async move {
             crate::sqlite::workspace::operator(&actor)?;
             self.store()
@@ -60,7 +62,7 @@ impl DecisionStore for Core {
         &self,
         actor: Actor,
         input: DecisionRequest,
-    ) -> AppFuture<'_, Option<Snapshot<DecisionResult>>> {
+    ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
@@ -73,13 +75,17 @@ impl DecisionStore for Core {
         })
     }
 
-    fn decision_source(&self, actor: Actor, review: ReviewId) -> AppFuture<'_, ReviewSource> {
+    fn decision_source(
+        &self,
+        actor: Actor,
+        review: ReviewId,
+    ) -> BoxFuture<'_, Result<ReviewSource, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |db| {
                     let identity = authorized(db, &actor, &review)?;
                     if !configured(db, &identity)? {
-                        return Err(AppError::Unavailable);
+                        return Err(Error::Unavailable);
                     }
                     source_for_review(db, &review)
                 })
@@ -94,7 +100,7 @@ impl DecisionStore for Core {
         prior: ReviewSource,
         observed: ReviewSource,
         checkpoint: Option<Frontier>,
-    ) -> AppFuture<'_, Snapshot<DecisionResult>> {
+    ) -> BoxFuture<'_, Result<Snapshot<DecisionResult>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
@@ -108,7 +114,7 @@ impl DecisionStore for Core {
                         || !configured(db, &current_identity)?
                         || settings_revision(db)? != input.expected_settings
                     {
-                        return Err(AppError::StaleRevision);
+                        return Err(Error::StaleRevision);
                     }
                     if input.checkpoint_id.is_some() != checkpoint.is_some()
                         || (checkpoint.is_none() && input.disposition.is_none())
@@ -117,7 +123,7 @@ impl DecisionStore for Core {
                                 || input.disposition.is_none()
                                 || !matches!(actor.scope(), ActorScope::LocalOperator)))
                     {
-                        return Err(AppError::InvalidRequest);
+                        return Err(Error::InvalidRequest);
                     }
                     let source = source_for_review(db, &input.review)?;
                     if observed.head_sha != input.source_sha
@@ -126,21 +132,21 @@ impl DecisionStore for Core {
                         || (observed.updated_at_ms < source.updated_at_ms
                             && observed.head_sha != source.head_sha)
                     {
-                        return Err(AppError::StaleRevision);
+                        return Err(Error::StaleRevision);
                     }
                     let mut outcome = current(db, &input.review)?;
                     if outcome.revision != input.expected_revision {
-                        return Err(AppError::StaleRevision);
+                        return Err(Error::StaleRevision);
                     }
                     save_observations(tx, std::slice::from_ref(&observed))?;
                     let db = &**tx;
-                    outcome.revision = outcome.revision.checked_add(1).ok_or(AppError::Internal)?;
+                    outcome.revision = outcome.revision.checked_add(1).ok_or(Error::Internal)?;
                     if let Some(disposition) = input.disposition {
                         outcome.disposition = Some(disposition);
                         let covered = disposition != Disposition::NeedsReview;
                         outcome.reviewed_sha = covered.then(|| input.source_sha.clone());
                         outcome.reviewed_at_ms = covered
-                            .then(|| unix_millis().ok_or(AppError::Internal))
+                            .then(|| unix_millis().ok_or(Error::Internal))
                             .transpose()?;
                     }
                     if let Some(frontier) = checkpoint {
@@ -176,10 +182,7 @@ impl DecisionStore for Core {
 /// newest run's unresolved failure still outranks every decision in the review's stage, so its
 /// alert stays until a publish or the merge request's end resolves it. Clearing the record and
 /// Follow-up handled answer none.
-fn answered_alerts(
-    db: &Connection,
-    input: &DecisionRequest,
-) -> Result<Vec<NotificationId>, AppError> {
+fn answered_alerts(db: &Connection, input: &DecisionRequest) -> Result<Vec<NotificationId>, Error> {
     if !matches!(
         input.disposition,
         Some(Disposition::Reviewed | Disposition::WaitingAuthor)
@@ -199,9 +202,9 @@ fn answered_alerts(
     }
 }
 
-fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIdentity, AppError> {
+fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIdentity, Error> {
     if matches!(actor.scope(), ActorScope::NativeSession(_)) {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let access = scope(db, actor)?;
     let identity = identity_for_review(db, review)?;
@@ -251,7 +254,7 @@ fn replay(
     db: &Connection,
     actor: &Actor,
     input: &DecisionRequest,
-) -> Result<Option<DecisionResult>, AppError> {
+) -> Result<Option<DecisionResult>, Error> {
     let key = actor_key(actor);
     if !verify_replay(
         db,
@@ -275,13 +278,13 @@ fn read_receipt(
     key: &[u8; 32],
     operation: &str,
     submission: &SubmissionId,
-) -> Result<DecisionResult, AppError> {
+) -> Result<DecisionResult, Error> {
     let mut statement = db.prepare_cached(
         "SELECT review_id, revision, disposition, reviewed_sha, reviewed_at_ms, checkpoint_id
          FROM review_decision_receipts WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
     )?;
     let mut rows = statement.query(params![key.as_slice(), operation, submission.as_str()])?;
-    let row = rows.next()?.ok_or(AppError::Internal)?;
+    let row = rows.next()?.ok_or(Error::Internal)?;
     Ok(DecisionResult {
         review: parse(text(row, 0)?)?,
         decision: decode(row, 1)?,
@@ -294,7 +297,7 @@ fn record(
     actor: &Actor,
     input: &DecisionRequest,
     next: &Decision,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let key = record_receipt(
         db,
         actor,
@@ -336,7 +339,7 @@ pub(crate) fn verify_replay(
     operation: &str,
     submission: &SubmissionId,
     digest: &[u8; 32],
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     let previous = db.query_row(
         "SELECT request_digest FROM mutation_receipts WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
         params![key.as_slice(), operation, submission.as_str()], |row| row.get::<_, Vec<u8>>(0),
@@ -345,7 +348,7 @@ pub(crate) fn verify_replay(
         .as_deref()
         .is_some_and(|previous| previous != digest)
     {
-        return Err(AppError::IdempotencyConflict);
+        return Err(Error::IdempotencyConflict);
     }
     Ok(previous.is_some())
 }
@@ -356,7 +359,7 @@ pub(crate) fn record_receipt(
     operation: &str,
     submission: &SubmissionId,
     digest: &[u8; 32],
-) -> Result<[u8; 32], AppError> {
+) -> Result<[u8; 32], Error> {
     let key = actor_key(actor);
     db.execute(
         "INSERT INTO mutation_receipts(actor_key, operation, submission_id, request_digest)
@@ -371,7 +374,7 @@ pub(crate) fn record_receipt(
     Ok(key)
 }
 
-pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, AppError> {
+pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, Error> {
     let mut statement = db.prepare_cached(
         "SELECT revision, disposition, reviewed_sha, reviewed_at_ms FROM review_decisions WHERE review_id=?1",
     )?;
@@ -387,7 +390,7 @@ pub(crate) fn current(db: &Connection, review: &ReviewId) -> Result<Decision, Ap
     }
 }
 
-pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, AppError> {
+pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, Error> {
     Ok(Decision {
         revision: revision(row.get(column)?)?,
         disposition: row
@@ -404,15 +407,15 @@ pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, AppError>
     })
 }
 
-fn revision(value: i64) -> Result<Revision, AppError> {
-    Revision::try_from(value).map_err(|_| AppError::Internal)
+fn revision(value: i64) -> Result<Revision, Error> {
+    Revision::try_from(value).map_err(|_| Error::Internal)
 }
 
 pub(crate) fn capture_frontier(
     db: &Connection,
     review: &ReviewId,
     visible_runs: &[RunSummary],
-) -> Result<Frontier, AppError> {
+) -> Result<Frontier, Error> {
     let mut source = db.prepare_cached(
         "SELECT ordinal, notification_id, kind, label FROM notifications n
          WHERE n.review_id=?1 AND n.source='gitlab' AND n.ordinal>coalesce(
@@ -483,7 +486,7 @@ pub(crate) fn capture_frontier(
     Ok(frontier)
 }
 
-fn attention(row: &Row<'_>) -> Result<ObservedAttention, AppError> {
+fn attention(row: &Row<'_>) -> Result<ObservedAttention, Error> {
     Ok(ObservedAttention {
         ordinal: row.get(0)?,
         id: parse(text(row, 1)?)?,
@@ -492,7 +495,7 @@ fn attention(row: &Row<'_>) -> Result<ObservedAttention, AppError> {
     })
 }
 
-fn mark_handled(db: &Connection, review: &ReviewId, frontier: Frontier) -> Result<(), AppError> {
+fn mark_handled(db: &Connection, review: &ReviewId, frontier: Frontier) -> Result<(), Error> {
     if let Some(ordinal) = frontier.source.last().map(|event| event.ordinal) {
         db.execute(
             "INSERT INTO review_handled_frontiers(review_id, source_ordinal) VALUES(?1, ?2)

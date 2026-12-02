@@ -8,7 +8,8 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 /// The key of a drawing made ahead, owned with the diagram source it digests.
 pub(super) use reviewq_core::reports::drawing_digest as digest;
 use reviewq_core::reports::{DRAWING_RECIPE, DrawingRenderer, ReportReference, mermaid_sources};
@@ -281,10 +282,10 @@ pub(super) async fn read(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let locator: Locator = entry.auth.endpoint.decode_cursor(TOKEN, &reference)?;
     if locator.recipe != DRAWING_RECIPE {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     authorized(&entry, actor, &locator.owner, locator.source_hash.as_str()).await?;
-    let renderer = entry.drawings.renderer.as_ref().ok_or(AppError::NotFound)?;
+    let renderer = entry.drawings.renderer.as_ref().ok_or(Error::NotFound)?;
     let svg = renderer
         .read(parse(locator.source_hash.as_str())?, parse(&locator.font)?)
         .await?;
@@ -297,15 +298,10 @@ pub(super) async fn read(
             "sandbox; default-src 'none'; style-src 'unsafe-inline'",
         )
         .body(Body::from(svg))
-        .map_err(|_| AppError::Internal)?)
+        .map_err(|_| Error::Internal)?)
 }
 
-async fn authorized(
-    entry: &Entry,
-    actor: Actor,
-    owner: &Owner,
-    hash: &str,
-) -> Result<(), AppError> {
+async fn authorized(entry: &Entry, actor: Actor, owner: &Owner, hash: &str) -> Result<(), Error> {
     match owner {
         Owner::Report {
             run,
@@ -321,7 +317,7 @@ async fn authorized(
                 .report
                 .is_none_or(|report| report.reference.hash.as_str() != report_hash)
             {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
         }
         Owner::Native {
@@ -355,7 +351,7 @@ async fn authorized(
                 )
                 .await?;
                 if !reply.data.complete || reply.data.reset {
-                    return Err(AppError::CursorExpired);
+                    return Err(Error::CursorExpired);
                 }
                 reply.data.text.as_str().to_owned()
             };
@@ -363,7 +359,7 @@ async fn authorized(
                 .iter()
                 .any(|graph| digest(graph).as_str() == hash)
             {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
         }
     }

@@ -1,5 +1,6 @@
 //! Lead registration, durable admission and claimed native delivery ports.
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::numbers::{DeliveryFence, Revision};
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, InputId, ReceiptId, ReportHash, ReviewId, RunId, SessionKey,
@@ -8,7 +9,8 @@ use reviewq_protocol::ids::{
 use reviewq_store::events::Topic;
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::history::{HistorySession, NativeHistoryPage, NativePosition};
 use crate::hosts::identity::{HostProvider, LeadTarget, NativeBinding, SessionTarget};
@@ -85,21 +87,21 @@ pub enum HostPhase {
 }
 
 pub trait NativeHost: QuestionsPort + Send + Sync {
-    fn prove(&self, native_id: AgentSessionId) -> AppFuture<'_, HostProof>;
+    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>>;
     fn history(
         &self,
         target: HistorySession,
         position: NativePosition,
         limit: u16,
-    ) -> AppFuture<'_, NativeHistoryPage>;
+    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>>;
     fn history_content(
         &self,
         _target: HistorySession,
         _reference: crate::history::RpcContentRef,
         _offset: u64,
         _limit: u32,
-    ) -> AppFuture<'_, crate::history::NativeContent> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<crate::history::NativeContent, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn history_document(
@@ -107,21 +109,21 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
         _target: HistorySession,
         _reference: crate::history::RpcContentRef,
         _query: crate::history::document::Query,
-    ) -> AppFuture<'_, crate::history::document::Window> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<crate::history::document::Window, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn history_stamp(
         &self,
         _target: HistorySession,
-    ) -> AppFuture<'_, crate::history::NativeRpcStamp> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<crate::history::NativeRpcStamp, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn history_search_stamp(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, crate::history::NativeRpcStamp> {
+    ) -> BoxFuture<'_, Result<crate::history::NativeRpcStamp, Error>> {
         self.history_stamp(target)
     }
 
@@ -129,8 +131,8 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
         &self,
         _target: HistorySession,
         _input: crate::history::search::rpc::RpcSearchQuery,
-    ) -> AppFuture<'_, crate::history::search::rpc::RpcSearchPage> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<crate::history::search::rpc::RpcSearchPage, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn history_signals(
@@ -138,21 +140,26 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
         _target: HistorySession,
         _file: Option<(AbsolutePath, crate::history::SourceAnchor)>,
         _generation: String,
-    ) -> AppFuture<'_, Option<tokio::sync::broadcast::Receiver<crate::history::NativeLiveSignal>>>
-    {
+    ) -> BoxFuture<
+        '_,
+        Result<Option<tokio::sync::broadcast::Receiver<crate::history::NativeLiveSignal>>, Error>,
+    > {
         Box::pin(async { Ok(None) })
     }
 
-    fn history_plan(&self, _target: HistorySession) -> AppFuture<'_, crate::history::NativePlan> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    fn history_plan(
+        &self,
+        _target: HistorySession,
+    ) -> BoxFuture<'_, Result<crate::history::NativePlan, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn history_navigation(
         &self,
         _target: HistorySession,
         _query: crate::history::NavigationQuery,
-    ) -> AppFuture<'_, crate::history::NativeNavigation> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<crate::history::NativeNavigation, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn history_around(
@@ -161,13 +168,20 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
         _id: InputId,
         _anchor: Option<(NativePosition, String)>,
         _limit: u16,
-    ) -> AppFuture<'_, NativeHistoryPage> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<NativeHistoryPage, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
-    fn interruptible_turn(&self, target: LeadTarget) -> AppFuture<'_, Option<TurnId>>;
+    fn interruptible_turn(
+        &self,
+        target: LeadTarget,
+    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>>;
 
-    fn observe_interrupt(&self, _target: LeadTarget, _turn: TurnId) -> AppFuture<'_, bool> {
+    fn observe_interrupt(
+        &self,
+        _target: LeadTarget,
+        _turn: TurnId,
+    ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async { Ok(false) })
     }
 
@@ -175,8 +189,8 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
         &self,
         _target: LeadTarget,
         _turn: TurnId,
-    ) -> AppFuture<'_, recovery::InterruptState> {
-        Box::pin(async { Err(AppError::Unavailable) })
+    ) -> BoxFuture<'_, Result<recovery::InterruptState, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 
     fn dispatch(
@@ -199,11 +213,11 @@ pub trait NativeHost: QuestionsPort + Send + Sync {
     /// Asks the host to trust ReviewQ's own hooks in its profile, and only those, and returns
     /// what the host says of them. Cheap when nothing that decides trust changed since the
     /// last check. The host logs a failure.
-    fn approve_hooks(&self) -> AppFuture<'_, HookApproval>;
+    fn approve_hooks(&self) -> BoxFuture<'_, Result<HookApproval, Error>>;
 
     /// Whether the open conversation `thread` runs ReviewQ's approved hooks now. A host that
     /// holds it without them is asked once to reload them first.
-    fn hooks_live(&self, thread: AgentSessionId) -> AppFuture<'_, LiveHooks>;
+    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>>;
 }
 
 /// What a host shows of ReviewQ's hooks in one open conversation.
@@ -237,25 +251,25 @@ pub enum HookApproval {
 /// Resolves the companion's identity against the service-selected Claude profile.
 pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool;
-    fn inspect_lead(&self, session: AgentSessionId) -> AppFuture<'_, HostProof>;
+    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>>;
     /// Proves the lead conversation `context` names from the rows of its file, at the place
     /// the context names or wherever it is found, or names only that place while Claude Code
     /// has written the conversation nowhere. `NotFound` when the named file holds another
     /// conversation or folder, or no place is named and no file is found.
-    fn prove(&self, context: ClaudeContext) -> AppFuture<'_, HostProof>;
+    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<HostProof, Error>>;
     fn prove_child(
         &self,
         root: HistorySession,
         child: ClaudeChild,
-    ) -> AppFuture<'_, ProvenClaudeChild>;
-    fn anchor(&self, session: HistorySession) -> AppFuture<'_, ClaudeAnchor>;
+    ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>>;
+    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<ClaudeAnchor, Error>>;
     fn confirm_prompt(
         &self,
         session: HistorySession,
         anchor: ClaudeAnchor,
         entry: InputId,
         text: MessageBody,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Opens a response channel for one witnessed native user question.
     fn open_question(
@@ -263,7 +277,7 @@ pub trait ClaudeCompanion: QuestionsPort + Send + Sync {
         session: HistorySession,
         address: ClaudeQuestionAddress,
         input: &[u8],
-    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, AppError>;
+    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error>;
 
     fn finish_question(
         &self,
@@ -283,7 +297,11 @@ pub struct ClaudeContext {
 
 /// Opens or displays the terminal for an independently scoped native session.
 pub trait NativeTerminal: Send + Sync {
-    fn terminal(&self, session: HistorySession, open: bool) -> AppFuture<'_, TerminalHandoff>;
+    fn terminal(
+        &self,
+        session: HistorySession,
+        open: bool,
+    ) -> BoxFuture<'_, Result<TerminalHandoff, Error>>;
 }
 
 pub enum TerminalHandoff {
@@ -310,10 +328,10 @@ pub async fn link_codex(
     host: &dyn NativeHost,
     native_id: AgentSessionId,
     target: String,
-) -> Result<NativeLink, AppError> {
+) -> Result<NativeLink, Error> {
     let proof = host.prove(native_id).await?;
     if proof.binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     link_proven(store, source, proof, target).await
 }
@@ -326,7 +344,7 @@ pub async fn link_proven(
     source: &dyn ReviewSourceReader,
     proof: HostProof,
     target: String,
-) -> Result<NativeLink, AppError> {
+) -> Result<NativeLink, Error> {
     let workspace = store
         .workspace_context(Actor::local_operator())
         .await?
@@ -400,11 +418,11 @@ impl SubmitMessage {
 pub struct MessageBody(Box<str>);
 
 impl MessageBody {
-    pub fn new(value: &str) -> Result<Self, AppError> {
+    pub fn new(value: &str) -> Result<Self, Error> {
         if value.is_empty()
             || value.chars().take(MAX_MESSAGE_CHARACTERS + 1).count() > MAX_MESSAGE_CHARACTERS
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self(value.into()))
     }
@@ -456,10 +474,10 @@ pub struct ReportQuote {
 
 impl ReportQuote {
     /// Bounds the addressed range without changing the supplied source bytes.
-    pub fn new(text: MessageBody, offset: u64) -> Result<Self, AppError> {
+    pub fn new(text: MessageBody, offset: u64) -> Result<Self, Error> {
         let length = text.as_str().chars().count() as u64;
         if offset > MAX_SAFE_INTEGER - length {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         Ok(Self { text, offset })
     }
@@ -607,7 +625,7 @@ pub trait LeadStore: Send + Sync {
         &self,
         actor: Actor,
         input: RegisterLead,
-    ) -> AppFuture<'_, Snapshot<LeadTarget>>;
+    ) -> BoxFuture<'_, Result<Snapshot<LeadTarget>, Error>>;
 
     /// Rechecks actor scope and confirms the exact run/session is its lead.
     fn lookup_lead(
@@ -615,27 +633,27 @@ pub trait LeadStore: Send + Sync {
         actor: Actor,
         run_id: RunId,
         session_key: SessionKey,
-    ) -> AppFuture<'_, Snapshot<LeadTarget>>;
+    ) -> BoxFuture<'_, Result<Snapshot<LeadTarget>, Error>>;
 
     /// Reads the existing lead by originated provider/profile/native ID and exact cwd.
     fn lookup_native_lead(
         &self,
         binding: NativeBinding,
-    ) -> AppFuture<'_, Snapshot<Option<LeadTarget>>>;
+    ) -> BoxFuture<'_, Result<Snapshot<Option<LeadTarget>>, Error>>;
 
     /// Atomically stores the intent, scoped retry receipt and invalidation.
     fn admit_message(
         &self,
         actor: Actor,
         input: SubmitMessage,
-    ) -> AppFuture<'_, Snapshot<DeliveryReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<DeliveryReceipt>, Error>>;
 
     /// Reads a prior submission before resolving a new recipient among current leads.
     fn replay_message(
         &self,
         actor: Actor,
         input: MessageReplay,
-    ) -> AppFuture<'_, Option<Snapshot<DeliveryReceipt>>>;
+    ) -> BoxFuture<'_, Result<Option<Snapshot<DeliveryReceipt>>, Error>>;
 
     /// Reads only the initiating actor's receipt at the original address.
     fn read_receipt(
@@ -643,7 +661,7 @@ pub trait LeadStore: Send + Sync {
         actor: Actor,
         target: SessionTarget,
         submission_id: SubmissionId,
-    ) -> AppFuture<'_, Snapshot<DeliveryReceipt>>;
+    ) -> BoxFuture<'_, Result<Snapshot<DeliveryReceipt>, Error>>;
 
     /// Scans due dispatch and reconciliation rows in ascending due time and ID order.
     ///
@@ -655,33 +673,36 @@ pub trait LeadStore: Send + Sync {
         provider: HostProvider,
         after: Option<DeliveryRecoveryCursor>,
         limit: u16,
-    ) -> AppFuture<'_, Vec<RecoverableDelivery>>;
+    ) -> BoxFuture<'_, Result<Vec<RecoverableDelivery>, Error>>;
 
     /// Earliest durable due time, including work whose backoff has not elapsed.
-    fn next_delivery_due(&self, provider: HostProvider) -> AppFuture<'_, Option<i64>>;
+    fn next_delivery_due(
+        &self,
+        provider: HostProvider,
+    ) -> BoxFuture<'_, Result<Option<i64>, Error>>;
 
     /// Claims the service delivery ID in the exact expected recoverable state.
     fn claim_delivery(
         &self,
         delivery_id: DeliveryId,
         expected_state: RecoverableDeliveryState,
-    ) -> AppFuture<'_, Option<DeliveryClaim>>;
+    ) -> BoxFuture<'_, Result<Option<DeliveryClaim>, Error>>;
 
     /// Rechecks the current dispatch fence and authority immediately before native I/O.
-    fn authorize_dispatch(&self, claim: DeliveryClaim) -> AppFuture<'_, ()>;
+    fn authorize_dispatch(&self, claim: DeliveryClaim) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Also checks live Codex input requests against the registered follow-up family.
     fn authorize_followup_dispatch(
         &self,
         claim: DeliveryClaim,
         pending_threads: Vec<AgentSessionId>,
-    ) -> AppFuture<'_, ()>;
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Fresh-source proof requirements for exactly one current automatic claim.
     fn workflow_requirements(
         &self,
         claim: &DeliveryClaim,
-    ) -> AppFuture<'_, crate::workflow::WorkflowRequirements>;
+    ) -> BoxFuture<'_, Result<crate::workflow::WorkflowRequirements, Error>>;
 
     /// Commits a matching claim and fence. Started also requires its observed
     /// delivery ID to match the claim. A stale observation returns conflict.
@@ -689,5 +710,5 @@ pub trait LeadStore: Send + Sync {
         &self,
         claim: DeliveryClaim,
         observation: DeliveryObservation,
-    ) -> AppFuture<'_, DeliveryReceipt>;
+    ) -> BoxFuture<'_, Result<DeliveryReceipt, Error>>;
 }

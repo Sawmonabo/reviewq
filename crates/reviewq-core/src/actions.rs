@@ -2,6 +2,7 @@
 
 mod publication;
 mod work;
+use futures_util::future::BoxFuture;
 pub(crate) use publication::proves_target_absence;
 pub use publication::{
     ActionCommandStore, ActionDeclaration, ActionWork, CommentTarget, PublicationEvidence,
@@ -13,7 +14,8 @@ use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ActionId, GitSha, InputId, ReportHash, RunId, SubmissionId, TurnId};
 use reviewq_protocol::labelled;
 
-use crate::access::{Actor, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 
 labelled!(Intent {
@@ -62,5 +64,9 @@ pub struct Target {
 }
 
 pub trait ActionStore: Send + Sync {
-    fn read_action(&self, actor: Actor, run: RunId) -> AppFuture<'_, Snapshot<Option<Action>>>;
+    fn read_action(
+        &self,
+        actor: Actor,
+        run: RunId,
+    ) -> BoxFuture<'_, Result<Snapshot<Option<Action>>, Error>>;
 }

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
 use reviewq_core::hosts::{
@@ -37,17 +38,17 @@ pub struct Claude {
 
 impl Claude {
     /// Selects one owned Claude config root without starting a native process.
-    pub fn new(profile: PathBuf) -> Result<Self, AppError> {
-        let profile = profile.canonicalize().map_err(|_| AppError::Unavailable)?;
-        let metadata = profile.metadata().map_err(|_| AppError::Unavailable)?;
+    pub fn new(profile: PathBuf) -> Result<Self, Error> {
+        let profile = profile.canonicalize().map_err(|_| Error::Unavailable)?;
+        let metadata = profile.metadata().map_err(|_| Error::Unavailable)?;
         if !metadata.is_dir()
             || metadata.mode() & 0o022 != 0
             || metadata.uid() != rustix::process::getuid().as_raw()
         {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         Ok(Self {
-            profile: AbsolutePath::from_canonical(profile).map_err(|_| AppError::InvalidRequest)?,
+            profile: AbsolutePath::from_canonical(profile).map_err(|_| Error::InvalidRequest)?,
             reads: Arc::new(Semaphore::new(4)),
             questions: questions::Questions::default(),
         })
@@ -58,11 +59,11 @@ impl Claude {
     fn read_native<T: Send + 'static>(
         &self,
         session: HistorySession,
-        operation: impl FnOnce(HistorySession, &AtomicBool) -> Result<T, AppError> + Send + 'static,
-    ) -> AppFuture<'_, T> {
+        operation: impl FnOnce(HistorySession, &AtomicBool) -> Result<T, Error> + Send + 'static,
+    ) -> BoxFuture<'_, Result<T, Error>> {
         Box::pin(async move {
             if session.binding.identity().profile() != &self.profile || session.source.is_none() {
-                return Err(AppError::Forbidden);
+                return Err(Error::Forbidden);
             }
             let permit = reviewq_utils::wait::owned_until(
                 self.reads.clone(),
@@ -76,7 +77,7 @@ impl Claude {
                 operation(session, &stopped)
             })
             .await
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
         })
     }
 }
@@ -85,7 +86,7 @@ impl ClaudeCompanion for Claude {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
         profile == &self.profile
     }
-    fn inspect_lead(&self, session: AgentSessionId) -> AppFuture<'_, HostProof> {
+    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<HostProof, Error>> {
         Box::pin(async move {
             validate_id(&session)?;
             let permit = reviewq_utils::wait::owned_until(
@@ -101,7 +102,7 @@ impl ClaudeCompanion for Claude {
                 inspect_claude_lead(profile, session, &stopped)
             })
             .await
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
         })
     }
 
@@ -109,7 +110,7 @@ impl ClaudeCompanion for Claude {
         &self,
         root: HistorySession,
         child: ClaudeChild,
-    ) -> AppFuture<'_, ProvenClaudeChild> {
+    ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>> {
         self.read_native(root, move |root, cancelled| {
             let cwd = child
                 .cwd
@@ -117,7 +118,7 @@ impl ClaudeCompanion for Claude {
                 .canonicalize()
                 .unwrap_or_else(|_| child.cwd.as_path().to_path_buf());
             // The verified child record must still match this exact stored directory.
-            let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| AppError::Forbidden)?;
+            let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Forbidden)?;
             let binding = NativeBinding::new(
                 NativeIdentity::new(
                     HostProvider::Claude,
@@ -139,7 +140,7 @@ impl ClaudeCompanion for Claude {
         })
     }
 
-    fn anchor(&self, session: HistorySession) -> AppFuture<'_, ClaudeAnchor> {
+    fn anchor(&self, session: HistorySession) -> BoxFuture<'_, Result<ClaudeAnchor, Error>> {
         self.read_native(session, |session, cancelled| {
             claude_anchor(&session, cancelled)
         })
@@ -151,7 +152,7 @@ impl ClaudeCompanion for Claude {
         anchor: ClaudeAnchor,
         entry: InputId,
         text: MessageBody,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         self.read_native(session, move |session, cancelled| {
             claude_confirm_prompt(&session, &anchor, &entry, &text, cancelled)
         })
@@ -162,7 +163,7 @@ impl ClaudeCompanion for Claude {
         session: HistorySession,
         address: ClaudeQuestionAddress,
         input: &[u8],
-    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, AppError> {
+    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
         self.watch_question(session, address, input)
     }
 
@@ -176,10 +177,10 @@ impl ClaudeCompanion for Claude {
         self.settle_question(session, address, status, answer_digest)
     }
 
-    fn prove(&self, context: ClaudeContext) -> AppFuture<'_, HostProof> {
+    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<HostProof, Error>> {
         Box::pin(async move {
             if context.profile != self.profile {
-                return Err(AppError::Forbidden);
+                return Err(Error::Forbidden);
             }
             validate_id(&context.session_id)?;
             let permit = reviewq_utils::wait::owned_until(
@@ -195,7 +196,7 @@ impl ClaudeCompanion for Claude {
                     NativeIdentity::new(HostProvider::Claude, context.profile, context.session_id);
                 let binding = NativeBinding::new(identity, context.cwd);
                 let source = claude_lead_source(&binding, context.transcript.as_ref(), &stopped)?
-                    .ok_or(AppError::NotFound)?;
+                    .ok_or(Error::NotFound)?;
                 Ok(HostProof {
                     binding,
                     source: Some(source),
@@ -204,18 +205,18 @@ impl ClaudeCompanion for Claude {
                 })
             })
             .await
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
         })
     }
 }
 
-fn validate_id(session: &AgentSessionId) -> Result<(), AppError> {
+fn validate_id(session: &AgentSessionId) -> Result<(), Error> {
     let native = session.as_str();
     if uuid::Uuid::parse_str(native)
         .is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == native)
     {
         Ok(())
     } else {
-        Err(AppError::InvalidRequest)
+        Err(Error::InvalidRequest)
     }
 }

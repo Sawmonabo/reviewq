@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, stream};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::{
     HistorySession, NativeHistoryReader, NativeLiveSignal, NativeRpcStamp, SourceAnchor,
 };
@@ -86,13 +86,13 @@ impl Watchers {
     pub(super) async fn claim_overview(
         &self,
         session: &HistorySession,
-    ) -> Result<OwnedMutexGuard<()>, AppError> {
+    ) -> Result<OwnedMutexGuard<()>, Error> {
         let key = (
             session.target.run_id().clone(),
             session.target.session_key().clone(),
         );
         let guard = {
-            let mut builds = self.index_builds.lock().map_err(|_| AppError::Internal)?;
+            let mut builds = self.index_builds.lock().map_err(|_| Error::Internal)?;
             builds.retain(|_, build| build.strong_count() > 0);
             if let Some(active) = builds.get(&key).and_then(Weak::upgrade) {
                 active
@@ -110,12 +110,12 @@ impl Watchers {
         source: HistorySession,
         reader: Arc<dyn NativeHistoryReader>,
         host: Option<Arc<dyn NativeHost>>,
-    ) -> Result<Arc<SharedWatch>, AppError> {
+    ) -> Result<Arc<SharedWatch>, Error> {
         let key = (
             source.target.run_id().clone(),
             source.target.session_key().clone(),
         );
-        let mut active = self.sources.lock().map_err(|_| AppError::Internal)?;
+        let mut active = self.sources.lock().map_err(|_| Error::Internal)?;
         active.retain(|_, watch| watch.strong_count() != 0);
         if let Some(watch) = active.get(&key).and_then(Weak::upgrade)
             && watch.source == source
@@ -191,22 +191,22 @@ async fn run(
                         rpc = Some(stamp);
                         (None, "available", reset)
                     }
-                    Err(AppError::NotFound) => (None, "missing", false),
-                    Err(AppError::Forbidden | AppError::Unauthorized) => (None, "denied", false),
-                    Err(AppError::Busy) => {
+                    Err(Error::NotFound) => (None, "missing", false),
+                    Err(Error::Forbidden | Error::Unauthorized) => (None, "denied", false),
+                    Err(Error::Busy) => {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         continue;
                     }
                     Err(_) => (None, "disconnected", false),
                 }
             }
-            Err(AppError::Busy) => {
+            Err(Error::Busy) => {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue;
             }
-            Ok(None) | Err(AppError::NotFound) => (None, "missing", false),
-            Err(AppError::Forbidden | AppError::Unauthorized) => (None, "denied", false),
-            Err(AppError::InvalidRequest) => (None, "unsupported", false),
+            Ok(None) | Err(Error::NotFound) => (None, "missing", false),
+            Err(Error::Forbidden | Error::Unauthorized) => (None, "denied", false),
+            Err(Error::InvalidRequest) => (None, "unsupported", false),
             Err(_) => (None, "disconnected", false),
         };
         let source_reset = reset;
@@ -355,7 +355,7 @@ pub(in crate::entry) async fn live(
         .event_slots
         .clone()
         .try_acquire_owned()
-        .map_err(|_| AppError::Busy)?;
+        .map_err(|_| Error::Busy)?;
     let lease =
         entry
             .history_watches

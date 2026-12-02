@@ -5,7 +5,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{PatchContent, PatchRange, PatchRead};
 use reviewq_protocol::api::changes::PatchAvailability;
 use serde::Deserialize;
@@ -35,14 +35,10 @@ pub(in crate::entry) async fn patch(
         || !valid_revision(&query.revision)
         || query.download.is_some_and(|value| value != 1)
     {
-        return Err(AppError::InvalidRequest.into());
+        return Err(Error::InvalidRequest.into());
     }
     let source = read_source(&entry, &actor, &review_id).await?;
-    let provider = source
-        .context
-        .reader
-        .as_ref()
-        .ok_or(AppError::Unavailable)?;
+    let provider = source.context.reader.as_ref().ok_or(Error::Unavailable)?;
     let read = if headers.contains_key(header::RANGE) {
         let mut ranges = headers.get_all(header::RANGE).iter();
         let range = ranges.next().and_then(|value| value.to_str().ok());
@@ -64,14 +60,14 @@ pub(in crate::entry) async fn patch(
         .await?;
     check_source(&entry, &actor, &review_id, &source).await?;
     if patch.file.availability != PatchAvailability::Complete {
-        return Err(AppError::Unavailable.into());
+        return Err(Error::Unavailable.into());
     }
-    let metrics = patch.file.metrics.ok_or(AppError::Internal)?;
+    let metrics = patch.file.metrics.ok_or(Error::Internal)?;
     let etag = metrics.etag.as_str();
     if headers.contains_key(header::IF_MATCH)
         && !etag_match(&headers, header::IF_MATCH, etag, false)
     {
-        return Err(AppError::PreconditionFailed.into());
+        return Err(Error::PreconditionFailed.into());
     }
     let mut result = HeaderMap::new();
     put(&mut result, header::ETAG, etag)?;
@@ -110,7 +106,7 @@ pub(in crate::entry) async fn patch(
     if let PatchRead::Range(range) = read {
         if let Some(requested) = range.and_then(|range| range.resolve(length)) {
             if !patch.body.covers(requested.start, requested.len()) {
-                return Err(AppError::Unavailable.into());
+                return Err(Error::Unavailable.into());
             }
             put(
                 &mut result,
@@ -129,7 +125,7 @@ pub(in crate::entry) async fn patch(
             )
                 .into_response());
         }
-        let mut error = ApiError::from(AppError::RangeNotSatisfiable).into_response();
+        let mut error = ApiError::from(Error::RangeNotSatisfiable).into_response();
         put(
             error.headers_mut(),
             header::CONTENT_RANGE,
@@ -138,7 +134,7 @@ pub(in crate::entry) async fn patch(
         return Ok(error);
     }
     if !patch.body.covers(0, length) {
-        return Err(AppError::Unavailable.into());
+        return Err(Error::Unavailable.into());
     }
     put(&mut result, header::CONTENT_LENGTH, &length.to_string())?;
     Ok((result, stream(patch.body, 0..length)).into_response())
@@ -149,7 +145,7 @@ fn stream(body: Arc<dyn PatchContent>, range: Range<usize>) -> Body {
         (body, range),
         |(body, range)| async move {
             if range.is_empty() {
-                return Ok::<_, AppError>(None);
+                return Ok::<_, Error>(None);
             }
             let length = range.len().min(64 * 1024);
             let bytes = body.read(range.start, length).await?;
@@ -198,8 +194,8 @@ fn byte_range(value: &str) -> Option<PatchRange> {
     Some(PatchRange::From { start, last })
 }
 
-fn put(headers: &mut HeaderMap, name: HeaderName, value: &str) -> Result<(), AppError> {
-    let value = HeaderValue::from_str(value).map_err(|_| AppError::Internal)?;
+fn put(headers: &mut HeaderMap, name: HeaderName, value: &str) -> Result<(), Error> {
+    let value = HeaderValue::from_str(value).map_err(|_| Error::Internal)?;
     headers.insert(name, value);
     Ok(())
 }

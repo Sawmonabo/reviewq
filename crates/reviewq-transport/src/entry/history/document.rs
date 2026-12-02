@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::history::ContentReference;
 use reviewq_core::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
@@ -50,7 +51,7 @@ pub(in crate::entry) async fn document(
     )?;
     let offset = query.byte_offset.unwrap_or(0);
     if offset != 0 && query.sha256.is_none() {
-        return Err(AppError::CursorExpired.into());
+        return Err(Error::CursorExpired.into());
     }
     let verified = read(
         &entry,
@@ -117,7 +118,7 @@ pub(in crate::entry) async fn document(
         WindowResult::Table(page) => TranscriptDocumentResult::Table {
             page: project_table(page)?,
         },
-        WindowResult::Canonical(_) => return Err(AppError::Internal.into()),
+        WindowResult::Canonical(_) => return Err(Error::Internal.into()),
         WindowResult::Source {
             reason,
             markdown,
@@ -131,18 +132,18 @@ pub(in crate::entry) async fn document(
             TranscriptDocumentResult::Source {
                 reason: project_fallback(reason),
                 canonical: canonical.then_some(true),
-                markdown: TranscriptText::new(markdown).ok_or(AppError::Internal)?,
+                markdown: TranscriptText::new(markdown).ok_or(Error::Internal)?,
                 display,
             }
         }
     };
     let mut response = success(
         TranscriptDocument {
-            run_id: RunId::new(&run).map_err(|_| AppError::Internal)?,
-            session_key: SessionKey::new(&session).map_err(|_| AppError::Internal)?,
-            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| AppError::Internal)?,
+            run_id: RunId::new(&run).map_err(|_| Error::Internal)?,
+            session_key: SessionKey::new(&session).map_err(|_| Error::Internal)?,
+            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| Error::Internal)?,
             generation: TranscriptGeneration::new(&reference.generation)
-                .map_err(|_| AppError::Internal)?,
+                .map_err(|_| Error::Internal)?,
             sha256: hash.clone(),
             index_format: count(u64::from(DISPLAY_INDEX_FORMAT))?,
             byte_length: count(byte_length)?,
@@ -155,15 +156,15 @@ pub(in crate::entry) async fn document(
         },
         verified.cursor,
     )?;
-    let mut bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
+    let mut bytes = serde_json::to_vec(&response).map_err(|_| Error::Internal)?;
     if bytes.len() > MAX_WINDOW_JSON_BYTES
         && let TranscriptDocumentResult::Ready { blocks } = &mut response.data.result
     {
         remove_tables(blocks);
-        bytes = serde_json::to_vec(&response).map_err(|_| AppError::Internal)?;
+        bytes = serde_json::to_vec(&response).map_err(|_| Error::Internal)?;
     }
     if bytes.len() > MAX_WINDOW_JSON_BYTES {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     }
     Ok((
         [
@@ -210,7 +211,7 @@ pub(in crate::entry) async fn markdown(
     .await?;
     let window = verified.value;
     let WindowResult::Canonical(markdown) = window.result else {
-        return Err(AppError::Internal.into());
+        return Err(Error::Internal.into());
     };
     let etag = format!("\"{}\"", window.hash);
     Ok((
@@ -233,7 +234,7 @@ pub(in crate::entry) async fn drawing_source(
     token: &str,
     offset: u64,
     expected: ReportHash,
-) -> Result<String, AppError> {
+) -> Result<String, Error> {
     let reference = Locator::decode(&entry.auth.endpoint, token, &run, &session)?;
     let window = read(
         entry,
@@ -251,13 +252,13 @@ pub(in crate::entry) async fn drawing_source(
             .into_iter()
             .find(|block| u64::from(block.span.byte_start) == offset)
             .map(|block| block.markdown)
-            .ok_or(AppError::CursorExpired),
+            .ok_or(Error::CursorExpired),
         WindowResult::Source { markdown, .. }
             if offset == 0 && window.value.bytes == (0..window.value.byte_length) =>
         {
             Ok(markdown)
         }
-        _ => Err(AppError::CursorExpired),
+        _ => Err(Error::CursorExpired),
     }
 }
 
@@ -267,7 +268,7 @@ async fn read(
     (run, session): (RunId, SessionKey),
     reference: &Locator,
     query: DocumentQuery,
-) -> Result<Snapshot<Window>, AppError> {
+) -> Result<Snapshot<Window>, Error> {
     let selected = entry
         .store
         .history_session(actor.clone(), run.clone(), session.clone())
@@ -283,7 +284,7 @@ async fn read(
             entry
                 .host
                 .as_ref()
-                .ok_or(AppError::Unavailable)?
+                .ok_or(Error::Unavailable)?
                 .history_document(selected.value.clone(), reference, query)
                 .await?
         }
@@ -295,7 +296,7 @@ async fn read(
         .value
         != selected.value
     {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(Snapshot {
         value,

@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_core::access::{AppError, AppFuture};
+use futures_util::future::BoxFuture;
+use reviewq_core::Error;
 use reviewq_core::changes::{
     PatchBytes, PatchContent, PatchFile, PatchFileSelection, PatchPagePreview, PatchSourceTarget,
     PatchSourceWindow, SourcePage,
@@ -51,7 +52,7 @@ impl IndexedPage {
     pub(super) fn for_reader(
         &self,
         preview: Option<PatchPagePreview>,
-    ) -> Result<SourcePage<PatchFile>, AppError> {
+    ) -> Result<SourcePage<PatchFile>, Error> {
         let mut page = self.page.clone();
         let Some(preview) = preview else {
             return Ok(page);
@@ -63,7 +64,7 @@ impl IndexedPage {
             {
                 page.items[*index].preview = Some(
                     std::str::from_utf8(bytes)
-                        .map_err(|_| AppError::Unavailable)?
+                        .map_err(|_| Error::Unavailable)?
                         .to_owned(),
                 );
             }
@@ -91,7 +92,7 @@ impl IndexedPage {
                 && !bytes.is_empty()
                 && bytes.len() <= available
             {
-                let value = std::str::from_utf8(bytes).map_err(|_| AppError::Unavailable)?;
+                let value = std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)?;
                 file.preview = Some(value.to_owned());
                 available -= bytes.len();
             }
@@ -235,7 +236,7 @@ impl Leases {
     pub(super) async fn index(
         &self,
         key: IndexKey,
-    ) -> Result<(Option<Place>, Arc<IndexSlot>), AppError> {
+    ) -> Result<(Option<Place>, Arc<IndexSlot>), Error> {
         let mut turn = self.scan_uses.turn(tokio::time::Instant::now() + LONG);
         loop {
             if let Some(found) = self.index_slot(&key, &mut turn).await? {
@@ -250,7 +251,7 @@ impl Leases {
         &self,
         key: &IndexKey,
         turn: &mut Turn<'_>,
-    ) -> Result<Option<(Option<Place>, Arc<IndexSlot>)>, AppError> {
+    ) -> Result<Option<(Option<Place>, Arc<IndexSlot>)>, Error> {
         let mut scans = self.scans.lock().await;
         // The caller checks the current GitLab refs before every lookup. Retain only
         // bounded, fully verified REST pages under their original request identity.
@@ -261,7 +262,7 @@ impl Leases {
                     && (scan.key.source != key.source || scan.key.revision == key.revision))
         });
         if let Some(position) = scans.iter().position(|scan| scan.key == *key) {
-            let mut scan = scans.remove(position).ok_or(AppError::Internal)?;
+            let mut scan = scans.remove(position).ok_or(Error::Internal)?;
             scan.used_at = Instant::now();
             let place = if scan.slot.initialized() {
                 Some(None)
@@ -284,7 +285,7 @@ impl Leases {
         if scans.len() == MAX_LEASES {
             // The caller's place leaves at most `MAX_LEASES - 1` pages being built by others.
             let unused = scans.iter().position(|scan| scan.place.strong_count() == 0);
-            scans.remove(unused.ok_or(AppError::Internal)?);
+            scans.remove(unused.ok_or(Error::Internal)?);
         }
         let slot = Arc::new(OnceCell::new());
         scans.push_back(IndexLease {
@@ -334,7 +335,7 @@ impl Leases {
         Some(patch.clone())
     }
 
-    pub(super) async fn slot(&self, key: Key) -> Result<Slot, AppError> {
+    pub(super) async fn slot(&self, key: Key) -> Result<Slot, Error> {
         let mut entries = self.entries.lock().await;
         entries.retain(|entry| {
             entry.in_use()
@@ -342,7 +343,7 @@ impl Leases {
                     && (entry.key.source != key.source || entry.key.revision == key.revision))
         });
         if let Some(position) = entries.iter().position(|entry| entry.key == key) {
-            let mut entry = entries.remove(position).ok_or(AppError::Internal)?;
+            let mut entry = entries.remove(position).ok_or(Error::Internal)?;
             let slot = entry.slot.clone();
             entry.used_at = Instant::now();
             entries.push_back(entry);
@@ -350,7 +351,7 @@ impl Leases {
         }
         if entries.len() == MAX_LEASES {
             let unused = entries.iter().position(|entry| !entry.in_use());
-            entries.remove(unused.ok_or(AppError::Busy)?);
+            entries.remove(unused.ok_or(Error::Busy)?);
         }
         let slot = Arc::new(OnceCell::new());
         entries.push_back(Lease {
@@ -411,15 +412,15 @@ impl PatchContent for Body {
         }
     }
 
-    fn read(&self, offset: usize, length: usize) -> AppFuture<'_, Vec<u8>> {
+    fn read(&self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         Box::pin(async move {
             match &self.storage {
                 Storage::Memory(bytes) => {
-                    let end = offset.checked_add(length).ok_or(AppError::Internal)?;
+                    let end = offset.checked_add(length).ok_or(Error::Internal)?;
                     bytes
                         .get(offset..end)
                         .map(<[u8]>::to_vec)
-                        .ok_or(AppError::Internal)
+                        .ok_or(Error::Internal)
                 }
                 Storage::File(owner) => {
                     let file = owner.clone();
@@ -427,31 +428,34 @@ impl PatchContent for Body {
                         let mut bytes = vec![0; length];
                         file.file
                             .read_exact_at(&mut bytes, offset as u64)
-                            .map_err(|_| AppError::Unavailable)?;
+                            .map_err(|_| Error::Unavailable)?;
                         Ok(bytes)
                     })
                     .await
-                    .map_err(|_| AppError::Unavailable)?
+                    .map_err(|_| Error::Unavailable)?
                 }
                 Storage::Window { start, bytes } => {
-                    let first = offset.checked_sub(*start).ok_or(AppError::Internal)?;
-                    let end = first.checked_add(length).ok_or(AppError::Internal)?;
+                    let first = offset.checked_sub(*start).ok_or(Error::Internal)?;
+                    let end = first.checked_add(length).ok_or(Error::Internal)?;
                     bytes
                         .get(first..end)
                         .map(<[u8]>::to_vec)
-                        .ok_or(AppError::Internal)
+                        .ok_or(Error::Internal)
                 }
             }
         })
     }
 
-    fn source_window(&self, target: PatchSourceTarget) -> AppFuture<'_, PatchSourceWindow> {
+    fn source_window(
+        &self,
+        target: PatchSourceTarget,
+    ) -> BoxFuture<'_, Result<PatchSourceWindow, Error>> {
         Box::pin(async move {
             let index = match self.memory() {
                 Some(bytes) => self
                     .index
                     .get_or_init(|| Arc::new(SourceIndex::memory(bytes))),
-                None => self.index.get().ok_or(AppError::Internal)?,
+                None => self.index.get().ok_or(Error::Internal)?,
             };
             let mut reader = self;
             index.window(&mut reader, target).await
@@ -460,7 +464,7 @@ impl PatchContent for Body {
 }
 
 impl SourceRead for &Body {
-    fn read(&mut self, offset: usize, length: usize) -> AppFuture<'_, Vec<u8>> {
+    fn read(&mut self, offset: usize, length: usize) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         PatchContent::read(*self, offset, length)
     }
 }

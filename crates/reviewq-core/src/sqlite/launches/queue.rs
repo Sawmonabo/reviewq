@@ -11,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{authorize, previous};
 use crate::Core;
-use crate::access::{Actor, AppError};
+use crate::Error;
+use crate::access::Actor;
 use crate::launch::{LaunchDoor, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
 use crate::sqlite::queue::parse;
 use crate::sqlite::workspace::actor_key;
@@ -23,13 +24,13 @@ pub(super) async fn enter(
     store: &Core,
     actor: Actor,
     request: LaunchRequest,
-) -> Result<i64, AppError> {
+) -> Result<i64, Error> {
     store
         .store()
         .write(move |tx| {
             let db = &**tx;
             authorize(db, &actor, &request.review)?;
-            let entered_at_ms = unix_millis().ok_or(AppError::Internal)?;
+            let entered_at_ms = unix_millis().ok_or(Error::Internal)?;
             db.execute(
                 "DELETE FROM launch_queue WHERE request='null' AND entered_at_ms<?1",
                 [entered_at_ms.saturating_sub(CANCELLED_KEPT_MS)],
@@ -45,7 +46,7 @@ pub(super) async fn enter(
                 .optional()?;
             if let Some((review, digest, entered_at_ms, cancelled)) = saved {
                 if cancelled || review != request.review.as_str() || digest != request.digest {
-                    return Err(AppError::Conflict);
+                    return Err(Error::Conflict);
                 }
                 return Ok(entered_at_ms);
             }
@@ -71,7 +72,7 @@ pub(super) async fn leave(
     store: &Core,
     actor: Actor,
     submission: SubmissionId,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     store
         .store()
         .write(move |tx| {
@@ -90,7 +91,7 @@ pub(super) async fn cancel(
     store: &Core,
     actor: Actor,
     submission: SubmissionId,
-) -> Result<QueuedCancel, AppError> {
+) -> Result<QueuedCancel, Error> {
     store
         .store()
         .write(move |tx| {
@@ -116,7 +117,7 @@ pub(super) fn cancelled(
     db: &Connection,
     actor: &Actor,
     submission: &SubmissionId,
-) -> Result<bool, AppError> {
+) -> Result<bool, Error> {
     Ok(db
         .query_row(
             "SELECT 1 FROM launch_queue
@@ -131,7 +132,7 @@ pub(super) fn cancelled(
 /// Every saved launch, earliest first, with the actor that saved it. Only the operator and
 /// the agent can save one (`authorize` refuses a native session), and recovery removes any
 /// other.
-pub(super) async fn list(store: &Core) -> Result<Vec<QueuedLaunch>, AppError> {
+pub(super) async fn list(store: &Core) -> Result<Vec<QueuedLaunch>, Error> {
     store
         .store()
         .read(|db| {
@@ -160,7 +161,7 @@ pub(super) async fn list(store: &Core) -> Result<Vec<QueuedLaunch>, AppError> {
                     request: LaunchRequest {
                         review: parse(&row.get::<_, String>(2)?)?,
                         submission: parse(&row.get::<_, String>(1)?)?,
-                        digest: digest.try_into().map_err(|_| AppError::Internal)?,
+                        digest: digest.try_into().map_err(|_| Error::Internal)?,
                         door,
                         request: row.get(5)?,
                     },
@@ -177,7 +178,7 @@ pub(super) async fn record(
     actor: Actor,
     review: Option<ReviewId>,
     submission: SubmissionId,
-) -> Result<LaunchRecord, AppError> {
+) -> Result<LaunchRecord, Error> {
     store
         .store()
         .read(move |db| {

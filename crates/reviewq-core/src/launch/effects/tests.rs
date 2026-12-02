@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
@@ -15,7 +16,8 @@ use super::{
     LaunchRequest, LaunchStart, LaunchState, LaunchStore, NativeLaunchResult, NativeLauncher,
     ObservedLaunchSettings, QueuedCancel, QueuedLaunch, Stage,
 };
-use crate::access::{Actor, AppError, AppFuture};
+use crate::Error;
+use crate::access::Actor;
 use crate::events::Snapshot;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::hosts::identity::{HostProvider, LeadTarget};
@@ -50,9 +52,9 @@ impl LaunchStore for Store {
         _: LaunchInput,
         submission: SubmissionId,
         _: [u8; 32],
-    ) -> AppFuture<'_, LaunchClaim> {
+    ) -> BoxFuture<'_, Result<LaunchClaim, Error>> {
         if self.cancelled.lock().unwrap().contains(&submission) {
-            return Box::pin(async { Err(AppError::Conflict) });
+            return Box::pin(async { Err(Error::Conflict) });
         }
         let id = nth(self.claims.fetch_add(1, Ordering::SeqCst));
         Box::pin(async move {
@@ -67,7 +69,7 @@ impl LaunchStore for Store {
         &self,
         id: DeliveryId,
         state: NativeLaunchResult,
-    ) -> AppFuture<'_, Snapshot<LaunchReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         assert!(matches!(state, NativeLaunchResult::Confirmed));
         Box::pin(async move {
             Ok(Snapshot {
@@ -97,11 +99,11 @@ impl LaunchStore for Store {
         _: Option<ReviewId>,
         _: SubmissionId,
         _: Option<[u8; 32]>,
-    ) -> AppFuture<'_, Option<Snapshot<LaunchReceipt>>> {
+    ) -> BoxFuture<'_, Result<Option<Snapshot<LaunchReceipt>>, Error>> {
         unreachable!()
     }
 
-    fn check_launch(&self, _: Actor, _: DeliveryId) -> AppFuture<'_, ()> {
+    fn check_launch(&self, _: Actor, _: DeliveryId) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
 
@@ -112,7 +114,7 @@ impl LaunchStore for Store {
         _: AbsolutePath,
         _: String,
         _: Option<String>,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
 
@@ -123,11 +125,15 @@ impl LaunchStore for Store {
         _: HostProof,
         _: Option<String>,
         _: Option<ObservedLaunchSettings>,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
 
-    fn record_launch_input(&self, _: DeliveryId, _: ObservedInput) -> AppFuture<'_, ()> {
+    fn record_launch_input(
+        &self,
+        _: DeliveryId,
+        _: ObservedInput,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
 
@@ -137,7 +143,7 @@ impl LaunchStore for Store {
         _: DeliveryId,
         _: HostProof,
         _: Option<ObservedLaunchSettings>,
-    ) -> AppFuture<'_, LeadTarget> {
+    ) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         unreachable!()
     }
 
@@ -148,21 +154,21 @@ impl LaunchStore for Store {
         _: SubmissionId,
         _: HostProof,
         _: String,
-    ) -> AppFuture<'_, Snapshot<LaunchReceipt>> {
+    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         unreachable!()
     }
 
-    fn withdraw_launch(&self, _: DeliveryId) -> AppFuture<'_, bool> {
+    fn withdraw_launch(&self, _: DeliveryId) -> BoxFuture<'_, Result<bool, Error>> {
         unreachable!()
     }
 
-    fn recover_launches(&self) -> AppFuture<'_, ()> {
+    fn recover_launches(&self) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
 
-    fn queue_launch(&self, _: Actor, request: LaunchRequest) -> AppFuture<'_, i64> {
+    fn queue_launch(&self, _: Actor, request: LaunchRequest) -> BoxFuture<'_, Result<i64, Error>> {
         if self.cancelled.lock().unwrap().contains(&request.submission) {
-            return Box::pin(async { Err(AppError::Conflict) });
+            return Box::pin(async { Err(Error::Conflict) });
         }
         let mut queue = self.queue.lock().unwrap();
         let since = *queue.entry(request.submission).or_insert_with(now_ms);
@@ -173,7 +179,7 @@ impl LaunchStore for Store {
         &self,
         _: Actor,
         submission: SubmissionId,
-    ) -> AppFuture<'_, QueuedCancel> {
+    ) -> BoxFuture<'_, Result<QueuedCancel, Error>> {
         let found = self.queue.lock().unwrap().remove(&submission).is_some();
         if found {
             self.cancelled.lock().unwrap().insert(submission);
@@ -186,12 +192,16 @@ impl LaunchStore for Store {
         Box::pin(async move { Ok(outcome) })
     }
 
-    fn dequeue_launch(&self, _: Actor, submission: SubmissionId) -> AppFuture<'_, ()> {
+    fn dequeue_launch(
+        &self,
+        _: Actor,
+        submission: SubmissionId,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         self.queue.lock().unwrap().remove(&submission);
         Box::pin(async { Ok(()) })
     }
 
-    fn queued_launches(&self) -> AppFuture<'_, Vec<QueuedLaunch>> {
+    fn queued_launches(&self) -> BoxFuture<'_, Result<Vec<QueuedLaunch>, Error>> {
         unreachable!()
     }
 
@@ -200,7 +210,7 @@ impl LaunchStore for Store {
         _: Actor,
         _: Option<ReviewId>,
         submission: SubmissionId,
-    ) -> AppFuture<'_, LaunchRecord> {
+    ) -> BoxFuture<'_, Result<LaunchRecord, Error>> {
         let since = self.queue.lock().unwrap().get(&submission).copied();
         Box::pin(async move { Ok(since.map_or(LaunchRecord::Unknown, LaunchRecord::Queued)) })
     }
@@ -319,7 +329,7 @@ async fn an_outage_costs_one_try_per_wait() {
                 }
                 std::future::ready(if outage.load(Ordering::SeqCst) || n == stubborn {
                     Err(Blocked {
-                        error: AppError::Unavailable,
+                        error: Error::Unavailable,
                         on: Cause::GitLab,
                     })
                 } else {
@@ -347,8 +357,8 @@ async fn an_outage_costs_one_try_per_wait() {
         .await
         .unwrap();
     let again = line.withdraw(store.as_ref(), &actor, &review, &last);
-    assert!(matches!(again.await, Err(AppError::NotFound)));
-    assert!(matches!(enter(total).await, Err(AppError::Conflict)));
+    assert!(matches!(again.await, Err(Error::NotFound)));
+    assert!(matches!(enter(total).await, Err(Error::Conflict)));
     // The probes at 2 s and 6 s fail; the one at 14 s gets going.
     for (wait, tried) in [(1, 1), (4, 2)] {
         pause(wait).await;

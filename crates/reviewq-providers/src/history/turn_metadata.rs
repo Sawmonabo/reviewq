@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
@@ -19,7 +19,7 @@ pub(crate) async fn codex_turn_settings(
     binding: NativeBinding,
     path: PathBuf,
     turn: String,
-) -> Result<Option<(String, String)>, AppError> {
+) -> Result<Option<(String, String)>, Error> {
     let thread = binding.identity().native_id().to_string();
     scan(binding, path, move |row| {
         let applied = row.outer.as_deref() == Some("event_msg")
@@ -37,7 +37,7 @@ pub(crate) async fn codex_exact_turn_settings(
     binding: NativeBinding,
     path: PathBuf,
     turn: String,
-) -> Result<Option<(String, String)>, AppError> {
+) -> Result<Option<(String, String)>, Error> {
     scan(binding, path, move |row| {
         let exact =
             row.outer.as_deref() == Some("turn_context") && row.turn.as_ref() == Some(&turn);
@@ -52,7 +52,7 @@ pub(crate) async fn codex_turn_started(
     path: PathBuf,
     turn: String,
     marker: String,
-) -> Result<Option<bool>, AppError> {
+) -> Result<Option<bool>, Error> {
     scan(binding, path, move |row| {
         let exact = row.outer.as_deref() == Some("event_msg")
             && matches!(row.kind.as_deref(), Some("task_started" | "turn_started"))
@@ -70,7 +70,7 @@ pub(super) fn turn_before(
     mut end: u64,
     budget: &mut u64,
     cancelled: &AtomicBool,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, Error> {
     let mut lines = file::Lines::new(&source.file, cancelled);
     for _ in 0..file::MAX_RECORDS {
         if end == 0 || *budget == 0 {
@@ -88,7 +88,7 @@ pub(super) fn turn_before(
                 .as_deref()
                 .is_some_and(|thread| thread != source.native_id.as_str())
             {
-                return Err(AppError::Conflict);
+                return Err(Error::Conflict);
             }
             return Ok(row.turn);
         }
@@ -101,19 +101,18 @@ async fn scan<T: Send + 'static>(
     binding: NativeBinding,
     path: PathBuf,
     mut select: impl FnMut(Metadata) -> Option<T> + Send + 'static,
-) -> Result<Option<T>, AppError> {
+) -> Result<Option<T>, Error> {
     if binding.identity().provider() != HostProvider::Codex {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     let cancel = Cancel(Arc::new(AtomicBool::new(false)));
     let stopped = cancel.0.clone();
     tokio::task::spawn_blocking(move || {
-        let source =
-            locator::verify(&binding, None, &path, &stopped)?.ok_or(AppError::Unavailable)?;
+        let source = locator::verify(&binding, None, &path, &stopped)?.ok_or(Error::Unavailable)?;
         let length = source
             .file
             .metadata()
-            .map_err(|_| AppError::Unavailable)?
+            .map_err(|_| Error::Unavailable)?
             .len();
         let mut budget = SEARCH_BYTES;
         let mut end = file::end_of_line(&source.file, length, &mut budget, &stopped)?;
@@ -130,7 +129,7 @@ async fn scan<T: Send + 'static>(
         Ok(None)
     })
     .await
-    .map_err(|_| AppError::Unavailable)?
+    .map_err(|_| Error::Unavailable)?
 }
 
 #[derive(Default)]
@@ -145,7 +144,7 @@ struct Metadata {
     effort: Option<String>,
 }
 
-fn read(input: impl Read) -> Result<Metadata, AppError> {
+fn read(input: impl Read) -> Result<Metadata, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let mut row = Metadata::default();
     object(&mut reader, |name, reader| match name {

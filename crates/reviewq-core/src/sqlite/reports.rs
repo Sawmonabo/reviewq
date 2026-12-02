@@ -7,7 +7,8 @@ pub(crate) mod failures;
 mod mutations;
 mod quote;
 
-use crate::access::{Actor, ActorScope, AppError, AppFuture};
+use crate::Error;
+use crate::access::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::hosts::MessageBody;
 use crate::reports::{
@@ -15,6 +16,7 @@ use crate::reports::{
     MAX_SECTION_SCALARS, QuoteResolution, ReportContext, ReportDelivery, ReportHistory,
     ReportPosition, ReportReference, ReportSection, ReportStore, ReportSummary, ReportView,
 };
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::VersionKind;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReceiptId, RunId};
@@ -57,7 +59,7 @@ impl ReportStore for Core {
         run: RunId,
         receipt: Option<ReceiptId>,
         markdown: bool,
-    ) -> AppFuture<'_, Snapshot<ReportView>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ReportView>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| {
@@ -94,7 +96,7 @@ impl ReportStore for Core {
         run: RunId,
         report: ReportReference,
         position: DisplayWindowPosition,
-    ) -> AppFuture<'_, Snapshot<DisplayWindow>> {
+    ) -> BoxFuture<'_, Result<Snapshot<DisplayWindow>, Error>> {
         Box::pin(async move {
             self.report_display_window(actor, run, report, position)
                 .await
@@ -107,7 +109,7 @@ impl ReportStore for Core {
         run: RunId,
         report: ReportReference,
         text: MessageBody,
-    ) -> AppFuture<'_, Snapshot<QuoteResolution>> {
+    ) -> BoxFuture<'_, Result<Snapshot<QuoteResolution>, Error>> {
         Box::pin(async move {
             self.store()
                 .read(move |tx| {
@@ -124,10 +126,10 @@ impl ReportStore for Core {
         run: RunId,
         after: Option<ReportPosition>,
         limit: u16,
-    ) -> AppFuture<'_, Snapshot<ReportHistory>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ReportHistory>, Error>> {
         Box::pin(async move {
             if !(1..=MAX_REPORT_PAGE).contains(&limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| {
@@ -174,10 +176,10 @@ impl ReportStore for Core {
         actor: Actor,
         run: RunId,
         request: ContextRequest,
-    ) -> AppFuture<'_, Snapshot<ReportContext>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ReportContext>, Error>> {
         Box::pin(async move {
             if !(1..=MAX_REPORT_PAGE).contains(&request.limit) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| {
@@ -195,15 +197,15 @@ impl ReportStore for Core {
         receipt: Option<ReceiptId>,
         offset: u64,
         characters: u32,
-    ) -> AppFuture<'_, Snapshot<ReportSection>> {
+    ) -> BoxFuture<'_, Result<Snapshot<ReportSection>, Error>> {
         Box::pin(async move {
             if !(1..=MAX_SECTION_SCALARS).contains(&characters) {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| {
                     authorize_run(tx, &actor, &run)?;
-                    let selected = resolve_receipt(tx, &run, receipt)?.ok_or(AppError::NotFound)?;
+                    let selected = resolve_receipt(tx, &run, receipt)?.ok_or(Error::NotFound)?;
                     let version = version(tx, &run, &selected)?;
                     let value = section(
                         tx,
@@ -227,22 +229,22 @@ impl ReportStore for Core {
         run: RunId,
         report: ReportReference,
         bytes: std::ops::Range<u64>,
-    ) -> AppFuture<'_, Snapshot<crate::reports::ReportSourceRange>> {
+    ) -> BoxFuture<'_, Result<Snapshot<crate::reports::ReportSourceRange>, Error>> {
         Box::pin(async move {
             if bytes.start >= bytes.end || bytes.end - bytes.start > 64 * 1024 {
-                return Err(AppError::InvalidRequest);
+                return Err(Error::InvalidRequest);
             }
             self.store()
                 .read(move |tx| {
                     let version = authorized_version(tx, &actor, &run, &report)?;
                     if bytes.end > version.summary.stats.byte_length {
-                        return Err(AppError::CursorExpired);
+                        return Err(Error::CursorExpired);
                     }
                     let part =
                         read_artifact_bytes(tx, &version.artifact_id, bytes.start, bytes.end)?;
-                    let scalar_start = part.first_scalar.ok_or(AppError::CursorExpired)?;
+                    let scalar_start = part.first_scalar.ok_or(Error::CursorExpired)?;
                     let markdown =
-                        String::from_utf8(part.bytes).map_err(|_| AppError::CursorExpired)?;
+                        String::from_utf8(part.bytes).map_err(|_| Error::CursorExpired)?;
                     snapshot(
                         tx,
                         crate::reports::ReportSourceRange {
@@ -261,9 +263,9 @@ impl ReportStore for Core {
         run: RunId,
         report: ReportReference,
         ordinal: u64,
-    ) -> AppFuture<'_, Option<Vec<u8>>> {
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
         Box::pin(async move {
-            let ordinal = i64::try_from(ordinal).map_err(|_| AppError::InvalidRequest)?;
+            let ordinal = i64::try_from(ordinal).map_err(|_| Error::InvalidRequest)?;
             self.store().read(move |tx| {
                 authorize_run(tx, &actor, &run)?;
                 let (hash, chunk): (String, Option<Vec<u8>>) = tx.query_row(
@@ -272,9 +274,9 @@ impl ReportStore for Core {
                      WHERE v.run_id=?1 AND v.receipt_id=?2",
                     params![run.as_str(), report.receipt_id.as_str(), ordinal],
                     |row| Ok((row.get(0)?, row.get(1)?)),
-                ).optional()?.ok_or(AppError::NotFound)?;
+                ).optional()?.ok_or(Error::NotFound)?;
                 if hash != report.hash.as_str() {
-                    return Err(AppError::PreconditionFailed);
+                    return Err(Error::PreconditionFailed);
                 }
                 Ok(chunk)
             })
@@ -287,12 +289,12 @@ pub(crate) fn authorize_run(
     connection: &Connection,
     actor: &Actor,
     run: &RunId,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let access = scope(connection, actor)?;
     let review = if let ActorScope::NativeSession(identity) = actor.scope() {
-        let lead = lead_for_run(connection, run)?.ok_or(AppError::NotFound)?;
+        let lead = lead_for_run(connection, run)?.ok_or(Error::NotFound)?;
         if identity != lead.binding().identity() {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         lead.review_id().clone()
     } else {
@@ -303,7 +305,7 @@ pub(crate) fn authorize_run(
                 |row| row.get::<_, String>(0),
             )
             .optional()?
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         parse(&review)?
     };
     allow_review(
@@ -314,7 +316,7 @@ pub(crate) fn authorize_run(
     )
 }
 
-fn current_receipt(connection: &Connection, run: &RunId) -> Result<Option<ReceiptId>, AppError> {
+fn current_receipt(connection: &Connection, run: &RunId) -> Result<Option<ReceiptId>, Error> {
     let current = connection
         .query_row(
             "SELECT receipt_id FROM report_heads WHERE run_id=?1",
@@ -329,14 +331,14 @@ fn resolve_receipt(
     connection: &Connection,
     run: &RunId,
     receipt: Option<ReceiptId>,
-) -> Result<Option<ReceiptId>, AppError> {
+) -> Result<Option<ReceiptId>, Error> {
     match receipt {
         Some(receipt) => Ok(Some(receipt)),
         None => current_receipt(connection, run),
     }
 }
 
-fn read_delivery(connection: &Connection, run: &RunId) -> Result<Option<ReportDelivery>, AppError> {
+fn read_delivery(connection: &Connection, run: &RunId) -> Result<Option<ReportDelivery>, Error> {
     let mut statement = connection.prepare_cached(
         "WITH failure AS (
             SELECT NULL AS receipt_id, 'failed' AS delivery, reason, 0 AS priority
@@ -367,11 +369,11 @@ pub(crate) fn authorized_version(
     actor: &Actor,
     run: &RunId,
     reference: &ReportReference,
-) -> Result<Version, AppError> {
+) -> Result<Version, Error> {
     authorize_run(connection, actor, run)?;
     let version = version(connection, run, &reference.receipt_id)?;
     if version.summary.reference.hash != reference.hash {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     Ok(version)
 }
@@ -380,21 +382,20 @@ pub(crate) fn version(
     connection: &Connection,
     run: &RunId,
     receipt: &ReceiptId,
-) -> Result<Version, AppError> {
+) -> Result<Version, Error> {
     let sql = format!("{VERSION_SELECT} AND v.receipt_id=?2");
     let mut statement = connection.prepare_cached(&sql)?;
     let mut rows = statement.query(params![run.as_str(), receipt.as_str()])?;
-    decode_version(rows.next()?.ok_or(AppError::NotFound)?)
+    decode_version(rows.next()?.ok_or(Error::NotFound)?)
 }
 
-fn decode_version(row: &Row<'_>) -> Result<Version, AppError> {
+fn decode_version(row: &Row<'_>) -> Result<Version, Error> {
     Ok(Version {
         artifact_id: row.get(12)?,
         kind: text(row, 19)?
             .parse::<VersionKind>()
-            .map_err(|_| AppError::Internal)?,
-        ledger_sequence: Revision::try_from(row.get::<_, i64>(20)?)
-            .map_err(|_| AppError::Internal)?,
+            .map_err(|_| Error::Internal)?,
+        ledger_sequence: Revision::try_from(row.get::<_, i64>(20)?).map_err(|_| Error::Internal)?,
         checked_at_ms: row.get(21)?,
         summary: ReportSummary {
             reference: ReportReference {
@@ -418,7 +419,7 @@ fn decode_version(row: &Row<'_>) -> Result<Version, AppError> {
     })
 }
 
-fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, AppError> {
+fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option<T>, Error> {
     row.get_ref(column)?
         .as_str_or_null()
         .map_err(rusqlite::Error::from)?
@@ -426,11 +427,11 @@ fn optional<T: std::str::FromStr>(row: &Row<'_>, column: usize) -> Result<Option
         .transpose()
 }
 
-fn read_count(row: &Row<'_>, column: usize) -> Result<u64, AppError> {
-    u64::try_from(row.get::<_, i64>(column)?).map_err(|_| AppError::Internal)
+fn read_count(row: &Row<'_>, column: usize) -> Result<u64, Error> {
+    u64::try_from(row.get::<_, i64>(column)?).map_err(|_| Error::Internal)
 }
 
-fn decode_stats(row: &Row<'_>, start: usize) -> Result<ArtifactStats, AppError> {
+fn decode_stats(row: &Row<'_>, start: usize) -> Result<ArtifactStats, Error> {
     Ok(ArtifactStats {
         byte_length: read_count(row, start)?,
         total_code_points: read_count(row, start + 1)?,
@@ -439,14 +440,11 @@ fn decode_stats(row: &Row<'_>, start: usize) -> Result<ArtifactStats, AppError> 
     })
 }
 
-pub(crate) fn read_markdown(
-    connection: &Connection,
-    version: &Version,
-) -> Result<String, AppError> {
+pub(crate) fn read_markdown(connection: &Connection, version: &Version) -> Result<String, Error> {
     let stats = &version.summary.stats;
     stats.require_markdown_budget()?;
     let range = read_artifact_bytes(connection, &version.artifact_id, 0, stats.byte_length)?;
-    String::from_utf8(range.bytes).map_err(|_| AppError::Internal)
+    String::from_utf8(range.bytes).map_err(|_| Error::Internal)
 }
 
 pub(crate) struct ArtifactBytes {
@@ -460,9 +458,9 @@ pub(crate) fn read_artifact_bytes(
     artifact: &str,
     start: u64,
     end: u64,
-) -> Result<ArtifactBytes, AppError> {
+) -> Result<ArtifactBytes, Error> {
     if start > end {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     }
     let mut result = Vec::with_capacity((end - start) as usize);
     if start == end {
@@ -484,10 +482,10 @@ pub(crate) fn read_artifact_bytes(
     while let Some(row) = rows.next()? {
         let offset = read_count(row, 0)?;
         let bytes = raw(row, 2)?;
-        let skip = next.checked_sub(offset).ok_or(AppError::Internal)?;
+        let skip = next.checked_sub(offset).ok_or(Error::Internal)?;
         // Only the first chunk may start before the next expected byte.
         if skip >= bytes.len() as u64 || (!result.is_empty() && skip != 0) {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
         if result.is_empty() {
             let chunk_scalar = read_count(row, 1)?;
@@ -501,7 +499,7 @@ pub(crate) fn read_artifact_bytes(
         next += take;
     }
     if next != end {
-        return Err(AppError::Internal);
+        return Err(Error::Internal);
     }
     Ok(ArtifactBytes {
         bytes: result,
@@ -514,7 +512,7 @@ fn section(
     source: SectionSource<'_>,
     offset: u64,
     characters: u32,
-) -> Result<ReportSection, AppError> {
+) -> Result<ReportSection, Error> {
     let total = source.stats.total_code_points;
     let (text, end) = section_text(connection, source.artifact_id, total, offset, characters)?;
     Ok(ReportSection {
@@ -532,9 +530,9 @@ fn section_text(
     total: u64,
     offset: u64,
     characters: u32,
-) -> Result<(String, u64), AppError> {
+) -> Result<(String, u64), Error> {
     if offset > total {
-        return Err(AppError::RangeNotSatisfiable);
+        return Err(Error::RangeNotSatisfiable);
     }
     let end = (offset + u64::from(characters)).min(total);
     let mut text = String::new();
@@ -553,24 +551,22 @@ fn section_text(
         let mut next = offset;
         while let Some(row) = rows.next()? {
             let start = read_count(row, 0)?;
-            let chunk = std::str::from_utf8(raw(row, 1)?).map_err(|_| AppError::Internal)?;
-            let skip = next.checked_sub(start).ok_or(AppError::Internal)? as usize;
+            let chunk = std::str::from_utf8(raw(row, 1)?).map_err(|_| Error::Internal)?;
+            let skip = next.checked_sub(start).ok_or(Error::Internal)? as usize;
             for scalar in chunk.chars().skip(skip).take((end - next) as usize) {
                 text.push(scalar);
                 next += 1;
             }
         }
         if next != end {
-            return Err(AppError::Internal);
+            return Err(Error::Internal);
         }
     }
     Ok((text, end))
 }
 
-fn raw<'row>(row: &'row Row<'_>, column: usize) -> Result<&'row [u8], AppError> {
-    row.get_ref(column)?
-        .as_blob()
-        .map_err(|_| AppError::Internal)
+fn raw<'row>(row: &'row Row<'_>, column: usize) -> Result<&'row [u8], Error> {
+    row.get_ref(column)?.as_blob().map_err(|_| Error::Internal)
 }
 
 /// Check an accepted report attachment and its exact Unicode scalar selection in the admission transaction.
@@ -578,10 +574,10 @@ pub(crate) fn authorize_feedback(
     connection: &Connection,
     run: &RunId,
     reference: &crate::hosts::ReportRef,
-) -> Result<Option<ReceiptId>, AppError> {
+) -> Result<Option<ReceiptId>, Error> {
     let stored = version(connection, run, &reference.receipt_id)?;
     if stored.summary.reference.hash != reference.report_hash {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     if let Some(quote) = &reference.quote {
         let (slice, _) = section_text(
@@ -592,7 +588,7 @@ pub(crate) fn authorize_feedback(
             quote.length() as u32,
         )?;
         if slice != quote.text().as_str() {
-            return Err(AppError::PreconditionFailed);
+            return Err(Error::PreconditionFailed);
         }
     }
     current_receipt(connection, run)

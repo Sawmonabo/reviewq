@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::sources::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
@@ -36,7 +36,7 @@ struct Comment {
 }
 
 impl Jira {
-    pub(super) async fn ticket_identity(&self, key: TicketKey) -> Result<TicketIdentity, AppError> {
+    pub(super) async fn ticket_identity(&self, key: TicketKey) -> Result<TicketIdentity, Error> {
         let (identity, _, _) = self.ticket(key, "summary,project".into()).await?;
         Ok(identity)
     }
@@ -47,13 +47,13 @@ impl Jira {
         mut estimate_fields: Vec<String>,
         limit: u16,
         order: CommentOrder,
-    ) -> Result<TicketOpening, AppError> {
+    ) -> Result<TicketOpening, Error> {
         if !(1..=COMMENTS_PAGE).contains(&limit)
             || estimate_fields
                 .iter()
                 .any(|field| !valid_estimate_field(field))
         {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         estimate_fields.sort_unstable();
         estimate_fields.dedup();
@@ -85,7 +85,7 @@ impl Jira {
         estimate_fields: Vec<String>,
         limit: u16,
         order: CommentOrder,
-    ) -> Result<TicketOpening, AppError> {
+    ) -> Result<TicketOpening, Error> {
         let fields = std::iter::once(
             "summary,project,status,priority,assignee,reporter,issuetype,labels,components,description,updated",
         )
@@ -96,13 +96,13 @@ impl Jira {
         let updated_at_ms = match &fields["updated"] {
             Value::Null => None,
             Value::String(updated) => Some(time(updated)?),
-            _ => return Err(AppError::Unavailable),
+            _ => return Err(Error::Unavailable),
         };
         let description = match &fields["description"] {
             Value::Null => None,
             Value::String(text) if text.len() <= DESCRIPTION_LIMIT => Some(text.clone()),
-            Value::String(_) => return Err(AppError::PayloadTooLarge),
-            _ => return Err(AppError::Unavailable),
+            Value::String(_) => return Err(Error::PayloadTooLarge),
+            _ => return Err(Error::Unavailable),
         };
         let (estimate, warning) = estimate(&fields, &estimate_fields);
         let comments = self
@@ -134,12 +134,12 @@ impl Jira {
         offset: u32,
         limit: u16,
         order: CommentOrder,
-    ) -> Result<TicketCommentPage, AppError> {
+    ) -> Result<TicketCommentPage, Error> {
         // Jira checks issue access on both reads and applies comment visibility on the second.
         let result = async {
             let (issue, _) = self.ticket_fields(&key, "project".into()).await?;
             if issue != expected_issue {
-                return Err(AppError::CursorExpired);
+                return Err(Error::CursorExpired);
             }
             self.ticket_comments(&key, issue, offset, limit, order)
                 .await
@@ -151,13 +151,13 @@ impl Jira {
     fn invalidate_on_denial<T>(
         &self,
         key: &TicketKey,
-        result: Result<T, AppError>,
-    ) -> Result<T, AppError> {
+        result: Result<T, Error>,
+    ) -> Result<T, Error> {
         if result.as_ref().is_err_and(|error| {
             error.refuses_access()
                 || matches!(
                     error,
-                    AppError::NotFound | AppError::Conflict | AppError::CursorExpired
+                    Error::NotFound | Error::Conflict | Error::CursorExpired
                 )
         }) {
             self.ticket_cache.remove(key);
@@ -169,22 +169,15 @@ impl Jira {
         &self,
         key: TicketKey,
         fields: String,
-    ) -> Result<(TicketIdentity, u64, Value), AppError> {
+    ) -> Result<(TicketIdentity, u64, Value), Error> {
         let (id, fields) = self.ticket_fields(&key, fields).await?;
-        let title = safe_label(
-            fields["summary"].as_str().ok_or(AppError::Unavailable)?,
-            4096,
-        )?;
+        let title = safe_label(fields["summary"].as_str().ok_or(Error::Unavailable)?, 4096)?;
         Ok((TicketIdentity { key, title }, id, fields))
     }
 
-    async fn ticket_fields(
-        &self,
-        key: &TicketKey,
-        fields: String,
-    ) -> Result<(u64, Value), AppError> {
+    async fn ticket_fields(&self, key: &TicketKey, fields: String) -> Result<(u64, Value), Error> {
         if !valid_issue_key(key.as_str()) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let mut item: Value = self
             .read(
@@ -194,15 +187,15 @@ impl Jira {
             )
             .await?;
         let fields = item["fields"].take();
-        let (project, _) = key.as_str().rsplit_once('-').ok_or(AppError::Internal)?;
+        let (project, _) = key.as_str().rsplit_once('-').ok_or(Error::Internal)?;
         // Jira answers for an issue that was moved under its new key, so the key as asked
         // names no issue any more.
         if item["key"].as_str() != Some(key.as_str())
             || fields["project"]["key"].as_str() != Some(project)
         {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
-        let id = numeric_id(&item["id"]).ok_or(AppError::Unavailable)?;
+        let id = numeric_id(&item["id"]).ok_or(Error::Unavailable)?;
         Ok((id, fields))
     }
 
@@ -213,9 +206,9 @@ impl Jira {
         offset: u32,
         limit: u16,
         order: CommentOrder,
-    ) -> Result<TicketCommentPage, AppError> {
+    ) -> Result<TicketCommentPage, Error> {
         if !(1..=COMMENTS_PAGE).contains(&limit) {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let ordering = match order {
             CommentOrder::Newest => "-created",
@@ -234,18 +227,18 @@ impl Jira {
             .await?;
         let end = offset
             .checked_add(page.comments.len() as u32)
-            .ok_or(AppError::Unavailable)?;
+            .ok_or(Error::Unavailable)?;
         if page.start_at != offset
             || page.comments.len() > usize::from(limit)
             || end > page.total
             || (end < page.total && page.comments.is_empty())
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let mut comments = Vec::with_capacity(page.comments.len());
         let mut ids = HashSet::with_capacity(page.comments.len());
         for item in page.comments {
-            let id = numeric_id(&item.id).ok_or(AppError::Unavailable)?;
+            let id = numeric_id(&item.id).ok_or(Error::Unavailable)?;
             let created_at_ms = time(&item.created)?;
             if !ids.insert(id)
                 || comments
@@ -255,10 +248,10 @@ impl Jira {
                         CommentOrder::Oldest => previous.created_at_ms > created_at_ms,
                     })
             {
-                return Err(AppError::Unavailable);
+                return Err(Error::Unavailable);
             }
             if item.body.len() > COMMENT_LIMIT {
-                return Err(AppError::PayloadTooLarge);
+                return Err(Error::PayloadTooLarge);
             }
             comments.push(TicketComment {
                 id,
@@ -277,7 +270,7 @@ impl Jira {
         let url = self
             .site
             .join(&format!("browse/{key}"))
-            .map_err(|_| AppError::Internal)?;
+            .map_err(|_| Error::Internal)?;
         Ok(TicketCommentPage {
             issue,
             url: url.into(),
@@ -300,33 +293,33 @@ pub(crate) fn valid_issue_key(key: &str) -> bool {
         && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn time(value: &str) -> Result<i64, AppError> {
+fn time(value: &str) -> Result<i64, Error> {
     value
         .parse::<jiff::Timestamp>()
         .map(|time| time.as_millisecond())
-        .map_err(|_| AppError::Unavailable)
+        .map_err(|_| Error::Unavailable)
 }
 
-fn account_id(person: &Value) -> Result<Option<String>, AppError> {
+fn account_id(person: &Value) -> Result<Option<String>, Error> {
     person["accountId"]
         .as_str()
         .map(|id| safe_label(id, 512))
         .transpose()
 }
 
-fn detail_names(value: &Value, member: Option<&str>) -> Result<Vec<String>, AppError> {
+fn detail_names(value: &Value, member: Option<&str>) -> Result<Vec<String>, Error> {
     if value.is_null() {
         return Ok(Vec::new());
     }
-    let entries = value.as_array().ok_or(AppError::Unavailable)?;
+    let entries = value.as_array().ok_or(Error::Unavailable)?;
     if entries.len() > 256 {
-        return Err(AppError::PayloadTooLarge);
+        return Err(Error::PayloadTooLarge);
     }
     entries
         .iter()
         .map(|item| {
             let value = member.map_or(item, |key| &item[key]);
-            safe_label(value.as_str().ok_or(AppError::Unavailable)?, 512)
+            safe_label(value.as_str().ok_or(Error::Unavailable)?, 512)
         })
         .collect()
 }

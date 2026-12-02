@@ -4,7 +4,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::history::HistorySession;
 use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
 use reviewq_core::hosts::{
@@ -86,7 +87,7 @@ async fn heartbeat(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<Success<HeartbeatResponse>>, ApiError> {
     let command: Heartbeat = bridge.command(&bytes, 16_384)?;
-    let proof = companion_proof(&headers)?.ok_or(AppError::Unauthorized)?;
+    let proof = companion_proof(&headers)?.ok_or(Error::Unauthorized)?;
     let (lead, _) = verified_context(&entry, command.context).await?;
     let activity = command.phase.map(|phase| HostActivity {
         phase: match phase {
@@ -153,7 +154,7 @@ pub(in crate::entry) async fn require_companion(
     entry: &Entry,
     headers: &HeaderMap,
     session: &SessionKey,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let proof = companion_proof(headers)?;
     entry
         .store
@@ -168,12 +169,12 @@ pub(in crate::entry) async fn require_companion_to_link(
     entry: &Entry,
     headers: &HeaderMap,
     binding: &NativeBinding,
-) -> Result<(), AppError> {
+) -> Result<(), Error> {
     let identity = binding.identity();
     let session = identity
         .provider()
         .session_key(identity.native_id())
-        .map_err(|_| AppError::InvalidRequest)?;
+        .map_err(|_| Error::InvalidRequest)?;
     entry
         .store
         .prove_claude_companion(session, companion_proof(headers)?, true)
@@ -187,12 +188,12 @@ pub(in crate::entry) async fn require_companion_to_link(
 pub(super) async fn registered_lead(
     entry: &Entry,
     command: &ClaudeCommand,
-) -> Result<(LeadTarget, ClaudeContext, NativeBinding), AppError> {
+) -> Result<(LeadTarget, ClaudeContext, NativeBinding), Error> {
     if command.protocol_version != 1 {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     if command.target.is_some() {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     let context = command.context()?;
     let binding = NativeBinding::new(
@@ -208,7 +209,7 @@ pub(super) async fn registered_lead(
         .lookup_native_lead(binding.clone())
         .await?
         .value
-        .ok_or(AppError::NotFound)?;
+        .ok_or(Error::NotFound)?;
     Ok((registered, context, binding))
 }
 
@@ -220,7 +221,7 @@ pub(super) async fn registered_lead(
 pub(super) async fn verified_context(
     entry: &Entry,
     command: ClaudeCommand,
-) -> Result<(LeadTarget, HistorySession), AppError> {
+) -> Result<(LeadTarget, HistorySession), Error> {
     let (registered, mut context, binding) = registered_lead(entry, &command).await?;
     let mut history = entry
         .store
@@ -233,10 +234,10 @@ pub(super) async fn verified_context(
     if context.transcript.is_none() {
         context.transcript = history.value.source.clone();
     }
-    let companion = entry.claude.as_ref().ok_or(AppError::Unavailable)?;
+    let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     let verified = companion.prove(context).await?;
     if verified.binding != binding || verified.source.is_none() {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     history.value.source = verified.source;
     Ok((registered, history.value))

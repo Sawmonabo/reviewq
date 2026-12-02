@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::reports::{DisplayBlockKind, DisplayFallback, DisplayLayout, DisplayWindowBlock};
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::ids::numbers::SafeCount;
@@ -20,7 +20,7 @@ pub(super) fn remove_tables(blocks: &mut [dto::DisplayBlock]) {
 
 pub(super) fn project_table(
     page: reviewq_core::reading::table::paged::TablePage,
-) -> Result<dto::table::TablePage, AppError> {
+) -> Result<dto::table::TablePage, Error> {
     Ok(dto::table::TablePage {
         header: page.header,
         header_in_source: page.header_in_source,
@@ -35,7 +35,7 @@ pub(super) fn project_table(
 pub(super) fn project_block(
     block: DisplayWindowBlock,
     display: Option<dto::DocumentDisplay>,
-) -> Result<dto::DisplayBlock, AppError> {
+) -> Result<dto::DisplayBlock, Error> {
     let (kind, heading_level) = project_kind(block.span.kind)?;
     Ok(dto::DisplayBlock {
         byte_start: count(u64::from(block.span.byte_start))?,
@@ -49,7 +49,7 @@ pub(super) fn project_block(
     })
 }
 
-pub(super) fn project_layout(layout: DisplayLayout) -> Result<dto::DisplayLayout, AppError> {
+pub(super) fn project_layout(layout: DisplayLayout) -> Result<dto::DisplayLayout, Error> {
     Ok(dto::DisplayLayout {
         byte_length: count(u64::from(layout.byte_length))?,
         scalar_length: count(u64::from(layout.scalar_length))?,
@@ -70,13 +70,13 @@ pub(super) fn project_layout(layout: DisplayLayout) -> Result<dto::DisplayLayout
                     card_markdown: block.card_markdown,
                 })
             })
-            .collect::<Result<_, AppError>>()?,
+            .collect::<Result<_, Error>>()?,
     })
 }
 
 fn project_kind(
     kind: DisplayBlockKind,
-) -> Result<(dto::DisplayBlockKind, Option<SafeCount>), AppError> {
+) -> Result<(dto::DisplayBlockKind, Option<SafeCount>), Error> {
     use reviewq_protocol::api::reports::DisplayBlockKind as Kind;
     let (kind, heading_level) = match kind {
         DisplayBlockKind::Paragraph => (Kind::Paragraph, None),

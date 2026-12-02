@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::FileContentRef;
 use reviewq_core::history::search::{DocumentMatch, DocumentMatchMode, SearchHit, SearchPoint};
 use reviewq_core::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
@@ -32,7 +32,7 @@ pub(super) struct Matches<'a> {
 }
 
 impl Matches<'_> {
-    pub(super) fn complete_body(&mut self) -> Result<(), AppError> {
+    pub(super) fn complete_body(&mut self) -> Result<(), Error> {
         if self.body.markdown {
             let text = file::readable_prefix(&self.bytes)?;
             if let Some(display) = displayed_markdown(text) {
@@ -66,7 +66,7 @@ impl Matches<'_> {
         file: &std::fs::File,
         native: &native_string::NativeString,
         cancel: &AtomicBool,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let window = self.select_window();
         let mut first = true;
         native.read(
@@ -91,7 +91,7 @@ impl Matches<'_> {
         &mut self,
         file: &std::fs::File,
         cancel: &AtomicBool,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), Error> {
         let window = self.select_window();
         let end = window.end;
         let mut offset = window.start;
@@ -101,7 +101,7 @@ impl Matches<'_> {
             check_cancel(cancel)?;
             let count = (end - offset).min(DECODE_BLOCK as u64) as usize;
             file.read_exact_at(&mut scratch[..count], offset)
-                .map_err(|_| AppError::Unavailable)?;
+                .map_err(|_| Error::Unavailable)?;
             let skip = if offset == self.decoded && offset > 0 && self.bytes.is_empty() {
                 scratch[..count]
                     .iter()
@@ -118,7 +118,7 @@ impl Matches<'_> {
         self.close_window()
     }
 
-    fn close_window(&mut self) -> Result<(), AppError> {
+    fn close_window(&mut self) -> Result<(), Error> {
         if self.next.is_none() {
             self.flush_matches(true)?;
         }
@@ -142,7 +142,7 @@ impl Matches<'_> {
         Ok(())
     }
 
-    fn flush_matches(&mut self, final_block: bool) -> Result<(), AppError> {
+    fn flush_matches(&mut self, final_block: bool) -> Result<(), Error> {
         let bytes = std::mem::take(&mut self.bytes);
         let text = file::readable_prefix(&bytes)?;
         let cut = self.collect(text, final_block);

@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::history::NativeTerminalFailure;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
@@ -58,7 +58,7 @@ struct Event {
 }
 
 /// Reads one rollout line. Only an `event_msg` keeps its payload type.
-fn event(input: impl Read) -> Result<Event, AppError> {
+fn event(input: impl Read) -> Result<Event, Error> {
     let mut reader = JsonStreamReader::new(NameBudget::new(input));
     let mut outer = None;
     let mut result = Event::default();

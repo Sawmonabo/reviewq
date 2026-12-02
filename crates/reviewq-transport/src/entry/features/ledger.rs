@@ -14,7 +14,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::ledger::{
     CallBinding, GateRequest, HookSession, HostSession, passes, publish, readback, record,
 };
@@ -131,7 +131,7 @@ pub(in crate::entry) async fn call(
 pub(in crate::entry) async fn answer_gate(
     entry: &Entry,
     request: GateRequest,
-) -> Result<StopCheckReply, AppError> {
+) -> Result<StopCheckReply, Error> {
     let reason = passes::gate(entry.store.as_ref(), request).await?;
     Ok(reason.map_or_else(StopCheckReply::allow, StopCheckReply::block))
 }
@@ -141,7 +141,7 @@ pub(in crate::entry) async fn answer_gate(
 pub(in crate::entry) async fn read_back(
     entry: &Entry,
     session: Option<HookSession>,
-) -> Result<CompactionReply, AppError> {
+) -> Result<CompactionReply, Error> {
     let text = match session {
         Some(session) => readback::read_back(entry.store.as_ref(), session).await?,
         None => None,
@@ -172,7 +172,7 @@ async fn tool_route(
 
 /// The Claude caller the plugin proves: the linked session, the subagent's ID when one calls,
 /// the tool-use ID and the active turn.
-fn claude_binding(binding: CallerBinding) -> Result<CallBinding, AppError> {
+fn claude_binding(binding: CallerBinding) -> Result<CallBinding, Error> {
     Ok(CallBinding {
         session: HostSession::Claude {
             session: parse(binding.session_key.as_str())?,

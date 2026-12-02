@@ -1,7 +1,7 @@
 use reviewq_store::{IndexReader, IndexWriter};
 
 use crate::Core;
-use crate::access::AppError;
+use crate::Error;
 
 /// Disposable candidate coverage for one observed and authorized native source.
 pub trait SearchIndex: Send + Sync {
@@ -11,7 +11,7 @@ pub trait SearchIndex: Send + Sync {
         &self,
         key: [u8; 32],
         reuse: Option<IndexProof>,
-    ) -> Result<Box<dyn CandidateWriter>, AppError>;
+    ) -> Result<Box<dyn CandidateWriter>, Error>;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -28,17 +28,17 @@ pub trait CandidateIndex {
     fn covered_through(&self) -> u64;
 
     /// Return an inclusive search position. Uncertified records remain candidates.
-    fn next(&self, record: u64, reverse: bool) -> Result<Option<u64>, AppError>;
+    fn next(&self, record: u64, reverse: bool) -> Result<Option<u64>, Error>;
 }
 
 pub trait CandidateWriter {
     fn covered_through(&self) -> u64;
-    fn begin_record(&mut self, start: u64) -> Result<(), AppError>;
-    fn folded_chunk(&mut self, folded: &str) -> Result<(), AppError>;
-    fn commit_record(&mut self, end: u64, certified: bool) -> Result<(), AppError>;
+    fn begin_record(&mut self, start: u64) -> Result<(), Error>;
+    fn folded_chunk(&mut self, folded: &str) -> Result<(), Error>;
+    fn commit_record(&mut self, end: u64, certified: bool) -> Result<(), Error>;
 
     /// Publish only complete coverage. Discard the current uncommitted record.
-    fn publish(self: Box<Self>, proof: IndexProof) -> Result<(), AppError>;
+    fn publish(self: Box<Self>, proof: IndexProof) -> Result<(), Error>;
 }
 
 impl SearchIndex for Core {
@@ -58,7 +58,7 @@ impl SearchIndex for Core {
         &self,
         key: [u8; 32],
         reuse: Option<IndexProof>,
-    ) -> Result<Box<dyn CandidateWriter>, AppError> {
+    ) -> Result<Box<dyn CandidateWriter>, Error> {
         let writer = self
             .store()
             .search_index()
@@ -72,8 +72,8 @@ impl CandidateIndex for IndexReader {
         IndexReader::covered_through(self)
     }
 
-    fn next(&self, record: u64, reverse: bool) -> Result<Option<u64>, AppError> {
-        IndexReader::next(self, record, reverse).map_err(AppError::from)
+    fn next(&self, record: u64, reverse: bool) -> Result<Option<u64>, Error> {
+        IndexReader::next(self, record, reverse).map_err(Error::from)
     }
 }
 
@@ -82,20 +82,20 @@ impl CandidateWriter for IndexWriter {
         IndexWriter::covered_through(self)
     }
 
-    fn begin_record(&mut self, start: u64) -> Result<(), AppError> {
-        IndexWriter::begin_record(self, start).map_err(AppError::from)
+    fn begin_record(&mut self, start: u64) -> Result<(), Error> {
+        IndexWriter::begin_record(self, start).map_err(Error::from)
     }
 
-    fn folded_chunk(&mut self, folded: &str) -> Result<(), AppError> {
-        IndexWriter::folded_chunk(self, folded).map_err(AppError::from)
+    fn folded_chunk(&mut self, folded: &str) -> Result<(), Error> {
+        IndexWriter::folded_chunk(self, folded).map_err(Error::from)
     }
 
-    fn commit_record(&mut self, end: u64, certified: bool) -> Result<(), AppError> {
-        IndexWriter::commit_record(self, end, certified).map_err(AppError::from)
+    fn commit_record(&mut self, end: u64, certified: bool) -> Result<(), Error> {
+        IndexWriter::commit_record(self, end, certified).map_err(Error::from)
     }
 
-    fn publish(self: Box<Self>, proof: IndexProof) -> Result<(), AppError> {
-        IndexWriter::publish(*self, proof.into()).map_err(AppError::from)
+    fn publish(self: Box<Self>, proof: IndexProof) -> Result<(), Error> {
+        IndexWriter::publish(*self, proof.into()).map_err(Error::from)
     }
 }
 

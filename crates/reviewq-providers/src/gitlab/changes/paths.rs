@@ -1,4 +1,4 @@
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::changes::{PatchFile, PatchPath, PatchPathCursor, PatchPathPage};
 use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::provider::MergeRequestIid;
@@ -89,8 +89,8 @@ impl GitLab {
         limit: u16,
         hint: &str,
         page_files: &[PatchFile],
-    ) -> Result<(u32, String), AppError> {
-        let (_, digest) = hint.split_once('-').ok_or(AppError::InvalidRequest)?;
+    ) -> Result<(u32, String), Error> {
+        let (_, digest) = hint.split_once('-').ok_or(Error::InvalidRequest)?;
         if let Some(file) = page_files
             .iter()
             .find(|file| matches_digest(&file.id, digest))
@@ -114,7 +114,7 @@ impl GitLab {
                 .decode(move |body| wire::find_file(body, first, search_limit, &digest))
                 .await?;
             if let Some(id) = found {
-                let ordinal = super::ordinal(&id).ok_or(AppError::Unavailable)?;
+                let ordinal = super::ordinal(&id).ok_or(Error::Unavailable)?;
                 return Ok((1 + (ordinal - 1) / u32::from(limit), id));
             }
             let Some(next) = next else {
@@ -122,7 +122,7 @@ impl GitLab {
             };
             page = next;
         }
-        Err(AppError::NotFound)
+        Err(Error::NotFound)
     }
 
     pub(super) async fn path_page(
@@ -131,9 +131,9 @@ impl GitLab {
         project_path: String,
         revision: String,
         cursor: Option<PatchPathCursor>,
-    ) -> Result<PatchPathPage, AppError> {
+    ) -> Result<PatchPathPage, Error> {
         if source.origin() != &self.identity || !safe_path(&project_path) {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
         let (page, after, previous_partial) = cursor.as_ref().map_or((1, None, false), |cursor| {
             (cursor.page, Some(cursor.after.as_str()), cursor.partial)
@@ -141,7 +141,7 @@ impl GitLab {
         if !(1..=MAX_PATCH_FILES / PATHS_PER_PAGE).contains(&page)
             || after.is_some_and(|value| !valid_provider_cursor(value))
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let variables = json!({
             "project": project_path,
@@ -154,26 +154,26 @@ impl GitLab {
             .append_pair("query", PATH_QUERY)
             .append_pair("variables", &variables.to_string());
         let (_, bytes) = self.get(url, MAX_PATH_PAGE_BYTES).await?;
-        let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| AppError::Unavailable)?;
+        let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
         if !reply.errors.is_empty() {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
-        let data = reply.data.ok_or(AppError::Unavailable)?;
+        let data = reply.data.ok_or(Error::Unavailable)?;
         let mr = data
             .project
             .and_then(|project| project.merge_request)
-            .ok_or(AppError::NotFound)?;
+            .ok_or(Error::NotFound)?;
         if mr.iid.parse::<MergeRequestIid>().ok() != Some(source.iid())
             || mr.project_id != source.project_id().get()
         {
-            return Err(AppError::NotFound);
+            return Err(Error::NotFound);
         }
-        let head = git_sha(mr.diff_head_sha.as_deref().ok_or(AppError::Unavailable)?)?;
-        let refs = mr.diff_refs.ok_or(AppError::Unavailable)?;
+        let head = git_sha(mr.diff_head_sha.as_deref().ok_or(Error::Unavailable)?)?;
+        let refs = mr.diff_refs.ok_or(Error::Unavailable)?;
         let revision = revision_from_refs(&source, refs, head, Some(&revision))?;
-        let paths = mr.paths.ok_or(AppError::Unavailable)?;
+        let paths = mr.paths.ok_or(Error::Unavailable)?;
         if paths.nodes.len() > PATHS_PER_PAGE as usize {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let partial = previous_partial
             || paths.overflow
@@ -185,7 +185,7 @@ impl GitLab {
                 .page_info
                 .end_cursor
                 .filter(|value| valid_provider_cursor(value) && Some(value.as_str()) != after)
-                .ok_or(AppError::Unavailable)?;
+                .ok_or(Error::Unavailable)?;
             Some(PatchPathCursor {
                 page: page + 1,
                 after,
@@ -200,7 +200,7 @@ impl GitLab {
             .enumerate()
             .map(|(offset, path)| {
                 if !safe_path(&path.old_path) || !safe_path(&path.new_path) {
-                    return Err(AppError::Unavailable);
+                    return Err(Error::Unavailable);
                 }
                 // This key only nominates a REST page. The REST index checks the actual file identity.
                 let ordinal = (page - 1) * PATHS_PER_PAGE + offset as u32 + 1;
@@ -211,7 +211,7 @@ impl GitLab {
                     lookup_key,
                 })
             })
-            .collect::<Result<Vec<_>, AppError>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
         Ok(PatchPathPage {
             revision,
             items,

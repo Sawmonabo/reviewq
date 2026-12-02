@@ -3,7 +3,7 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 use reviewq_core::hosts::recovery::{NativeFailure, RecoveryKind};
 use reviewq_core::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
 use reviewq_core::notifications::{NativeAttention, NativeOccurrence, TrackedNative};
@@ -26,10 +26,10 @@ impl Codex {
     pub(crate) async fn attention(
         &self,
         target: TrackedNative,
-    ) -> Result<Option<NativeAttention>, AppError> {
+    ) -> Result<Option<NativeAttention>, Error> {
         let thread = match self.bound_history_thread(&target.session).await {
             Ok(thread) => thread,
-            Err(AppError::Unavailable) => return self.without_daemon(target).await,
+            Err(Error::Unavailable) => return self.without_daemon(target).await,
             Err(error) => return Err(error),
         };
         let mut activity = thread.status.activity();
@@ -92,7 +92,7 @@ impl Codex {
             if let Some(activity) = &mut activity
                 && let Some(turn) = latest.filter(|turn| turn.status == "failed")
             {
-                let id = turn.id.parse().map_err(|_| AppError::Unavailable)?;
+                let id = turn.id.parse().map_err(|_| Error::Unavailable)?;
                 if target.known_failure.as_ref() != Some(&id) {
                     let at = turn.completed_at.and_then(|stamp| stamp.checked_mul(1000));
                     let failure = turn.error.as_ref().and_then(|error| {
@@ -170,10 +170,10 @@ impl Codex {
     async fn without_daemon(
         &self,
         target: TrackedNative,
-    ) -> Result<Option<NativeAttention>, AppError> {
+    ) -> Result<Option<NativeAttention>, Error> {
         let thread = target.session.binding.identity().native_id().as_str();
         if matches!(self.connection.reach(), Reach::Bound(_)) {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let profile = self.profile.as_path().to_owned();
         let Some(lifecycle) = tokio::task::spawn_blocking(move || lifecycle_paused(&profile))
@@ -181,7 +181,7 @@ impl Codex {
             .ok()
             .flatten()
         else {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         };
         let socket = self.profile.as_path().join(CONTROL_SOCKET);
         let no_listener = matches!(
@@ -198,7 +198,7 @@ impl Codex {
             .await
             .unwrap_or(false);
         if !free {
-            return Err(AppError::Unavailable);
+            return Err(Error::Unavailable);
         }
         let async_questions = super::super::history::observe_async_questions(
             target.session,

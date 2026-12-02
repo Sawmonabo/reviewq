@@ -1,4 +1,5 @@
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::sources::{ReviewResolution, resolve_review};
 use reviewq_protocol::ids::{ReviewId, SessionKey};
 
@@ -14,7 +15,7 @@ pub(super) async fn resolve(
     entry: &Entry,
     actor: &Actor,
     target: &str,
-) -> Result<ResolvedReview, AppError> {
+) -> Result<ResolvedReview, Error> {
     if let Ok(id) = parse::<ReviewId>(target) {
         match entry
             .store
@@ -22,7 +23,7 @@ pub(super) async fn resolve(
             .await
         {
             Ok(_) => return Ok(ResolvedReview::Review(id, None)),
-            Err(AppError::NotFound) => {}
+            Err(Error::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
@@ -35,10 +36,10 @@ pub(super) async fn resolve(
         ));
     }
     let active = entry.active_source().await?;
-    let source = active.reader.ok_or(AppError::NotFound)?;
+    let source = active.reader.ok_or(Error::NotFound)?;
     let workspace = entry.store.workspace_context(actor.clone()).await?.value;
     if active.revision != workspace.revision {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let resolved = resolve_review(
         entry.store.as_ref(),
@@ -48,7 +49,7 @@ pub(super) async fn resolve(
     )
     .await?;
     if entry.active_source().await?.revision != active.revision {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     match resolved {
         ReviewResolution::Ambiguous(urls) => Ok(ResolvedReview::Alternatives(urls)),
@@ -63,12 +64,12 @@ pub(super) async fn resolve(
 pub(super) fn session(
     resolved: Option<SessionKey>,
     requested: Option<&str>,
-) -> Result<Option<SessionKey>, AppError> {
+) -> Result<Option<SessionKey>, Error> {
     let requested = requested.map(parse::<SessionKey>).transpose()?;
     if let (Some(found), Some(exact)) = (&resolved, &requested)
         && found != exact
     {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     Ok(resolved.or(requested))
 }

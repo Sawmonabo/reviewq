@@ -12,7 +12,9 @@ use tokio::time::timeout;
 
 use super::project_history::{HISTORY_PAGES, catch_up, open_matches};
 use super::{HistoryCandidate, ProjectHistoryStore, ReviewResolution, ReviewSourceReader};
-use crate::access::AppError;
+use crate::Error;
+use crate::access::GITLAB;
+use crate::error::ProblemKind;
 use crate::queue::ReviewSource;
 use crate::workspace::ConfiguredProject;
 
@@ -39,12 +41,16 @@ pub(super) async fn resolve(
     source: &dyn ReviewSourceReader,
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
-) -> Result<ReviewResolution, AppError> {
+) -> Result<ReviewResolution, Error> {
     let saved = AtomicBool::new(false);
     let mut found = match timeout(LOOKUP_TIME, find(store, source, projects, &key, &saved)).await {
         Ok(found) => found.map_err(retryable)?,
-        Err(_) if saved.load(Ordering::Relaxed) => return Err(AppError::Unfinished),
-        Err(_) => return Err(AppError::LookupTooSlow),
+        Err(_) if saved.load(Ordering::Relaxed) => {
+            return Err(Error::Provider(
+                GITLAB.problem(ProblemKind::Unfinished, None),
+            ));
+        }
+        Err(_) => return Err(Error::Provider(GITLAB.problem(ProblemKind::TooSlow, None))),
     };
     // IIDs order the merge requests of one project only, so the answer orders by last update.
     found.sort_by_key(|review| Reverse(review.updated_at_ms));
@@ -52,10 +58,10 @@ pub(super) async fn resolve(
         return found
             .pop()
             .map(ReviewResolution::Found)
-            .ok_or(AppError::NotFound);
+            .ok_or(Error::NotFound);
     }
     if found.is_empty() {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     found
         .iter()
@@ -77,7 +83,7 @@ async fn find(
     projects: Vec<ConfiguredProject>,
     key: &TicketKey,
     saved: &AtomicBool,
-) -> Result<Vec<ReviewSource>, AppError> {
+) -> Result<Vec<ReviewSource>, Error> {
     // Built first and only then polled a few at a time: for a stream that builds them in a
     // closure, the compiler cannot prove the lookup's future may move between threads, as
     // the server needs. One not yet started holds only its arguments.
@@ -145,7 +151,7 @@ async fn stored_matches(
     project: &ConfiguredProject,
     key: &TicketKey,
     saved: &AtomicBool,
-) -> Result<(Vec<ReviewSource>, Vec<HistoryCandidate>), AppError> {
+) -> Result<(Vec<ReviewSource>, Vec<HistoryCandidate>), Error> {
     let caught = catch_up(
         store,
         source,
@@ -160,7 +166,7 @@ async fn stored_matches(
         .project_history_candidates(project.clone(), vec![key.clone()])
         .await?
         // Cleared since this lookup brought it up to date; asking again rebuilds it.
-        .ok_or(AppError::Unfinished)?
+        .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::Unfinished, None)))?
         .into_iter()
         .filter(|candidate| {
             caught
@@ -177,9 +183,9 @@ async fn stored_matches(
 /// GitLab's list can move while a lookup reads it, and the stored history can be cleared while
 /// a lookup saves to it. Asking again answers, so the lookup reports that it has not finished
 /// rather than a conflict with the caller.
-fn retryable(error: AppError) -> AppError {
+fn retryable(error: Error) -> Error {
     match error {
-        AppError::Conflict => AppError::Unfinished,
+        Error::Conflict => Error::Provider(GITLAB.problem(ProblemKind::Unfinished, None)),
         error => error,
     }
 }

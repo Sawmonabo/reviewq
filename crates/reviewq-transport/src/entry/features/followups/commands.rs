@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::Actor;
 use reviewq_core::events::Snapshot;
 use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorRequest, MonitorState, Selection, UpdatePreferences,
@@ -28,7 +29,7 @@ pub(in crate::entry::features) async fn save_preferences(
 ) -> Result<Json<Success<dto::FollowupPreferences>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: dto::PreferencesRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
         .store
         .save_preferences(
@@ -54,7 +55,7 @@ pub(in crate::entry::features) async fn configure(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Receipt, ApiError> {
     let input: dto::ConfigureRequest =
-        serde_json::from_slice(&bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let state = match input.state {
         dto::EnrollmentState::Enabled => MonitorState::Enabled,
         dto::EnrollmentState::Paused => MonitorState::Paused,
@@ -100,7 +101,7 @@ pub(in crate::entry::features) async fn review_now(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Receipt, ApiError> {
     if !entry.sends_allowed {
-        return Err(AppError::Forbidden.into());
+        return Err(Error::Forbidden.into());
     }
     transition(&entry, &headers, &review, &bytes, MonitorCommand::ReviewNow).await
 }
@@ -113,7 +114,7 @@ async fn transition(
     command: MonitorCommand,
 ) -> Result<Receipt, ApiError> {
     let input: dto::MonitorRequest =
-        serde_json::from_slice(bytes).map_err(|_| AppError::InvalidRequest)?;
+        serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)?;
     respond(
         entry,
         headers,
@@ -156,7 +157,7 @@ pub(in crate::entry) async fn execute(
     entry: &Entry,
     actor: Actor,
     input: MonitorRequest,
-) -> Result<Snapshot<MonitorReceipt>, AppError> {
+) -> Result<Snapshot<MonitorReceipt>, Error> {
     let source = entry.active_source().await?.reader;
     execute_monitor_command(entry.store.as_ref(), source.as_deref(), actor, input).await
 }
@@ -179,7 +180,7 @@ pub(in crate::entry) fn selection(thread: dto::Selection) -> Selection {
 
 pub(in crate::entry) fn project_receipt(
     saved: MonitorReceipt,
-) -> Result<dto::MonitorReceipt, AppError> {
+) -> Result<dto::MonitorReceipt, Error> {
     Ok(dto::MonitorReceipt {
         review_id: saved.review.clone(),
         submission_id: saved.submission.clone(),

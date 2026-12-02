@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_protocol::ids::{GitSha, TicketKey};
 
 use super::resolve;
-use crate::access::{AppError, AppFuture};
+use crate::Error;
 use crate::changes::*;
 use crate::git_hosting::{GitLabOrigin, MrIdentity};
 use crate::queue::ReviewSource;
@@ -106,7 +107,10 @@ impl GitLab {
 struct Store(Mutex<(Option<i64>, BTreeMap<u64, i64>)>);
 
 impl ProjectHistoryStore for Store {
-    fn project_history_start(&self, _: ConfiguredProject) -> AppFuture<'_, HistoryStart> {
+    fn project_history_start(
+        &self,
+        _: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<HistoryStart, Error>> {
         let watermark = self.0.lock().expect("the store").0;
         Box::pin(async move {
             Ok(HistoryStart {
@@ -118,7 +122,11 @@ impl ProjectHistoryStore for Store {
         })
     }
 
-    fn save_project_history(&self, _: ConfiguredProject, page: HistoryPage) -> AppFuture<'_, ()> {
+    fn save_project_history(
+        &self,
+        _: ConfiguredProject,
+        page: HistoryPage,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         let mut stored = self.0.lock().expect("the store");
         let reaches = page.from.is_none() || stored.0.is_some();
         if reaches {
@@ -140,7 +148,7 @@ impl ProjectHistoryStore for Store {
             if reaches {
                 Ok(())
             } else {
-                Err(AppError::Conflict)
+                Err(Error::Conflict)
             }
         })
     }
@@ -149,7 +157,7 @@ impl ProjectHistoryStore for Store {
         &self,
         _: ConfiguredProject,
         _: Vec<TicketKey>,
-    ) -> AppFuture<'_, Option<Vec<HistoryCandidate>>> {
+    ) -> BoxFuture<'_, Result<Option<Vec<HistoryCandidate>>, Error>> {
         let stored = self.0.lock().expect("the store");
         let candidates = stored.0.map(|_| {
             stored
@@ -171,7 +179,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         _: ConfiguredProject,
         _: Vec<TicketKey>,
-    ) -> AppFuture<'_, OpenListing> {
+    ) -> BoxFuture<'_, Result<OpenListing, Error>> {
         let reviews = self
             .held()
             .iter()
@@ -193,7 +201,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         _: ConfiguredProject,
         seek: UpdateSeek,
-    ) -> AppFuture<'_, ProjectHistoryPage> {
+    ) -> BoxFuture<'_, Result<ProjectHistoryPage, Error>> {
         let mut held = self.held();
         let mut changed: Vec<_> = held
             .iter()
@@ -237,7 +245,10 @@ impl ReviewSourceReader for GitLab {
         })
     }
 
-    fn project_latest_update(&self, _: ConfiguredProject) -> AppFuture<'_, Option<i64>> {
+    fn project_latest_update(
+        &self,
+        _: ConfiguredProject,
+    ) -> BoxFuture<'_, Result<Option<i64>, Error>> {
         let newest = self.held().iter().map(|held| held.updated_at_ms).max();
         Box::pin(async move { Ok(newest) })
     }
@@ -246,7 +257,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         _: ConfiguredProject,
         candidates: Vec<HistoryCandidate>,
-    ) -> AppFuture<'_, Vec<MatchedReview>> {
+    ) -> BoxFuture<'_, Result<Vec<MatchedReview>, Error>> {
         let held = self.held();
         let verified = candidates
             .iter()
@@ -262,46 +273,53 @@ impl ReviewSourceReader for GitLab {
         Box::pin(async move { Ok(verified) })
     }
 
-    fn verify_checkout(&self, _: ConfiguredProject, _: String) -> AppFuture<'_, ConfiguredProject> {
+    fn verify_checkout(
+        &self,
+        _: ConfiguredProject,
+        _: String,
+    ) -> BoxFuture<'_, Result<ConfiguredProject, Error>> {
         unreachable!()
     }
     fn verify_launch_checkout(
         &self,
         _: ConfiguredProject,
         _: CheckoutBinding,
-    ) -> AppFuture<'_, ()> {
+    ) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
-    fn review(&self, _: MrIdentity) -> AppFuture<'_, ReviewSource> {
+    fn review(&self, _: MrIdentity) -> BoxFuture<'_, Result<ReviewSource, Error>> {
         unreachable!()
     }
     fn trackable_review(
         &self,
         _: Vec<ConfiguredProject>,
         _: String,
-    ) -> AppFuture<'_, UnverifiedTrack> {
+    ) -> BoxFuture<'_, Result<UnverifiedTrack, Error>> {
         unreachable!()
     }
-    fn authenticated_review_head(&self, _: MrIdentity) -> AppFuture<'_, AuthenticatedReviewHead> {
+    fn authenticated_review_head(
+        &self,
+        _: MrIdentity,
+    ) -> BoxFuture<'_, Result<AuthenticatedReviewHead, Error>> {
         unreachable!()
     }
-    fn workflow_snapshot(&self, _: MrIdentity) -> AppFuture<'_, WorkflowSnapshot> {
+    fn workflow_snapshot(&self, _: MrIdentity) -> BoxFuture<'_, Result<WorkflowSnapshot, Error>> {
         unreachable!()
     }
-    fn discovery_evidence(&self, _: MrIdentity) -> AppFuture<'_, DiscoveryEvidence> {
+    fn discovery_evidence(&self, _: MrIdentity) -> BoxFuture<'_, Result<DiscoveryEvidence, Error>> {
         unreachable!()
     }
-    fn reviews(&self, _: ConfiguredProject) -> AppFuture<'_, Vec<ReviewSource>> {
+    fn reviews(&self, _: ConfiguredProject) -> BoxFuture<'_, Result<Vec<ReviewSource>, Error>> {
         unreachable!()
     }
     fn resolve(
         &self,
         _: Vec<ConfiguredProject>,
         _: MergeRequestAddress,
-    ) -> AppFuture<'_, ReviewSource> {
+    ) -> BoxFuture<'_, Result<ReviewSource, Error>> {
         unreachable!()
     }
-    fn named(&self, _: &str) -> Result<ReviewTarget, AppError> {
+    fn named(&self, _: &str) -> Result<ReviewTarget, Error> {
         unreachable!()
     }
     fn rate_pause(&self) -> std::time::Duration {
@@ -310,7 +328,7 @@ impl ReviewSourceReader for GitLab {
 }
 
 impl ChangeSource for GitLab {
-    fn revision(&self, _: MrIdentity) -> AppFuture<'_, PatchRevision> {
+    fn revision(&self, _: MrIdentity) -> BoxFuture<'_, Result<PatchRevision, Error>> {
         unreachable!()
     }
     fn approvals(
@@ -318,7 +336,7 @@ impl ChangeSource for GitLab {
         _: MrIdentity,
         _: Option<GitSha>,
         _: Vec<u64>,
-    ) -> AppFuture<'_, ApprovalView> {
+    ) -> BoxFuture<'_, Result<ApprovalView, Error>> {
         unreachable!()
     }
     fn files(
@@ -329,7 +347,7 @@ impl ChangeSource for GitLab {
         _: u16,
         _: Option<PatchFileSelection>,
         _: Option<PatchPagePreview>,
-    ) -> AppFuture<'_, SourcePage<PatchFile>> {
+    ) -> BoxFuture<'_, Result<SourcePage<PatchFile>, Error>> {
         unreachable!()
     }
     fn selected(
@@ -338,7 +356,7 @@ impl ChangeSource for GitLab {
         _: String,
         _: u32,
         _: Option<String>,
-    ) -> AppFuture<'_, SelectedPatch> {
+    ) -> BoxFuture<'_, Result<SelectedPatch, Error>> {
         unreachable!()
     }
     fn paths(
@@ -347,7 +365,7 @@ impl ChangeSource for GitLab {
         _: String,
         _: String,
         _: Option<PatchPathCursor>,
-    ) -> AppFuture<'_, PatchPathPage> {
+    ) -> BoxFuture<'_, Result<PatchPathPage, Error>> {
         unreachable!()
     }
     fn patch(
@@ -356,27 +374,35 @@ impl ChangeSource for GitLab {
         _: String,
         _: String,
         _: PatchRead,
-    ) -> AppFuture<'_, PatchBytes> {
+    ) -> BoxFuture<'_, Result<PatchBytes, Error>> {
         unreachable!()
     }
-    fn patch_source(&self, _: MrIdentity, _: PatchSourceRequest) -> AppFuture<'_, PatchSourcePage> {
+    fn patch_source(
+        &self,
+        _: MrIdentity,
+        _: PatchSourceRequest,
+    ) -> BoxFuture<'_, Result<PatchSourcePage, Error>> {
         unreachable!()
     }
-    fn search(&self, _: MrIdentity, _: PatchSearchRequest) -> AppFuture<'_, PatchSearchPage> {
+    fn search(
+        &self,
+        _: MrIdentity,
+        _: PatchSearchRequest,
+    ) -> BoxFuture<'_, Result<PatchSearchPage, Error>> {
         unreachable!()
     }
     fn discussions(
         &self,
         _: MrIdentity,
         _: DiscussionPageRequest,
-    ) -> AppFuture<'_, DiscussionPage> {
+    ) -> BoxFuture<'_, Result<DiscussionPage, Error>> {
         unreachable!()
     }
     fn discussion_drafts(
         &self,
         _: MrIdentity,
         _: DiscussionScope,
-    ) -> AppFuture<'_, DiscussionDrafts> {
+    ) -> BoxFuture<'_, Result<DiscussionDrafts, Error>> {
         unreachable!()
     }
     fn discussion_target(
@@ -384,7 +410,7 @@ impl ChangeSource for GitLab {
         _: MrIdentity,
         _: DiscussionScope,
         _: NoteAddress,
-    ) -> AppFuture<'_, DiscussionTarget> {
+    ) -> BoxFuture<'_, Result<DiscussionTarget, Error>> {
         unreachable!()
     }
 }

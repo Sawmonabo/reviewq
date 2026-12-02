@@ -15,8 +15,8 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    AppError, Codex, LeadTarget, NativeWorkflowProof, ThreadStatus, WorkflowHold,
-    WorkflowReadiness, verify_resumed_followup,
+    Codex, Error, LeadTarget, NativeWorkflowProof, ThreadStatus, WorkflowHold, WorkflowReadiness,
+    verify_resumed_followup,
 };
 
 #[tokio::test]
@@ -200,7 +200,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
             .verify_saved_followup(&lead, &saved, &changed)
             .await
             .err(),
-        Some(AppError::StaleRevision)
+        Some(Error::StaleRevision)
     );
     assert_eq!(resumed.load(Ordering::Relaxed), 0);
 
@@ -215,7 +215,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
             .unwrap();
         assert_eq!(
             verify_resumed_followup(&saved, &unproved).err(),
-            Some(AppError::Conflict)
+            Some(Error::Conflict)
         );
     }
     let loaded = codex
@@ -238,8 +238,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
     // The first observation may still meet the closed connection.
     let _ = codex.attention(tracked(true)).await;
-    let unknown =
-        async || codex.attention(tracked(true)).await.err() == Some(AppError::Unavailable);
+    let unknown = async || codex.attention(tracked(true)).await.err() == Some(Error::Unavailable);
     let control = session_dir.with_file_name("app-server-control");
     fs::create_dir(&control).unwrap();
     let listening = UnixListener::bind(control.join("app-server-control.sock")).unwrap();

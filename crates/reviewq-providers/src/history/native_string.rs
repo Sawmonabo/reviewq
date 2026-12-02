@@ -3,21 +3,21 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_core::access::AppError;
+use reviewq_core::Error;
 
 const BLOCK_BYTES: usize = 32 * 1024;
 
-pub(super) fn small(file: &File, field: Range<u64>, bytes: u64) -> Result<String, AppError> {
+pub(super) fn small(file: &File, field: Range<u64>, bytes: u64) -> Result<String, Error> {
     let length = field.end - field.start;
     if length > bytes.saturating_mul(6).saturating_add(2) || bytes > 65_536 {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     let mut raw = vec![0; length as usize];
     file.read_exact_at(&mut raw, field.start)
-        .map_err(|_| AppError::Unavailable)?;
-    let decoded = serde_json::from_slice::<String>(&raw).map_err(|_| AppError::CursorExpired)?;
+        .map_err(|_| Error::Unavailable)?;
+    let decoded = serde_json::from_slice::<String>(&raw).map_err(|_| Error::CursorExpired)?;
     if decoded.len() as u64 != bytes {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     Ok(decoded)
 }
@@ -25,8 +25,8 @@ pub(super) fn small(file: &File, field: Range<u64>, bytes: u64) -> Result<String
 pub(super) fn visit(
     file: &File,
     field: Range<u64>,
-    mut consume: impl FnMut(&str) -> Result<(), AppError>,
-) -> Result<(), AppError> {
+    mut consume: impl FnMut(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
     check_quotes(file, &field)?;
     let mut start = field.start + 1;
     let end = field.end - 1;
@@ -39,13 +39,13 @@ pub(super) fn visit(
     Ok(())
 }
 
-fn check_quotes(file: &File, field: &Range<u64>) -> Result<(), AppError> {
+fn check_quotes(file: &File, field: &Range<u64>) -> Result<(), Error> {
     let mut quote = [0];
     for at in [field.start, field.end - 1] {
         file.read_exact_at(&mut quote, at)
-            .map_err(|_| AppError::Unavailable)?;
+            .map_err(|_| Error::Unavailable)?;
         if quote[0] != b'"' {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
     }
     Ok(())
@@ -69,7 +69,7 @@ impl NativeString {
         key: u16,
         bytes: u64,
         cancel: &AtomicBool,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         Self::prepare_with(file, field, key, bytes, cancel, |_| {})
     }
 
@@ -80,7 +80,7 @@ impl NativeString {
         bytes: u64,
         cancel: &AtomicBool,
         mut consume: impl FnMut(&str),
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, Error> {
         check_quotes(file, &field)?;
         let end = field.end - 1;
         let mut source = field.start + 1;
@@ -96,7 +96,7 @@ impl NativeString {
             source = next;
         }
         if decoded != bytes {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         Ok(Self { key, end, points })
     }
@@ -107,8 +107,8 @@ impl NativeString {
         from: u64,
         end: u64,
         cancel: &AtomicBool,
-        consume: &mut impl FnMut(u64, &str) -> Result<bool, AppError>,
-    ) -> Result<(), AppError> {
+        consume: &mut impl FnMut(u64, &str) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
         let start = self
             .points
             .partition_point(|point| point.decoded <= from)
@@ -135,12 +135,12 @@ fn decode(
     source: u64,
     end: u64,
     scratch: &mut Vec<u8>,
-) -> Result<(u64, String), AppError> {
+) -> Result<(u64, String), Error> {
     let size = (end - source).min(BLOCK_BYTES as u64) as usize;
     scratch.resize(size + 2, 0);
     scratch[0] = b'"';
     file.read_exact_at(&mut scratch[1..=size], source)
-        .map_err(|_| AppError::Unavailable)?;
+        .map_err(|_| Error::Unavailable)?;
     let mut length = size;
     if size == BLOCK_BYTES && source + (size as u64) < end {
         length = 0;
@@ -161,7 +161,7 @@ fn decode(
                 0xc2..=0xdf => 2,
                 0xe0..=0xef => 3,
                 0xf0..=0xf4 => 4,
-                _ => return Err(AppError::CursorExpired),
+                _ => return Err(Error::CursorExpired),
             };
             if count > remaining.len() {
                 break;
@@ -170,17 +170,17 @@ fn decode(
         }
     }
     if length == 0 {
-        return Err(AppError::CursorExpired);
+        return Err(Error::CursorExpired);
     }
     scratch[length + 1] = b'"';
     let text = serde_json::from_slice::<String>(&scratch[..length + 2])
-        .map_err(|_| AppError::CursorExpired)?;
+        .map_err(|_| Error::CursorExpired)?;
     Ok((source + length as u64, text))
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), AppError> {
+fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
     if cancel.load(Ordering::Relaxed) {
-        return Err(AppError::Unavailable);
+        return Err(Error::Unavailable);
     }
     Ok(())
 }

@@ -4,7 +4,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_core::access::{Actor, ActorScope, AppError};
+use reviewq_core::Error;
+use reviewq_core::access::{Actor, ActorScope};
 use reviewq_core::history::HistoryBookmark;
 use reviewq_core::hosts::identity::{HostProvider, NativeIdentity};
 use reviewq_core::hosts::{
@@ -52,7 +53,7 @@ pub(super) async fn read(
     run: RunId,
     session: SessionKey,
     request: Option<String>,
-) -> Result<dto::FormsResponse, AppError> {
+) -> Result<dto::FormsResponse, Error> {
     validate_request(request.as_deref())?;
     let stored = entry
         .store
@@ -116,11 +117,11 @@ pub(super) async fn read(
         .value
         != stored.value
     {
-        return Err(AppError::StaleRevision);
+        return Err(Error::StaleRevision);
     }
     let available = host.is_some() || !forms.is_empty();
     if available && request.is_some() && forms.is_empty() {
-        return Err(AppError::NotFound);
+        return Err(Error::NotFound);
     }
     let items = forms
         .into_iter()
@@ -153,8 +154,7 @@ pub(super) async fn answer(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<dto::AnswerResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let input =
-        serde_json::from_slice::<dto::Answer>(&bytes).map_err(|_| AppError::InvalidRequest)?;
+    let input = serde_json::from_slice::<dto::Answer>(&bytes).map_err(|_| Error::InvalidRequest)?;
     Ok(Json(
         respond(
             &entry,
@@ -188,9 +188,9 @@ pub(super) async fn respond(
     run: RunId,
     session: SessionKey,
     input: Submission,
-) -> Result<dto::AnswerResponse, AppError> {
+) -> Result<dto::AnswerResponse, Error> {
     if !entry.sends_allowed {
-        return Err(AppError::Forbidden);
+        return Err(Error::Forbidden);
     }
     validate_request(Some(&input.request))?;
     let stored = entry
@@ -210,11 +210,11 @@ pub(super) async fn respond(
             .pop()
     } else {
         if input.address.is_none() || !matches!(actor.scope(), ActorScope::LocalOperator) {
-            return Err(AppError::Forbidden);
+            return Err(Error::Forbidden);
         }
         None
     };
-    let host = question_port(entry, identity).ok_or(AppError::Unavailable)?;
+    let host = question_port(entry, identity).ok_or(Error::Unavailable)?;
     let answers = input
         .answers
         .into_iter()
@@ -250,7 +250,7 @@ async fn respond_async(
     actor: Actor,
     answer: QuestionAnswer,
     evidence: ObservedAsyncQuestion,
-) -> Result<QuestionForm, AppError> {
+) -> Result<QuestionForm, Error> {
     answer.check_address(
         &evidence.key.request,
         &evidence.key.turn,
@@ -283,9 +283,9 @@ async fn respond_async(
         .file_history
         .prove_async_question(session.clone(), evidence.clone())
         .await?
-        .ok_or(AppError::Unavailable)?;
+        .ok_or(Error::Unavailable)?;
     if form.state != QuestionStatus::Pending {
-        return Err(AppError::PreconditionFailed);
+        return Err(Error::PreconditionFailed);
     }
     let body = answer.async_body(&form)?;
     form.state = entry
@@ -302,7 +302,7 @@ fn project(
     value: QuestionForm,
     can_answer: bool,
     local_operator: bool,
-) -> Result<dto::Form, AppError> {
+) -> Result<dto::Form, Error> {
     let locator = value
         .locator
         .map(|locator| {
@@ -320,9 +320,9 @@ fn project(
     Ok(dto::Form {
         run_id: run.clone(),
         session_key: session.clone(),
-        request_id: ResourceId::new(&value.request).map_err(|_| AppError::Internal)?,
+        request_id: ResourceId::new(&value.request).map_err(|_| Error::Internal)?,
         turn_id: value.turn.clone(),
-        item_id: TranscriptItemId::new(value.item.as_str()).map_err(|_| AppError::Internal)?,
+        item_id: TranscriptItemId::new(value.item.as_str()).map_err(|_| Error::Internal)?,
         blocking: value.blocking,
         mode: match value.mode {
             QuestionMode::Native => reviewq_protocol::api::sessions::QuestionMode::Native,
@@ -375,9 +375,9 @@ fn question_port<'a>(entry: &'a Entry, identity: &NativeIdentity) -> Option<&'a 
     port.supports_questions(identity).then_some(port)
 }
 
-fn validate_request(request: Option<&str>) -> Result<(), AppError> {
+fn validate_request(request: Option<&str>) -> Result<(), Error> {
     if request.is_some_and(|value| ResourceId::new(value).is_err()) {
-        return Err(AppError::InvalidRequest);
+        return Err(Error::InvalidRequest);
     }
     Ok(())
 }

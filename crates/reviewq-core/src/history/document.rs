@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use reviewq_protocol::ids::ReportHash;
 
-use crate::access::AppError;
+use crate::Error;
 use crate::reading::table::paged::{self, TablePage};
 use crate::reports::{
     ArtifactStats, DisplayFallback, DisplayIndex, DisplayLayout, DisplayWindowBlock, HtmlRendering,
@@ -184,20 +184,20 @@ impl Index {
     pub fn read(
         &self,
         query: Query,
-        mut read: impl FnMut(Range<u64>) -> Result<Vec<u8>, AppError>,
-    ) -> Result<Window, AppError> {
+        mut read: impl FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
+    ) -> Result<Window, Error> {
         let Query { position, expected } = query;
         if expected
             .as_ref()
             .is_some_and(|expected| *expected != self.hash)
         {
-            return Err(AppError::CursorExpired);
+            return Err(Error::CursorExpired);
         }
         let offset = match position {
             Position::AtByte(offset) => offset,
             Position::Canonical => {
                 if !self.canonical {
-                    return Err(AppError::InvalidRequest);
+                    return Err(Error::InvalidRequest);
                 }
                 let bytes = 0..self.bytes;
                 let markdown = decode(read(bytes.clone())?)?;
@@ -213,14 +213,14 @@ impl Index {
             }
         };
         if offset > self.bytes {
-            return Err(AppError::InvalidRequest);
+            return Err(Error::InvalidRequest);
         }
         let (bounds, result) = match &self.layout {
             DisplayIndex::Indexed(layout) if !self.pages.is_empty() => {
                 self.read_page(layout, offset, &mut read)?
             }
             DisplayIndex::Fallback(reason) => self.read_source(offset, *reason, &mut read)?,
-            DisplayIndex::Indexed(_) => return Err(AppError::Unavailable),
+            DisplayIndex::Indexed(_) => return Err(Error::Unavailable),
         };
         Ok(Window {
             hash: self.hash.clone(),
@@ -237,8 +237,8 @@ impl Index {
         &self,
         offset: u64,
         reason: DisplayFallback,
-        read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, AppError>,
-    ) -> Result<(Bounds, WindowResult), AppError> {
+        read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
+    ) -> Result<(Bounds, WindowResult), Error> {
         let mut bounds = self.source.page(offset);
         if let Some(table) = &self.table {
             let in_table = table.start <= offset && offset < table.end
@@ -293,8 +293,8 @@ impl Index {
         &self,
         layout: &DisplayLayout,
         offset: u64,
-        read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, AppError>,
-    ) -> Result<(Bounds, WindowResult), AppError> {
+        read: &mut impl FnMut(Range<u64>) -> Result<Vec<u8>, Error>,
+    ) -> Result<(Bounds, WindowResult), Error> {
         let page = self
             .pages
             .partition_point(|range| u64::from(layout.blocks[range.end - 1].byte_end) <= offset)
@@ -313,10 +313,7 @@ impl Index {
         for span in &layout.blocks[indices] {
             let from = (u64::from(span.byte_start) - bytes.start) as usize;
             let to = (u64::from(span.byte_end) - bytes.start) as usize;
-            let markdown = piece
-                .get(from..to)
-                .ok_or(AppError::CursorExpired)?
-                .to_owned();
+            let markdown = piece.get(from..to).ok_or(Error::CursorExpired)?.to_owned();
             blocks.push(DisplayWindowBlock {
                 span: span.clone(),
                 markdown,
@@ -362,6 +359,6 @@ fn admitted(text: &str) -> bool {
     .is_ok()
 }
 
-fn decode(bytes: Vec<u8>) -> Result<String, AppError> {
-    String::from_utf8(bytes).map_err(|_| AppError::CursorExpired)
+fn decode(bytes: Vec<u8>) -> Result<String, Error> {
+    String::from_utf8(bytes).map_err(|_| Error::CursorExpired)
 }
