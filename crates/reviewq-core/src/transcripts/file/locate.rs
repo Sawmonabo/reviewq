@@ -215,25 +215,9 @@ pub fn check(
 
 /// Opens `rel` beneath `root` without following a link, when both are the user's own.
 pub fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, Error> {
-    let root = secure::openat2(
-        secure::CWD,
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map(File::from)
-    .map_err(|error| fs_error(error.into()))?;
-    let file = match secure::openat2(
-        &root,
-        rel,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(fs_error(error.into())),
+    let root = open_root(root).map_err(fs_error)?;
+    let Some(file) = open_under(&root, rel).map_err(fs_error)? else {
+        return Ok(None);
     };
     let owner = rustix::process::getuid().as_raw();
     let metadata = file.metadata().map_err(fs_error)?;
@@ -246,6 +230,14 @@ pub fn source_file(root: &Path, rel: &Path) -> Result<Option<File>, Error> {
     Ok(Some(file))
 }
 
+/// Whether the folder a transcript row names is the binding's, as written or once resolved.
+pub fn same_cwd(record: &IdentityRecord, binding: &AgentBinding) -> bool {
+    record.cwd.as_deref().is_some_and(|path| {
+        path == binding.cwd().as_path()
+            || path.canonicalize().ok().as_deref() == Some(binding.cwd().as_path())
+    })
+}
+
 /// The error of a failed file read, as the transcript reports it.
 pub fn fs_error(error: io::Error) -> Error {
     match error.raw_os_error() {
@@ -255,6 +247,35 @@ pub fn fs_error(error: io::Error) -> Error {
             io::ErrorKind::PermissionDenied => Error::Forbidden,
             _ => Error::Unavailable,
         },
+    }
+}
+
+/// Opens the folder at `path` without following a link on the way.
+fn open_root(path: &Path) -> io::Result<File> {
+    secure::openat2(
+        secure::CWD,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
+}
+
+/// Opens the file at `relative` beneath the open folder `root` without leaving it, following
+/// a link or waiting on a pipe; `None` when nothing is there.
+fn open_under(root: &File, relative: &Path) -> io::Result<Option<File>> {
+    match secure::openat2(
+        root,
+        relative,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    ) {
+        Ok(fd) => Ok(Some(File::from(fd))),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

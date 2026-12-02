@@ -9,6 +9,7 @@ use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
 
+use reviewq_core::transcripts::file::records::{ReadMode, Window};
 use reviewq_core::transcripts::file::{locate, position, reader, records};
 
 use super::format::CLAUDE;
@@ -68,13 +69,16 @@ pub(crate) fn claude_confirm_prompt(
         if next <= offset {
             return Err(Error::Unavailable);
         }
-        if let Some(item) = records::project(
+        if let Ok(Some(item)) = records::read_record(
             &CLAUDE,
             reader::input(&source.file, offset, next, cancelled),
             &source.session_id,
             None,
-            0,
-            MAX_NATIVE_PROMPT_BYTES + 1,
+            ReadMode::Window(Window {
+                start: 0,
+                limit: MAX_NATIVE_PROMPT_BYTES + 1,
+                part: None,
+            }),
         ) && item.kind == VisibleKind::User
         {
             if item.id != *entry

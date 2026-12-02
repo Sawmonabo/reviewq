@@ -15,13 +15,13 @@ use reviewq_core::actor::Actor;
 pub(super) use reviewq_core::markdown::drawing_digest as digest;
 use reviewq_core::markdown::{DRAWING_RECIPE, mermaid_sources};
 use reviewq_core::reports::DrawingOutput;
+use reviewq_core::transcripts::ContentRequest;
 use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
 use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::error::ApiPath as Path;
-use super::history::{ContentQuery, drawing_source, read_content};
 use super::pages::parse;
 use super::{ApiError, Entry};
 
@@ -343,29 +343,34 @@ async fn authorized(entry: &Entry, actor: Actor, owner: &Owner, hash: &str) -> R
             window,
         } => {
             let markdown = if let Some(window) = window {
-                drawing_source(
-                    entry,
-                    actor,
-                    parse(run)?,
-                    parse(session)?,
-                    source,
-                    window.byte_start,
-                    parse(&window.sha256)?,
-                )
-                .await?
+                entry
+                    .core
+                    .transcripts()
+                    .drawing_source(
+                        &entry.transcripts,
+                        actor,
+                        (parse(run)?, parse(session)?),
+                        source,
+                        window.byte_start,
+                        parse(&window.sha256)?,
+                    )
+                    .await?
             } else {
-                let reply = read_content(
-                    entry,
-                    actor,
-                    parse(run)?,
-                    parse(session)?,
-                    ContentQuery {
-                        reference: source.clone(),
-                        cursor: None,
-                    },
-                    64 * 1024,
-                )
-                .await?;
+                let reply = entry
+                    .core
+                    .transcripts()
+                    .content(
+                        &entry.transcripts,
+                        actor,
+                        parse(run)?,
+                        parse(session)?,
+                        ContentRequest {
+                            reference: source.clone(),
+                            cursor: None,
+                        },
+                        64 * 1024,
+                    )
+                    .await?;
                 if !reply.data.complete || reply.data.reset {
                     return Err(Error::CursorExpired);
                 }

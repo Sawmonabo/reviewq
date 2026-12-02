@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::sessions::questions as dto;
 use reviewq_protocol::ids::{
     InputId, ReceiptId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
 };
@@ -22,6 +23,28 @@ pub struct Question {
     pub allows_other: bool,
     pub secret: bool,
     pub multi_select: bool,
+}
+
+impl From<&Question> for dto::Question {
+    fn from(value: &Question) -> Self {
+        Self {
+            id: value.id.clone(),
+            header: value.header.clone(),
+            question: value.prompt.clone(),
+            options: value
+                .options
+                .iter()
+                .map(|option| dto::Choice {
+                    label: option.label.clone(),
+                    description: option.description.clone(),
+                    preview: option.preview.clone(),
+                })
+                .collect(),
+            is_other: value.allows_other,
+            is_secret: value.secret,
+            multi_select: value.multi_select,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

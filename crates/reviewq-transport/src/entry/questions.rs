@@ -9,12 +9,13 @@ use reviewq_core::Error;
 use reviewq_core::actor::{Actor, ActorScope};
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::hosts::{
-    ObservedAsyncQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
+    ObservedAsyncQuestion, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
     QuestionStatus,
 };
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::transcripts::Bookmark;
+use reviewq_core::transcripts::navigation::item_reference;
 use reviewq_protocol::api::sessions::{QuestionState, questions as dto};
 use reviewq_protocol::ids::{
     InputId, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId, TurnId,
@@ -23,7 +24,7 @@ use serde::Deserialize;
 
 use super::error::{ApiBytes, ApiPath as Path, ApiQuery as Query};
 use super::pages::{parse, success};
-use super::{ApiError, Entry, history};
+use super::{ApiError, Entry};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -305,7 +306,7 @@ fn project(
     let locator = value
         .locator
         .map(|locator| {
-            history::entry_locator(
+            item_reference(
                 core,
                 run,
                 session,
@@ -341,29 +342,9 @@ fn project(
             QuestionStatus::Unavailable => QuestionState::Unavailable,
             QuestionStatus::Uncertain => QuestionState::Uncertain,
         },
-        questions: value.questions.iter().map(project_question).collect(),
+        questions: value.questions.iter().map(dto::Question::from).collect(),
         locator,
     })
-}
-
-pub(super) fn project_question(value: &Question) -> dto::Question {
-    dto::Question {
-        id: value.id.clone(),
-        header: value.header.clone(),
-        question: value.prompt.clone(),
-        options: value
-            .options
-            .iter()
-            .map(|option| dto::Choice {
-                label: option.label.clone(),
-                description: option.description.clone(),
-                preview: option.preview.clone(),
-            })
-            .collect(),
-        is_other: value.allows_other,
-        is_secret: value.secret,
-        multi_select: value.multi_select,
-    }
 }
 
 fn question_port<'a>(entry: &'a Entry, identity: &AgentIdentity) -> Option<&'a dyn AgentQuestions> {

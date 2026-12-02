@@ -9,6 +9,7 @@ use reviewq_protocol::tools::Tool;
 use serde::Deserialize;
 use serde_json::Value;
 
+use reviewq_core::transcripts::file::records::{ReadMode, Window};
 use reviewq_core::transcripts::file::{FileSource, locate, position, reader, records};
 
 use super::format::CLAUDE;
@@ -224,14 +225,18 @@ fn user_entry(
     end: u64,
     cancelled: &AtomicBool,
 ) -> Option<InputId> {
-    let row = records::project(
+    let row = records::read_record(
         &CLAUDE,
         reader::input(&source.file, start, end, cancelled),
         &source.session_id,
         None,
-        0,
-        0,
-    )?;
+        ReadMode::Window(Window {
+            start: 0,
+            limit: 0,
+            part: None,
+        }),
+    )
+    .ok()??;
     (row.kind == VisibleKind::User).then_some(row.id)
 }
 

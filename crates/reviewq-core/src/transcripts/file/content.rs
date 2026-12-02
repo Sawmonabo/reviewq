@@ -1,16 +1,15 @@
-use std::collections::HashMap;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::tools::deadlines::LONG;
+use reviewq_utils::idle_cache::{Boundary, IdleCache};
 use reviewq_utils::wait;
-use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 
-use super::{FileSource, position, read, reader, records};
+use super::records::{self, ReadMode};
+use super::{Cancel, FileSource, position, read, reader};
 use crate::Error;
 use crate::transcripts::content::{Content, FileContentRef};
 
@@ -19,9 +18,11 @@ const BLOCK: usize = 16 * 1024;
 const RETAIN_FOR: Duration = Duration::from_secs(20);
 
 type Key = (SessionKey, FileContentRef);
+type Slot = Arc<AsyncMutex<Option<Read>>>;
 
 pub struct Streams {
-    active: Mutex<HashMap<Key, Slot>>,
+    /// A stream is kept while it was used within `RETAIN_FOR` or while a reader holds it.
+    active: Mutex<IdleCache<Key, Slot>>,
     /// One per stream being read. A reader holds one while it reads, so a reader that holds
     /// one always finds a free place or a stream no one else is reading.
     readers: Arc<Semaphore>,
@@ -30,15 +31,10 @@ pub struct Streams {
 impl Default for Streams {
     fn default() -> Self {
         Self {
-            active: Mutex::default(),
+            active: Mutex::new(IdleCache::new(MAX_STREAMS, RETAIN_FOR, Boundary::KeepBelow)),
             readers: Arc::new(Semaphore::new(MAX_STREAMS)),
         }
     }
-}
-
-struct Slot {
-    touched: Instant,
-    read: Arc<AsyncMutex<Option<Read>>>,
 }
 
 impl Streams {
@@ -64,7 +60,7 @@ impl Streams {
         });
         if !can_continue {
             current.take();
-            *current = Some(Read::start(source, reference, offset, None).await?);
+            *current = Some(Read::start(source, reference, offset).await?);
         }
         let read = current.as_mut().ok_or(Error::Internal)?;
         let result = read.next(offset, limit).await;
@@ -74,26 +70,18 @@ impl Streams {
         result
     }
 
-    fn slot(&self, key: Key) -> Result<Arc<AsyncMutex<Option<Read>>>, Error> {
+    fn slot(&self, key: Key) -> Result<Slot, Error> {
+        let in_use = |slot: &Slot| Arc::strong_count(slot) > 1;
         let mut active = self.active.lock().map_err(|_| Error::Internal)?;
-        active.retain(|_, slot| {
-            slot.touched.elapsed() < RETAIN_FOR || Arc::strong_count(&slot.read) > 1
-        });
-        if !active.contains_key(&key) && active.len() >= MAX_STREAMS {
-            let oldest = active
-                .iter()
-                .filter(|(_, slot)| Arc::strong_count(&slot.read) == 1)
-                .min_by_key(|(_, slot)| slot.touched)
-                .map(|(key, _)| key.clone())
-                .ok_or(Error::Internal)?;
-            active.remove(&oldest);
+        active.expire(Instant::now(), in_use);
+        if let Some(slot) = active.get(&key).cloned() {
+            active.touch(&key, Instant::now());
+            return Ok(slot);
         }
-        let slot = active.entry(key).or_insert_with(|| Slot {
-            touched: Instant::now(),
-            read: Arc::new(AsyncMutex::new(None)),
-        });
-        slot.touched = Instant::now();
-        Ok(slot.read.clone())
+        let slot = active
+            .insert(key, Arc::new(AsyncMutex::new(None)), Instant::now(), in_use)
+            .map_err(|_| Error::Internal)?;
+        Ok(slot.clone())
     }
 }
 
@@ -104,13 +92,8 @@ struct Read {
     buffer: Vec<u8>,
     output: mpsc::Receiver<Result<Vec<u8>, Error>>,
     previous: Option<(u64, usize, Content)>,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Drop for Read {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
+    /// Stops the blocking read when the stream goes.
+    _cancel: Cancel,
 }
 
 impl Read {
@@ -118,14 +101,12 @@ impl Read {
         source: FileSource,
         reference: FileContentRef,
         offset: u64,
-        expected_record: Option<[u8; 32]>,
     ) -> Result<Self, Error> {
         let generation = reference.generation.clone();
         let (metadata, ready) = oneshot::channel();
         let (publish, output) = mpsc::channel(2);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let mut guard = CancelOnDrop(Some(cancelled.clone()));
-        let cancel = cancelled.clone();
+        let stop = Cancel::new();
+        let cancel = stop.flag();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let prepared = match read::content_source(&source, &reference, &cancel) {
@@ -156,22 +137,19 @@ impl Read {
                 prepared.end,
                 &cancel,
             );
-            let mut digest = expected_record.map(|_| Sha256::new());
-            let input = Hashing {
-                inner: input,
-                digest: digest.as_mut(),
-            };
-            let observed = records::stream_body(
+            let observed = records::read_record(
                 source.format,
                 input,
                 &source.session_id,
                 source.root_session.as_ref(),
-                prepared.field,
-                &mut write,
+                ReadMode::Stream {
+                    field: prepared.field,
+                    out: &mut write,
+                },
             );
-            if observed.is_some_and(|record| record.id == reference.entry)
+            if observed
+                .is_ok_and(|record| record.is_some_and(|record| record.id == reference.entry))
                 && write.seen == prepared.bytes
-                && digest.map(|hash| <[u8; 32]>::from(hash.finalize())) == expected_record
                 && read::verify_content(&source, &reference).is_ok()
             {
                 let _ = write.flush();
@@ -180,7 +158,6 @@ impl Read {
             }
         });
         let length = ready.await.map_err(|_| Error::Unavailable)??;
-        guard.0.take();
         Ok(Self {
             generation,
             at: offset,
@@ -188,7 +165,7 @@ impl Read {
             buffer: Vec::new(),
             output,
             previous: None,
-            cancelled,
+            _cancel: stop,
         })
     }
 
@@ -223,30 +200,6 @@ impl Read {
             self.buffer.extend(part);
         }
         Ok(())
-    }
-}
-
-struct Hashing<'a, R> {
-    inner: R,
-    digest: Option<&'a mut Sha256>,
-}
-
-impl<R: io::Read> io::Read for Hashing<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let length = self.inner.read(buffer)?;
-        if let Some(digest) = self.digest.as_mut() {
-            digest.update(&buffer[..length]);
-        }
-        Ok(length)
-    }
-}
-
-struct CancelOnDrop(Option<Arc<AtomicBool>>);
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if let Some(cancel) = &self.0 {
-            cancel.store(true, Ordering::Relaxed);
-        }
     }
 }
 

@@ -136,175 +136,65 @@ pub struct Message {
     pub agent_wait: bool,
 }
 
-pub fn project(
-    format: &dyn TranscriptFormat,
-    input: impl Read,
-    native: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
-    offset: u64,
-    limit: usize,
-) -> Option<Record> {
-    project_window(
-        format,
-        input,
-        native,
-        root_session,
-        Window {
-            start: offset,
-            limit,
-            part: None,
-        },
-    )
+/// How `read_record` reads one row, and what it keeps of the row's body.
+pub enum ReadMode<'a> {
+    /// The text within the window, at most `MAX_PARTS` parts; a row that cannot be read is
+    /// no record.
+    Window(Window),
+    /// The body field written to `out`; a row that cannot be read, or a wait detail of
+    /// another turn, is no record.
+    Stream {
+        field: BodyField,
+        out: &'a mut dyn Write,
+    },
+    /// The parts from `first`, each with a 256-byte preview; a row that cannot be read is
+    /// no record.
+    Parts { first: u16 },
+    /// Bounded field identities and lengths, without retaining body bytes.
+    Search,
+    /// Only original Markdown strings. A structured tool body can share this JSONL record
+    /// without ever being decoded as a display body here.
+    Document { part: Option<u16> },
 }
 
-pub fn project_window(
+/// One transcript row read through the agent's format for `mode`.
+pub fn read_record(
     format: &dyn TranscriptFormat,
     input: impl Read,
     native: &AgentSessionId,
     root_session: Option<&AgentSessionId>,
-    window: Window,
-) -> Option<Record> {
-    project_to(
-        format,
-        input,
-        native,
-        root_session,
-        window,
-        &mut BodySink {
-            field: BodyField::Text,
-            target: None,
-            parts_from: 0,
-            parts_limit: MAX_PARTS,
-            document: false,
-        },
-    )
-    .ok()
-    .flatten()
-}
-
-pub fn stream_body(
-    format: &dyn TranscriptFormat,
-    input: impl Read,
-    native: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
-    field: BodyField,
-    output: &mut dyn Write,
-) -> Option<Record> {
-    let mut sink = BodySink {
-        field,
-        target: Some(output),
-        parts_from: 0,
-        parts_limit: MAX_PARTS,
-        document: false,
+    mode: ReadMode<'_>,
+) -> Result<Option<Record>, Error> {
+    let whole = |part| Window {
+        start: 0,
+        limit: 0,
+        part,
     };
-    let record = project_to(
-        format,
-        input,
-        native,
-        root_session,
-        Window {
-            start: 0,
-            limit: 0,
-            part: None,
-        },
-        &mut sink,
-    )
-    .ok()??;
-    if let BodyField::WaitDetail(turn, body) = &sink.field {
-        if !record.agent_wait || record.turn.as_ref() != Some(turn) {
-            return None;
+    let (window, mut sink, lenient) = match mode {
+        ReadMode::Stream { field, out } => {
+            return Ok(read_body(format, input, native, root_session, field, out));
         }
-        sink.target?.write_all(body).ok()?;
+        ReadMode::Window(window) => (window, text_sink(0, MAX_PARTS, false), true),
+        ReadMode::Parts { first } => (
+            Window {
+                start: 0,
+                limit: 256,
+                part: None,
+            },
+            text_sink(first, MAX_PARTS, false),
+            true,
+        ),
+        ReadMode::Search => (whole(None), text_sink(0, 16_384, false), false),
+        ReadMode::Document { part } => (whole(part), text_sink(0, 16_384, true), false),
+    };
+    let record = read_into(format, input, native, root_session, window, &mut sink);
+    if lenient {
+        return Ok(record.ok().flatten());
     }
-    Some(record)
+    record
 }
 
-pub fn project_parts(
-    format: &dyn TranscriptFormat,
-    input: impl Read,
-    native: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
-    first: u16,
-) -> Option<Record> {
-    project_to(
-        format,
-        input,
-        native,
-        root_session,
-        Window {
-            start: 0,
-            limit: 256,
-            part: None,
-        },
-        &mut BodySink {
-            field: BodyField::Text,
-            target: None,
-            parts_from: first,
-            parts_limit: MAX_PARTS,
-            document: false,
-        },
-    )
-    .ok()
-    .flatten()
-}
-
-/// Keep bounded field identities and lengths, without retaining body bytes.
-pub fn project_search(
-    format: &dyn TranscriptFormat,
-    input: impl Read,
-    native: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
-) -> Result<Option<Record>, Error> {
-    project_to(
-        format,
-        input,
-        native,
-        root_session,
-        Window {
-            start: 0,
-            limit: 0,
-            part: None,
-        },
-        &mut BodySink {
-            field: BodyField::Text,
-            target: None,
-            parts_from: 0,
-            parts_limit: 16_384,
-            document: false,
-        },
-    )
-}
-
-/// Locate only original Markdown strings. A structured tool body can share
-/// this JSONL record without ever being decoded as a display body here.
-pub fn project_document(
-    format: &dyn TranscriptFormat,
-    input: impl Read,
-    native: &AgentSessionId,
-    root_session: Option<&AgentSessionId>,
-    part: Option<u16>,
-) -> Result<Option<Record>, Error> {
-    project_to(
-        format,
-        input,
-        native,
-        root_session,
-        Window {
-            start: 0,
-            limit: 0,
-            part,
-        },
-        &mut BodySink {
-            field: BodyField::Text,
-            target: None,
-            parts_from: 0,
-            parts_limit: 16_384,
-            document: true,
-        },
-    )
-}
-
-fn project_to(
+fn read_into(
     format: &dyn TranscriptFormat,
     input: impl Read,
     native: &AgentSessionId,
@@ -545,4 +435,51 @@ fn block<R: Read>(
         item.parts.push(part);
     }
     Ok(())
+}
+
+fn read_body(
+    format: &dyn TranscriptFormat,
+    input: impl Read,
+    native: &AgentSessionId,
+    root_session: Option<&AgentSessionId>,
+    field: BodyField,
+    output: &mut dyn Write,
+) -> Option<Record> {
+    let mut sink = BodySink {
+        field,
+        target: Some(output),
+        parts_from: 0,
+        parts_limit: MAX_PARTS,
+        document: false,
+    };
+    let record = read_into(
+        format,
+        input,
+        native,
+        root_session,
+        Window {
+            start: 0,
+            limit: 0,
+            part: None,
+        },
+        &mut sink,
+    )
+    .ok()??;
+    if let BodyField::WaitDetail(turn, body) = &sink.field {
+        if !record.agent_wait || record.turn.as_ref() != Some(turn) {
+            return None;
+        }
+        sink.target?.write_all(body).ok()?;
+    }
+    Some(record)
+}
+
+fn text_sink(parts_from: u16, parts_limit: u16, document: bool) -> BodySink<'static> {
+    BodySink {
+        field: BodyField::Text,
+        target: None,
+        parts_from,
+        parts_limit,
+        document,
+    }
 }

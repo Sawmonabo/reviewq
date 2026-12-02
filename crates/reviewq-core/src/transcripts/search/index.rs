@@ -20,7 +20,7 @@ use crate::transcripts::content::FileContentRef;
 use crate::transcripts::document::MAX_INDEX_BYTES;
 use crate::transcripts::file::documents::Documents;
 use crate::transcripts::file::reader::{self, Lines};
-use crate::transcripts::file::records::{self, StringSpan};
+use crate::transcripts::file::records::{self, ReadMode, StringSpan};
 use crate::transcripts::file::{Cancel, FileSource, json_string, position};
 use crate::transcripts::tools::stream_value;
 use crate::{Core, Error};
@@ -327,11 +327,12 @@ fn index_record(
         hash: prefix,
     };
     let record = if bytes <= MAX_RECORD_WORK {
-        records::project_search(
+        records::read_record(
             source.format,
             &mut input,
             &source.session_id,
             source.root_session.as_ref(),
+            ReadMode::Search,
         )
     } else {
         Err(Error::PayloadTooLarge)

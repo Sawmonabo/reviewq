@@ -19,6 +19,7 @@ use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
+use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::AsyncQuestionReads;
@@ -120,9 +121,9 @@ pub(super) struct Entry {
     claude_sessions: Arc<dyn AgentSessions>,
     /// Who made a Codex tool call.
     codex_sessions: Arc<dyn AgentSessions>,
-    file_transcripts: Arc<FileTranscripts>,
+    /// The transcript reads: the agent's file, the live transcript and the change watchers.
+    transcripts: reviewq_core::transcripts::State,
     async_questions: Arc<dyn AsyncQuestionReads>,
-    history_watches: history::Watchers,
     workflow: WorkflowIntegration,
     drawings: diagrams::Cache,
     terminal: Arc<dyn NativeTerminal>,
@@ -208,6 +209,10 @@ pub fn router(
     async_questions: Arc<dyn AsyncQuestionReads>,
     runtime: ServiceRuntime<'_>,
 ) -> Result<Router, Error> {
+    let transcripts = reviewq_core::transcripts::State::new(
+        file_transcripts,
+        host.clone().map(|host| host as Arc<dyn LiveTranscript>),
+    );
     let entry = Arc::new(Entry {
         store,
         core: runtime.core,
@@ -228,9 +233,8 @@ pub fn router(
         claude_interrupt: runtime.claude_interrupt,
         claude_sessions: runtime.claude_sessions,
         codex_sessions: runtime.codex_sessions,
-        file_transcripts,
+        transcripts,
         async_questions,
-        history_watches: history::Watchers::default(),
         workflow: runtime.workflow,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
         terminal: runtime.terminal,

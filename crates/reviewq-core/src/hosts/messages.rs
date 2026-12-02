@@ -1,7 +1,10 @@
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{
-    InputId, MessageId, ReceiptId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
+    InputId, MessageId, ReceiptId, ReportHash, ResourceId, RunId, SessionKey, SubmissionId, TurnId,
 };
+use sha2::{Digest, Sha256};
 
 use super::DeliveryState;
 use crate::Error;
@@ -65,4 +68,20 @@ pub trait MessageHistoryStore: Send + Sync {
         after: Option<MessagePosition>,
         limit: u16,
     ) -> BoxFuture<'_, Result<Snapshot<MessageHistory>, Error>>;
+}
+
+/// The ID the browser and the transcript show for a message, made from its correlation with
+/// the agent, so the stored ID never leaves the service.
+pub fn display_message_id(
+    run: &RunId,
+    session: &SessionKey,
+    native_correlation: &str,
+) -> Result<ResourceId, Error> {
+    let mut hash = Sha256::new();
+    hash.update(b"reviewq-message-display-v1");
+    for value in [run.as_str(), session.as_str(), native_correlation] {
+        hash.update((value.len() as u64).to_be_bytes());
+        hash.update(value.as_bytes());
+    }
+    ResourceId::new(&URL_SAFE_NO_PAD.encode(hash.finalize())).map_err(|_| Error::Internal)
 }

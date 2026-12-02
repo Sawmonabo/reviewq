@@ -1,13 +1,29 @@
 //! A page of a transcript: its visible items, each with its parts, and the positions of the
-//! pages before and after it.
+//! pages before and after it; the page read, from a cursor or around one item.
 
-use reviewq_protocol::api::transcripts::TranscriptToolState;
-use reviewq_protocol::ids::{DeliveryId, InputId, TurnId};
+use reviewq_protocol::api::transcripts::{Direction, TranscriptToolState};
+use reviewq_protocol::ids::{DeliveryId, InputId, RunId, SessionKey, TurnId};
 
 use super::content::ContentReference;
+use super::cursors::{Cursor, DEFAULT_JUMP_LIMIT, DEFAULT_PAGE_LIMIT, PAGE_CURSOR, parse};
+use super::navigation::open_anchor;
+use super::output::{self, InlineDisplay, Projection, Trim};
 use super::questions::QuestionOutcome;
-use super::source::Position;
+use super::session::TranscriptSession;
+use super::source::{Bookmark, Position, SourceAnchor};
+use super::{State, Transcripts};
+use crate::Error;
+use crate::actor::Actor;
 use crate::hosts::Question;
+
+/// A page read: from a cursor, or around one item, at most `limit` items.
+pub struct PageRequest {
+    pub limit: Option<u16>,
+    pub cursor: Option<String>,
+    pub around_id: Option<String>,
+    pub locator: Option<String>,
+    pub direction: Option<Direction>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnWindow {
@@ -136,4 +152,264 @@ impl VisiblePage {
         });
         Some(position)
     }
+}
+
+impl Transcripts<'_> {
+    /// A page of the session's transcript on the wire, within `byte_limit`. A cursor that no
+    /// longer matches the transcript gives its first page with `reset`.
+    pub async fn page(
+        &self,
+        state: &State,
+        actor: Actor,
+        (run, session): (RunId, SessionKey),
+        query: PageRequest,
+        byte_limit: usize,
+        display: Option<&dyn InlineDisplay>,
+    ) -> Result<Vec<u8>, Error> {
+        let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
+        if !(1..=100).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let around: Option<InputId> = query.around_id.as_deref().map(parse).transpose()?;
+        if (around.is_some() && (query.cursor.is_some() || query.direction.is_some()))
+            || (query.locator.is_some() && around.is_none())
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let core = self.core;
+        let projection = Projection {
+            core,
+            run: &run,
+            session: &session,
+            display,
+        };
+        let cursor = query
+            .cursor
+            .as_deref()
+            .map(|token| core.decode_cursor::<Cursor>(PAGE_CURSOR, token))
+            .transpose()?;
+        let requested_newer = query
+            .direction
+            .map(|value| matches!(value, Direction::Newer));
+        let cursor_newer = cursor.as_ref().map(|cursor| {
+            cursor
+                .within
+                .as_ref()
+                .map_or(cursor.ascending, |within| within.forward)
+        });
+        if cursor.as_ref().is_some_and(|cursor| {
+            cursor.run != run.as_str()
+                || cursor.session != session.as_str()
+                || cursor.limit != limit
+                || cursor.byte_limit != byte_limit
+                || requested_newer.is_some_and(|value| Some(value) != cursor_newer)
+        }) {
+            return Err(Error::CursorExpired);
+        }
+        let lead = self
+            .session(actor.clone(), run.clone(), session.clone())
+            .await?;
+        let newer = requested_newer.or(cursor_newer).unwrap_or(false);
+        let first = Position {
+            ascending: newer,
+            ..Position::default()
+        };
+        let position = cursor
+            .as_ref()
+            .map(Cursor::position)
+            .transpose()?
+            .unwrap_or_else(|| first.clone());
+        if let Some(around) = around {
+            let opened = query
+                .locator
+                .as_deref()
+                .map(|token| open_anchor(core, &run, &session, &around, token))
+                .transpose()?;
+            let (anchor, exact_turn) = match opened {
+                Some((generation, bookmark, turn)) => (Some((generation, bookmark)), turn),
+                None => (None, None),
+            };
+            // A marker jump needs the target and its immediate surroundings. Keep
+            // adjacent-page cursors at the regular limit so scrolling refills normally.
+            let jump_limit = if anchor.is_some() && query.limit.is_none() {
+                DEFAULT_JUMP_LIMIT
+            } else {
+                limit
+            };
+            let current = around_page(
+                state,
+                lead.value.clone(),
+                &around,
+                anchor.clone(),
+                jump_limit,
+            )
+            .await;
+            let (mut result, reset) = match current {
+                Ok(current) => (current, false),
+                Err(Error::CursorExpired) if anchor.is_some() && exact_turn.is_none() => (
+                    around_page(state, lead.value.clone(), &around, None, jump_limit).await?,
+                    true,
+                ),
+                Err(error) => return Err(error),
+            };
+            if let Some(turn) = exact_turn
+                && !result.entries.iter().any(|entry| {
+                    entry.id == around
+                        && entry.turn.as_ref() == Some(&turn)
+                        && entry
+                            .parts
+                            .iter()
+                            .any(|part| matches!(&part.kind, VisiblePartKind::UserQuestion { .. }))
+                })
+            {
+                return Err(Error::CursorExpired);
+            }
+            self.bind_observed_turns(actor.clone(), lead.value, &mut result)
+                .await?;
+            return output::encode(
+                &projection,
+                lead.cursor,
+                (limit, byte_limit),
+                result,
+                reset,
+                Trim::Around(&around),
+            );
+        }
+        let mut reset = false;
+        let history = page_at(state, lead.value.clone(), position, limit).await;
+        let mut history = match history {
+            Ok(page)
+                if cursor
+                    .as_ref()
+                    .is_none_or(|cursor| cursor.generation == page.generation) =>
+            {
+                page
+            }
+            Ok(_) | Err(Error::CursorExpired) if cursor.is_some() => {
+                reset = true;
+                page_at(state, lead.value.clone(), first, limit).await?
+            }
+            Err(error) => return Err(error),
+            Ok(page) => page,
+        };
+        self.bind_observed_turns(actor.clone(), lead.value, &mut history)
+            .await?;
+        output::encode(
+            &projection,
+            lead.cursor,
+            (limit, byte_limit),
+            history,
+            reset,
+            if newer {
+                Trim::FromStart
+            } else {
+                Trim::FromEnd
+            },
+        )
+    }
+
+    /// Gives each user item the service delivered the turn it started, or checks the session
+    /// is unchanged when the page has no such item.
+    async fn bind_observed_turns(
+        &self,
+        actor: Actor,
+        source: TranscriptSession,
+        page: &mut VisiblePage,
+    ) -> Result<(), Error> {
+        let inputs = page
+            .entries
+            .iter()
+            .filter(|item| item.kind == VisibleKind::User && item.turn.is_none())
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>();
+        if inputs.is_empty() {
+            let current = self
+                .session(
+                    actor,
+                    source.target.run_id().clone(),
+                    source.target.session_key().clone(),
+                )
+                .await?;
+            if current.value != source {
+                return Err(Error::CursorExpired);
+            }
+            return Ok(());
+        }
+        let known = self.user_turns(actor, source, inputs).await?;
+        for item in &mut page.entries {
+            if item.kind == VisibleKind::User && item.turn.is_none() {
+                item.turn = known.get(&item.id).cloned();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A page from `position`: the agent's file first, then its live transcript.
+pub(super) async fn page_at(
+    state: &State,
+    session: TranscriptSession,
+    position: Position,
+    limit: u16,
+) -> Result<VisiblePage, Error> {
+    if let Some(page) = state
+        .files
+        .page(session.clone(), position.clone(), limit)
+        .await?
+    {
+        return Ok(page);
+    }
+    let live = state.live.as_ref().ok_or(Error::Unavailable)?;
+    live.page(session, position, limit).await
+}
+
+/// A page around one item, from the bookmark the caller holds when it holds one. A live
+/// bookmark is honoured only while the session has no file.
+async fn around_page(
+    state: &State,
+    session: TranscriptSession,
+    id: &InputId,
+    anchor: Option<(String, Bookmark)>,
+    limit: u16,
+) -> Result<VisiblePage, Error> {
+    if let Some((generation, Bookmark::Live(position))) = anchor.as_ref() {
+        if state.files.head(session.clone(), None).await?.is_some() {
+            return Err(Error::CursorExpired);
+        }
+        return state
+            .live
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .around(
+                session,
+                id.clone(),
+                Some((position.clone(), generation.clone())),
+                limit,
+            )
+            .await;
+    }
+    let file = anchor
+        .map(|(generation, bookmark)| {
+            Ok::<_, Error>(SourceAnchor {
+                generation,
+                file: bookmark.into_file()?,
+            })
+        })
+        .transpose()?;
+    if let Some(result) = state
+        .files
+        .around(session.clone(), id.clone(), file.clone(), limit)
+        .await?
+    {
+        return Ok(result);
+    }
+    if file.is_some() {
+        return Err(Error::CursorExpired);
+    }
+    state
+        .live
+        .as_ref()
+        .ok_or(Error::Unavailable)?
+        .around(session, id.clone(), None, limit)
+        .await
 }

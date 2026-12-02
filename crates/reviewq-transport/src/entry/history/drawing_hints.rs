@@ -2,12 +2,11 @@ use std::sync::Arc;
 
 use reviewq_core::actor::Actor;
 use reviewq_core::transcripts::{
-    ContentReference, FileContentRef, LiveContentRef, VisibleItem, VisiblePart,
+    self, ContentReference, FileContentRef, LiveContentRef, VisibleItem, VisiblePart, content,
 };
 use reviewq_protocol::api::transcripts::TranscriptPart;
 use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
 
-use super::content;
 use crate::entry::Entry;
 use crate::entry::diagrams::{self, Owner};
 
@@ -20,7 +19,47 @@ pub(super) struct InlineDisplay<'a> {
 }
 
 impl InlineDisplay<'_> {
-    pub(super) fn entry(
+    fn enrich(
+        &self,
+        projected: &mut TranscriptPart,
+        complete: bool,
+        witness: impl FnOnce(&str) -> Option<ContentReference>,
+    ) {
+        if !self.entry.drawings.enabled() {
+            return;
+        }
+        let (text, display) = match projected {
+            TranscriptPart::AssistantText { text, display, .. }
+            | TranscriptPart::UserPrompt { text, display, .. }
+            | TranscriptPart::Assignment { text, display, .. }
+            | TranscriptPart::Plan { text, display, .. } => (text.as_str(), display),
+            TranscriptPart::ToolCall { .. }
+            | TranscriptPart::ToolResult { .. }
+            | TranscriptPart::UserQuestion { .. } => return,
+        };
+        if !text.contains("mermaid") {
+            return;
+        }
+        if let Some(reference) = witness(text).and_then(|source| {
+            content::reference(&self.entry.core, self.run, self.session, &source).ok()
+        }) {
+            let owner = Owner::Native {
+                run: self.run.to_string(),
+                session: self.session.to_string(),
+                source: reference.as_str().to_owned(),
+                window: None,
+            };
+            *display = if complete {
+                diagrams::observe(self.entry, self.actor, owner, text, self.font.as_ref())
+            } else {
+                diagrams::known(self.entry, self.actor, owner, text)
+            };
+        }
+    }
+}
+
+impl transcripts::InlineDisplay for InlineDisplay<'_> {
+    fn add(
         &self,
         projected: &mut TranscriptPart,
         entry: &VisibleItem,
@@ -59,12 +98,7 @@ impl InlineDisplay<'_> {
         });
     }
 
-    pub(super) fn part(
-        &self,
-        projected: &mut TranscriptPart,
-        file: &FileContentRef,
-        part: &VisiblePart,
-    ) {
+    fn add_part(&self, projected: &mut TranscriptPart, file: &FileContentRef, part: &VisiblePart) {
         if part.content.is_none() {
             self.enrich(projected, true, |_| {
                 Some(ContentReference::File(FileContentRef {
@@ -72,44 +106,6 @@ impl InlineDisplay<'_> {
                     ..file.clone()
                 }))
             });
-        }
-    }
-
-    fn enrich(
-        &self,
-        projected: &mut TranscriptPart,
-        complete: bool,
-        witness: impl FnOnce(&str) -> Option<ContentReference>,
-    ) {
-        if !self.entry.drawings.enabled() {
-            return;
-        }
-        let (text, display) = match projected {
-            TranscriptPart::AssistantText { text, display, .. }
-            | TranscriptPart::UserPrompt { text, display, .. }
-            | TranscriptPart::Assignment { text, display, .. }
-            | TranscriptPart::Plan { text, display, .. } => (text.as_str(), display),
-            TranscriptPart::ToolCall { .. }
-            | TranscriptPart::ToolResult { .. }
-            | TranscriptPart::UserQuestion { .. } => return,
-        };
-        if !text.contains("mermaid") {
-            return;
-        }
-        if let Some(reference) = witness(text).and_then(|source| {
-            content::reference(&self.entry.core, self.run, self.session, &source).ok()
-        }) {
-            let owner = Owner::Native {
-                run: self.run.to_string(),
-                session: self.session.to_string(),
-                source: reference.as_str().to_owned(),
-                window: None,
-            };
-            *display = if complete {
-                diagrams::observe(self.entry, self.actor, owner, text, self.font.as_ref())
-            } else {
-                diagrams::known(self.entry, self.actor, owner, text)
-            };
         }
     }
 }

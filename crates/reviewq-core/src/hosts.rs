@@ -40,7 +40,7 @@ pub use claude::{
 };
 pub use messages::{
     MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageHistory, MessageHistoryStore,
-    MessagePosition, RecordedMessage, RecordedPurpose,
+    MessagePosition, RecordedMessage, RecordedPurpose, display_message_id,
 };
 pub use questions::{
     AsyncQuestionDispatch, ObservedAsyncQuestion, Question, QuestionAccess, QuestionAdmission,

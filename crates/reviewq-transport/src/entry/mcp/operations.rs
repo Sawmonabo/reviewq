@@ -5,6 +5,7 @@ use reviewq_core::events::Snapshot;
 use reviewq_core::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, RunSummary, project_review};
+use reviewq_core::transcripts::{ContentRequest, PageRequest};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
     GetReview, ReadAgentTranscript, ReportRead, ReviewFilter, SearchReviews, SendAgentMessage,
@@ -13,7 +14,6 @@ use reviewq_protocol::tools::managing::{
 use serde_json::{Value, json};
 
 use crate::entry::features::{recovery, reports};
-use crate::entry::history::{ContentQuery, HistoryQuery, read, read_content};
 use crate::entry::pages::{PageQuery, parse, read_run};
 use crate::entry::{Entry, launch, messages, questions};
 
@@ -354,35 +354,40 @@ pub(super) async fn transcript(
             if !(1..=25).contains(&limit) {
                 return Err(Error::InvalidRequest);
             }
-            let encoded = read(
-                entry,
-                actor,
-                run,
-                session,
-                HistoryQuery {
-                    limit: Some(limit),
-                    cursor,
-                    around_id: around_id.map(|id| id.as_str().to_owned()),
-                    locator,
-                    direction,
-                },
-                budget,
-                None,
-            )
-            .await?;
+            let encoded = entry
+                .core
+                .transcripts()
+                .page(
+                    &entry.transcripts,
+                    actor,
+                    (run, session),
+                    PageRequest {
+                        limit: Some(limit),
+                        cursor,
+                        around_id: around_id.map(|id| id.as_str().to_owned()),
+                        locator,
+                        direction,
+                    },
+                    budget,
+                    None,
+                )
+                .await?;
             let mut value: Value = serde_json::from_slice(&encoded).map_err(|_| Error::Internal)?;
             Ok(value.get_mut("data").ok_or(Error::Internal)?.take())
         }
         TranscriptRead::Content { reference, cursor } => {
-            let source = read_content(
-                entry,
-                actor,
-                run,
-                session,
-                ContentQuery { reference, cursor },
-                8 * 1024,
-            )
-            .await?;
+            let source = entry
+                .core
+                .transcripts()
+                .content(
+                    &entry.transcripts,
+                    actor,
+                    run,
+                    session,
+                    ContentRequest { reference, cursor },
+                    8 * 1024,
+                )
+                .await?;
             serde_json::to_value(source.data).map_err(|_| Error::Internal)
         }
         TranscriptRead::Search {

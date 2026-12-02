@@ -4,24 +4,18 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
-use reviewq_core::events::Snapshot;
 use reviewq_core::markdown::{
     DisplayBlockKind, MAX_WINDOW_JSON_BYTES, attach, project_block, project_table, remove_tables,
 };
 use reviewq_core::reports::DISPLAY_INDEX_FORMAT;
-use reviewq_core::transcripts::ContentReference;
-use reviewq_core::transcripts::document::{Position, Query as DocumentQuery, Window, WindowResult};
+use reviewq_core::transcripts::document::{Window, WindowRead, WindowResult};
 use reviewq_protocol::api::transcripts::{
     TranscriptDocument, TranscriptDocumentResult, TranscriptText,
 };
-use reviewq_protocol::ids::{
-    ReportHash, RunId, SessionKey, TranscriptGeneration, TranscriptItemId,
-};
+use reviewq_protocol::ids::{RunId, SessionKey, TranscriptGeneration, TranscriptItemId};
 use serde::Deserialize;
 
 use super::Entry;
-use super::content::Locator;
 use crate::entry::diagrams::{self, Owner};
 use crate::entry::error::{ApiError, ApiPath as Path, ApiQuery as Query};
 use crate::entry::pages::{count, parse, success};
@@ -35,6 +29,14 @@ pub(in crate::entry) struct WindowQuery {
     sha256: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::entry) struct MarkdownQuery {
+    #[serde(rename = "ref")]
+    reference: String,
+    sha256: String,
+}
+
 pub(in crate::entry) async fn document(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
@@ -43,22 +45,21 @@ pub(in crate::entry) async fn document(
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let address = (parse(&run)?, parse(&session)?);
-    let reference = Locator::decode(&entry.core, &query.reference, &address.0, &address.1)?;
-    let offset = query.byte_offset.unwrap_or(0);
-    if offset != 0 && query.sha256.is_none() {
-        return Err(Error::CursorExpired.into());
-    }
-    let verified = read(
-        &entry,
-        actor.clone(),
-        address,
-        &reference,
-        DocumentQuery {
-            position: Position::AtByte(offset),
-            expected: query.sha256.as_deref().map(parse).transpose()?,
-        },
-    )
-    .await?;
+    let WindowRead {
+        item,
+        generation,
+        window: verified,
+    } = entry
+        .core
+        .transcripts()
+        .document_window(
+            &entry.transcripts,
+            actor.clone(),
+            address,
+            &query.reference,
+            (query.byte_offset, query.sha256.as_deref()),
+        )
+        .await?;
     let Window {
         hash,
         bytes,
@@ -136,9 +137,8 @@ pub(in crate::entry) async fn document(
         TranscriptDocument {
             run_id: RunId::new(&run).map_err(|_| Error::Internal)?,
             session_key: SessionKey::new(&session).map_err(|_| Error::Internal)?,
-            entry_id: TranscriptItemId::new(&reference.item).map_err(|_| Error::Internal)?,
-            generation: TranscriptGeneration::new(&reference.generation)
-                .map_err(|_| Error::Internal)?,
+            entry_id: TranscriptItemId::new(&item).map_err(|_| Error::Internal)?,
+            generation: TranscriptGeneration::new(&generation).map_err(|_| Error::Internal)?,
             sha256: hash.clone(),
             index_format: count(u64::from(DISPLAY_INDEX_FORMAT))?,
             byte_length: count(byte_length)?,
@@ -171,14 +171,6 @@ pub(in crate::entry) async fn document(
         .into_response())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::entry) struct MarkdownQuery {
-    #[serde(rename = "ref")]
-    reference: String,
-    sha256: String,
-}
-
 pub(in crate::entry) async fn markdown(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
@@ -187,23 +179,18 @@ pub(in crate::entry) async fn markdown(
 ) -> Result<Response, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     let address = (parse(&run)?, parse(&session)?);
-    let reference = Locator::decode(&entry.core, &query.reference, &address.0, &address.1)?;
-    let verified = read(
-        &entry,
-        actor,
-        address,
-        &reference,
-        DocumentQuery {
-            position: Position::Canonical,
-            expected: Some(parse(&query.sha256)?),
-        },
-    )
-    .await?;
-    let window = verified.value;
-    let WindowResult::Canonical(markdown) = window.result else {
-        return Err(Error::Internal.into());
-    };
-    let etag = format!("\"{}\"", window.hash);
+    let (markdown, hash) = entry
+        .core
+        .transcripts()
+        .document_markdown(
+            &entry.transcripts,
+            actor,
+            address,
+            &query.reference,
+            &query.sha256,
+        )
+        .await?;
+    let etag = format!("\"{hash}\"");
     Ok((
         [
             (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
@@ -214,84 +201,4 @@ pub(in crate::entry) async fn markdown(
         markdown,
     )
         .into_response())
-}
-
-pub(in crate::entry) async fn drawing_source(
-    entry: &Entry,
-    actor: Actor,
-    run: RunId,
-    session: SessionKey,
-    token: &str,
-    offset: u64,
-    expected: ReportHash,
-) -> Result<String, Error> {
-    let reference = Locator::decode(&entry.core, token, &run, &session)?;
-    let window = read(
-        entry,
-        actor,
-        (run, session),
-        &reference,
-        DocumentQuery {
-            position: Position::AtByte(offset),
-            expected: Some(expected),
-        },
-    )
-    .await?;
-    match window.value.result {
-        WindowResult::Ready(blocks) => blocks
-            .into_iter()
-            .find(|block| u64::from(block.span.byte_start) == offset)
-            .map(|block| block.markdown)
-            .ok_or(Error::CursorExpired),
-        WindowResult::Source { markdown, .. }
-            if offset == 0 && window.value.bytes == (0..window.value.byte_length) =>
-        {
-            Ok(markdown)
-        }
-        _ => Err(Error::CursorExpired),
-    }
-}
-
-async fn read(
-    entry: &Entry,
-    actor: Actor,
-    (run, session): (RunId, SessionKey),
-    reference: &Locator,
-    query: DocumentQuery,
-) -> Result<Snapshot<Window>, Error> {
-    let selected = entry
-        .core
-        .transcripts()
-        .session(actor.clone(), run.clone(), session.clone())
-        .await?;
-    let value = match reference.source()? {
-        ContentReference::File(reference) => {
-            entry
-                .file_transcripts
-                .document(selected.value.clone(), reference, query)
-                .await?
-        }
-        ContentReference::Live(reference) => {
-            entry
-                .host
-                .as_ref()
-                .ok_or(Error::Unavailable)?
-                .document(selected.value.clone(), reference, query)
-                .await?
-        }
-    };
-    if entry
-        .core
-        .transcripts()
-        .session(actor, run, session)
-        .await?
-        .value
-        != selected.value
-    {
-        return Err(Error::CursorExpired);
-    }
-    Ok(Snapshot {
-        value,
-        cursor: selected.cursor,
-    })
 }

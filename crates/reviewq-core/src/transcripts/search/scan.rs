@@ -21,7 +21,7 @@ use crate::providers::agents::identity::SessionTarget;
 use crate::transcripts::content::FileContentRef;
 use crate::transcripts::file::documents::Documents;
 use crate::transcripts::file::reader::Lines;
-use crate::transcripts::file::records::{self, BodyField, Record, StringSpan};
+use crate::transcripts::file::records::{self, BodyField, ReadMode, Record, StringSpan};
 use crate::transcripts::file::{Cancel, FileSource, json_string, position, read, reader};
 use crate::transcripts::page::VisiblePartKind;
 use crate::transcripts::source::FilePosition;
@@ -116,11 +116,12 @@ pub fn read(
         let prepared = if prepared.is_some() {
             prepared
         } else {
-            match records::project_search(
+            match records::read_record(
                 source.format,
                 lines.input(at.record, end),
                 &source.session_id,
                 source.root_session.as_ref(),
+                ReadMode::Search,
             ) {
                 Ok(Some(mut record)) => {
                     proof.project(source, at.record..end, complete, &mut record);
@@ -538,13 +539,15 @@ pub(super) fn project_body(
     input: impl Read,
     output: &mut dyn Write,
 ) -> bool {
-    records::stream_body(
+    records::read_record(
         source.format,
         input,
         &source.session_id,
         source.root_session.as_ref(),
-        body.field.clone(),
-        output,
+        ReadMode::Stream {
+            field: body.field.clone(),
+            out: output,
+        },
     )
-    .is_some_and(|current| &current.id == record)
+    .is_ok_and(|current| current.is_some_and(|current| &current.id == record))
 }

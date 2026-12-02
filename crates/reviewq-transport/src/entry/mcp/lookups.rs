@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::operations::{fit, select};
+use crate::entry::Entry;
 use crate::entry::features::reports::{project_basis, project_location};
 use crate::entry::pages::parse;
-use crate::entry::{Entry, history};
 
 /// Where the next page of findings starts: the version the first page read, so a newer
 /// version published meanwhile does not shift the list, and the last finding returned.
@@ -241,7 +241,18 @@ pub(super) async fn search(
 ) -> Result<Value, Error> {
     let (run, session) = target;
     let reverse = matches!(direction, Some(Direction::Older));
-    let (page, _) = history::search(entry, actor, run, session, query, cursor, reverse).await?;
+    let (page, _) = entry
+        .core
+        .transcripts()
+        .search(
+            &entry.transcripts,
+            actor,
+            (run, session),
+            query,
+            cursor,
+            reverse,
+        )
+        .await?;
     let hits: Vec<Value> = page
         .hits
         .iter()

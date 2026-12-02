@@ -7,7 +7,7 @@ use reviewq_protocol::ids::InputId;
 use super::locate::FileSource;
 use super::position::{boundary, file_position, generation, readable_prefix, verify_position};
 use super::reader::{Lines, MAX_RECORDS, READ_BUDGET, end_of_line, input, io_error, next_line};
-use super::records;
+use super::records::{self, ReadMode, Window};
 use crate::Error;
 use crate::transcripts::content::{ContentReference, FileContentRef};
 use crate::transcripts::page::{
@@ -59,14 +59,17 @@ pub fn page(
         if end == start {
             break;
         }
-        if let Some(mut record) = records::project(
+        if let Some(mut record) = records::read_record(
             source.format,
             lines.input(start, end),
             &source.session_id,
             source.root_session.as_ref(),
-            0,
-            2_052,
-        ) && source.format.bind_question_turn(
+            ReadMode::Window(Window {
+                start: 0,
+                limit: 2_052,
+                part: None,
+            }),
+        )? && source.format.bind_question_turn(
             &mut record,
             source,
             start,
@@ -142,14 +145,17 @@ pub fn final_response(source: &FileSource, cancelled: &AtomicBool) -> Result<Fin
             break;
         }
         let start = lines.previous(offset - 1, &mut budget)?;
-        let record = records::project(
+        let record = records::read_record(
             source.format,
             lines.input(start, offset),
             &source.session_id,
             source.root_session.as_ref(),
-            0,
-            2_052,
-        );
+            ReadMode::Window(Window {
+                start: 0,
+                limit: 2_052,
+                part: None,
+            }),
+        )?;
         offset = start;
         if let Some(record) = record.filter(|record| record.final_response && record.bytes > 0) {
             let position = file_position(&source.file, start, complete)?;
@@ -203,13 +209,13 @@ pub fn parts(
     if end == start || !boundary(&source.file, end)? {
         return Err(Error::CursorExpired);
     }
-    let mut record = records::project_parts(
+    let mut record = records::read_record(
         source.format,
         input(&source.file, start, end, cancelled),
         &source.session_id,
         source.root_session.as_ref(),
-        first,
-    )
+        ReadMode::Parts { first },
+    )?
     .filter(|record| record.id == reference.entry)
     .ok_or(Error::CursorExpired)?;
     source.format.tool_proof(&source.file, cancelled).entry(
@@ -299,17 +305,17 @@ pub fn content_source(
     if end == start || !boundary(file, end)? {
         return Err(Error::CursorExpired);
     }
-    let mut record = records::project_window(
+    let mut record = records::read_record(
         source.format,
         input(file, start, end, cancelled),
         &source.session_id,
         source.root_session.as_ref(),
-        records::Window {
+        ReadMode::Window(Window {
             start: 0,
             limit: 0,
             part: reference.part,
-        },
-    )
+        }),
+    )?
     .filter(|record| record.id == reference.entry)
     .ok_or(Error::CursorExpired)?;
     source.format.tool_proof(&source.file, cancelled).project(
@@ -354,12 +360,14 @@ pub fn document_source(
     if end == start || !boundary(&source.file, end)? {
         return Err(Error::CursorExpired);
     }
-    let record = records::project_document(
+    let record = records::read_record(
         source.format,
         input(&source.file, start, end, cancelled),
         &source.session_id,
         source.root_session.as_ref(),
-        reference.part,
+        ReadMode::Document {
+            part: reference.part,
+        },
     )?
     .filter(|record| record.id == reference.entry)
     .ok_or(Error::CursorExpired)?;

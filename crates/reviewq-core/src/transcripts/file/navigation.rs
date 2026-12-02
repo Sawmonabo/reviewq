@@ -3,7 +3,8 @@ use std::sync::atomic::AtomicBool;
 use reviewq_protocol::ids::InputId;
 
 use super::reader::{Lines, MAX_RECORDS, READ_BUDGET};
-use super::{FileSource, position, read, reader, records};
+use super::records::{self, ReadMode, Window};
+use super::{FileSource, position, read, reader};
 use crate::Error;
 use crate::transcripts::{
     Bookmark, ContentReference, FileContentRef, FilePosition, Head, Navigation, NavigationQuery,
@@ -493,12 +494,17 @@ fn project(
     input: impl std::io::Read,
     limit: usize,
 ) -> Option<records::Record> {
-    records::project(
+    records::read_record(
         source.format,
         input,
         &source.session_id,
         source.root_session.as_ref(),
-        0,
-        limit,
+        ReadMode::Window(Window {
+            start: 0,
+            limit,
+            part: None,
+        }),
     )
+    .ok()
+    .flatten()
 }

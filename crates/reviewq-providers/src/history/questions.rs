@@ -13,6 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::question_wire::{ASYNC_FORM_BYTES, AsyncQuestions, request_id};
+use reviewq_core::transcripts::file::records::{ReadMode, Window};
 use reviewq_core::transcripts::file::{FileSource, position, reader, records};
 
 const MAX_FORMS: usize = 8;
@@ -237,13 +238,16 @@ pub(super) fn native_locations(
         let Ok(start) = lines.previous(offset - 1, &mut budget) else {
             break;
         };
-        if let Some(mut row) = records::project(
+        if let Ok(Some(mut row)) = records::read_record(
             source.format,
             lines.input(start, offset),
             &source.session_id,
             source.root_session.as_ref(),
-            0,
-            0,
+            ReadMode::Window(Window {
+                start: 0,
+                limit: 0,
+                part: None,
+            }),
         ) && row.native_question
             && wanted.iter().any(|(_, item)| *item == row.id)
             && super::records::questions::bind_native_question(

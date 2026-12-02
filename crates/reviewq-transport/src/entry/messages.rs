@@ -3,11 +3,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
-use reviewq_core::hosts::{DeliveryOutcome, DeliveryReceipt, MessageBody, receipt, send_message};
+use reviewq_core::hosts::{
+    DeliveryOutcome, DeliveryReceipt, MessageBody, display_message_id, receipt, send_message,
+};
 use reviewq_protocol::api::sessions::{
     DeliveryReceipt as ReceiptDto, DeliveryReceiptResponse, DeliveryReceiptState, ObservedInputDto,
     SendMessageRequest,
@@ -15,7 +15,6 @@ use reviewq_protocol::api::sessions::{
 use reviewq_protocol::ids::{ReceiptId, ResourceId, RunId, SessionKey, TranscriptItemId};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::timestamp::Timestamp;
-use sha2::{Digest, Sha256};
 
 use super::error::{ApiBytes, ApiPath as Path};
 use super::pages::parse;
@@ -248,20 +247,6 @@ fn project_message(
         updated_at: Timestamp::from_unix_milliseconds(value.updated_at_ms)
             .ok_or(Error::Internal)?,
     })
-}
-
-pub(super) fn display_message_id(
-    run: &RunId,
-    session: &SessionKey,
-    native_correlation: &str,
-) -> Result<ResourceId, Error> {
-    let mut hash = Sha256::new();
-    hash.update(b"reviewq-message-display-v1");
-    for value in [run.as_str(), session.as_str(), native_correlation] {
-        hash.update((value.len() as u64).to_be_bytes());
-        hash.update(value.as_bytes());
-    }
-    ResourceId::new(&URL_SAFE_NO_PAD.encode(hash.finalize())).map_err(|_| Error::Internal)
 }
 
 pub(in crate::entry) fn recorded_state(

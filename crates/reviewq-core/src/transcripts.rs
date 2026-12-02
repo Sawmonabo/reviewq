@@ -2,33 +2,46 @@
 //! wrote, the prompt overview, the plan, the final response, search and the change stream.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use reviewq_store::Schema;
 
-pub use content::{Content, ContentReference, FileContentRef, LiveContentRef};
-pub use navigation::{Navigation, NavigationQuery, PromptGroup, PromptPosition, PromptPreview};
+pub use content::{Content, ContentReference, ContentRequest, FileContentRef, LiveContentRef};
+pub use cursors::DEFAULT_PAGE_BYTES;
+pub use navigation::{
+    Navigation, NavigationQuery, NavigationRequest, PromptGroup, PromptPosition, PromptPreview,
+};
+pub use output::InlineDisplay;
 pub use overview::PromptOverviewCheckpoint;
 pub use page::{
-    TurnWindow, VisibleItem, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind, VisibleParts,
+    PageRequest, TurnWindow, VisibleItem, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind,
+    VisibleParts,
 };
 pub use plan::{Plan, PlanTask};
 pub use questions::QuestionOutcome;
 pub use result::{FinalResponse, TerminalFailure};
 pub use session::{TranscriptParent, TranscriptSession};
 pub use source::{Bookmark, FilePosition, Head, Position, SourceAnchor};
-pub use stream::{LiveSignal, LiveStamp};
+pub use stream::{
+    Feed, Fragment, LiveSignal, LiveStamp, StreamAvailability, StreamEvent, StreamEventKind,
+};
 
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::hosts::{ObservedAsyncQuestion, QuestionForm};
+use crate::providers::agents::transcript::LiveTranscript;
 use crate::{Core, Error};
+use file::FileTranscripts;
+use stream::Watchers;
 
 pub mod content;
+mod cursors;
 pub mod document;
 pub mod file;
 pub mod navigation;
+mod output;
 pub mod overview;
 pub mod page;
 pub mod plan;
@@ -43,6 +56,24 @@ pub mod tools;
 /// The transcripts' own tables: the prompt overview checkpoints and their groups.
 pub(crate) const SCHEMA: Schema =
     Schema::new("transcripts", &[include_str!("transcripts/tables.sql")]);
+
+/// What a transcript read reads from: the agent's file, the agent's live transcript while
+/// the agent is connected, and the shared change watchers. The service holds one.
+pub struct State {
+    files: Arc<FileTranscripts>,
+    live: Option<Arc<dyn LiveTranscript>>,
+    watchers: Watchers,
+}
+
+impl State {
+    pub fn new(files: Arc<FileTranscripts>, live: Option<Arc<dyn LiveTranscript>>) -> Self {
+        Self {
+            files,
+            live,
+            watchers: Watchers::default(),
+        }
+    }
+}
 
 /// What transcripts does for a caller.
 pub struct Transcripts<'a> {

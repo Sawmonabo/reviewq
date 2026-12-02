@@ -13,10 +13,10 @@ use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
 use reviewq_core::transcripts::file::FileSource;
-use reviewq_core::transcripts::file::locate::IdentityRecord;
+use reviewq_core::transcripts::file::locate::{IdentityRecord, same_cwd};
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{
-    self, BodyField, BodySink, Part, Projection, Record, RowReader, Window,
+    self, BodyField, BodySink, Part, Projection, ReadMode, Record, RowReader, Window,
 };
 use reviewq_core::transcripts::{
     PlanTask, TerminalFailure, TranscriptParent, VisibleKind, VisiblePartKind,
@@ -79,7 +79,7 @@ impl TranscriptFormat for CodexFormat {
         let expected = parent.map(|parent| parent.session_id.as_str());
         record.session.as_deref() == Some(binding.identity().native_id().as_str())
             && record.parent.as_deref() == expected
-            && same_folder(record, binding)
+            && same_cwd(record, binding)
     }
 
     fn root_session(&self, _parent: Option<&TranscriptParent>) -> Option<AgentSessionId> {
@@ -201,12 +201,12 @@ impl TranscriptFormat for ClaudeFormat {
                 record.sidechain
                     && record.agent.as_deref() == Some(id)
                     && record.session.as_deref() == Some(claude_root(parent).as_str())
-                    && same_folder(record, binding)
+                    && same_cwd(record, binding)
             }
             None => {
                 !record.sidechain
                     && record.session.as_deref() == Some(id)
-                    && same_folder(record, binding)
+                    && same_cwd(record, binding)
             }
         }
     }
@@ -358,13 +358,6 @@ pub fn transcript_format(provider: HostProvider) -> &'static dyn TranscriptForma
     }
 }
 
-fn same_folder(record: &IdentityRecord, binding: &AgentBinding) -> bool {
-    record.cwd.as_deref().is_some_and(|path| {
-        path == binding.cwd().as_path()
-            || path.canonicalize().ok().as_deref() == Some(binding.cwd().as_path())
-    })
-}
-
 fn claude_root(parent: &TranscriptParent) -> &AgentSessionId {
     parent
         .root_session_id
@@ -397,13 +390,16 @@ fn tool_parent(
             break;
         }
         let start = lines.previous(end - 1, budget).ok()?;
-        if let Some(candidate) = records::project(
+        if let Ok(Some(candidate)) = records::read_record(
             &CLAUDE,
             lines.input(start, end),
             &source.session_id,
             source.root_session.as_ref(),
-            0,
-            0,
+            ReadMode::Window(Window {
+                start: 0,
+                limit: 0,
+                part: None,
+            }),
         ) && &candidate.id == parent
             && candidate.kind == VisibleKind::Assistant
         {

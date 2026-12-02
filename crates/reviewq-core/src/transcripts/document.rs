@@ -3,9 +3,14 @@
 use std::ops::Range;
 
 use reviewq_protocol::api::reports::DisplayFallback;
-use reviewq_protocol::ids::ReportHash;
+use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
 
+use super::content::ContentReference;
+use super::cursors::{Locator, parse};
+use super::{State, Transcripts};
 use crate::Error;
+use crate::actor::Actor;
+use crate::events::Snapshot;
 use crate::markdown::{
     Builder, DisplayIndex, DisplayLayout, DisplayWindowBlock, HtmlRendering, MAX_INDEXED_BYTES,
     TablePage, build_display_index, require_markdown_budget,
@@ -336,6 +341,155 @@ impl Index {
             },
             WindowResult::Ready(blocks),
         ))
+    }
+}
+
+/// A document window read through a sealed content reference, with the item and generation
+/// the reference names.
+pub struct WindowRead {
+    pub item: String,
+    pub generation: String,
+    pub window: Snapshot<Window>,
+}
+
+impl Transcripts<'_> {
+    /// A window of the document a sealed content reference names, from `byte_offset`, which a
+    /// read past the start proves with the document's `sha256`.
+    pub async fn document_window(
+        &self,
+        state: &State,
+        actor: Actor,
+        (run, session): (RunId, SessionKey),
+        reference: &str,
+        (byte_offset, sha256): (Option<u64>, Option<&str>),
+    ) -> Result<WindowRead, Error> {
+        let reference = Locator::decode(self.core, reference, &run, &session)?;
+        let offset = byte_offset.unwrap_or(0);
+        if offset != 0 && sha256.is_none() {
+            return Err(Error::CursorExpired);
+        }
+        let window = self
+            .read_document(
+                state,
+                actor,
+                (run, session),
+                &reference,
+                Query {
+                    position: Position::AtByte(offset),
+                    expected: sha256.map(parse).transpose()?,
+                },
+            )
+            .await?;
+        Ok(WindowRead {
+            item: reference.item,
+            generation: reference.generation,
+            window,
+        })
+    }
+
+    /// The whole canonical Markdown of the document a sealed content reference names, with
+    /// its hash, when the document still has `sha256`.
+    pub async fn document_markdown(
+        &self,
+        state: &State,
+        actor: Actor,
+        (run, session): (RunId, SessionKey),
+        reference: &str,
+        sha256: &str,
+    ) -> Result<(String, ReportHash), Error> {
+        let reference = Locator::decode(self.core, reference, &run, &session)?;
+        let window = self
+            .read_document(
+                state,
+                actor,
+                (run, session),
+                &reference,
+                Query {
+                    position: Position::Canonical,
+                    expected: Some(parse(sha256)?),
+                },
+            )
+            .await?
+            .value;
+        let WindowResult::Canonical(markdown) = window.result else {
+            return Err(Error::Internal);
+        };
+        Ok((markdown, window.hash))
+    }
+
+    /// The source of the drawing block that starts at `offset` in the document a sealed
+    /// content reference names.
+    pub async fn drawing_source(
+        &self,
+        state: &State,
+        actor: Actor,
+        (run, session): (RunId, SessionKey),
+        token: &str,
+        offset: u64,
+        expected: ReportHash,
+    ) -> Result<String, Error> {
+        let reference = Locator::decode(self.core, token, &run, &session)?;
+        let window = self
+            .read_document(
+                state,
+                actor,
+                (run, session),
+                &reference,
+                Query {
+                    position: Position::AtByte(offset),
+                    expected: Some(expected),
+                },
+            )
+            .await?;
+        match window.value.result {
+            WindowResult::Ready(blocks) => blocks
+                .into_iter()
+                .find(|block| u64::from(block.span.byte_start) == offset)
+                .map(|block| block.markdown)
+                .ok_or(Error::CursorExpired),
+            WindowResult::Source { markdown, .. }
+                if offset == 0 && window.value.bytes == (0..window.value.byte_length) =>
+            {
+                Ok(markdown)
+            }
+            _ => Err(Error::CursorExpired),
+        }
+    }
+
+    async fn read_document(
+        &self,
+        state: &State,
+        actor: Actor,
+        (run, session): (RunId, SessionKey),
+        reference: &Locator,
+        query: Query,
+    ) -> Result<Snapshot<Window>, Error> {
+        let selected = self
+            .session(actor.clone(), run.clone(), session.clone())
+            .await?;
+        let value = match reference.source()? {
+            ContentReference::File(reference) => {
+                state
+                    .files
+                    .document(selected.value.clone(), reference, query)
+                    .await?
+            }
+            ContentReference::Live(reference) => {
+                state
+                    .live
+                    .as_ref()
+                    .ok_or(Error::Unavailable)?
+                    .document(selected.value.clone(), reference, query)
+                    .await?
+            }
+        };
+        if self.session(actor, run, session).await?.value != selected.value {
+            return Err(Error::CursorExpired);
+        }
+        Ok(Snapshot {
+            value,
+            cursor: selected.cursor,
+        })
     }
 }
 
