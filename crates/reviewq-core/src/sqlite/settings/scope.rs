@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_protocol::api::settings::{BoardSelection, BoardType};
@@ -17,6 +18,7 @@ use crate::settings::workspace::{
 };
 
 pub(crate) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
+    let mut skills = read_skills(db)?;
     let mut query = db.prepare_cached(
         "SELECT project_id,path,checkout,common_dir,board_selection
          FROM settings_repositories ORDER BY project_id",
@@ -24,6 +26,7 @@ pub(crate) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
     let mut rows = query.query([])?;
     let mut repositories = Vec::new();
     while let Some(row) = rows.next()? {
+        let id = row.get::<_, i64>(0)?;
         let checkout = match (
             row.get::<_, Option<Vec<u8>>>(2)?,
             row.get::<_, Option<Vec<u8>>>(3)?,
@@ -35,13 +38,12 @@ pub(crate) fn read(db: &Connection) -> Result<WorkspaceScope, Error> {
             (None, None) => None,
             _ => return Err(Error::Internal),
         };
-        let project = project(row.get(0)?)?;
-        let default_skills = read_skills(db, project)?;
+        let default_skills = skills.remove(&id).unwrap_or_default();
         if checkout.is_none() && default_skills != DefaultSkills::default() {
             return Err(Error::Internal);
         }
         repositories.push(RepositoryBinding {
-            project,
+            project: project(id)?,
             path: row.get(1)?,
             checkout,
             board_selection: match row.get::<_, String>(4)?.as_str() {
@@ -205,22 +207,23 @@ fn discovery(scope: &WorkspaceScope) -> Vec<(BoardSelectionDraft, BoardType)> {
     selection
 }
 
-/// The default skill of each agent for one repository.
-fn read_skills(db: &Connection, project: ProjectId) -> Result<DefaultSkills, Error> {
+/// Every repository's default skills by project, in one read for all repositories.
+fn read_skills(db: &Connection) -> Result<HashMap<i64, DefaultSkills>, Error> {
     let mut query = db.prepare_cached(
-        "SELECT provider,skill,skill_path FROM settings_repository_skills WHERE project_id=?1",
+        "SELECT project_id,provider,skill,skill_path FROM settings_repository_skills",
     )?;
-    let mut rows = query.query([project.as_sqlite_integer()])?;
-    let mut skills = DefaultSkills::default();
+    let mut rows = query.query([])?;
+    let mut skills = HashMap::<i64, DefaultSkills>::new();
     while let Some(row) = rows.next()? {
-        let slot = match row.get::<_, String>(0)?.parse::<HostProvider>() {
-            Ok(HostProvider::Codex) => &mut skills.codex,
-            Ok(HostProvider::Claude) => &mut skills.claude,
+        let repository = skills.entry(row.get(0)?).or_default();
+        let slot = match row.get::<_, String>(1)?.parse::<HostProvider>() {
+            Ok(HostProvider::Codex) => &mut repository.codex,
+            Ok(HostProvider::Claude) => &mut repository.claude,
             Err(_) => return Err(Error::Internal),
         };
         *slot = Some(NativeSkill {
-            name: row.get(1)?,
-            path: path(row.get(2)?)?,
+            name: row.get(2)?,
+            path: path(row.get(3)?)?,
         });
     }
     Ok(skills)
