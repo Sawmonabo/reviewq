@@ -417,7 +417,7 @@ pub(crate) fn reserve_batch(
         &format!(
             "UPDATE followup_batches SET state='{state}',holds_slot={held},source_sha=?2,
                  base_receipt_id=?3,disposition_version=?4,private_manifest=?5,
-                 submission_id=?6,hold_reason=NULL,lease_fence=lease_fence+1
+                 submission_id=?6,hold_reason=NULL
              WHERE batch_id=?1 AND state='{pending}'",
             held = slot.flag(),
             pending = BatchState::Pending.as_str(),

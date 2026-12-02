@@ -1,102 +1,141 @@
-use futures_util::future::BoxFuture;
+//! The poll of tracked reviews: each configured review the user follows, or that a monitor
+//! watches, read again from its merge request; what changed recorded, an automatic monitor
+//! started, archived, paused or held, and the discovery evidence of the reviews no one owns yet.
+
+use std::sync::LazyLock;
+
 use reviewq_protocol::api::followups::MonitorReason;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::ReviewId;
-use reviewq_protocol::ids::numbers::EventCursor;
+use reviewq_protocol::ids::numbers::{EventCursor, Revision};
+use reviewq_protocol::ids::{GitSha, ReviewId, RunId};
 use reviewq_store::WriteTransaction;
 use reviewq_store::events::head;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::Core;
-use crate::Error;
-use crate::followups::{
-    FollowupObservationStore, MonitoredReview, TrackedReview, active, add_reviewer_threads,
-    adopt_remote, archive_monitor, monitored_reviewers, pause_on_approval, require_known_threads,
+use super::Followups;
+use super::batches::monitor_allows;
+use super::monitors::{
+    active, archive_monitor, clear_monitor_reason, pause_on_approval, record_complete_observation,
     set_monitor_reason, start_monitor,
 };
-use crate::notifications::publish;
-use crate::providers::git_hosting::provider::{DiscoveryEvidence, WorkflowSnapshot};
+use super::observations::{
+    add_reviewer_threads, adopt_remote, monitored_reviewers, require_known_threads,
+};
+use crate::Error;
+use crate::notifications::{collect, publish};
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::{DiscoveryEvidence, ReviewListing, WorkflowSnapshot};
 use crate::queue;
 use crate::rows::{parse, stored, text};
 use crate::settings;
-use crate::sqlite::notifications::gitlab;
 
-/// An active automatic monitor, over the monitor `m` and the review `r`.
-pub(crate) const ACTIVE: &str = "
-   m.binding_verified=1 AND m.state='enabled' AND m.run_id IS NOT NULL
-       AND coalesce(m.policy_override, (SELECT automatic FROM followup_preferences WHERE singleton=1), 0)=1
-       AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)";
-
+/// The run a review's first automatic monitor follows: the run of its newest published report,
+/// else its only run, over the review `r`.
 const ASSIGNED_RUN: &str = "coalesce(
     (SELECT x.run_id FROM runs x JOIN report_heads h USING(run_id)
       JOIN report_versions v USING(run_id,receipt_id)
       WHERE x.review_id=r.review_id
       ORDER BY v.published_at_ms DESC,v.receipt_id DESC LIMIT 1),
     (SELECT min(x.run_id) FROM runs x WHERE x.review_id=r.review_id HAVING count(*)=1))";
+/// How long complete discovery evidence holds before the review is read again.
 const DISCOVERY_REFRESH_MS: i64 = 5 * 60 * 1000;
+/// How long incomplete discovery evidence holds before the review is read again.
 const DISCOVERY_RETRY_MS: i64 = 60 * 1000;
+/// A review someone owns: it has a monitor or is retained, over the monitor `m` and the review
+/// `r`.
 const OWNED: &str = "(m.review_id IS NOT NULL OR EXISTS(SELECT 1 FROM retained_reviews x WHERE x.review_id=r.review_id))";
+/// How many tracked reviews one poll reads.
+const POLL_PAGE: u16 = 8;
+/// An active automatic monitor, over the monitor `m` and the review `r`.
+pub(super) static ACTIVE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "m.binding_verified=1 AND {allows} AND m.run_id IS NOT NULL
+       AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)",
+        allows = monitor_allows(false),
+    )
+});
 
-impl FollowupObservationStore for Core {
-    fn tracked_reviews(
+/// One monitored review and its exact current registration/configuration proof.
+#[derive(Clone)]
+pub struct MonitoredReview {
+    pub review: ReviewId,
+    pub run: RunId,
+    pub identity: MrIdentity,
+    pub generation: Revision,
+    pub settings: Revision,
+}
+
+/// One tracked provider review and its current optional automatic monitor.
+struct TrackedReview {
+    review: ReviewId,
+    identity: MrIdentity,
+    settings: Revision,
+    observed_before: EventCursor,
+    monitor: Option<MonitoredReview>,
+    discovery_head: Option<GitSha>,
+}
+
+impl Followups<'_> {
+    /// Reads one page of tracked reviews after `after` from their merge requests and records
+    /// what each shows. Answers the review to start the next page after, or `None` at the end.
+    /// A lost race on one review skips it; any other error ends the poll.
+    pub async fn poll_monitored(
         &self,
+        source: &dyn ReviewListing,
         after: Option<ReviewId>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<Vec<TrackedReview>, Error>> {
-        Box::pin(async move {
-            if !(1..=32).contains(&limit) {
-                return Err(Error::InvalidRequest);
+    ) -> Result<Option<ReviewId>, Error> {
+        let store = self.core.store();
+        let rows = store.read(move |db| list(db, after, POLL_PAGE)).await?;
+        let next = (rows.len() == usize::from(POLL_PAGE))
+            .then(|| rows.last().map(|row| row.review.clone()))
+            .flatten();
+        for row in rows {
+            let committed = if row.discovery_head.is_some() {
+                let observation = match source.discovery_evidence(row.identity.clone()).await {
+                    Ok(observation) => Some(observation),
+                    Err(Error::StaleRevision) => return Err(Error::StaleRevision),
+                    Err(_) => None,
+                };
+                store
+                    .write(move |tx| record_discovery(tx, row, observation))
+                    .await
+            } else {
+                match source.workflow_snapshot(row.identity.clone()).await {
+                    Ok(observation) => store.write(move |tx| record(tx, row, observation)).await,
+                    Err(_) => match row.monitor {
+                        Some(monitor) => self.record_unavailable(monitor).await,
+                        None => continue,
+                    },
+                }
+            };
+            if let Err(error) = committed
+                && !matches!(error, Error::StaleRevision | Error::Conflict)
+            {
+                return Err(error);
             }
-            self.store().read(move |db| list(db, after, limit)).await
-        })
+        }
+        Ok(next)
     }
 
-    fn record_monitor_unavailable(
-        &self,
-        target: MonitoredReview,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            if target.generation.as_sqlite_integer() == 0 {
-                return Ok(());
-            }
-            self.store()
-                .write(move |tx| {
-                    active(tx, &target)?;
-                    set_monitor_reason(
-                        tx,
-                        &target.review,
-                        unix_millis().ok_or(Error::Internal)?,
-                        MonitorReason::SourceUnavailable,
-                    )
-                })
-                .await
-        })
-    }
-
-    fn record_workflow_observation(
-        &self,
-        target: TrackedReview,
-        observation: WorkflowSnapshot,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| record(tx, target, observation))
-                .await
-        })
-    }
-
-    fn record_discovery_evidence(
-        &self,
-        target: TrackedReview,
-        observation: Option<DiscoveryEvidence>,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .write(move |tx| record_discovery(tx, target, observation))
-                .await
-        })
+    /// Holds an active monitor whose merge request could not be read.
+    async fn record_unavailable(&self, target: MonitoredReview) -> Result<(), Error> {
+        if target.generation.as_sqlite_integer() == 0 {
+            return Ok(());
+        }
+        self.core
+            .store()
+            .write(move |tx| {
+                active(tx, &target)?;
+                set_monitor_reason(
+                    tx,
+                    &target.review,
+                    unix_millis().ok_or(Error::Internal)?,
+                    MonitorReason::SourceUnavailable,
+                )
+            })
+            .await
     }
 }
 
@@ -117,7 +156,8 @@ fn list(db: &Connection, after: Option<ReviewId>, limit: u16) -> Result<Vec<Trac
                 OR (EXISTS(SELECT 1 FROM review_discoveries d WHERE d.review_id=r.review_id)
                   AND NOT EXISTS(SELECT 1 FROM followup_discovery_due s WHERE s.review_id=r.review_id
                     AND s.settings_revision=?3 AND s.source_sha=r.head_sha AND s.next_due_at_ms>?4)))
-         ORDER BY r.review_id LIMIT ?2"
+         ORDER BY r.review_id LIMIT ?2",
+        ACTIVE = ACTIVE.as_str(),
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![
@@ -163,7 +203,7 @@ fn record_discovery(
 ) -> Result<(), Error> {
     let db = &**tx;
     let head = target.discovery_head.ok_or(Error::Internal)?;
-    let current = crate::queue::source(db, &target.review)?;
+    let current = queue::source(db, &target.review)?;
     if target.settings != settings::revision(db)?
         || current.identity != target.identity
         || current.head_sha != head
@@ -190,13 +230,13 @@ fn record_discovery(
         {
             return Err(Error::StaleRevision);
         }
-        crate::queue::check_observation(db, target.observed_before, &value.review)?;
+        queue::check_observation(db, target.observed_before, &value.review)?;
         let reviewers = monitored_reviewers(db, value.authenticated_actor)?;
         let approval = value
             .approved_reviewers
             .map(|actors| actors.into_iter().any(|actor| reviewers.contains(&actor)));
         let comments = value.discussions.map(|threads| {
-            crate::queue::count_discussions(
+            queue::count_discussions(
                 threads
                     .into_iter()
                     .map(|thread| (thread.resolution, thread.notes)),
@@ -204,7 +244,7 @@ fn record_discovery(
             )
         });
         queue::save_observations(tx, std::slice::from_ref(&value.review))?;
-        crate::queue::observe_signals(
+        queue::observe_signals(
             tx,
             &target.review,
             target.settings,
@@ -214,7 +254,7 @@ fn record_discovery(
             comments,
         )?;
         if let Some(fingerprint) = value.discussion_fingerprint {
-            crate::queue::record_discussions(
+            queue::record_discussions(
                 tx,
                 &target.review,
                 target.settings,
@@ -250,7 +290,7 @@ fn record(
     {
         return Err(Error::StaleRevision);
     }
-    crate::queue::check_observation(db, tracked.observed_before, &observation.review)?;
+    queue::check_observation(db, tracked.observed_before, &observation.review)?;
     let local_updated: i64 = db.query_row(
         "SELECT updated_at_ms FROM reviews WHERE review_id=?1",
         [tracked.review.as_str()],
@@ -267,7 +307,7 @@ fn record(
         |row| row.get::<_, bool>(0),
     )?;
     let events = if owned {
-        gitlab::collect(db, &tracked.review, &observation, &reviewers)?
+        collect(db, &tracked.review, &observation, &reviewers)?
     } else {
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM review_discoveries WHERE review_id=?1)",
@@ -279,7 +319,7 @@ fn record(
         Vec::new()
     };
     queue::save_observations(tx, std::slice::from_ref(&observation.review))?;
-    crate::queue::observe_source(
+    queue::observe_source(
         tx,
         &tracked.review,
         tracked.settings,
@@ -366,11 +406,7 @@ fn record(
             }
             return Err(Error::Internal);
         }
-        let changed = db.execute(
-            "UPDATE followup_monitors SET reason=NULL,updated_at_ms=max(updated_at_ms,?2)
-             WHERE review_id=?1 AND reason IS NOT NULL",
-            params![review.as_str(), now],
-        )?;
+        let cleared = clear_monitor_reason(db, review, now)?;
         let selected = add_reviewer_threads(
             db,
             review,
@@ -381,11 +417,8 @@ fn record(
             true,
         )?;
         let evidence = adopt_remote(db, &target, &observation, &reviewers, now)?;
-        db.execute(
-            "UPDATE followup_monitors SET last_complete_observation_ms=?2 WHERE review_id=?1",
-            params![review.as_str(), observation.observed_at_ms],
-        )?;
-        if !evidence && changed == 0 && !selected {
+        record_complete_observation(db, review, observation.observed_at_ms)?;
+        if !evidence && !cleared && !selected {
             return Ok(());
         }
     }

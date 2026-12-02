@@ -1,4 +1,3 @@
-//! The statements of an action's declaration, its check and the due worker.
+//! The statements of an action's declaration and of the lead's presence.
 
-mod commands;
-mod work;
+pub(crate) mod commands;

@@ -12,7 +12,7 @@ use reviewq_core::providers::git_hosting::reviews::ConfiguredProject;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::{HeaderMap, HeaderName, HeaderValue, HttpClient, Request};
 use reviewq_core::providers::{origin, safe_label};
-use reviewq_core::settings::SourceLease;
+use reviewq_core::settings::ConnectionLease;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use reviewq_utils::text::bounded_line;
 use serde::Deserialize;
@@ -34,7 +34,7 @@ pub(super) struct GitLab {
     headers: HeaderMap,
     pub(super) patches: Leases,
     pub(super) discussions: Arc<DiscussionCache>,
-    pub(super) lease: Option<SourceLease>,
+    pub(super) lease: Option<ConnectionLease>,
     pub(super) account: Option<u64>,
     /// The registered issue tracker's key check.
     pub(super) is_key: Arc<dyn Fn(&str) -> bool + Send + Sync>,

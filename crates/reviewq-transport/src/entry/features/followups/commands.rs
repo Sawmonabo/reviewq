@@ -4,18 +4,15 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::actor::Actor;
-use reviewq_core::events::Snapshot;
 use reviewq_core::followups::{
-    MonitorCommand, MonitorReceipt, MonitorRequest, Selection, UpdatePreferences,
-    execute_monitor_command, project_preferences,
+    MonitorCommand, MonitorRequest, UpdatePreferences, project_preferences, project_receipt,
+    selection,
 };
 use reviewq_protocol::api::followups::{self as dto, MonitorState};
 use reviewq_protocol::ids::SubmissionId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::reply::Success;
 
-use super::resource;
 use crate::entry::error::{ApiBytes, ApiPath as Path};
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
@@ -31,7 +28,8 @@ pub(in crate::entry::features) async fn save_preferences(
     let input: dto::PreferencesRequest =
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let stored = entry
-        .store
+        .core
+        .followups()
         .save_preferences(
             actor,
             UpdatePreferences {
@@ -135,60 +133,23 @@ async fn respond(
     command: MonitorCommand,
 ) -> Result<Receipt, ApiError> {
     let actor = entry.auth.browser_actor(headers, true)?;
-    let stored = execute(
-        entry,
-        actor,
-        MonitorRequest {
-            review: parse(review)?,
-            submission: parse(submission.as_str())?,
-            expected_generation: expected,
-            command,
-            original: None,
-        },
-    )
-    .await?;
+    let stored = entry
+        .core
+        .followups()
+        .execute(
+            entry.source.as_ref(),
+            actor,
+            MonitorRequest {
+                review: parse(review)?,
+                submission: parse(submission.as_str())?,
+                expected_generation: expected,
+                command,
+                original: None,
+            },
+        )
+        .await?;
     Ok(Json(success(
         project_receipt(stored.value)?,
         stored.cursor,
     )?))
-}
-
-pub(in crate::entry) async fn execute(
-    entry: &Entry,
-    actor: Actor,
-    input: MonitorRequest,
-) -> Result<Snapshot<MonitorReceipt>, Error> {
-    let source = entry.source.current().await?.reader;
-    let source = source
-        .as_ref()
-        .map(|connection| connection.reviews.as_ref());
-    execute_monitor_command(entry.store.as_ref(), source, actor, input).await
-}
-
-pub(in crate::entry) fn selection(thread: dto::Selection) -> Selection {
-    Selection {
-        discussion_id: thread.discussion_id.as_str().to_owned(),
-        original_note_ids: thread
-            .original_note_ids
-            .into_iter()
-            .map(|id| id.get())
-            .collect(),
-        finding_ids: thread
-            .finding_ids
-            .into_iter()
-            .map(|id| id.as_str().to_owned())
-            .collect(),
-    }
-}
-
-pub(in crate::entry) fn project_receipt(
-    saved: MonitorReceipt,
-) -> Result<dto::MonitorReceipt, Error> {
-    Ok(dto::MonitorReceipt {
-        review_id: saved.review.clone(),
-        submission_id: saved.submission.clone(),
-        generation: saved.generation,
-        state: saved.state,
-        batch_id: saved.batch_id.map(resource).transpose()?,
-    })
 }

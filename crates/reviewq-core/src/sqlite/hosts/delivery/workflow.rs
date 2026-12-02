@@ -252,7 +252,8 @@ fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revi
             id.as_str(),
         ),
         WorkflowBinding::Followup(id) => (
-            "SELECT lease_fence FROM followup_batches WHERE batch_id=?1 AND authority_verified=1",
+            "SELECT CASE WHEN submission_id IS NOT NULL THEN 1 ELSE 0 END FROM followup_batches
+             WHERE batch_id=?1 AND authority_verified=1",
             id.as_str(),
         ),
     };

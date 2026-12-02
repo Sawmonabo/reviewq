@@ -28,7 +28,7 @@ pub(in crate::entry) async fn register(
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let review_id = parse(input.review_id.as_str())?;
     let native: AgentSessionId = parse(input.native_id.as_str())?;
-    let (revision, review) = authorize_registration(entry.store.as_ref(), actor, review_id).await?;
+    let (revision, review) = authorize_registration(&entry.core, actor, review_id).await?;
     let source = entry.source.current().await?;
     if source.revision != revision {
         return Err(Error::StaleRevision.into());

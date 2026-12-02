@@ -54,12 +54,9 @@ pub(crate) fn save_observations(
             changed.push(ResourceKey::Followup(Some(id.clone())));
         }
         if written {
-            if let Some(id) = crate::sqlite::notifications::gitlab::observe_head(
-                tx,
-                &id,
-                &item.head_sha,
-                item.updated_at_ms,
-            )? {
+            if let Some(id) =
+                crate::notifications::observe_head(tx, &id, &item.head_sha, item.updated_at_ms)?
+            {
                 inbox.push(id);
             }
             changed.push(ResourceKey::Review(Some(id.clone())));

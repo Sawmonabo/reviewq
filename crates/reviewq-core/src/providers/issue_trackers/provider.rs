@@ -14,7 +14,7 @@ use crate::providers::connections::{
     CatalogPage, CatalogQuery, Connection, ConnectionAuthority, SavedConnection, VerifiedAccount,
 };
 use crate::queue::ArchiveMembership;
-use crate::settings::SourceLease;
+use crate::settings::ConnectionLease;
 use crate::settings::workspace::{BoardSelectionDraft, WorkspaceDraft};
 
 /// An issue tracker provider, built once at start-up from its services. It holds no
@@ -56,7 +56,7 @@ pub trait IssueTrackerProvider: Send + Sync {
     fn connect(
         &self,
         connection: &SavedConnection,
-        lease: SourceLease,
+        lease: ConnectionLease,
     ) -> Result<Arc<dyn IssueTrackerConnection>>;
 
     /// Whether `text` is a key the tracker could issue.

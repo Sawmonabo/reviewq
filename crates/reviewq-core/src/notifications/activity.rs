@@ -1,142 +1,17 @@
+//! What changed on a merge request: its head, the signed-in account's approval, and the replies,
+//! edits and resolutions in its discussions, compared with what was last seen and recorded as
+//! notifications.
+
 use std::collections::BTreeSet;
 
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::{Observation, record_notification};
 use crate::Error;
-use crate::notifications::{Observation, record_notification};
 use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowSnapshot};
 use crate::rows::parse;
-
-pub(crate) fn observe_head(
-    db: &Connection,
-    review: &ReviewId,
-    head: &GitSha,
-    updated_at: i64,
-) -> Result<Option<NotificationId>, Error> {
-    let prior: Option<(String, i64, i64)> = db
-        .query_row(
-            "SELECT sha,updated_at_ms,version FROM notification_heads WHERE review_id=?1",
-            [review.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((previous, last, version)) = prior else {
-        db.execute(
-            "INSERT INTO notification_heads VALUES(?1,?2,?3,1)",
-            params![review.as_str(), head.as_str(), updated_at],
-        )?;
-        return Ok(None);
-    };
-    if updated_at < last || (updated_at == last && previous == head.as_str()) {
-        return Ok(None);
-    }
-    let changed = previous != head.as_str();
-    let version = next_version(version, changed)?;
-    db.execute(
-        "UPDATE notification_heads SET sha=?2,updated_at_ms=?3,version=?4 WHERE review_id=?1",
-        params![review.as_str(), head.as_str(), updated_at, version],
-    )?;
-    if !changed {
-        return Ok(None);
-    }
-    let reviewed: bool = db.query_row(
-        "SELECT EXISTS(
-           SELECT 1 FROM review_decisions WHERE review_id=?1 AND reviewed_sha IS NOT NULL AND reviewed_sha<>?2
-           UNION ALL SELECT 1 FROM runs r JOIN report_heads h USING(run_id)
-             JOIN report_versions v USING(run_id,receipt_id)
-             WHERE r.review_id=?1 AND v.full_mr_reviewed_sha<>?2
-           UNION ALL SELECT 1 FROM notification_observations WHERE review_id=?1 AND personally_approved=1
-         )", params![review.as_str(),head.as_str()], |row| row.get(0),
-    )?;
-    if !reviewed {
-        return Ok(None);
-    }
-    observe(
-        db,
-        review,
-        NotificationKind::NewHead,
-        "head",
-        Some(head.to_string()),
-        version,
-        updated_at,
-    )
-}
-
-pub(crate) fn collect(
-    db: &Connection,
-    review: &ReviewId,
-    snapshot: &WorkflowSnapshot,
-    reviewers: &BTreeSet<u64>,
-) -> Result<Vec<NotificationId>, Error> {
-    let mut events = Vec::new();
-    if let Some(id) = observe_head(
-        db,
-        review,
-        &snapshot.review.head_sha,
-        snapshot.review.updated_at_ms,
-    )? {
-        events.push(id);
-    }
-    let prior: Option<(String, i64, Option<bool>, i64)> = db.query_row(
-        "SELECT actor_id,observed_at_ms,personally_approved,approval_version FROM notification_observations WHERE review_id=?1",
-        [review.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
-    ).optional()?;
-    if prior
-        .as_ref()
-        .is_some_and(|(_, last, _, _)| *last >= snapshot.observed_at_ms)
-    {
-        return Ok(events);
-    }
-    let account = snapshot.authenticated_actor.to_string();
-    let last = prior.as_ref().filter(|(actor, _, _, _)| actor == &account);
-    let prior_approval = last.and_then(|(_, _, approval, _)| *approval);
-    let approved = snapshot.personal_approval.or(prior_approval);
-    let version = next_version(
-        prior.as_ref().map_or(0, |(_, _, _, version)| *version),
-        last.is_none() || prior_approval != approved,
-    )?;
-    if prior_approval == Some(true)
-        && approved == Some(false)
-        && let Some(id) = observe(
-            db,
-            review,
-            NotificationKind::ApprovalWithdrawn,
-            "approval",
-            None,
-            version,
-            snapshot.observed_at_ms,
-        )?
-    {
-        events.push(id);
-    }
-    let mut compare = Compare {
-        db,
-        review,
-        reviewers,
-        observed: snapshot.observed_at_ms,
-        last: last.map(|(_, time, _, _)| *time),
-        events: &mut events,
-    };
-    for discussion in &snapshot.discussions {
-        compare.discussion(discussion)?;
-    }
-    db.execute(
-        "INSERT INTO notification_observations VALUES(?1,?2,?3,?4,?5)
-         ON CONFLICT(review_id) DO UPDATE SET actor_id=excluded.actor_id,
-           observed_at_ms=excluded.observed_at_ms,personally_approved=excluded.personally_approved,
-           approval_version=excluded.approval_version",
-        params![
-            review.as_str(),
-            account,
-            snapshot.observed_at_ms,
-            approved,
-            version
-        ],
-    )?;
-    Ok(events)
-}
 
 struct Compare<'a> {
     db: &'a Connection,
@@ -291,6 +166,135 @@ impl Compare<'_> {
         }
         Ok(())
     }
+}
+
+pub(crate) fn observe_head(
+    db: &Connection,
+    review: &ReviewId,
+    head: &GitSha,
+    updated_at: i64,
+) -> Result<Option<NotificationId>, Error> {
+    let prior: Option<(String, i64, i64)> = db
+        .query_row(
+            "SELECT sha,updated_at_ms,version FROM notification_heads WHERE review_id=?1",
+            [review.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((previous, last, version)) = prior else {
+        db.execute(
+            "INSERT INTO notification_heads VALUES(?1,?2,?3,1)",
+            params![review.as_str(), head.as_str(), updated_at],
+        )?;
+        return Ok(None);
+    };
+    if updated_at < last || (updated_at == last && previous == head.as_str()) {
+        return Ok(None);
+    }
+    let changed = previous != head.as_str();
+    let version = next_version(version, changed)?;
+    db.execute(
+        "UPDATE notification_heads SET sha=?2,updated_at_ms=?3,version=?4 WHERE review_id=?1",
+        params![review.as_str(), head.as_str(), updated_at, version],
+    )?;
+    if !changed {
+        return Ok(None);
+    }
+    let reviewed: bool = db.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM review_decisions WHERE review_id=?1 AND reviewed_sha IS NOT NULL AND reviewed_sha<>?2
+           UNION ALL SELECT 1 FROM runs r JOIN report_heads h USING(run_id)
+             JOIN report_versions v USING(run_id,receipt_id)
+             WHERE r.review_id=?1 AND v.full_mr_reviewed_sha<>?2
+           UNION ALL SELECT 1 FROM notification_observations WHERE review_id=?1 AND personally_approved=1
+         )", params![review.as_str(),head.as_str()], |row| row.get(0),
+    )?;
+    if !reviewed {
+        return Ok(None);
+    }
+    observe(
+        db,
+        review,
+        NotificationKind::NewHead,
+        "head",
+        Some(head.to_string()),
+        version,
+        updated_at,
+    )
+}
+
+pub(crate) fn collect(
+    db: &Connection,
+    review: &ReviewId,
+    snapshot: &WorkflowSnapshot,
+    reviewers: &BTreeSet<u64>,
+) -> Result<Vec<NotificationId>, Error> {
+    let mut events = Vec::new();
+    if let Some(id) = observe_head(
+        db,
+        review,
+        &snapshot.review.head_sha,
+        snapshot.review.updated_at_ms,
+    )? {
+        events.push(id);
+    }
+    let prior: Option<(String, i64, Option<bool>, i64)> = db.query_row(
+        "SELECT actor_id,observed_at_ms,personally_approved,approval_version FROM notification_observations WHERE review_id=?1",
+        [review.as_str()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+    ).optional()?;
+    if prior
+        .as_ref()
+        .is_some_and(|(_, last, _, _)| *last >= snapshot.observed_at_ms)
+    {
+        return Ok(events);
+    }
+    let account = snapshot.authenticated_actor.to_string();
+    let last = prior.as_ref().filter(|(actor, _, _, _)| actor == &account);
+    let prior_approval = last.and_then(|(_, _, approval, _)| *approval);
+    let approved = snapshot.personal_approval.or(prior_approval);
+    let version = next_version(
+        prior.as_ref().map_or(0, |(_, _, _, version)| *version),
+        last.is_none() || prior_approval != approved,
+    )?;
+    if prior_approval == Some(true)
+        && approved == Some(false)
+        && let Some(id) = observe(
+            db,
+            review,
+            NotificationKind::ApprovalWithdrawn,
+            "approval",
+            None,
+            version,
+            snapshot.observed_at_ms,
+        )?
+    {
+        events.push(id);
+    }
+    let mut compare = Compare {
+        db,
+        review,
+        reviewers,
+        observed: snapshot.observed_at_ms,
+        last: last.map(|(_, time, _, _)| *time),
+        events: &mut events,
+    };
+    for discussion in &snapshot.discussions {
+        compare.discussion(discussion)?;
+    }
+    db.execute(
+        "INSERT INTO notification_observations VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(review_id) DO UPDATE SET actor_id=excluded.actor_id,
+           observed_at_ms=excluded.observed_at_ms,personally_approved=excluded.personally_approved,
+           approval_version=excluded.approval_version",
+        params![
+            review.as_str(),
+            account,
+            snapshot.observed_at_ms,
+            approved,
+            version
+        ],
+    )?;
+    Ok(events)
 }
 
 pub(crate) fn occurrence_for(

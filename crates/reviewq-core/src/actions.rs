@@ -19,16 +19,16 @@ use crate::rows::{parse, parsed_optional, text};
 use crate::sqlite::reports::authorize_run;
 use crate::{Core, Error};
 
+pub(crate) use checks::{emit, verified_lead};
 pub use evidence::{ActionWork, PublicationEvidence, TargetObservation};
 pub(crate) use evidence::{confirms_prior_target, proves_target_absence};
 pub use publication::{ActionDeclaration, CommentTarget, declare_publication};
 pub(crate) use retry::apply_retry_delivery;
-pub use work::{PublicationRetry, PublicationWorkerStore, run_due_publications};
 
+mod checks;
 mod evidence;
 mod publication;
 mod retry;
-mod work;
 
 /// The actions tables: each declared action, the run's current one, and its targets.
 pub(crate) const SCHEMA: Schema = Schema::new("actions", &[include_str!("actions/tables.sql")]);

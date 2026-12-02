@@ -25,7 +25,7 @@ use reviewq_core::providers::{check_account, origin};
 use reviewq_core::settings::workspace::{
     CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
-use reviewq_core::settings::{SourceLease, read_checkout};
+use reviewq_core::settings::{ConnectionLease, read_checkout};
 use reviewq_protocol::ids::provider::{IdForm, ProjectId};
 use reviewq_utils::fs::AbsolutePath;
 
@@ -247,7 +247,7 @@ impl GitHostingProvider for GitLabProvider {
     fn connect(
         &self,
         connection: &SavedConnection,
-        lease: SourceLease,
+        lease: ConnectionLease,
         discussions: Arc<DiscussionCache>,
     ) -> Result<GitHostingConnection, Error> {
         let Connection::GitLab { origin } = &connection.account.connection else {

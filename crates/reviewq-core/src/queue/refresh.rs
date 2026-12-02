@@ -25,7 +25,6 @@ use crate::queue::history::ProjectHistoryStore;
 use crate::queue::reviews::row_identity;
 use crate::rows::parse;
 use crate::settings::{self, ActiveSource, RuntimeSources};
-use crate::workspace::WorkspaceStore;
 use crate::{Core, Error};
 
 pub(crate) use collect::scoped_issues;
@@ -451,13 +450,13 @@ pub fn queue_sync(active: &ActiveSource, sync: SourceSync) -> QueueSync {
 
 /// Refreshes the compact queue from the currently configured projects.
 pub async fn refresh_queue(
-    store: &(impl WorkspaceStore + SourceRefreshStore + ?Sized),
+    core: &Core,
     context: ActiveSource,
     actor: Actor,
     attempt: RefreshAttempt,
 ) -> Result<(), Error> {
     let result = async {
-        let workspace = store.workspace_context(actor).await?.value;
+        let workspace = core.settings().workspace(actor).await?.value;
         if workspace.revision != context.revision || context.revision != attempt.settings_revision {
             return Err(Error::StaleRevision);
         }
@@ -469,7 +468,7 @@ pub async fn refresh_queue(
         match context.tickets {
             Some(jira) => {
                 collect::collect(
-                    store,
+                    core,
                     reader,
                     jira.as_ref(),
                     &context.scope,
@@ -485,8 +484,8 @@ pub async fn refresh_queue(
     }
     .await;
     let observation = result.map_err(|error| SourceFailure::of(&error));
-    if let Err(error) = store.finish_refresh(attempt, observation).await {
-        let _ = store
+    if let Err(error) = core.finish_refresh(attempt, observation).await {
+        let _ = core
             .finish_refresh(attempt, Err(SourceFailure::Unavailable))
             .await;
         return Err(error);

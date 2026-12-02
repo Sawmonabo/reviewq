@@ -5,25 +5,19 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
-use reviewq_core::providers::connections::{self, Connection, Identity};
-use reviewq_core::settings as app;
-use reviewq_core::settings::scope::{JiraTokenType, Provider};
+use reviewq_core::settings::{self as app, workspace};
 use reviewq_protocol::api::settings as dto;
-use reviewq_protocol::ids::{PageCursor, ResourceId};
-use sha2::{Digest, Sha256};
 
 use super::error::ApiBytes;
-use super::pages::{parse, success};
+use super::pages::success;
 use super::{ApiError, Entry};
-
-mod scope;
 
 pub(super) async fn read(
     State(entry): State<Arc<Entry>>,
     headers: HeaderMap,
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    Ok(Json(view(entry.store.settings(actor).await?)?))
+    reply(entry.core.settings().read(actor).await?)
 }
 
 pub(super) async fn test(
@@ -33,24 +27,13 @@ pub(super) async fn test(
 ) -> Result<Json<dto::VerifiedConnectionResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::TestConnection = decode(&bytes)?;
-    let draft = draft(request.provider, request.connection, request.token)?;
-    let verified = entry
-        .core
-        .settings()
-        .test(
-            actor,
-            request.expected_revision,
-            draft,
-            entry.settings_sources.as_ref(),
-        )
-        .await?;
-    Ok(Json(success(
-        dto::VerifiedConnection {
-            provider: request.provider,
-            identity: identity(verified.value)?,
-        },
-        verified.cursor,
-    )?))
+    reply(
+        entry
+            .core
+            .settings()
+            .test(actor, request, &entry.source)
+            .await?,
+    )
 }
 
 pub(super) async fn checkout_skills(
@@ -69,43 +52,30 @@ pub(super) async fn checkout_skills(
         HostProviderDto::Claude => HostProvider::Claude,
     };
     let reader = entry.skills.reader(provider)?;
-    let checkout = scope::path(request.checkout)?;
+    let checkout = workspace::path(request.checkout)?;
     let project = request
         .project_id
         .get()
         .try_into()
         .map_err(|_| Error::InvalidRequest)?;
-    let saved = entry.store.read_credentials(actor.clone()).await?;
-    let input = draft(
+    let settings = entry.core.settings();
+    let saved = settings.read_credentials(actor.clone()).await?;
+    let input = app::draft(
         dto::Provider::Gitlab,
         dto::ConnectionDraft::Gitlab(request.gitlab),
         request.token,
     )?;
-    let gitlab = app::verify_connection(
-        entry.settings_sources.as_ref(),
-        &saved.value,
-        expected,
-        input,
-    )
-    .await?;
-    entry
-        .core
-        .settings()
-        .revision_snapshot(actor.clone(), expected)
-        .await?;
+    let gitlab = app::verify_connection(&entry.source, &saved.value, expected, input).await?;
+    settings.revision_snapshot(actor.clone(), expected).await?;
     let verified = entry
-        .settings_sources
+        .source
         .verify_draft_checkout(&gitlab, project, checkout)
         .await?;
     let skills = reader.skills(verified.root.clone()).await?;
     if skills.len() > 256 {
         return Err(Error::PayloadTooLarge.into());
     }
-    let current = entry
-        .core
-        .settings()
-        .revision_snapshot(actor, expected)
-        .await?;
+    let current = settings.revision_snapshot(actor, expected).await?;
     Ok(Json(success(
         dto::CheckoutSkills {
             settings_revision: request.expected_revision,
@@ -119,7 +89,7 @@ pub(super) async fn checkout_skills(
             provider: request.provider,
             skills: skills
                 .into_iter()
-                .map(|option| scope::skill(option.skill))
+                .map(|option| workspace::skill(option.skill))
                 .collect::<Result<_, _>>()?,
         },
         current.cursor,
@@ -133,115 +103,13 @@ pub(super) async fn catalog(
 ) -> Result<Json<dto::CatalogResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::CatalogRequest = decode(&bytes)?;
-    let expected = request.expected_revision;
-    let saved = entry.store.read_credentials(actor.clone()).await?;
-    let kind = catalog_kind(request.kind, request.board_id, request.view)?;
-    let reviewers = kind == connections::CatalogKind::Reviewers;
-    let suggestions = kind == connections::CatalogKind::ReviewerSuggestions;
-    let saved_reviewers = reviewers && request.q.is_none();
-    if (reviewers || suggestions) && !matches!(request.provider, dto::Provider::Gitlab)
-        || (saved_reviewers || suggestions) && !matches!(&request.token, dto::TokenInput::Keep)
-        || suggestions
-            && (request.q.is_some() || request.cursor.is_some() || !request.states.is_empty())
-    {
-        return Err(Error::InvalidRequest.into());
-    }
-    let saved_reviewer_ids = if saved_reviewers {
-        saved.value.scope.additional_reviewers.clone()
-    } else {
-        Vec::new()
-    };
-    let mut query = connections::CatalogQuery {
-        kind,
-        text: request.q,
-        states: request.states,
-        saved_reviewer_ids,
-        offset: 0,
-    };
-    if query.states.len() > 3
-        || query
-            .text
-            .as_ref()
-            .is_some_and(|value| value.chars().take(201).count() > 200)
-    {
-        return Err(Error::InvalidRequest.into());
-    }
-    let draft = draft(request.provider, request.connection, request.token)?;
-    let authority = app::source_authority(
-        entry.settings_sources.as_ref(),
-        &saved.value,
-        expected,
-        draft,
-    )?;
-    let fingerprint = Sha256::digest(authority.token.expose().as_bytes());
-    let scope = serde_json::to_vec(&(
-        "settings-catalog",
-        expected.get(),
-        format!("{:?}", authority.connection),
-        format!("{:?}", query.kind),
-        &query.text,
-        &query.states,
-        fingerprint.as_slice(),
-    ))
-    .map_err(|_| Error::Internal)?;
-    let core = &entry.core;
-    if let Some(cursor) = &request.cursor {
-        query.offset = core.decode_cursor(&scope, cursor.as_str())?;
-    }
-    let found = if suggestions {
-        let authors = entry
-            .store
-            .reviewer_suggestions(
-                actor.clone(),
-                expected,
-                authority.connection.origin().to_owned(),
-            )
-            .await?;
-        connections::CatalogPage {
-            items: authors
-                .into_iter()
-                .map(|author| connections::CatalogItem {
-                    id: author.id.to_string(),
-                    label: author.username.clone(),
-                    path: None,
-                    board_id: None,
-                    state: None,
-                    board_type: None,
-                    status_ids: Vec::new(),
-                    estimate_field: None,
-                    reviewer: Some(connections::CatalogReviewer {
-                        username: author.username,
-                        public_email: None,
-                    }),
-                    outside_view: None,
-                })
-                .collect(),
-            next: None,
-        }
-    } else {
-        entry.settings_sources.catalog(authority, query).await?
-    };
-    let current = entry
-        .core
-        .settings()
-        .revision_snapshot(actor, expected)
-        .await?;
-    let next_cursor = found
-        .next
-        .map(|next| {
-            let cursor = core.encode_cursor(&scope, &next)?;
-            PageCursor::new(&cursor).map_err(|_| Error::Internal)
-        })
-        .transpose()?;
-    let items = found
-        .items
-        .into_iter()
-        .map(catalog_item)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(success(
-        dto::CatalogResult { items, next_cursor },
-        current.cursor,
-    )?))
+    reply(
+        entry
+            .core
+            .settings()
+            .catalog(actor, request, &entry.source)
+            .await?,
+    )
 }
 
 pub(super) async fn save(
@@ -251,35 +119,13 @@ pub(super) async fn save(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::SaveSettings = decode(&bytes)?;
-    let workspace = scope::draft(
-        request.draft.boards,
-        request.draft.repositories,
-        request.draft.additional_reviewer_ids,
-    )?;
-    let gitlab = draft(
-        dto::Provider::Gitlab,
-        dto::ConnectionDraft::Gitlab(request.draft.gitlab),
-        request.tokens.gitlab,
-    )?;
-    let jira = draft(
-        dto::Provider::Jira,
-        dto::ConnectionDraft::Jira(request.draft.jira),
-        request.tokens.jira,
-    )?;
     let stored = entry
         .core
         .settings()
-        .save(
-            actor,
-            request.expected_revision,
-            [gitlab, jira],
-            workspace,
-            entry.settings_sources.as_ref(),
-            &entry.skills,
-        )
+        .save(actor, request, &entry.source, &entry.skills)
         .await?;
     entry.refresh_wakeup.notify_one();
-    Ok(Json(view(stored)?))
+    reply(stored.view()?)
 }
 
 pub(super) async fn disconnect(
@@ -289,192 +135,13 @@ pub(super) async fn disconnect(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::Disconnect = decode(&bytes)?;
-    Ok(Json(view(
-        entry
-            .core
-            .settings()
-            .disconnect(actor, request.expected_revision, provider(request.provider))
-            .await?,
-    )?))
+    reply(entry.core.settings().disconnect(actor, request).await?)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(bytes).map_err(|_| Error::InvalidRequest)
 }
 
-fn provider(value: dto::Provider) -> Provider {
-    match value {
-        dto::Provider::Gitlab => Provider::GitLab,
-        dto::Provider::Jira => Provider::Jira,
-    }
-}
-
-fn draft(
-    provider_value: dto::Provider,
-    input: dto::ConnectionDraft,
-    token: dto::TokenInput,
-) -> Result<connections::DraftConnection, Error> {
-    let connection = match input {
-        dto::ConnectionDraft::Gitlab(value) => Connection::GitLab {
-            origin: value.origin,
-        },
-        dto::ConnectionDraft::Jira(value) => Connection::Jira {
-            site: value.site,
-            email: value.email,
-            token_type: match value.token_type {
-                dto::TokenType::Scoped => JiraTokenType::Scoped,
-                dto::TokenType::Unscoped => JiraTokenType::Unscoped,
-            },
-        },
-    };
-    if connection.provider() != provider(provider_value) {
-        return Err(Error::InvalidRequest);
-    }
-    let token = match token {
-        dto::TokenInput::Keep => app::TokenChange::Keep,
-        dto::TokenInput::Replace { value } => {
-            app::TokenChange::Replace(connections::SecretToken::new(value)?)
-        }
-    };
-    Ok(connections::DraftConnection { connection, token })
-}
-
-fn catalog_kind(
-    kind: dto::CatalogKind,
-    board: Option<ResourceId>,
-    view: Option<dto::ProjectView>,
-) -> Result<connections::CatalogKind, Error> {
-    use connections::{CatalogKind as Kind, ProjectView as View};
-    let kind = match (kind, board, view) {
-        (dto::CatalogKind::Projects, None, view) => Kind::Projects(match view {
-            None | Some(dto::ProjectView::Member) => View::Member,
-            Some(dto::ProjectView::Starred) => View::Starred,
-            Some(dto::ProjectView::All) => View::All,
-        }),
-        (dto::CatalogKind::Reviewers, None, None) => Kind::Reviewers,
-        (dto::CatalogKind::ReviewerSuggestions, None, None) => Kind::ReviewerSuggestions,
-        (dto::CatalogKind::Boards, None, None) => Kind::Boards,
-        (dto::CatalogKind::Board, Some(board), None) => Kind::Board(parse(board.as_str())?),
-        (dto::CatalogKind::Statuses, None, None) => Kind::Statuses,
-        (dto::CatalogKind::Filters, None, None) => Kind::Filters,
-        (dto::CatalogKind::Sprints, Some(board), None) => Kind::Sprints(parse(board.as_str())?),
-        _ => return Err(Error::InvalidRequest),
-    };
-    Ok(kind)
-}
-
-fn view(snapshot: Snapshot<app::Connections>) -> Result<dto::SettingsResponse, Error> {
-    let app::Connections {
-        revision,
-        gitlab,
-        jira,
-        scope,
-    } = snapshot.value;
-    let mode = if gitlab.is_none() && jira.is_none() {
-        dto::ConnectionsState::Setup
-    } else if gitlab.as_ref().is_some_and(|view| view.configured)
-        && jira.as_ref().is_some_and(|view| view.configured)
-    {
-        dto::ConnectionsState::Connected
-    } else {
-        dto::ConnectionsState::Disconnected
-    };
-    let gitlab = match gitlab {
-        Some(summary) => {
-            let Connection::GitLab { origin } = summary.account.connection else {
-                return Err(Error::Internal);
-            };
-            dto::GitlabConnection {
-                origin: Some(origin),
-                configured: summary.configured,
-                identity: Some(identity(summary.account.identity)?),
-            }
-        }
-        None => dto::GitlabConnection::default(),
-    };
-    let jira = match jira {
-        Some(summary) => {
-            let Connection::Jira {
-                site,
-                email,
-                token_type,
-            } = summary.account.connection
-            else {
-                return Err(Error::Internal);
-            };
-            let token_type = match token_type {
-                JiraTokenType::Scoped => dto::TokenType::Scoped,
-                JiraTokenType::Unscoped => dto::TokenType::Unscoped,
-            };
-            dto::JiraConnection {
-                site: Some(site),
-                email: Some(email),
-                token_type: Some(token_type),
-                configured: summary.configured,
-                identity: Some(identity(summary.account.identity)?),
-            }
-        }
-        None => dto::JiraConnection::default(),
-    };
-    success(
-        dto::SettingsView {
-            settings_revision: revision,
-            mode,
-            connections: dto::Connections { gitlab, jira },
-            boards: scope
-                .boards
-                .into_iter()
-                .map(scope::board)
-                .collect::<Result<_, _>>()?,
-            repositories: scope
-                .repositories
-                .into_iter()
-                .map(scope::repo)
-                .collect::<Result<_, _>>()?,
-            additional_reviewer_ids: scope::number_dtos(scope.additional_reviewers)?,
-        },
-        snapshot.cursor,
-    )
-}
-
-fn identity(value: Identity) -> Result<dto::Identity, Error> {
-    Ok(dto::Identity {
-        id: resource(value.id)?,
-        label: value.label,
-    })
-}
-
-fn resource(value: String) -> Result<ResourceId, Error> {
-    ResourceId::new(&value).map_err(|_| Error::Internal)
-}
-
-fn catalog_item(value: connections::CatalogItem) -> Result<dto::CatalogItem, Error> {
-    let board_type = match value.board_type.as_deref() {
-        Some("scrum") => Some(dto::BoardType::Scrum),
-        Some("kanban") => Some(dto::BoardType::Kanban),
-        None => None,
-        _ => return Err(Error::Internal),
-    };
-    Ok(dto::CatalogItem {
-        id: resource(value.id)?,
-        label: value.label,
-        path: value.path,
-        board_id: value
-            .board_id
-            .map(|id| resource(id.to_string()))
-            .transpose()?,
-        state: value.state,
-        board_type,
-        status_ids: value
-            .status_ids
-            .into_iter()
-            .map(resource)
-            .collect::<Result<Vec<_>, _>>()?,
-        estimate_field: value.estimate_field,
-        reviewer: value.reviewer.map(|reviewer| dto::CatalogReviewer {
-            username: reviewer.username,
-            public_email: reviewer.public_email,
-        }),
-        outside_view: value.outside_view,
-    })
+fn reply<T>(snapshot: Snapshot<T>) -> Result<Json<reviewq_protocol::reply::Success<T>>, ApiError> {
+    Ok(Json(success(snapshot.value, snapshot.cursor)?))
 }

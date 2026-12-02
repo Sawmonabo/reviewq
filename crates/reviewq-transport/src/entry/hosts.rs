@@ -61,7 +61,7 @@ pub(super) async fn link(
         .parse()
         .map_err(|_| Error::InvalidRequest)?;
     let linked = link_codex(
-        entry.store.as_ref(),
+        &entry.core,
         source.as_ref(),
         host,
         thread.clone(),
@@ -185,7 +185,7 @@ pub(super) async fn claude_link(
     let proof = companion.prove(command.context()?).await?;
     let target = command.target.ok_or(Error::InvalidRequest)?;
     claude::require_companion_to_link(&entry, &headers, &proof.binding).await?;
-    let linked = link_proven(entry.store.as_ref(), source.as_ref(), proof, target).await?;
+    let linked = link_proven(&entry.core, source.as_ref(), proof, target).await?;
     link_response(linked, None)
 }
 

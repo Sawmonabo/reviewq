@@ -12,6 +12,7 @@ use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey};
 use reviewq_store::Schema;
 use reviewq_store::events::Topic;
 
+pub(crate) use activity::{collect, observe_head, occurrence_for};
 pub use desktop::{DesktopClaim, DesktopFallback, DesktopReason, DesktopReceiptState};
 pub use native::{NativeAttentionStore, NativeOccurrence, poll_native_attention};
 pub(crate) use recording::{publish, record_notification, withdraw};
@@ -20,6 +21,7 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::{Core, Error};
 
+mod activity;
 mod desktop;
 mod inbox;
 mod native;

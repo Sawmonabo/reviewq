@@ -11,7 +11,7 @@ use reviewq_core::providers::connections::{Connection, Identity, SecretToken};
 use reviewq_core::providers::http::{AUTHORIZATION, HeaderMap, HeaderValue, HttpClient, Request};
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::providers::{origin, safe_label};
-use reviewq_core::settings::SourceLease;
+use reviewq_core::settings::ConnectionLease;
 use reviewq_core::settings::scope::JiraTokenType;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -33,7 +33,7 @@ pub(super) struct Jira {
     pub(super) site: Url,
     pub(super) api: Url,
     headers: HeaderMap,
-    pub(super) lease: Option<SourceLease>,
+    pub(super) lease: Option<ConnectionLease>,
     pub(super) ticket_cache: tickets::Cache,
 }
 
@@ -44,7 +44,7 @@ impl Jira {
         token: &SecretToken,
         tenant: &str,
         services: &IssueTrackerServices,
-        lease: Option<SourceLease>,
+        lease: Option<ConnectionLease>,
     ) -> Result<Self, Error> {
         let Site {
             url: site,

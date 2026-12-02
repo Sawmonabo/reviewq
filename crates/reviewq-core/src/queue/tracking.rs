@@ -19,7 +19,6 @@ use crate::events::{Snapshot, snapshot};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::issue_trackers::provider::TicketIdentity;
 use crate::settings::{self, RuntimeSources};
-use crate::workspace::WorkspaceStore;
 
 pub struct TrackReview {
     pub settings: Revision,
@@ -157,7 +156,7 @@ impl Queue<'_> {
     ) -> Result<dto::TrackReviewResponse, Error> {
         let expected = request.expected_revision;
         let active = sources.current().await?;
-        let scope = self.core.workspace_context(actor.clone()).await?;
+        let scope = self.core.settings().workspace(actor.clone()).await?;
         if expected != active.revision || expected != scope.value.revision {
             return Err(Error::StaleRevision);
         }

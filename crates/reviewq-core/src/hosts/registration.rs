@@ -2,25 +2,24 @@ use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 
 use super::{LeadStore, RegisterLead};
-use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::provider::SessionProof;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::queue::ReviewLookup;
-use crate::workspace::WorkspaceStore;
+use crate::{Core, Error};
 
 /// The stored review `actor` may register a lead on, in a configured project, with the
 /// settings revision it was read under.
 pub async fn authorize_registration(
-    store: &(impl ReviewLookup + WorkspaceStore + ?Sized),
+    core: &Core,
     actor: Actor,
     review: ReviewId,
 ) -> Result<(Revision, ReviewSource), Error> {
-    let (revision, source) = store.authorized_source(actor.clone(), review).await?.value;
+    let (revision, source) = core.authorized_source(actor.clone(), review).await?.value;
     let mr = &source.identity;
-    let workspace = store.workspace_context(actor).await?.value;
+    let workspace = core.settings().workspace(actor).await?.value;
     if revision != workspace.revision {
         return Err(Error::StaleRevision);
     }

@@ -52,7 +52,8 @@ async fn decide(
     let source_sha: GitSha = parse(body.source_sha.as_str())?;
     let disposition = body.disposition;
     if let Some(previous) = entry
-        .store
+        .core
+        .decisions()
         .terminal_decision_replay(
             actor.clone(),
             TerminalDecision {
@@ -66,11 +67,10 @@ async fn decide(
     {
         return success(project_result(previous.value)?, previous.cursor);
     }
-    let review =
-        match targets::resolve(entry.store.as_ref(), &entry.source, &actor, &body.target).await? {
-            ResolvedReview::Review(id, _) => id,
-            ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
-        };
+    let review = match targets::resolve(&entry.core, &entry.source, &actor, &body.target).await? {
+        ResolvedReview::Review(id, _) => id,
+        ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
+    };
     let snapshot = entry
         .store
         .read_review(actor.clone(), review.clone(), None, 1)

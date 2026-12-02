@@ -4,6 +4,7 @@ use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, OriginalMonitorRequest,
+    project_receipt, selection,
 };
 use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{Cause, LaunchDoor, LaunchStage};
@@ -20,7 +21,6 @@ use tokio::time::{Instant, timeout_at};
 
 use super::operations::{alternatives, dashboard, run_summary};
 use crate::entry::error::refusal_text;
-use crate::entry::features::followups::{execute, project_receipt, selection};
 use crate::entry::launch::queue::Unsaved;
 use crate::entry::pages::parse;
 use crate::entry::{Entry, launch, questions};
@@ -48,7 +48,7 @@ pub(super) async fn start(
         let stored = launch::reconcile(entry, actor, found).await?;
         return launch_output(entry, stored.value);
     }
-    let review = match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+    let review = match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
         ResolvedReview::Review(id, _) => id,
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
     };
@@ -179,8 +179,9 @@ pub(super) async fn followups(
     let canonical = serde_json::to_vec(&args).map_err(|_| Error::Internal)?;
     let digest = Sha256::digest(canonical).into();
     if let Some(found) = entry
-        .store
-        .read_monitor_replay(
+        .core
+        .followups()
+        .monitor_replay(
             actor.clone(),
             MonitorReplay::Original {
                 submission: submission.clone(),
@@ -192,7 +193,7 @@ pub(super) async fn followups(
         return followup_output(entry, found.value);
     }
     let (review, target_session) =
-        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
             ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
         };
@@ -268,21 +269,24 @@ pub(super) async fn followups(
             (command, explicit)
         }
     };
-    let result = execute(
-        entry,
-        actor,
-        MonitorRequest {
-            review,
-            submission,
-            expected_generation: args.expected_generation,
-            command,
-            original: Some(OriginalMonitorRequest {
-                digest,
-                transition_run,
-            }),
-        },
-    )
-    .await?;
+    let result = entry
+        .core
+        .followups()
+        .execute(
+            entry.source.as_ref(),
+            actor,
+            MonitorRequest {
+                review,
+                submission,
+                expected_generation: args.expected_generation,
+                command,
+                original: Some(OriginalMonitorRequest {
+                    digest,
+                    transition_run,
+                }),
+            },
+        )
+        .await?;
     followup_output(entry, result.value)
 }
 
@@ -298,7 +302,7 @@ pub(super) async fn answer(
     args: AnswerAgentQuestion,
 ) -> Result<Value, Error> {
     let (review, target_session) =
-        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
             ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
         };

@@ -15,7 +15,7 @@ pub use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use crate::Error;
 use crate::error::ProblemKind;
 use crate::providers::ProviderTexts;
-use crate::settings::SourceLease;
+use crate::settings::ConnectionLease;
 
 mod buffer;
 mod limits;
@@ -35,7 +35,7 @@ pub struct Request<'a> {
     pub url: Url,
     pub headers: header::HeaderMap,
     /// Checked before each try and after a bounded body is read.
-    pub lease: Option<&'a SourceLease>,
+    pub lease: Option<&'a ConnectionLease>,
     /// The host of an API gateway the provider reads through. A page or redirect from it is
     /// `GatewayPage`, not `WrongAddress`, because the saved address did not send it.
     pub gateway: Option<&'static str>,

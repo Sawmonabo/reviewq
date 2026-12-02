@@ -10,9 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::actor::Actor;
 use reviewq_core::changes::DiscussionEpochStore;
-use reviewq_core::decisions::DecisionStore;
 use reviewq_core::events::EventLog;
-use reviewq_core::followups::FollowupCommands;
 use reviewq_core::history::{HistoryStore, NativeHistoryReader};
 use reviewq_core::hosts::{
     ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
@@ -28,10 +26,9 @@ use reviewq_core::queue::{
     ArchiveStore, QueueStore, ReviewLookup, SprintStore, TrackingStore, WorkspaceQueue,
 };
 use reviewq_core::reports::{DrawingRenderer, ReportMutationStore, ReportStore};
-use reviewq_core::settings::{ConnectionSources, NativeSkills, RuntimeSources, SettingsStore};
+use reviewq_core::settings::{NativeSkills, RuntimeSources};
 use reviewq_core::system::SystemControl;
 use reviewq_core::workflow::NativeWorkflowProof;
-use reviewq_core::workspace::WorkspaceStore;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -74,8 +71,7 @@ use reviewq_protocol::ids::numbers::Revision;
 
 /// Shared application ports for one ReviewQ listener pair.
 pub trait Store:
-    WorkspaceStore
-    + QueueStore
+    QueueStore
     + ArchiveStore
     + SprintStore
     + WorkspaceQueue
@@ -94,17 +90,13 @@ pub trait Store:
     + ReportStore
     + ReportMutationStore
     + MessageHistoryStore
-    + DecisionStore
-    + FollowupCommands
-    + SettingsStore
     + LaunchStore
     + LedgerStore
     + reviewq_core::hosts::recovery::RecoveryStore
 {
 }
 impl<
-    S: WorkspaceStore
-        + QueueStore
+    S: QueueStore
         + ArchiveStore
         + SprintStore
         + WorkspaceQueue
@@ -123,9 +115,6 @@ impl<
         + ReportStore
         + ReportMutationStore
         + MessageHistoryStore
-        + DecisionStore
-        + FollowupCommands
-        + SettingsStore
         + LaunchStore
         + LedgerStore
         + reviewq_core::hosts::recovery::RecoveryStore,
@@ -143,7 +132,6 @@ pub(super) struct Entry {
     /// The running core: it seals and opens page cursors.
     core: Core,
     source: Arc<RuntimeSources>,
-    settings_sources: Arc<dyn ConnectionSources>,
     skills: NativeSkills,
     models: NativeModels,
     launchers: NativeLaunchers,
@@ -215,7 +203,6 @@ pub struct ServiceRuntime<'a> {
     pub retained_assets: Option<&'a Path>,
     pub sends_allowed: bool,
     pub source_poll_interval: Option<Duration>,
-    pub settings_sources: Arc<dyn ConnectionSources>,
     pub skills: NativeSkills,
     pub models: NativeModels,
     pub launchers: NativeLaunchers,
@@ -244,7 +231,6 @@ pub fn router(
         store,
         core: runtime.core,
         source,
-        settings_sources: runtime.settings_sources,
         skills: runtime.skills,
         models: runtime.models,
         launchers: runtime.launchers,
@@ -624,8 +610,9 @@ impl Entry {
 
     async fn head(&self) -> Result<EventCursor, Error> {
         let snapshot = self
-            .store
-            .workspace_context(Actor::local_operator())
+            .core
+            .settings()
+            .workspace(Actor::local_operator())
             .await?;
         Ok(snapshot.cursor)
     }

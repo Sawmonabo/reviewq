@@ -1,39 +1,35 @@
-//! Bounded credential selection and provider validation for workspace settings, and the
-//! settings view: testing, saving and disconnecting connections under the settings revision.
+//! Settings: the saved connections and their tokens, the workspace, the local checkout and the
+//! settings revision every write is checked against; testing, saving and disconnecting.
 
-use std::sync::Arc;
-
-use futures_util::future::BoxFuture;
+use reviewq_protocol::api::settings as dto;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_store::{Schema, WriteTransaction};
 use rusqlite::{Connection as Database, params};
 
 use crate::actor::Actor;
-use crate::changes::discussions::observations::DiscussionCache;
 use crate::events::{self, Snapshot, snapshot};
-use crate::providers::connections::{
-    CatalogPage, CatalogQuery, Connection, ConnectionAuthority, DraftConnection, Identity,
-    SavedConnection, SecretToken, VerifiedAccount,
+use crate::providers::connections::SavedConnection;
+use crate::settings::connections::{
+    account, identity, kind, pinned, provider, save, stored_view, view,
 };
-use crate::providers::git_hosting::provider::GitHostingConnection;
-use crate::providers::git_hosting::reviews::ReviewAuthor;
-use crate::providers::issue_trackers::provider::IssueTrackerConnection;
 use crate::settings::scope::Provider;
-use crate::settings::workspace::{CheckoutBinding, WorkspaceDraft, WorkspaceScope};
-use crate::sqlite::settings::scope::{discovery_changed, replace};
-use crate::sqlite::settings::{account, kind, pinned, save, view};
+use crate::settings::workspace::{
+    ReducedWorkspace, WorkspaceScope, discovery_changed, local_reduction, replace, verify_workspace,
+};
 use crate::{Core, Error, queue};
 
+pub use active::{ActiveSource, ConnectionLease, RuntimeSources};
 pub use checkout::read_checkout;
-pub use reduction::{ReducedWorkspace, local_reduction};
-pub use runtime::{ActiveSource, RuntimeSources, SourceLease};
+pub use connections::{
+    ConnectionSummary, Connections, SavedConnections, TokenChange, draft, verify_connection,
+};
 pub use skills::{NativeSkill, NativeSkills};
 
+mod active;
+mod catalog;
 mod checkout;
-mod reduction;
-mod runtime;
+mod connections;
 pub mod scope;
 mod skills;
 pub mod workspace;
@@ -41,105 +37,20 @@ pub mod workspace;
 /// The settings tables: connections and their tokens, the workspace, and the settings revision.
 pub(crate) const SCHEMA: Schema = Schema::new("settings", &[include_str!("settings/tables.sql")]);
 
-pub enum TokenChange {
-    Keep,
-    Replace(SecretToken),
-}
-
-pub trait ConnectionSources: Send + Sync {
-    /// Performs syntactic normalization before the application selects a stored token.
-    fn normalize(&self, draft: Connection) -> Result<Connection, Error>;
-
-    fn verify(
-        &self,
-        authority: ConnectionAuthority,
-    ) -> BoxFuture<'_, Result<VerifiedAccount, Error>>;
-
-    fn verify_draft_checkout<'a>(
-        &'a self,
-        gitlab: &'a SavedConnection,
-        project: ProjectId,
-        checkout: reviewq_utils::fs::AbsolutePath,
-    ) -> BoxFuture<'a, Result<CheckoutBinding, Error>>;
-
-    fn catalog(
-        &self,
-        authority: ConnectionAuthority,
-        query: CatalogQuery,
-    ) -> BoxFuture<'_, Result<CatalogPage, Error>>;
-
-    /// Opens a previously verified active GitLab connection, which keeps `discussions` for its
-    /// workflow reads.
-    fn review_source(
-        &self,
-        saved: &SavedConnection,
-        lease: SourceLease,
-        discussions: Arc<DiscussionCache>,
-    ) -> Result<GitHostingConnection, Error>;
-
-    fn ticket_source(
-        &self,
-        saved: &SavedConnection,
-        lease: SourceLease,
-    ) -> Result<Arc<dyn IssueTrackerConnection>, Error>;
-
-    fn verify_scope<'a>(
-        &'a self,
-        gitlab: &'a SavedConnection,
-        jira: &'a SavedConnection,
-        draft: WorkspaceDraft,
-    ) -> BoxFuture<'a, Result<WorkspaceScope, Error>>;
-}
-
-pub struct SavedCredentials {
-    pub revision: Revision,
-    pub pinned: bool,
-    pub gitlab: Option<SavedConnection>,
-    pub jira: Option<SavedConnection>,
-    pub scope: WorkspaceScope,
-}
-
-impl SavedCredentials {
-    pub fn connection(&self, provider: Provider) -> Option<&SavedConnection> {
-        match provider {
-            Provider::GitLab => self.gitlab.as_ref(),
-            Provider::Jira => self.jira.as_ref(),
-        }
-    }
-}
-
-pub trait SettingsStore: Send + Sync {
-    /// Private credentials are used only by the connection/projection use cases.
-    fn read_credentials(
-        &self,
-        actor: Actor,
-    ) -> BoxFuture<'_, Result<Snapshot<SavedCredentials>, Error>>;
-
-    fn reviewer_suggestions(
-        &self,
-        actor: Actor,
-        expected: Revision,
-        origin: String,
-    ) -> BoxFuture<'_, Result<Vec<ReviewAuthor>, Error>>;
-
-    fn settings(&self, actor: Actor) -> BoxFuture<'_, Result<Snapshot<Connections>, Error>>;
-}
-
-pub struct Connections {
-    pub revision: Revision,
-    pub gitlab: Option<ConnectionSummary>,
-    pub jira: Option<ConnectionSummary>,
-    pub scope: WorkspaceScope,
-}
-
-pub struct ConnectionSummary {
-    pub account: VerifiedAccount,
-    pub configured: bool,
-}
-
 /// What settings does: each call checks the actor, and each write the settings revision.
 pub struct Settings<'a> {
     core: &'a Core,
+}
+
+/// Settings a save has stored. The caller wakes the queue's refresh before it asks for the
+/// reply, so a save wakes it even when the reply cannot be built.
+pub struct Saved(Snapshot<Connections>);
+
+impl Saved {
+    /// The stored settings as the API shows them.
+    pub fn view(self) -> Result<Snapshot<dto::SettingsView>, Error> {
+        view(self.0)
+    }
 }
 
 impl Settings<'_> {
@@ -154,7 +65,7 @@ impl Settings<'_> {
         actor: Actor,
         expected: Revision,
     ) -> Result<Snapshot<Connections>, Error> {
-        let current = SettingsStore::settings(self.core, actor).await?;
+        let current = self.stored(actor).await?;
         if current.value.revision != expected {
             return Err(Error::StaleRevision);
         }
@@ -166,15 +77,19 @@ impl Settings<'_> {
     pub async fn test(
         &self,
         actor: Actor,
-        expected: Revision,
-        draft: DraftConnection,
-        sources: &dyn ConnectionSources,
-    ) -> Result<Snapshot<Identity>, Error> {
-        let saved = self.core.read_credentials(actor.clone()).await?;
+        request: dto::TestConnection,
+        sources: &RuntimeSources,
+    ) -> Result<Snapshot<dto::VerifiedConnection>, Error> {
+        let expected = request.expected_revision;
+        let draft = draft(request.provider, request.connection, request.token)?;
+        let saved = self.read_credentials(actor.clone()).await?;
         let proof = verify_connection(sources, &saved.value, expected, draft).await?;
         let current = self.revision_snapshot(actor, expected).await?;
         Ok(Snapshot {
-            value: proof.account.identity,
+            value: dto::VerifiedConnection {
+                provider: request.provider,
+                identity: identity(proof.account.identity)?,
+            },
             cursor: current.cursor,
         })
     }
@@ -185,14 +100,27 @@ impl Settings<'_> {
     pub async fn save(
         &self,
         actor: Actor,
-        expected: Revision,
-        connections: [DraftConnection; 2],
-        workspace: WorkspaceDraft,
-        sources: &dyn ConnectionSources,
+        request: dto::SaveSettings,
+        sources: &RuntimeSources,
         skills: &NativeSkills,
-    ) -> Result<Snapshot<Connections>, Error> {
-        let saved = self.core.read_credentials(actor.clone()).await?;
-        let [gitlab_draft, jira_draft] = connections;
+    ) -> Result<Saved, Error> {
+        let expected = request.expected_revision;
+        let workspace = workspace::draft(
+            request.draft.boards,
+            request.draft.repositories,
+            request.draft.additional_reviewer_ids,
+        )?;
+        let gitlab_draft = draft(
+            dto::Provider::Gitlab,
+            dto::ConnectionDraft::Gitlab(request.draft.gitlab),
+            request.tokens.gitlab,
+        )?;
+        let jira_draft = draft(
+            dto::Provider::Jira,
+            dto::ConnectionDraft::Jira(request.draft.jira),
+            request.tokens.jira,
+        )?;
+        let saved = self.read_credentials(actor.clone()).await?;
         if let Some(reduced) = local_reduction(
             sources,
             &saved.value,
@@ -201,16 +129,20 @@ impl Settings<'_> {
             &jira_draft,
             &workspace,
         )? {
-            return self.reduce_workspace(actor, expected, reduced).await;
+            return Ok(Saved(
+                self.reduce_workspace(actor, expected, reduced).await?,
+            ));
         }
         let (gitlab, jira) = tokio::try_join!(
             verify_connection(sources, &saved.value, expected, gitlab_draft),
             verify_connection(sources, &saved.value, expected, jira_draft),
         )?;
-        let verified = sources.verify_scope(&gitlab, &jira, workspace).await?;
+        let verified = verify_workspace(sources, &gitlab, &jira, workspace).await?;
         skills.verify(&verified).await?;
-        self.activate_connections(actor, expected, gitlab, jira, verified)
-            .await
+        Ok(Saved(
+            self.activate_connections(actor, expected, gitlab, jira, verified)
+                .await?,
+        ))
     }
 
     /// Removes the token of one connection, keeping its account. A connection with no token
@@ -218,23 +150,26 @@ impl Settings<'_> {
     pub async fn disconnect(
         &self,
         actor: Actor,
-        expected: Revision,
-        provider: Provider,
-    ) -> Result<Snapshot<Connections>, Error> {
+        request: dto::Disconnect,
+    ) -> Result<Snapshot<dto::SettingsView>, Error> {
+        let expected = request.expected_revision;
+        let provider = provider(request.provider);
         actor.require_operator()?;
-        self.core
+        let stored = self
+            .core
             .store()
             .write(move |tx| {
                 recheck(tx, expected)?;
                 if tx.execute("DELETE FROM credentials WHERE kind=?1", [kind(provider)])? == 0 {
-                    return snapshot(tx, view(tx)?);
+                    return snapshot(tx, stored_view(tx)?);
                 }
                 if provider == Provider::GitLab {
                     queue::invalidate_history(tx)?;
                 }
                 advance(tx, expected)
             })
-            .await
+            .await?;
+        view(stored)
     }
 
     async fn activate_connections(
@@ -311,59 +246,6 @@ impl Core {
     }
 }
 
-pub fn source_authority(
-    sources: &dyn ConnectionSources,
-    saved: &SavedCredentials,
-    expected: Revision,
-    draft: DraftConnection,
-) -> Result<ConnectionAuthority, Error> {
-    if saved.revision != expected {
-        return Err(Error::StaleRevision);
-    }
-    let connection = sources.normalize(draft.connection)?;
-    let prior = saved.connection(connection.provider());
-    if saved.pinned
-        && prior.is_some_and(|prior| prior.account.connection.origin() != connection.origin())
-    {
-        return Err(Error::Conflict);
-    }
-    let pin = saved.pinned || matches!(&draft.token, TokenChange::Keep);
-    let token = match draft.token {
-        TokenChange::Replace(value) => value,
-        TokenChange::Keep => prior
-            .filter(|prior| prior.account.connection == connection)
-            .and_then(|prior| prior.token.clone())
-            .ok_or(Error::PreconditionFailed)?,
-    };
-    Ok(ConnectionAuthority {
-        connection,
-        token,
-        pinned_account: prior.filter(|_| pin).map(|prior| prior.account.clone()),
-    })
-}
-
-pub async fn verify_connection(
-    sources: &dyn ConnectionSources,
-    saved: &SavedCredentials,
-    expected: Revision,
-    draft: DraftConnection,
-) -> Result<SavedConnection, Error> {
-    let authority = source_authority(sources, saved, expected, draft)?;
-    let token = authority.token.clone();
-    let verified = sources.verify(authority).await?;
-    if saved.pinned
-        && saved
-            .connection(verified.connection.provider())
-            .is_some_and(|prior| !prior.account.same_authority(&verified))
-    {
-        return Err(Error::Conflict);
-    }
-    Ok(SavedConnection {
-        account: verified,
-        token: Some(token),
-    })
-}
-
 /// The settings revision, which guards every settings write and which other features compare
 /// with the revision their work was checked against.
 pub(crate) fn revision(db: &Database) -> Result<Revision, Error> {
@@ -409,5 +291,5 @@ fn advance(
     )?;
     queue::advance(tx)?;
     events::record(tx, &[ResourceKey::Settings, ResourceKey::Queue])?;
-    snapshot(tx, view(tx)?)
+    snapshot(tx, stored_view(tx)?)
 }

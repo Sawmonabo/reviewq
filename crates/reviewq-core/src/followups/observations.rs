@@ -142,6 +142,61 @@ pub(crate) fn save_selection(
     Ok(())
 }
 
+/// The selection of a stored generation as a command carries it: each selected original note
+/// found in the live read by its ID and grouped by its discussion, with the findings its notes
+/// answer. `PayloadTooLarge` over 500 selected notes; `Conflict` when a note is gone.
+pub(crate) fn stored_selection(
+    db: &Connection,
+    review: &ReviewId,
+    generation: Revision,
+    snapshot: &WorkflowSnapshot,
+) -> Result<Vec<Selection>, Error> {
+    let mut findings = db.prepare_cached(
+        "SELECT finding_id FROM followup_thread_findings
+         WHERE review_id=?1 AND generation=?2 AND original_note_id=?3 ORDER BY finding_id",
+    )?;
+    let mut output: Vec<Selection> = Vec::new();
+    for row in selected(db, review, generation)? {
+        let id = row.original.parse::<u64>().map_err(|_| Error::Internal)?;
+        let discussion = snapshot
+            .discussions
+            .iter()
+            .find(|discussion| discussion.notes.iter().any(|note| note.id == id))
+            .ok_or(Error::Conflict)?;
+        let answered = findings
+            .query_map(
+                params![
+                    review.as_str(),
+                    generation.as_sqlite_integer(),
+                    row.original
+                ],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let position = output
+            .iter()
+            .position(|selection| selection.discussion_id == discussion.id);
+        let selection = match position {
+            Some(index) => &mut output[index],
+            None => {
+                output.push(Selection {
+                    discussion_id: discussion.id.clone(),
+                    original_note_ids: Vec::new(),
+                    finding_ids: Vec::new(),
+                });
+                output.last_mut().ok_or(Error::Internal)?
+            }
+        };
+        selection.original_note_ids.push(id);
+        for finding in answered {
+            if !selection.finding_ids.contains(&finding) {
+                selection.finding_ids.push(finding);
+            }
+        }
+    }
+    Ok(output)
+}
+
 /// Bounded auto selection never replaces an explicit choice for an original note.
 pub(crate) fn add_reviewer_threads(
     db: &Connection,
@@ -651,7 +706,7 @@ pub(crate) fn adopt_remote(
             let hash = note
                 .and_then(|id| discussion.notes.iter().find(|note| note.id == id))
                 .map(|note| note.body_hash.as_str());
-            let notification = crate::sqlite::notifications::gitlab::occurrence_for(
+            let notification = crate::notifications::occurrence_for(
                 db,
                 &target.review,
                 &discussion.id,

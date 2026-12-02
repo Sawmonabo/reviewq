@@ -10,7 +10,6 @@ use reviewq_protocol::ids::{
 use reviewq_store::events::Topic;
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::history::HistorySession;
@@ -22,10 +21,8 @@ use crate::providers::agents::provider::{
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::queue::ProjectHistoryStore;
-use crate::queue::ReviewLookup;
 use crate::queue::resolve::{ReviewResolution, resolve_review};
-use crate::workspace::WorkspaceStore;
+use crate::{Core, Error};
 
 mod claude;
 pub mod identity;
@@ -169,7 +166,7 @@ pub enum NativeLink {
 
 /// Registers a verified Codex conversation in the current configured review scope.
 pub async fn link_codex(
-    store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
+    core: &Core,
     source: &dyn ReviewListing,
     host: &dyn NativeHost,
     native_id: AgentSessionId,
@@ -179,27 +176,28 @@ pub async fn link_codex(
     if proof.binding.identity().provider() != HostProvider::Codex {
         return Err(Error::Forbidden);
     }
-    link_proven(store, source, proof, target).await
+    link_proven(core, source, proof, target).await
 }
 
 /// Links either provider using its independently verified native identity, to the review the
 /// app already holds for `target` when it holds exactly one, otherwise to what the source
 /// resolves.
 pub async fn link_proven(
-    store: &(impl WorkspaceStore + LeadStore + ReviewLookup + ProjectHistoryStore + ?Sized),
+    core: &Core,
     source: &dyn ReviewListing,
     proof: SessionProof,
     target: String,
 ) -> Result<NativeLink, Error> {
-    let workspace = store
-        .workspace_context(Actor::local_operator())
+    let workspace = core
+        .settings()
+        .workspace(Actor::local_operator())
         .await?
         .value;
-    let review = match resolve_review(store, source, workspace.projects, target).await? {
+    let review = match resolve_review(core, source, workspace.projects, target).await? {
         ReviewResolution::Found(review) => review,
         ReviewResolution::Ambiguous(urls) => return Ok(NativeLink::Ambiguous(urls)),
     };
-    register_proven(store, proof, review, workspace.revision)
+    register_proven(core, proof, review, workspace.revision)
         .await
         .map(NativeLink::Linked)
 }

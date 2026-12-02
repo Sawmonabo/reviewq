@@ -1,8 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_core::actions::run_due_publications;
-use reviewq_core::followups::{poll_monitored_reviews, run_due_followups};
+use reviewq_core::followups::run_due_followups;
 use reviewq_core::hosts::recovery::run_due_recoveries;
 use reviewq_core::ledger::publish::settle_due;
 use reviewq_core::notifications::poll_native_attention;
@@ -99,20 +98,22 @@ async fn work(
         else {
             continue;
         };
+        let followups = store.followups();
         let observed = tokio::select! {
             _ = shutdown.changed() => break,
-            observed = poll_monitored_reviews(store.as_ref(), source.as_ref(), cursor.clone()) => observed,
+            observed = followups.poll_monitored(source.as_ref(), cursor.clone()) => observed,
         };
         if let Ok(next) = observed {
             cursor = next;
         }
+        let actions = store.actions();
         tokio::select! {
             _ = shutdown.changed() => break,
             _ = async {
                 let _ = tokio::join!(
                     run_due_followups(store.as_ref(), source.as_ref(), native.as_ref()),
                     run_due_recoveries(store.as_ref(),source.as_ref(),native.as_ref(),context.revision),
-                    run_due_publications(store.as_ref(), source.as_ref(), native.as_ref()),
+                    actions.run_due(source.as_ref(), native.as_ref()),
                 );
             } => {},
         }

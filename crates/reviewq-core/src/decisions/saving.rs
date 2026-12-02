@@ -1,0 +1,347 @@
+//! The one save path: the replay, the live merge request check, the guarded write with its
+//! receipt, and which failure alerts a decision answers.
+
+use reviewq_protocol::api::decisions::Disposition;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::{GitSha, NotificationId, ReviewId, SubmissionId};
+use reviewq_store::WriteTransaction;
+use reviewq_utils::clock::unix_millis;
+use reviewq_utils::hash::update_framed;
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+use super::{
+    Decision, DecisionOperation, DecisionRequest, DecisionResult, Frontier, TerminalDecision,
+    current, decode, mark_handled,
+};
+use crate::actor::{Actor, ActorScope};
+use crate::events::{Snapshot, snapshot};
+use crate::notifications::{publish, withdraw};
+use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::ReviewListing;
+use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::queue;
+use crate::receipts::{record_receipt, verify_replay};
+use crate::rows::{parse, text};
+use crate::settings;
+use crate::sqlite::reports::failures::unresolved_alerts;
+use crate::{Core, Error};
+
+/// The stored result of a terminal decision sent again with the same submission and content;
+/// `None` when it was not saved before.
+pub(super) async fn terminal_replay(
+    core: &Core,
+    actor: Actor,
+    input: TerminalDecision,
+) -> Result<Option<Snapshot<DecisionResult>>, Error> {
+    actor.require_operator()?;
+    core.store()
+        .read(move |db| {
+            let key = actor.key();
+            let digest = terminal_digest(&input.target, &input.source_sha, input.disposition);
+            let operation = DecisionOperation::Terminal.as_str();
+            if !verify_replay(db, &key, operation, &input.submission, &digest)? {
+                return Ok(None);
+            }
+            let result = read_receipt(db, &key, operation, &input.submission)?;
+            authorized(db, &actor, &result.review)?;
+            Ok(Some(snapshot(db, result)?))
+        })
+        .await
+}
+
+/// Saves one decision: refuses a request with neither a disposition nor a checkpoint, answers a
+/// replay at once, resolves the checkpoint, checks the live merge request, then writes.
+pub(super) async fn decide(
+    core: &Core,
+    source: Option<&dyn ReviewListing>,
+    actor: Actor,
+    input: DecisionRequest,
+) -> Result<Snapshot<DecisionResult>, Error> {
+    if input.disposition.is_none() && input.checkpoint_id.is_none() {
+        return Err(Error::InvalidRequest);
+    }
+    let replayed = {
+        let actor = actor.clone();
+        let input = input.clone();
+        core.store()
+            .read(move |db| {
+                authorized(db, &actor, &input.review)?;
+                replay(db, &actor, &input)?
+                    .map(|value| snapshot(db, value))
+                    .transpose()
+            })
+            .await?
+    };
+    if let Some(previous) = replayed {
+        return Ok(previous);
+    }
+    let checkpoint = input
+        .checkpoint_id
+        .as_deref()
+        .map(|id| {
+            core.0
+                .decisions
+                .checkpoints
+                .lock()
+                .map_err(|_| Error::Internal)?
+                .resolve(id, &actor, &input)
+        })
+        .transpose()?;
+    let prior = {
+        let actor = actor.clone();
+        let review = input.review.clone();
+        core.store()
+            .read(move |db| {
+                let identity = authorized(db, &actor, &review)?;
+                if !queue::configured(db, &identity)? {
+                    return Err(Error::Unavailable);
+                }
+                queue::source(db, &review)
+            })
+            .await?
+    };
+    let observed = source
+        .ok_or(Error::Unavailable)?
+        .review(prior.identity.clone())
+        .await?;
+    if observed.identity != prior.identity || observed.head_sha != input.source_sha {
+        return Err(Error::StaleRevision);
+    }
+    if observed.state != MergeRequestState::Open {
+        return Err(Error::Conflict);
+    }
+    core.store()
+        .write(move |tx| commit(tx, actor, input, prior, observed, checkpoint))
+        .await
+}
+
+/// The guarded write. The request's own tests and the live merge request's were made before it;
+/// this checks the stored rows against them.
+fn commit(
+    tx: &mut WriteTransaction<'_>,
+    actor: Actor,
+    input: DecisionRequest,
+    prior: ReviewSource,
+    observed: ReviewSource,
+    checkpoint: Option<Frontier>,
+) -> Result<Snapshot<DecisionResult>, Error> {
+    let db = &**tx;
+    let current_identity = authorized(db, &actor, &input.review)?;
+    if let Some(previous) = replay(db, &actor, &input)? {
+        return snapshot(db, previous);
+    }
+    if current_identity != prior.identity
+        || !queue::configured(db, &current_identity)?
+        || settings::revision(db)? != input.expected_settings
+    {
+        return Err(Error::StaleRevision);
+    }
+    if input.terminal_target.is_some()
+        && (checkpoint.is_some()
+            || input.disposition.is_none()
+            || !matches!(actor.scope(), ActorScope::LocalOperator))
+    {
+        return Err(Error::InvalidRequest);
+    }
+    let source = queue::source(db, &input.review)?;
+    if (source != prior && source != observed)
+        || (observed.updated_at_ms < source.updated_at_ms && observed.head_sha != source.head_sha)
+    {
+        return Err(Error::StaleRevision);
+    }
+    let mut outcome = current(db, &input.review)?;
+    if outcome.revision != input.expected_revision {
+        return Err(Error::StaleRevision);
+    }
+    queue::save_observations(tx, std::slice::from_ref(&observed))?;
+    let db = &**tx;
+    outcome.revision = outcome.revision.checked_add(1).ok_or(Error::Internal)?;
+    if let Some(disposition) = input.disposition {
+        outcome.disposition = Some(disposition);
+        let covered = disposition != Disposition::NeedsReview;
+        outcome.reviewed_sha = covered.then(|| input.source_sha.clone());
+        outcome.reviewed_at_ms = covered
+            .then(|| unix_millis().ok_or(Error::Internal))
+            .transpose()?;
+    }
+    if let Some(frontier) = checkpoint {
+        mark_handled(db, &input.review, frontier)?;
+    }
+    record(tx, &actor, &input, &outcome)?;
+    let withdrawn = withdraw(db, answered_alerts(db, &input)?)?;
+    queue::advance(db)?;
+    publish(tx, &withdrawn)?;
+    crate::events::record(
+        tx,
+        &[
+            ResourceKey::Review(Some(input.review.clone())),
+            ResourceKey::Queue,
+        ],
+    )?;
+    snapshot(
+        tx,
+        DecisionResult {
+            review: input.review,
+            decision: outcome,
+            checkpoint_id: input.checkpoint_id,
+        },
+    )
+}
+
+/// The failure alerts a decision answers. Review complete and Waiting on author end the
+/// review's need for attention, which answers the unresolved failures of its earlier runs. The
+/// newest run's unresolved failure still outranks every decision in the review's stage, so its
+/// alert stays until a publish or the merge request's end resolves it. Clearing the record and
+/// Follow-up handled answer none.
+fn answered_alerts(db: &Connection, input: &DecisionRequest) -> Result<Vec<NotificationId>, Error> {
+    if !matches!(
+        input.disposition,
+        Some(Disposition::Reviewed | Disposition::WaitingAuthor)
+    ) {
+        return Ok(Vec::new());
+    }
+    let newest: Option<String> = db
+        .prepare_cached(
+            "SELECT run_id FROM runs WHERE review_id=?1
+             ORDER BY started_at_ms DESC, run_id DESC LIMIT 1",
+        )?
+        .query_row([input.review.as_str()], |row| row.get(0))
+        .optional()?;
+    match newest {
+        Some(run) => unresolved_alerts(db, &input.review, Some(&run)),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIdentity, Error> {
+    if matches!(actor.scope(), ActorScope::AgentSession(_)) {
+        return Err(Error::Forbidden);
+    }
+    let access = queue::scope(db, actor)?;
+    let identity = queue::identity(db, review)?;
+    queue::allow_review(db, access, review, &identity)?;
+    Ok(identity)
+}
+
+fn operation(input: &DecisionRequest) -> &'static str {
+    if input.terminal_target.is_some() {
+        DecisionOperation::Terminal.as_str()
+    } else if input.disposition.is_some() {
+        DecisionOperation::Decision.as_str()
+    } else {
+        DecisionOperation::Checkpoint.as_str()
+    }
+}
+
+fn digest(input: &DecisionRequest) -> [u8; 32] {
+    if let (Some(target), Some(disposition)) = (&input.terminal_target, input.disposition) {
+        return terminal_digest(target, &input.source_sha, disposition);
+    }
+    let mut digest = Sha256::new();
+    update_framed(&mut digest, input.review.as_str().as_bytes());
+    update_framed(&mut digest, input.source_sha.as_str().as_bytes());
+    update_framed(&mut digest, operation(input).as_bytes());
+    update_framed(
+        &mut digest,
+        input.checkpoint_id.as_deref().unwrap_or("").as_bytes(),
+    );
+    if let Some(choice) = input.disposition {
+        update_framed(&mut digest, choice.to_string().as_bytes());
+    }
+    digest.update(input.expected_revision.get().to_be_bytes());
+    digest.update(input.expected_settings.get().to_be_bytes());
+    digest.finalize().into()
+}
+
+fn terminal_digest(target: &str, sha: &GitSha, disposition: Disposition) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    update_framed(&mut digest, target.as_bytes());
+    update_framed(&mut digest, sha.as_str().as_bytes());
+    update_framed(&mut digest, disposition.to_string().as_bytes());
+    digest.finalize().into()
+}
+
+fn replay(
+    db: &Connection,
+    actor: &Actor,
+    input: &DecisionRequest,
+) -> Result<Option<DecisionResult>, Error> {
+    let key = actor.key();
+    if !verify_replay(
+        db,
+        &key,
+        operation(input),
+        &input.submission,
+        &digest(input),
+    )? {
+        return Ok(None);
+    }
+    Ok(Some(read_receipt(
+        db,
+        &key,
+        operation(input),
+        &input.submission,
+    )?))
+}
+
+fn read_receipt(
+    db: &Connection,
+    key: &[u8; 32],
+    operation: &str,
+    submission: &SubmissionId,
+) -> Result<DecisionResult, Error> {
+    let mut statement = db.prepare_cached(
+        "SELECT review_id, revision, disposition, reviewed_sha, reviewed_at_ms, checkpoint_id
+         FROM review_decision_receipts WHERE actor_key=?1 AND operation=?2 AND submission_id=?3",
+    )?;
+    let mut rows = statement.query(params![key.as_slice(), operation, submission.as_str()])?;
+    let row = rows.next()?.ok_or(Error::Internal)?;
+    Ok(DecisionResult {
+        review: parse(text(row, 0)?)?,
+        decision: decode(row, 1)?,
+        checkpoint_id: row.get(5)?,
+    })
+}
+
+fn record(
+    tx: &WriteTransaction<'_>,
+    actor: &Actor,
+    input: &DecisionRequest,
+    next: &Decision,
+) -> Result<(), Error> {
+    let key = record_receipt(
+        tx,
+        actor,
+        operation(input),
+        &input.submission,
+        &digest(input),
+    )?;
+    let disposition = next.disposition.map(|value| value.to_string());
+    let reviewed_sha = next.reviewed_sha.as_ref().map(|value| value.as_str());
+    tx.execute(
+        "INSERT INTO review_decisions(review_id, revision, disposition, reviewed_sha, reviewed_at_ms)
+         VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(review_id) DO UPDATE SET revision=excluded.revision,
+            disposition=excluded.disposition, reviewed_sha=excluded.reviewed_sha, reviewed_at_ms=excluded.reviewed_at_ms",
+        params![input.review.as_str(), next.revision.as_sqlite_integer(), disposition, reviewed_sha, next.reviewed_at_ms],
+    )?;
+    tx.execute(
+        "INSERT INTO review_decision_receipts(actor_key, operation, submission_id, review_id,
+              revision, disposition, reviewed_sha, reviewed_at_ms, checkpoint_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            key.as_slice(),
+            operation(input),
+            input.submission.as_str(),
+            input.review.as_str(),
+            next.revision.as_sqlite_integer(),
+            disposition,
+            reviewed_sha,
+            next.reviewed_at_ms,
+            input.checkpoint_id
+        ],
+    )?;
+    Ok(())
+}

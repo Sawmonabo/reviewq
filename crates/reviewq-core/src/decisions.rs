@@ -5,10 +5,8 @@ use std::sync::Mutex;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::decisions::{self as dto, Disposition};
 use reviewq_protocol::api::notifications::NotificationKind;
-use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{
     CheckpointId, GitSha, NotificationId, ReceiptId, ResourceId, ReviewId, RunId, SessionKey,
@@ -23,8 +21,6 @@ pub(crate) use frontier::{capture_frontier, mark_handled};
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::providers::git_hosting::provider::ReviewListing;
-use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, stored};
 use crate::settings::RuntimeSources;
 use crate::{Core, Error};
@@ -32,6 +28,7 @@ use checkpoints::Checkpoints;
 
 mod checkpoints;
 mod frontier;
+mod saving;
 
 labelled!(
     /// The save a replay receipt records.
@@ -111,12 +108,11 @@ impl Decisions<'_> {
         request: DecisionRequest,
     ) -> Result<Snapshot<dto::DecisionResult>, Error> {
         let source = sources.current().await?.reader;
-        let stored = execute_decision(
+        let stored = saving::decide(
             self.core,
             source
                 .as_ref()
                 .map(|connection| connection.reviews.as_ref()),
-            &self.core.0.decisions.checkpoints,
             actor,
             request,
         )
@@ -125,6 +121,16 @@ impl Decisions<'_> {
             value: project_result(stored.value)?,
             cursor: stored.cursor,
         })
+    }
+
+    /// The stored result of a terminal decision sent again with the same submission and content;
+    /// `None` when it was not saved before.
+    pub async fn terminal_decision_replay(
+        &self,
+        actor: Actor,
+        input: TerminalDecision,
+    ) -> Result<Option<Snapshot<DecisionResult>>, Error> {
+        saving::terminal_replay(self.core, actor, input).await
     }
 
     /// Keeps what the review page showed for a later checkpoint save by the same actor on the
@@ -241,33 +247,6 @@ pub struct DecisionResult {
     pub review: ReviewId,
     pub decision: Decision,
     pub checkpoint_id: Option<String>,
-}
-
-pub trait DecisionStore: Send + Sync {
-    fn terminal_decision_replay(
-        &self,
-        actor: Actor,
-        input: TerminalDecision,
-    ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>>;
-
-    fn read_decision_replay(
-        &self,
-        actor: Actor,
-        input: DecisionRequest,
-    ) -> BoxFuture<'_, Result<Option<Snapshot<DecisionResult>>, Error>>;
-    fn decision_source(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-    ) -> BoxFuture<'_, Result<ReviewSource, Error>>;
-    fn commit_decision(
-        &self,
-        actor: Actor,
-        input: DecisionRequest,
-        prior: ReviewSource,
-        observed: ReviewSource,
-        checkpoint: Option<Frontier>,
-    ) -> BoxFuture<'_, Result<Snapshot<DecisionResult>, Error>>;
 }
 
 /// A save's result as the API sends it.
@@ -391,48 +370,4 @@ pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, Error> {
             .transpose()?,
         reviewed_at_ms: row.get(column + 3)?,
     })
-}
-
-async fn execute_decision(
-    store: &(impl DecisionStore + ?Sized),
-    source: Option<&dyn ReviewListing>,
-    checkpoints: &Mutex<Checkpoints>,
-    actor: Actor,
-    input: DecisionRequest,
-) -> Result<Snapshot<DecisionResult>, Error> {
-    if input.disposition.is_none() && input.checkpoint_id.is_none() {
-        return Err(Error::InvalidRequest);
-    }
-    if let Some(previous) = store
-        .read_decision_replay(actor.clone(), input.clone())
-        .await?
-    {
-        return Ok(previous);
-    }
-    let checkpoint = input
-        .checkpoint_id
-        .as_deref()
-        .map(|id| {
-            checkpoints
-                .lock()
-                .map_err(|_| Error::Internal)?
-                .resolve(id, &actor, &input)
-        })
-        .transpose()?;
-    let prior = store
-        .decision_source(actor.clone(), input.review.clone())
-        .await?;
-    let current = source
-        .ok_or(Error::Unavailable)?
-        .review(prior.identity.clone())
-        .await?;
-    if current.identity != prior.identity || current.head_sha != input.source_sha {
-        return Err(Error::StaleRevision);
-    }
-    if current.state != MergeRequestState::Open {
-        return Err(Error::Conflict);
-    }
-    store
-        .commit_decision(actor, input, prior, current, checkpoint)
-        .await
 }

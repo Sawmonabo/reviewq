@@ -26,8 +26,7 @@ use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
-    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, SourceAccounts, Terminal,
-    TerminalProvider, Workflows,
+    Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, Terminal, TerminalProvider, Workflows,
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
@@ -174,10 +173,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             is_key,
         },
     )?;
-    let settings_sources = Arc::new(SourceAccounts::new(git_hosting, issue_trackers));
     let source = Arc::new(RuntimeSources::new(
         Core::clone(&store),
-        settings_sources.clone(),
+        git_hosting,
+        issue_trackers,
         None,
     ));
     let codex_executable = options.codex_bin.or_else(|| {
@@ -324,7 +323,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             sends_allowed,
             source_poll_interval: (!options.validation)
                 .then_some(Duration::from_secs(settings.poll_seconds)),
-            settings_sources,
             skills,
             models,
             launchers,

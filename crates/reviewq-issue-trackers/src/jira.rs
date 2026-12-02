@@ -18,7 +18,7 @@ use reviewq_core::providers::issue_trackers::provider::{
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistration;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::providers::{check_account, origin};
-use reviewq_core::settings::SourceLease;
+use reviewq_core::settings::ConnectionLease;
 use reviewq_core::settings::workspace::{BoardSelectionDraft, WorkspaceDraft};
 use reviewq_protocol::ids::TicketKey;
 
@@ -238,7 +238,7 @@ impl IssueTrackerProvider for JiraProvider {
     fn connect(
         &self,
         connection: &SavedConnection,
-        lease: SourceLease,
+        lease: ConnectionLease,
     ) -> Result<Arc<dyn IssueTrackerConnection>, Error> {
         let token = connection.token.as_ref().ok_or(Error::Unauthorized)?;
         let tenant = connection

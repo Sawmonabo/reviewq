@@ -29,7 +29,7 @@ use crate::providers::connections::{
 };
 use crate::providers::http::ResponseReader;
 use crate::queue::MatchedReview;
-use crate::settings::SourceLease;
+use crate::settings::ConnectionLease;
 use crate::settings::workspace::{
     CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
@@ -73,7 +73,7 @@ pub trait GitHostingProvider: Send + Sync {
     fn connect(
         &self,
         connection: &SavedConnection,
-        lease: SourceLease,
+        lease: ConnectionLease,
         discussions: Arc<DiscussionCache>,
     ) -> Result<GitHostingConnection>;
 

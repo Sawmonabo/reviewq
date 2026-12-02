@@ -82,7 +82,7 @@ pub(super) async fn list(entry: &Entry, actor: Actor, args: SearchReviews) -> Re
 
 pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<Value, Error> {
     let (review, target_session) =
-        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
             ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
         };
@@ -324,7 +324,7 @@ pub(super) async fn transcript(
     args: ReadAgentTranscript,
 ) -> Result<Value, Error> {
     let (review, target_session) =
-        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
             ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
         };
@@ -401,7 +401,7 @@ pub(super) async fn send(
         return Err(Error::Forbidden);
     }
     let (review, target_session) =
-        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
             ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
         };

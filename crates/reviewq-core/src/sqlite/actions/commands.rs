@@ -1,9 +1,10 @@
-use reviewq_protocol::api::actions::{ActionState, Approval, Evidence, Intent};
-use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
+//! The declaration of an action, and whether the lead's presence is unknown, until each moves
+//! to its own home.
+
+use reviewq_protocol::api::actions::{ActionState, Approval, Intent};
 use reviewq_protocol::api::queue::MergeRequestState;
-use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ReportHash, SessionKey, SubmissionId};
+use reviewq_protocol::ids::{ReportHash, SessionKey};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -11,23 +12,16 @@ use uuid::Uuid;
 
 use crate::Error;
 use crate::actions::{
-    Action, ActionDeclaration, ActionWork, Actions, PublicationEvidence, PublicationRetry, by_id,
-    confirms_prior_target, current,
+    Action, ActionDeclaration, Actions, by_id, confirms_prior_target, emit, verified_lead,
 };
 use crate::events::Snapshot;
 use crate::events::snapshot;
 use crate::hosts::identity::LeadTarget;
-use crate::notifications::Observation;
-use crate::notifications::record_notification;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
-use crate::queue;
-use crate::rows::parse;
 use crate::settings;
-use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::hosts::claude::watch;
-use crate::workflow::{WorkflowAdmission, WorkflowBinding};
 
 impl Actions<'_> {
     /// The lead of the run whose registered lead is `session`, or `NotFound`.
@@ -81,61 +75,6 @@ impl Actions<'_> {
             .write(move |tx| declare(tx, call, input, digest, observed, settings))
             .await
     }
-
-    pub(crate) async fn current_action_work(
-        &self,
-        lead: LeadTarget,
-    ) -> Result<Option<ActionWork>, Error> {
-        self.core
-            .store()
-            .read(move |db| work_for_lead(db, lead))
-            .await
-    }
-
-    pub(crate) async fn record_action_evidence(
-        &self,
-        work: ActionWork,
-        evidence: PublicationEvidence,
-        superseded_request: bool,
-    ) -> Result<Snapshot<Action>, Error> {
-        self.core
-            .store()
-            .write(move |tx| record_evidence(tx, work, evidence, superseded_request, None))
-            .await
-    }
-}
-
-pub(super) fn work_for_lead(
-    db: &Connection,
-    lead: LeadTarget,
-) -> Result<Option<ActionWork>, Error> {
-    let identity = verified_lead(db, &lead)?;
-    let Some(action) = current(db, lead.run_id())? else {
-        return Ok(None);
-    };
-    let (actor, settings, declared_at_ms) = db.query_row(
-                    "SELECT authenticated_actor_id, settings_revision, created_at_ms FROM actions WHERE action_id=?1",
-                    [action.id.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get(2)?)),
-                )?;
-    Ok(Some(ActionWork {
-        target: lead,
-        identity,
-        action,
-        authenticated_actor: actor.parse().map_err(|_| Error::Internal)?,
-        settings: Revision::try_from(settings).map_err(|_| Error::Internal)?,
-        declared_at_ms,
-    }))
-}
-
-fn verified_lead(db: &Connection, lead: &LeadTarget) -> Result<MrIdentity, Error> {
-    if queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
-        return Err(Error::NotFound);
-    }
-    let identity = queue::identity(db, lead.review_id())?;
-    if !queue::configured(db, &identity)? {
-        return Err(Error::Unavailable);
-    }
-    Ok(identity)
 }
 
 fn replay(
@@ -299,7 +238,11 @@ fn declare(
     snapshot(tx, action)
 }
 
-fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool, Error> {
+pub(crate) fn at_open_head(
+    db: &Connection,
+    target: &LeadTarget,
+    head: &str,
+) -> Result<bool, Error> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM reviews WHERE review_id=?1 AND head_sha=?2 AND state='open')",
         params![target.review_id().as_str(), head],
@@ -308,7 +251,7 @@ fn at_open_head(db: &Connection, target: &LeadTarget, head: &str) -> Result<bool
 }
 
 /// Whether `lead`'s Claude companion is neither live nor gone.
-fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, Error> {
+pub(crate) fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, Error> {
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND {})",
         watch::unknown("seen_at_ms")
@@ -316,198 +259,4 @@ fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, Error> 
     Ok(db
         .prepare_cached(&sql)?
         .query_row([lead.session_key().as_str()], |row| row.get(0))?)
-}
-
-pub(super) fn record_evidence(
-    tx: &mut WriteTransaction<'_>,
-    work: ActionWork,
-    evidence: PublicationEvidence,
-    superseded: bool,
-    retry: Option<PublicationRetry>,
-) -> Result<Snapshot<Action>, Error> {
-    let db = &**tx;
-    if verified_lead(db, &work.target)? != work.identity
-        || evidence.actor != work.authenticated_actor
-    {
-        return Err(Error::Conflict);
-    }
-    let action = current(db, work.target.run_id())?.ok_or(Error::NotFound)?;
-    if action.id != work.action.id
-        || action.revision != work.action.revision
-        || evidence.targets.len() != action.targets.len()
-    {
-        return Err(Error::StaleRevision);
-    }
-    if matches!(
-        action.state,
-        ActionState::Completed | ActionState::Cancelled
-    ) {
-        return snapshot(db, action);
-    }
-    let id = action.id.as_str();
-    let checked = evidence.checked_at_ms;
-    let revision = action
-        .revision
-        .checked_add(1)
-        .ok_or(Error::Internal)?
-        .as_sqlite_integer();
-    let valid_head = work.settings == settings::revision(db)?
-        && action.reviewed_sha.as_ref() == Some(&evidence.auth_head)
-        && evidence.open
-        && at_open_head(db, &work.target, evidence.auth_head.as_str())?;
-    let retry_allowed = retry.as_ref().is_some_and(|candidate| {
-        action.attempts < 3
-            && action.pending_submission.is_none()
-            && candidate.ready.latest_user_entry_id == action.request_entry
-            && candidate.ready.latest_user_turn_id == action.turn
-            && evidence.approval != Approval::Unknown
-            && evidence
-                .targets
-                .iter()
-                .all(|target| target.state != Evidence::Unknown)
-    });
-    let (state, reason, notify) = if !valid_head {
-        (
-            ActionState::Cancelled,
-            Some("publication_head_or_scope_changed"),
-            false,
-        )
-    } else {
-        for (index, observed) in evidence.targets.iter().enumerate() {
-            let ordinal = (index + 1) as i64;
-            db.prepare_cached(
-                "UPDATE action_targets SET evidence_state=?3,note_id=?4,observed_at_ms=?5
-                 WHERE action_id=?1 AND ordinal=?2 AND evidence_state<>'confirmed'",
-            )?
-            .execute(params![
-                id,
-                ordinal,
-                observed.state.to_string(),
-                observed.note_id,
-                checked
-            ])?;
-        }
-        if evidence.approval != Approval::NotRequested {
-            db.execute(
-                "UPDATE actions SET approval_state=?2,approval_observed_at_ms=?3
-                 WHERE action_id=?1 AND (approval_state<>'confirmed' OR ?2<>'unknown')",
-                params![id, evidence.approval.to_string(), checked],
-            )?;
-        }
-        let complete = evidence
-            .targets
-            .iter()
-            .all(|target| target.state == Evidence::Confirmed)
-            && (matches!(
-                evidence.approval,
-                Approval::Confirmed | Approval::NotRequested
-            ));
-        if complete {
-            (ActionState::Completed, None, false)
-        } else if superseded {
-            (ActionState::Cancelled, Some("new_native_input"), false)
-        } else if retry_allowed {
-            (ActionState::RetryWait, None, false)
-        } else {
-            (
-                ActionState::NeedsInput,
-                Some("publication_outcome_unconfirmed"),
-                action.state != ActionState::NeedsInput,
-            )
-        }
-    };
-    // Asking the reviewer acts on the lead being absent, so it waits while the lead's Claude
-    // companion is neither live nor gone; the publication stays due and is checked again.
-    if state == ActionState::NeedsInput && companion_unknown(db, &work.target)? {
-        return Err(Error::Busy);
-    }
-    let unknown = evidence.approval == Approval::Unknown
-        || evidence
-            .targets
-            .iter()
-            .any(|target| target.state == Evidence::Unknown);
-    let uncertainty: u8 = db.query_row(
-        "SELECT uncertainty_checks FROM actions WHERE action_id=?1",
-        [id],
-        |row| row.get(0),
-    )?;
-    let next_uncertainty = if state == ActionState::NeedsInput && unknown {
-        uncertainty.saturating_add(1).min(4)
-    } else {
-        0
-    };
-    let next = if state == ActionState::NeedsInput {
-        Some(checked.saturating_add(if unknown {
-            10_000_i64 << uncertainty.min(3)
-        } else {
-            60_000
-        }))
-    } else {
-        None
-    };
-    let submission: Option<SubmissionId> = if state == ActionState::RetryWait {
-        Some(parse(&Uuid::new_v4().to_string())?)
-    } else {
-        None
-    };
-    db.execute(
-        "UPDATE actions SET state=?2,reason=?3,revision=?4,checked_at_ms=?5,updated_at_ms=max(updated_at_ms,?5),
-            due_at_ms=?6,uncertainty_checks=?7,
-            pending_submission_id=coalesce(?8,pending_submission_id),attempts=attempts+CASE WHEN ?8 IS NULL THEN 0 ELSE 1 END
-         WHERE action_id=?1",
-        params![id,state.to_string(),reason,revision,checked,next,next_uncertainty,
-            submission.as_ref().map(|id|id.as_str())],
-    )?;
-    if let (Some(submission), Some(retry)) = (submission, retry) {
-        admit_workflow(
-            tx,
-            WorkflowAdmission {
-                target: work.target.clone(),
-                submission,
-                body: retry.prompt,
-                binding: WorkflowBinding::Action(action.id.clone()),
-                settings: work.settings,
-                head: evidence.auth_head,
-                ready: retry.ready,
-            },
-        )?;
-    }
-    emit(tx, &work.target, notify.then_some(id))?;
-    let result = by_id(tx, work.target.run_id(), id)?.ok_or(Error::Internal)?;
-    snapshot(tx, result)
-}
-
-fn emit(
-    tx: &mut WriteTransaction<'_>,
-    target: &LeadTarget,
-    notify: Option<&str>,
-) -> Result<(), Error> {
-    let mut keys = vec![
-        ResourceKey::Action(Some(target.run_id().clone())),
-        ResourceKey::Run(Some(target.run_id().clone())),
-        ResourceKey::Review(Some(target.review_id().clone())),
-        ResourceKey::Queue,
-    ];
-    if let Some(action) = notify
-        && let Some(notification) = record_notification(
-            tx,
-            Observation {
-                source: NotificationSource::Action,
-                occurrence_id: action.to_owned(),
-                kind: NotificationKind::ActionNeedsInput,
-                review: target.review_id().clone(),
-                run: Some(target.run_id().clone()),
-                session: Some(target.session_key().clone()),
-                event_ref: Some(action.to_owned()),
-                label: "Publication outcome needs verification".to_owned(),
-                occurred_at_ms: unix_millis().ok_or(Error::Internal)?,
-                desktop_episode: None,
-            },
-        )?
-    {
-        keys.push(ResourceKey::Notification(Some(notification)));
-    }
-    queue::advance(tx)?;
-    crate::events::record(tx, &keys)?;
-    Ok(())
 }

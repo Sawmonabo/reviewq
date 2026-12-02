@@ -41,7 +41,6 @@ pub mod settings;
 mod sqlite;
 pub mod system;
 pub mod workflow;
-pub mod workspace;
 
 /// The one step of the owner `sqlite`: the tables of every feature without an owner of its
 /// own, in today's order. The store runs its own tables before it.

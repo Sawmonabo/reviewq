@@ -47,6 +47,21 @@ labelled!(
     }
 );
 
+labelled!(
+    /// Why an action waits, needs input or ended; the API carries it as the action's `reason`.
+    ActionReason {
+        NewDeclaration => "new_native_declaration",
+        NewInput => "new_native_input",
+        PublicationWorkActive => "publication_native_work_active",
+        PublicationDeliveryRejected => "publication_delivery_rejected",
+        PublicationDeliveryUncertain => "publication_delivery_uncertain",
+        PublicationHeadOrScopeChanged => "publication_head_or_scope_changed",
+        PublicationOutcomeUnconfirmed => "publication_outcome_unconfirmed",
+        PublicationEvidenceUnavailable => "publication_evidence_unavailable",
+        PublicationReviewerChanged => "publication_reviewer_changed",
+    }
+);
+
 impl ActionState {
     /// The states an action is still checked in.
     pub const OPEN: &'static [Self] = &[

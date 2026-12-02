@@ -11,7 +11,6 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::{ReviewId, SessionKey, TicketKey};
 use tokio::time::timeout;
 
-use crate::Error;
 use crate::access::GITLAB;
 use crate::actor::Actor;
 use crate::error::ProblemKind;
@@ -20,7 +19,7 @@ use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::queue::history::{HISTORY_PAGES, ProjectHistoryStore, catch_up, open_matches};
 use crate::queue::lookup::ReviewLookup;
 use crate::settings::RuntimeSources;
-use crate::workspace::WorkspaceStore;
+use crate::{Core, Error};
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
 /// lookup reads at a time to confirm them: a ticket that a hundred closed merge requests name
@@ -51,13 +50,13 @@ pub enum ReviewResolution {
 /// The review `target` names, with the session when `target` is a registered session key, or
 /// the merge request addresses to choose from when it names several.
 pub async fn resolve(
-    store: &(impl ReviewLookup + ProjectHistoryStore + WorkspaceStore + ?Sized),
+    core: &Core,
     sources: &RuntimeSources,
     actor: &Actor,
     target: &str,
 ) -> Result<ResolvedReview, Error> {
     if let Ok(id) = target.parse::<ReviewId>() {
-        match store
+        match core
             .resolve_selection(actor.clone(), id.clone(), None)
             .await
         {
@@ -67,7 +66,7 @@ pub async fn resolve(
         }
     }
     if let Ok(key) = target.parse::<SessionKey>()
-        && let Some(binding) = store.registered_session(actor.clone(), key).await?
+        && let Some(binding) = core.registered_session(actor.clone(), key).await?
     {
         return Ok(ResolvedReview::Review(
             binding.review_id().clone(),
@@ -76,23 +75,18 @@ pub async fn resolve(
     }
     let active = sources.current().await?;
     let source = active.reader.ok_or(Error::NotFound)?.reviews;
-    let workspace = store.workspace_context(actor.clone()).await?.value;
+    let workspace = core.settings().workspace(actor.clone()).await?.value;
     if active.revision != workspace.revision {
         return Err(Error::StaleRevision);
     }
-    let resolved = resolve_review(
-        store,
-        source.as_ref(),
-        workspace.projects,
-        target.to_owned(),
-    )
-    .await?;
+    let resolved =
+        resolve_review(core, source.as_ref(), workspace.projects, target.to_owned()).await?;
     if sources.current().await?.revision != active.revision {
         return Err(Error::StaleRevision);
     }
     match resolved {
         ReviewResolution::Ambiguous(urls) => Ok(ResolvedReview::Alternatives(urls)),
-        ReviewResolution::Found(found) => store
+        ReviewResolution::Found(found) => core
             .review_by_mr(actor.clone(), found.identity)
             .await
             .map(|id| ResolvedReview::Review(id, None)),

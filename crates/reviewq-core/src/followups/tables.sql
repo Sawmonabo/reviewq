@@ -84,7 +84,6 @@ CREATE TABLE followup_batches (
     submission_id TEXT,
     native_turn_id TEXT,
     continuation_turn_id TEXT,
-    lease_fence INTEGER NOT NULL DEFAULT 0 CHECK (lease_fence >= 0),
     due_at_ms INTEGER,
     first_observed_at_ms INTEGER NOT NULL,
     latest_observed_at_ms INTEGER NOT NULL CHECK (latest_observed_at_ms >= first_observed_at_ms),

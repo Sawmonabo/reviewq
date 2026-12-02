@@ -44,7 +44,7 @@ pub(super) async fn findings(
     args: GetFindings,
 ) -> Result<Value, Error> {
     let (review, target_session) =
-        match resolve(entry.store.as_ref(), &entry.source, &actor, &args.target).await? {
+        match resolve(&entry.core, &entry.source, &actor, &args.target).await? {
             ResolvedReview::Review(id, session) => (id, session),
             ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
         };

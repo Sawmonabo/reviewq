@@ -4,7 +4,6 @@ mod claude;
 mod codex;
 mod history;
 mod question_wire;
-mod settings;
 mod terminal;
 mod workflow;
 
@@ -14,6 +13,5 @@ pub use codex::{
     revoke_hooks as revoke_codex_hooks,
 };
 pub use history::FileHistory;
-pub use settings::SourceAccounts;
 pub use terminal::{Terminal, TerminalProvider};
 pub use workflow::Workflows;

@@ -16,7 +16,6 @@ use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
 
 pub(super) use commands::{configure, pause, resume, review_now, save_preferences};
-pub(in crate::entry) use commands::{execute, project_receipt, selection};
 
 mod commands;
 
@@ -97,8 +96,4 @@ pub(super) async fn assessments(
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(bytes))
         .map_err(|_| Error::Internal.into())
-}
-
-fn resource(value: impl AsRef<str>) -> Result<ResourceId, Error> {
-    ResourceId::new(value.as_ref()).map_err(|_| Error::Internal)
 }
