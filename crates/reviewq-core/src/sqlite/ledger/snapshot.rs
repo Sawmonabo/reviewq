@@ -1,0 +1,424 @@
+//! What publishing composes from, read in one read transaction: the closing call's snapshot,
+//! with its replay and refusal, and an update's.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use reviewq_protocol::api::reports::CallerRole;
+use reviewq_protocol::ids::numbers::Revision;
+use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{FindingId, RunId};
+use reviewq_protocol::tools::Tool;
+use reviewq_utils::clock::unix_millis;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::calls::{self, submit_from};
+use super::passes::{self, PassRow, RUN_TARGET};
+use super::rows::{self, FINDING_COLUMNS, FINDING_WIDTH, NOTE_COLUMNS, section_order};
+use super::{caller, sequence};
+use crate::access::AppError;
+use crate::hosts::identity::LeadTarget;
+use crate::ledger::{
+    CallBinding, ClosingRead, ClosingSnapshot, CoverFacts, LastClosing, LedgerSnapshot,
+    MAX_TICKET_LINKS, NoteRecord, ParentFinding, ParentVersion, RefusedClosing, ReportLinks,
+    SnapshotFinding, SnapshotGuard,
+};
+use crate::reports::FindingDisposition;
+use crate::sqlite::queue::{identity_for_review, lead_for_run, parse, text};
+use crate::sqlite::reports::authority::for_project;
+
+/// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal
+/// the caller records.
+pub(super) fn closing(db: &Connection, binding: &CallBinding) -> Result<ClosingRead, AppError> {
+    let caller = caller::resolve(db, binding)?;
+    if caller.role() != CallerRole::Lead {
+        return Err(AppError::Forbidden);
+    }
+    if let Some((stored, _)) = calls::replay(db, &caller, Tool::SubmitReview, RUN_TARGET)? {
+        return Ok(ClosingRead::Replayed(submit_from(&stored)?.0));
+    }
+    let Some(snapshot) = read(db, caller.lead.clone())? else {
+        return Ok(ClosingRead::Refused(refused(
+            db,
+            caller.lead.run_id().clone(),
+            binding,
+        )?));
+    };
+    if let Some(batch) = &snapshot.guard.batch {
+        let bound: bool = db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM followup_batches WHERE batch_id=?1 AND run_id=?2
+                   AND lead_session_key=?3 AND state='executing' AND authority_verified=1)",
+            )?
+            .query_row(
+                params![
+                    batch,
+                    caller.lead.run_id().as_str(),
+                    caller.lead.session_key().as_str()
+                ],
+                |row| row.get(0),
+            )?;
+        if !bound {
+            return Ok(ClosingRead::Refused(refused(
+                db,
+                caller.lead.run_id().clone(),
+                binding,
+            )?));
+        }
+    }
+    let last_closing = calls::last_closing(db, caller.lead.run_id().as_str())?
+        .map(|(result, sequence, _)| {
+            let (ack, assessments) = submit_from(&rows::from_json(&result)?)?;
+            Ok::<_, AppError>(LastClosing {
+                ack,
+                sequence: Revision::try_from(sequence).map_err(|_| AppError::Internal)?,
+                assessments,
+            })
+        })
+        .transpose()?;
+    Ok(ClosingRead::Current(Box::new(ClosingSnapshot {
+        caller,
+        last_closing,
+        snapshot,
+    })))
+}
+
+fn refused(db: &Connection, run: RunId, binding: &CallBinding) -> Result<RefusedClosing, AppError> {
+    let pass = passes::current(db, run.as_str())?.map(|row| row.id);
+    Ok(RefusedClosing {
+        sequence: sequence(db, run.as_str())?,
+        run,
+        turn: binding.turn.clone(),
+        pass,
+    })
+}
+
+/// An update's snapshot. `NotFound` for an unknown run, `Conflict` without authority.
+pub(super) fn update(db: &Connection, run: &RunId) -> Result<LedgerSnapshot, AppError> {
+    let lead = lead_for_run(db, run)?.ok_or(AppError::NotFound)?;
+    read(db, lead)?.ok_or(AppError::Conflict)
+}
+
+/// The snapshot of `lead`'s run, or `None` when its project no longer has authority.
+fn read(db: &Connection, lead: LeadTarget) -> Result<Option<LedgerSnapshot>, AppError> {
+    let Some(authority) = for_project(db, &identity_for_review(db, lead.review_id())?)? else {
+        return Ok(None);
+    };
+    let run = lead.run_id().as_str();
+    let sequence = sequence(db, run)?;
+    let head: Option<(String, i64)> = db
+        .prepare_cached("SELECT receipt_id, disposition_version FROM report_heads WHERE run_id=?1")?
+        .query_row([run], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let disposition_revision = Revision::try_from(head.as_ref().map_or(0, |head| head.1))
+        .map_err(|_| AppError::Internal)?;
+    let head = head.map(|(receipt, _)| parse(&receipt)).transpose()?;
+    let parent = head
+        .as_ref()
+        .map(|receipt| crate::sqlite::reports::version(db, lead.run_id(), receipt))
+        .transpose()?
+        .map(|version| ParentVersion {
+            summary: version.summary,
+            kind: version.kind,
+            sequence: version.ledger_sequence,
+            checked_at_ms: version.checked_at_ms,
+        });
+    let row = passes::current(db, run)?;
+    let pass = row
+        .as_ref()
+        .map(|row| passes::describe(db, row))
+        .transpose()?;
+    let since = parent
+        .as_ref()
+        .map_or(0, |parent| parent.sequence.as_sqlite_integer());
+    let closing = calls::last_closing(db, run)?.map(|(_, sequence, ordinal)| (sequence, ordinal));
+    let touched = Touched::began(row.as_ref(), closing);
+    let findings = findings(
+        db,
+        &lead,
+        head.as_ref().map(|receipt| receipt.as_str()),
+        since,
+        &touched,
+        disposition_revision,
+    )?;
+    let cover = cover(
+        db,
+        &lead,
+        pass.as_ref().and_then(|pass| pass.batch.as_ref()),
+        &findings,
+    )?;
+    let notes = notes(db, run)?;
+    Ok(Some(LedgerSnapshot {
+        guard: SnapshotGuard {
+            lead,
+            authority,
+            sequence,
+            disposition_revision,
+            head,
+            pass: row.as_ref().map(|row| row.id),
+            batch: row.and_then(|row| row.batch),
+            closing: closing.map_or(0, |(_, ordinal)| ordinal),
+        },
+        cover,
+        parent,
+        pass,
+        findings,
+        notes,
+    }))
+}
+
+/// The review's own facts: its MR, the Jira site, its linked tickets and the notes the
+/// discussions named by `findings` resolve to.
+fn cover(
+    db: &Connection,
+    lead: &LeadTarget,
+    batch: Option<&crate::ledger::FrozenBatch>,
+    findings: &[SnapshotFinding],
+) -> Result<CoverFacts, AppError> {
+    let review = lead.review_id().as_str();
+    let (origin, project_path, iid, mr_title): (String, String, i64, String) = db
+        .prepare_cached("SELECT origin, project_path, iid, title FROM reviews WHERE review_id=?1")?
+        .query_row([review], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+    let iid = MergeRequestIid::try_from(iid).map_err(|_| AppError::Internal)?;
+    let jira: Option<String> = db
+        .prepare_cached("SELECT origin FROM settings WHERE provider='jira'")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    let tickets = db
+        .prepare_cached(
+            // A review keeps its tickets after they leave the board, as the queue shows it.
+            "SELECT ticket_key FROM scoped_review_issues WHERE review_id=?1
+             UNION SELECT ticket_key FROM retained_review_tickets WHERE review_id=?1
+             ORDER BY ticket_key LIMIT ?2",
+        )?
+        .query_map(params![review, MAX_TICKET_LINKS as i64], |row| {
+            row.get::<_, String>(0)
+        })?
+        .map(|key| parse(&key?))
+        .collect::<Result<_, _>>()?;
+    Ok(CoverFacts {
+        links: ReportLinks::new(&origin, &project_path, iid, jira.as_deref())?,
+        project_path,
+        iid,
+        tickets,
+        thread_notes: thread_notes(db, review, findings)?,
+        mr_title,
+        target_sha: batch.and_then(|batch| batch.target_sha.clone()),
+        read_at_ms: unix_millis().ok_or(AppError::Internal)?,
+    })
+}
+
+/// The GitLab note each discussion that `findings` name, in an outcome or a monitored link,
+/// resolves to, by discussion ID: the original note ReviewQ tracks the discussion by, in the
+/// newest monitor generation that has it, and the lowest note ID when it tracks several.
+fn thread_notes(
+    db: &Connection,
+    review: &str,
+    findings: &[SnapshotFinding],
+) -> Result<HashMap<String, String>, AppError> {
+    let named: BTreeSet<&str> = findings
+        .iter()
+        .flat_map(|finding| {
+            let outcome = finding.record.outcome.iter();
+            outcome
+                .flat_map(|outcome| &outcome.discussion_ids)
+                .chain(&finding.discussion_ids)
+        })
+        .map(String::as_str)
+        .collect();
+    let mut notes = HashMap::new();
+    if named.is_empty() {
+        return Ok(notes);
+    }
+    let named = serde_json::to_string(&named).map_err(|_| AppError::Internal)?;
+    let mut statement = db.prepare_cached(
+        "SELECT discussion_id, original_note_id FROM followup_threads
+         WHERE review_id=?1 AND discussion_id IN (SELECT value FROM json_each(?2))
+         ORDER BY generation DESC, length(original_note_id), original_note_id",
+    )?;
+    let mut found = statement.query(params![review, named])?;
+    while let Some(row) = found.next()? {
+        notes
+            .entry(row.get::<_, String>(0)?)
+            .or_insert(row.get::<_, String>(1)?);
+    }
+    Ok(notes)
+}
+
+/// Where the work a full review is checked against began, in the run's own order rather than
+/// by time.
+struct Touched {
+    /// A finding whose change sequence is above this was changed or assessed since.
+    after_sequence: i64,
+    /// An accepted `save_finding` or `set_finding_outcome` call with an ordinal above this also
+    /// touched its finding, even when it equalled the stored record and so advanced nothing.
+    after_call: i64,
+}
+
+impl Touched {
+    /// The open pass's opening; with no pass, the lead's last accepted closing call, or the
+    /// run's start when it has none. A version that settling published by itself is no
+    /// closing call, so it does not move the start: what the lead did before it still counts.
+    /// `closing` is that call's sequence and ordinal.
+    fn began(pass: Option<&PassRow>, closing: Option<(i64, i64)>) -> Self {
+        if let Some(pass) = pass {
+            return Self {
+                after_sequence: pass.opened_sequence,
+                after_call: pass.opened_call,
+            };
+        }
+        let (after_sequence, after_call) = closing.unwrap_or((0, 0));
+        Self {
+            after_sequence,
+            after_call,
+        }
+    }
+}
+
+/// Every active finding, every finding on the parent version and every finding changed
+/// since it, in ID order.
+fn findings(
+    db: &Connection,
+    lead: &LeadTarget,
+    head: Option<&str>,
+    since: i64,
+    touched: &Touched,
+    disposition: Revision,
+) -> Result<Vec<SnapshotFinding>, AppError> {
+    let run = lead.run_id().as_str();
+    let mut parent: HashMap<u32, ParentFinding> = HashMap::new();
+    if let Some(head) = head {
+        let mut statement = db.prepare_cached(
+            "SELECT finding_id, record_revision, blocking FROM report_findings
+             WHERE run_id=?1 AND receipt_id=?2",
+        )?;
+        let mut found = statement.query(params![run, head])?;
+        while let Some(row) = found.next()? {
+            let id: FindingId = parse(text(row, 0)?)?;
+            parent.insert(
+                id.number(),
+                ParentFinding {
+                    revision: rows::revision(row.get(1)?)?,
+                    blocking: row.get(2)?,
+                },
+            );
+        }
+    }
+    let mut dispositions = dispositions(db, run, disposition)?;
+    let mut discussions = discussions(db, lead)?;
+    let parent_ids = serde_json::to_string(&parent.keys().collect::<Vec<_>>())
+        .map_err(|_| AppError::Internal)?;
+    let by_subagents: HashSet<i64> = db
+        .prepare_cached(
+            "SELECT finding FROM ledger_changes WHERE run_id=?1 AND sequence>?2
+               AND finding IS NOT NULL AND author IS NOT NULL",
+        )?
+        .query_map(params![run, since], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let called: HashSet<i64> = db
+        .prepare_cached(&format!(
+            "SELECT json_extract(result, '$.id') FROM ledger_calls
+             WHERE run_id=?1 AND tool IN ('{}','{}') AND ordinal>?2",
+            Tool::SaveFinding.as_str(),
+            Tool::SetFindingOutcome.as_str()
+        ))?
+        .query_map(params![run, touched.after_call], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let sql = format!(
+        "SELECT {FINDING_COLUMNS}, f.sequence, f.outcome_sequence
+         FROM ledger_findings f JOIN ledger_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
+         WHERE f.run_id=?1 AND (f.active=1 OR f.sequence>?2
+           OR f.finding IN (SELECT value FROM json_each(?3)))
+         ORDER BY f.finding"
+    );
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut found = statement.query(params![run, since, parent_ids])?;
+    let mut findings = Vec::new();
+    while let Some(row) = found.next()? {
+        let record = rows::finding(row, 0)?;
+        let changed: i64 = row.get(FINDING_WIDTH)?;
+        let outcome: Option<i64> = row.get(FINDING_WIDTH + 1)?;
+        let key = record.id.number();
+        findings.push(SnapshotFinding {
+            parent: parent.get(&key).copied(),
+            outcome_is_new: outcome.is_some_and(|outcome| outcome > since),
+            touched: changed > touched.after_sequence || called.contains(&i64::from(key)),
+            by_subagent: by_subagents.contains(&i64::from(key)),
+            disposition: dispositions.remove(&key),
+            discussion_ids: discussions.remove(&key).unwrap_or_default(),
+            record,
+        });
+    }
+    Ok(findings)
+}
+
+/// The user's disposition of each finding at revision `at`, by finding number.
+fn dispositions(
+    db: &Connection,
+    run: &str,
+    at: Revision,
+) -> Result<HashMap<u32, FindingDisposition>, AppError> {
+    let mut statement = db.prepare_cached(
+        "SELECT d.finding_id, d.blocking, d.publication, d.reason FROM finding_dispositions d
+         WHERE d.run_id=?1 AND d.removed=0 AND d.disposition_version=(
+           SELECT max(h.disposition_version) FROM finding_dispositions h
+           WHERE h.run_id=d.run_id AND h.finding_id=d.finding_id AND h.disposition_version<=?2)",
+    )?;
+    let mut found = statement.query(params![run, at.as_sqlite_integer()])?;
+    let mut dispositions = HashMap::new();
+    while let Some(row) = found.next()? {
+        let id: FindingId = parse(text(row, 0)?)?;
+        dispositions.insert(
+            id.number(),
+            FindingDisposition {
+                blocking: row.get(1)?,
+                publication: rows::optional(row, 2)?,
+                reason: row.get(3)?,
+            },
+        );
+    }
+    Ok(dispositions)
+}
+
+/// The discussions the run's follow-up monitor links to each finding, by finding number.
+fn discussions(db: &Connection, lead: &LeadTarget) -> Result<HashMap<u32, Vec<String>>, AppError> {
+    let mut statement = db.prepare_cached(
+        "SELECT DISTINCT tf.finding_id, t.discussion_id FROM followup_monitors m
+         JOIN followup_thread_findings tf ON tf.review_id=m.review_id AND tf.generation=m.generation
+         JOIN followup_threads t ON t.review_id=tf.review_id AND t.generation=tf.generation
+           AND t.original_note_id=tf.original_note_id
+         WHERE m.review_id=?1 AND m.run_id=?2 AND t.discussion_id IS NOT NULL
+         ORDER BY tf.finding_id, t.discussion_id",
+    )?;
+    let mut found = statement.query(params![lead.review_id().as_str(), lead.run_id().as_str()])?;
+    let mut discussions: HashMap<u32, Vec<String>> = HashMap::new();
+    while let Some(row) = found.next()? {
+        let Ok(id) = text(row, 0)?.parse::<FindingId>() else {
+            continue;
+        };
+        discussions
+            .entry(id.number())
+            .or_default()
+            .push(row.get(1)?);
+    }
+    Ok(discussions)
+}
+
+/// The run's notes: fixed sections in their order, then extra notes in the order first saved.
+fn notes(db: &Connection, run: &str) -> Result<Vec<NoteRecord>, AppError> {
+    let sql = format!(
+        "SELECT {NOTE_COLUMNS}, n.first_sequence FROM ledger_notes n
+         JOIN ledger_changes c ON c.run_id=n.run_id AND c.sequence=n.sequence
+         WHERE n.run_id=?1 AND n.present=1"
+    );
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut found = statement.query([run])?;
+    let mut notes = Vec::new();
+    while let Some(row) = found.next()? {
+        let first: i64 = row.get(4)?;
+        notes.push((first, rows::note(row, 0)?));
+    }
+    notes.sort_by_key(|(first, note)| (section_order(note.key.section()), *first));
+    Ok(notes.into_iter().map(|(_, note)| note).collect())
+}

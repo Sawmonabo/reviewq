@@ -1,6 +1,6 @@
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{PatchFile, PatchPath, PatchPathCursor, PatchPathPage};
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{PatchFile, PatchPath, PatchPathCursor, PatchPathPage};
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use serde::Deserialize;
 use serde::de::IgnoredAny;

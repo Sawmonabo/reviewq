@@ -3,8 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::history::{ContentReference, FileContentRef, NativePosition, RpcContentRef};
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::history::{ContentReference, FileContentRef, NativePosition, RpcContentRef};
 use reviewq_protocol::api::transcripts::{
     TranscriptAvailability, TranscriptContent, TranscriptContentResponse, TranscriptText,
 };

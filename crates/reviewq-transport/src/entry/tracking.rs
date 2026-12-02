@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::AppError;
-use reviewq_app::queue::TrackReview;
+use reviewq_core::access::AppError;
+use reviewq_core::queue::TrackReview;
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::tickets::{TicketComment, TicketComments, TicketDetail};
 use reviewq_protocol::ids::provider::UpstreamIdDto;
@@ -179,8 +179,8 @@ pub(super) async fn ticket(
         .as_ref()
         .map_or((0, limit), |item| (item.offset - 1, limit + 1));
     let order = match query.order {
-        CommentOrder::Newest => reviewq_app::sources::CommentOrder::Newest,
-        CommentOrder::Oldest => reviewq_app::sources::CommentOrder::Oldest,
+        CommentOrder::Newest => reviewq_core::sources::CommentOrder::Newest,
+        CommentOrder::Oldest => reviewq_core::sources::CommentOrder::Oldest,
     };
     let (detail, mut page) = if let Some(scope) = scope {
         let page = provider

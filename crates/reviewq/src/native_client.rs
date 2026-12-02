@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Client;
-use reviewq_app::hosts::identity::HostProvider;
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_platform::browser;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};

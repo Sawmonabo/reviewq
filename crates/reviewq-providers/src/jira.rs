@@ -6,9 +6,9 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use reviewq_app::access::{AppError, Service};
-use reviewq_app::settings::scope::{Connection, Identity, JiraTokenType};
-use reviewq_app::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, SecretToken};
+use reviewq_core::access::{AppError, Service};
+use reviewq_core::settings::scope::{Connection, Identity, JiraTokenType};
+use reviewq_core::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, SecretToken};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -33,7 +33,7 @@ pub(crate) struct Jira {
     site: Url,
     api: Url,
     headers: HeaderMap,
-    lease: Option<reviewq_app::settings::SourceLease>,
+    lease: Option<reviewq_core::settings::SourceLease>,
     ticket_cache: tickets::Cache,
 }
 
@@ -86,7 +86,7 @@ impl Jira {
         token: &SecretToken,
         cloud: &str,
         fixture: bool,
-        lease: Option<reviewq_app::settings::SourceLease>,
+        lease: Option<reviewq_core::settings::SourceLease>,
     ) -> Result<Self, AppError> {
         let Connection::Jira {
             site,

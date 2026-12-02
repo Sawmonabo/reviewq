@@ -1,5 +1,5 @@
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::sources::{ReviewResolution, resolve_review};
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::sources::{ReviewResolution, resolve_review};
 use reviewq_protocol::ids::{ReviewId, SessionKey};
 
 use super::Entry;

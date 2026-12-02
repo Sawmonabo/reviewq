@@ -1,8 +1,8 @@
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::{
     HistorySession, NativeHistoryPage, NativePosition, TurnWindow, VisibleEntry, VisibleKind,
     VisiblePart, VisiblePartKind,
 };

@@ -1,8 +1,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use reviewq_app::history::{HistorySession, NativeHistoryReader, VisiblePartKind};
-use reviewq_app::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_core::history::{HistorySession, NativeHistoryReader, VisiblePartKind};
+use reviewq_core::hosts::identity::{NativeBinding, NativeIdentity, SessionTarget};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 

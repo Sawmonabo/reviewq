@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::SourceAnchor;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::SourceAnchor;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{
     ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
 };
 use reviewq_protocol::ids::{InputId, ReportHash, TurnId};

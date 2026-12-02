@@ -3,23 +3,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_app::access::AppFuture;
-use reviewq_app::notifications::{DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop};
+use reviewq_core::Core;
+use reviewq_core::access::AppFuture;
+use reviewq_core::notifications::{
+    DESKTOP, DesktopClaim, DesktopNotifier, DesktopStore, dispatch_desktop,
+};
 use reviewq_platform::desktop::{DesktopOutcome, windows::WindowsDesktop};
 use reviewq_platform::folders::find_executable;
 use reviewq_providers::{LinuxDesktopNotifier, WindowsDesktopNotifier};
-use reviewq_store::SqliteStore;
 use reviewq_transport::{BrowserDesktop, BrowserOffer};
 use tokio::task::JoinHandle;
 
 struct Desktop {
-    store: Arc<SqliteStore>,
+    store: Arc<Core>,
     browser: BrowserDesktop,
     native: Option<Box<dyn DesktopNotifier>>,
 }
 
 pub(super) fn start(
-    store: Arc<SqliteStore>,
+    store: Arc<Core>,
     address: SocketAddr,
     browser: BrowserDesktop,
     windows: Result<Option<WindowsDesktop>, super::Failure>,
@@ -43,10 +45,10 @@ pub(super) fn start(
         browser,
         native,
     };
-    let mut commits = store.subscribe_desktop();
+    let mut commits = store.subscribe(&[DESKTOP]);
     tokio::spawn(async move {
         loop {
-            commits.borrow_and_update();
+            commits.mark_seen();
             match dispatch_desktop(store.as_ref(), &notifier).await {
                 Ok(true) => continue,
                 Ok(false) => {}

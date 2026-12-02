@@ -2,10 +2,10 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::HistorySession;
-use reviewq_app::hosts::identity::{HostProvider, NativeIdentity};
-use reviewq_app::hosts::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::identity::{HostProvider, NativeIdentity};
+use reviewq_core::hosts::{
     ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionAccess, QuestionAnswer, QuestionForm,
     QuestionMode, QuestionStatus, QuestionsPort, claude_answer_digest,
 };

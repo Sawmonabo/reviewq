@@ -8,29 +8,29 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::actions::{ActionCommandStore, ActionStore};
-use reviewq_app::changes::DiscussionEpochStore;
-use reviewq_app::decisions::{Checkpoints, DecisionStore};
-use reviewq_app::events::EventLog;
-use reviewq_app::followups::{FollowupCommands, FollowupStore};
-use reviewq_app::history::{HistoryStore, NativeHistoryReader};
-use reviewq_app::hosts::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::actions::{ActionCommandStore, ActionStore};
+use reviewq_core::changes::DiscussionEpochStore;
+use reviewq_core::decisions::{Checkpoints, DecisionStore};
+use reviewq_core::events::EventLog;
+use reviewq_core::followups::{FollowupCommands, FollowupStore};
+use reviewq_core::history::{HistoryStore, NativeHistoryReader};
+use reviewq_core::hosts::{
     ClaudeCompanion, ClaudeStore, ClaudeWorkflowStore, LeadStore, MessageHistoryStore, NativeHost,
     NativeTerminal,
 };
-use reviewq_app::launch::{LaunchStore, NativeLaunchers, NativeModels};
-use reviewq_app::ledger::LedgerStore;
-use reviewq_app::notifications::InboxStore;
-use reviewq_app::queue::{
+use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
+use reviewq_core::ledger::LedgerStore;
+use reviewq_core::notifications::InboxStore;
+use reviewq_core::queue::{
     ArchiveStore, QueueStore, ReviewLookup, SprintStore, TrackingStore, WorkspaceQueue,
 };
-use reviewq_app::reports::{DrawingRenderer, ReportMutationStore, ReportStore};
-use reviewq_app::settings::{ConnectionSources, NativeSkills, RuntimeSources, SettingsStore};
-use reviewq_app::sources::SourceRefreshStore;
-use reviewq_app::system::SystemControl;
-use reviewq_app::workflow::NativeWorkflowProof;
-use reviewq_app::workspace::WorkspaceStore;
+use reviewq_core::reports::{DrawingRenderer, ReportMutationStore, ReportStore};
+use reviewq_core::settings::{ConnectionSources, NativeSkills, RuntimeSources, SettingsStore};
+use reviewq_core::sources::SourceRefreshStore;
+use reviewq_core::system::SystemControl;
+use reviewq_core::workflow::NativeWorkflowProof;
+use reviewq_core::workspace::WorkspaceStore;
 use reviewq_protocol::api::queue::QueueSync;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::reply::Success;
@@ -88,7 +88,7 @@ pub trait Store:
     + ClaudeStore
     + ClaudeWorkflowStore
     + HistoryStore
-    + reviewq_app::hosts::QuestionStore
+    + reviewq_core::hosts::QuestionStore
     + SourceRefreshStore
     + ReportStore
     + ReportMutationStore
@@ -102,7 +102,7 @@ pub trait Store:
     + SettingsStore
     + LaunchStore
     + LedgerStore
-    + reviewq_app::hosts::recovery::RecoveryStore
+    + reviewq_core::hosts::recovery::RecoveryStore
 {
 }
 impl<
@@ -119,7 +119,7 @@ impl<
         + ClaudeStore
         + ClaudeWorkflowStore
         + HistoryStore
-        + reviewq_app::hosts::QuestionStore
+        + reviewq_core::hosts::QuestionStore
         + SourceRefreshStore
         + ReportStore
         + ReportMutationStore
@@ -133,7 +133,7 @@ impl<
         + SettingsStore
         + LaunchStore
         + LedgerStore
-        + reviewq_app::hosts::recovery::RecoveryStore,
+        + reviewq_core::hosts::recovery::RecoveryStore,
 > Store for S
 {
 }
@@ -151,15 +151,15 @@ pub(super) struct Entry {
     models: NativeModels,
     launchers: NativeLaunchers,
     /// The launches waiting for, or holding, a slot.
-    launches: reviewq_app::launch::LaunchLine,
+    launches: reviewq_core::launch::LaunchLine,
     /// The first "never started" read of each uncertain launch, for the two-read rule.
-    never_started: reviewq_app::launch::NeverStartedReads,
+    never_started: reviewq_core::launch::NeverStartedReads,
     refresh_wakeup: Notify,
     sprint_load: tokio::sync::Mutex<()>,
     archive_metadata: workspace::ArchiveCache,
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
-    claude_interrupt: Option<Arc<dyn reviewq_app::hosts::recovery::NativeJobInterrupt>>,
+    claude_interrupt: Option<Arc<dyn reviewq_core::hosts::recovery::NativeJobInterrupt>>,
     file_history: Arc<dyn NativeHistoryReader>,
     history_watches: history::Watchers,
     workflow: WorkflowIntegration,
@@ -226,7 +226,7 @@ pub struct ServiceRuntime<'a> {
     pub launchers: NativeLaunchers,
     pub launches_allowed: bool,
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
-    pub claude_interrupt: Option<Arc<dyn reviewq_app::hosts::recovery::NativeJobInterrupt>>,
+    pub claude_interrupt: Option<Arc<dyn reviewq_core::hosts::recovery::NativeJobInterrupt>>,
     pub workflow: WorkflowIntegration,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
     pub terminal: Arc<dyn NativeTerminal>,
@@ -254,11 +254,11 @@ pub fn router(
         launchers: runtime.launchers,
         // A line whose slots allow no launch refuses one at once instead of holding it for a
         // slot that never frees.
-        launches: reviewq_app::launch::LaunchLine::new(
+        launches: reviewq_core::launch::LaunchLine::new(
             runtime.launches_allowed,
             runtime.shutdown.clone(),
         ),
-        never_started: reviewq_app::launch::NeverStartedReads::default(),
+        never_started: reviewq_core::launch::NeverStartedReads::default(),
         refresh_wakeup: Notify::new(),
         sprint_load: tokio::sync::Mutex::new(()),
         archive_metadata: workspace::ArchiveCache::default(),

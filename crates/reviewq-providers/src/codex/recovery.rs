@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::QuestionStatus;
-use reviewq_app::hosts::identity::LeadTarget;
-use reviewq_app::hosts::recovery::{InterruptState, RecoveryAuthorization, RecoveryKind};
-use reviewq_app::workflow::{ReadyWorkflow, WorkflowReadiness};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::QuestionStatus;
+use reviewq_core::hosts::identity::LeadTarget;
+use reviewq_core::hosts::recovery::{InterruptState, RecoveryAuthorization, RecoveryKind};
+use reviewq_core::workflow::{ReadyWorkflow, WorkflowReadiness};
 use reviewq_protocol::ids::{ReportHash, TurnId};
 use serde::Deserialize;
 use serde_json::{Value, json};

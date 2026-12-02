@@ -13,8 +13,8 @@ Matching names makes it easy to find a package's source from a command like `car
 | Package | Owns | Example |
 | --- | --- | --- |
 | `reviewq-protocol` | Versioned requests, projections, errors and serialized discriminants. | A history page exposes bounded entries and a continuation. |
-| `reviewq-app` | Shared use cases, transaction requirements and the small traits each operation consumes. | Send to a confirmed lead using an immutable submission identity. |
-| `reviewq-store` | SQLite connection ownership, SQL, row conversion and atomic commits. | Commit the submission and its dispatch intent together. |
+| `reviewq-core` | Shared use cases, transaction requirements, the small traits each operation consumes, and the SQL that serves them. | Send to a confirmed lead using an immutable submission identity. |
+| `reviewq-store` | SQLite connection ownership, schema steps, the change journal and atomic commits. | Commit the submission and its dispatch intent together. |
 | `reviewq-providers` | Native host, GitLab and Jira adapters, upstream DTOs, reads and effects. | Verify the target session and observe native delivery. |
 | `reviewq-transport` | HTTP, event and MCP endpoints, authentication, input limits and mapping between protocol and app types. | Browser and MCP invoke the same send use case. |
 | `reviewq` | CLI, composition, installation and process lifetime. | Construct adapters and pass them into app services at startup. |

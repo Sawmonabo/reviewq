@@ -3,8 +3,8 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{
     PATCH_SOURCE_BYTES, PatchSourceRequest, PatchSourceRow, PatchSourceTarget,
 };
 use reviewq_protocol::api::changes::PatchSide;

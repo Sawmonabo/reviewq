@@ -3,9 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::Snapshot;
-use reviewq_app::followups::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::events::Snapshot;
+use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorRequest, MonitorState, Selection, UpdatePreferences,
     execute_monitor_command,
 };

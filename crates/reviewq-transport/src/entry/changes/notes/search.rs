@@ -4,12 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{
     DiscussionAnchor, DiscussionInvalidation, DiscussionPage, DiscussionPageRequest,
     NoteOccurrence, discussion_page_at, note_occurrence,
 };
-use reviewq_app::reading::{FoldedText, Literal, displayed_markdown};
+use reviewq_core::reading::{FoldedText, Literal, displayed_markdown};
 use reviewq_protocol::api::changes::notes::{
     DiscussionSearch, DiscussionSearchMatch, DiscussionSearchResponse,
 };

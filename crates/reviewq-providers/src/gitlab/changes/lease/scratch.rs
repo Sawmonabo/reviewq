@@ -2,7 +2,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_utils::fs::scratch_file_in;
 
 // A decoded selected patch is smaller than its bounded 32 MiB JSON response.

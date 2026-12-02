@@ -3,11 +3,11 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::Snapshot;
-use reviewq_app::history::ContentReference;
-use reviewq_app::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
-use reviewq_app::reports::{DISPLAY_INDEX_FORMAT, DisplayBlockKind};
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::events::Snapshot;
+use reviewq_core::history::ContentReference;
+use reviewq_core::history::document::{Position, Query as DocumentQuery, Window, WindowResult};
+use reviewq_core::reports::{DISPLAY_INDEX_FORMAT, DisplayBlockKind};
 use reviewq_protocol::api::transcripts::{
     TranscriptDocument, TranscriptDocumentResult, TranscriptText,
 };

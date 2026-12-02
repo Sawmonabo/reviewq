@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use reviewq_app::access::{AppError, AppFuture, Part};
-use reviewq_app::launch::{NativeModel, NativeModelReader};
-use reviewq_app::settings::scope::NativeSkill;
-use reviewq_app::settings::{NativeSkillOption, NativeSkillReader};
+use reviewq_core::access::{AppError, AppFuture, Part};
+use reviewq_core::launch::{NativeModel, NativeModelReader};
+use reviewq_core::settings::scope::NativeSkill;
+use reviewq_core::settings::{NativeSkillOption, NativeSkillReader};
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::{Value, json};

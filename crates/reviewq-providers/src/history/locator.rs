@@ -4,10 +4,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{HistoryParent, HistorySession, SourceAnchor};
-use reviewq_app::hosts::HostProof;
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::access::AppError;
+use reviewq_core::history::{HistoryParent, HistorySession, SourceAnchor};
+use reviewq_core::hosts::HostProof;
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 use rustix::fs::{self as secure, Mode, OFlags, ResolveFlags};

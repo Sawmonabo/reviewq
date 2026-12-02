@@ -5,7 +5,6 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use reviewq_utils::fs::AbsolutePath;
@@ -15,48 +14,8 @@ use uuid::Uuid;
 use super::wal;
 use crate::Error;
 use crate::files::{DataDir, create_private};
-use crate::hosts::claude::watch::{self, CompanionWatch};
 use crate::schema::{self, Schema};
 
-/// The one step of the interim owner `sqlite`: every feature's tables, in today's order, and
-/// the feature counters' one row.
-const SQLITE_STEPS: &[&str] = &[concat!(
-    include_str!("../schema/reviews.sql"),
-    "\n",
-    include_str!("../schema/reports.sql"),
-    "\n",
-    include_str!("../schema/notifications.sql"),
-    "\n\n",
-    include_str!("../schema/decisions.sql"),
-    "\n",
-    include_str!("../schema/actions.sql"),
-    "\n",
-    include_str!("../schema/followups.sql"),
-    "\n",
-    include_str!("../schema/workflow_receipts.sql"),
-    "\n",
-    include_str!("../schema/recovery.sql"),
-    "\n",
-    include_str!("../schema/history_index.sql"),
-    "\n",
-    include_str!("../schema/settings.sql"),
-    "\n",
-    include_str!("../schema/sources.sql"),
-    include_str!("../schema/source_history.sql"),
-    "\n",
-    include_str!("../schema/launches.sql"),
-    "\n",
-    include_str!("../schema/claude.sql"),
-    "\n",
-    include_str!("../schema/ledger.sql"),
-    "\n",
-    include_str!("../schema/projection_evidence.sql"),
-    "\n",
-    include_str!("../schema/queue.sql"),
-    "\n",
-    include_str!("../schema/questions.sql"),
-    "\nINSERT INTO service_state(singleton) VALUES (1);\n",
-)];
 const APPLICATION_ID: i64 = 0x5256_5132;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_FLAGS: OpenFlags =
@@ -88,26 +47,24 @@ pub(super) enum Depth {
     Identity,
 }
 
-/// Opens the data directory's writer and reader, with `companions` answering
-/// `reviewq_companion_live()` and `reviewq_companion_gone()` on both.
+/// Opens the data directory's writer and reader, each with every owner's SQL functions.
 pub(super) fn open_data_dir(
     path: &AbsolutePath,
-    companions: &Arc<CompanionWatch>,
+    schemas: &[Schema],
 ) -> Result<(DataDir, StoreIdentity, Connection, Connection), Error> {
-    let schemas = schemas(Some(companions));
     let data_dir = DataDir::resolve(path)?;
     data_dir.try_lock()?;
     let identity = match data_dir.file("")? {
         Some(database) => {
-            let identity = inspect_existing(&data_dir, database, Depth::Supported, &schemas)?;
+            let identity = inspect_existing(&data_dir, database, Depth::Supported, schemas)?;
             data_dir.reclaim_stages()?;
             identity
         }
-        None => initialize(&data_dir, &schemas)?,
+        None => initialize(&data_dir, schemas)?,
     };
 
     let mut writer = Connection::open_with_flags(data_dir.path(), WRITE_FLAGS)?;
-    register(&writer, &schemas)?;
+    register(&writer, schemas)?;
     configure(&writer, false)?;
     let mode = writer.query_row("PRAGMA journal_mode = WAL", [], |row| {
         row.get::<_, String>(0)
@@ -119,14 +76,17 @@ pub(super) fn open_data_dir(
         ));
     }
     writer.pragma_update(None, "synchronous", "FULL")?;
-    schema::run_pending(&mut writer, &schemas, data_dir.path())?;
+    schema::run_pending(&mut writer, schemas, data_dir.path())?;
     let reader = Connection::open_with_flags(data_dir.path(), READ_FLAGS)?;
-    register(&reader, &schemas)?;
+    register(&reader, schemas)?;
     configure(&reader, true)?;
     Ok((data_dir, identity, reader, writer))
 }
 
-pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, Error> {
+pub(super) fn hold_stopped(
+    path: &AbsolutePath,
+    schemas: &[Schema],
+) -> Result<Option<StoppedStore>, Error> {
     let data_dir = DataDir::resolve(path)?;
     if !data_dir.try_hold()? {
         return Ok(None);
@@ -136,7 +96,7 @@ pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, 
             &data_dir,
             database,
             Depth::Supported,
-            &schemas(None),
+            schemas,
         )?),
         None => None,
     };
@@ -146,30 +106,17 @@ pub(super) fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, 
     }))
 }
 
-pub(super) fn probe(path: &AbsolutePath, depth: Depth) -> Result<StoreIdentity, Error> {
+pub(super) fn probe(
+    path: &AbsolutePath,
+    depth: Depth,
+    schemas: &[Schema],
+) -> Result<StoreIdentity, Error> {
     let data_dir = DataDir::resolve(path)?;
     data_dir.try_lock()?;
     let database = data_dir
         .file("")?
         .ok_or_else(|| Error::path(data_dir.path(), "database file does not exist"))?;
-    inspect_existing(&data_dir, database, depth, &schemas(None))
-}
-
-/// Every owner's steps after the store's own, in run order. With `companions`, the owners
-/// carry their SQL functions; a connection that only inspects a file needs none.
-fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
-    let sqlite = Schema::new("sqlite", SQLITE_STEPS);
-    let sqlite = match companions {
-        Some(companions) => {
-            let companions = Arc::clone(companions);
-            sqlite.with_functions(Arc::new(move |connection| {
-                crate::queue::stage::register(connection)?;
-                watch::register(connection, &companions)
-            }))
-        }
-        None => sqlite,
-    };
-    vec![sqlite]
+    inspect_existing(&data_dir, database, depth, schemas)
 }
 
 /// Registers every owner's SQL functions on a connection that runs statements.

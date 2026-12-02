@@ -1,0 +1,34 @@
+[package]
+name = "reviewq-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures-util = { version = "0.3.32", default-features = false, features = ["std"] }
+html5ever = "=0.40.1"
+icu_casemap = "=2.4.0"
+markdown = "=1.0.0"
+rusqlite = { version = "0.43", features = ["functions"] }
+satteri-pulldown-cmark = { git = "https://github.com/Sawmonabo/satteri", rev = "e16b7bcd04445ce2435fa3f0efbd21835821294d", default-features = false, features = ["std"] }
+scraper = { version = "=0.29.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+unicode-normalization = "0.1.26"
+unicode-segmentation = "1.13.3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+reviewq-platform.workspace = true
+reviewq-protocol = { path = "../reviewq-protocol" }
+reviewq-store.workspace = true
+reviewq-utils.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "test-util"] }
+
+[lints]
+workspace = true

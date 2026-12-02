@@ -20,19 +20,19 @@ pub(crate) const RECORD: &str = "CREATE TABLE schema_steps (
 const STORE: Schema = Schema::new("store", &[include_str!("schema.sql")]);
 
 /// SQL functions an owner's views and queries call, registered on the writer and the reader.
-pub(crate) type SqlFunctions = Arc<dyn Fn(&Connection) -> rusqlite::Result<()> + Send + Sync>;
+pub type SqlFunctions = Arc<dyn Fn(&Connection) -> rusqlite::Result<()> + Send + Sync>;
 
 /// One owner's tables: an ordered list of SQL steps. A step that has shipped is never edited;
 /// a later change to a table is a new step at the end of its owner's list.
 #[derive(Clone)]
-pub(crate) struct Schema {
-    pub(crate) owner: &'static str,
-    pub(crate) steps: &'static [&'static str],
-    pub(crate) functions: Option<SqlFunctions>,
+pub struct Schema {
+    pub owner: &'static str,
+    pub steps: &'static [&'static str],
+    pub functions: Option<SqlFunctions>,
 }
 
 impl Schema {
-    pub(crate) const fn new(owner: &'static str, steps: &'static [&'static str]) -> Self {
+    pub const fn new(owner: &'static str, steps: &'static [&'static str]) -> Self {
         Self {
             owner,
             steps,
@@ -40,7 +40,7 @@ impl Schema {
         }
     }
 
-    pub(crate) fn with_functions(self, functions: SqlFunctions) -> Self {
+    pub fn with_functions(self, functions: SqlFunctions) -> Self {
         Self {
             functions: Some(functions),
             ..self

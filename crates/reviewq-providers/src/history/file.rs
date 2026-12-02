@@ -5,12 +5,12 @@ use std::ops::Range;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::{
     ContentReference, FileContentRef, FilePosition, NativeFinalResponse, NativeHistoryPage,
     NativePosition, VisibleEntry, VisiblePart, VisiblePartKind,
 };
-use reviewq_app::hosts::identity::HostProvider;
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 
@@ -205,7 +205,7 @@ pub(super) fn parts(
     reference: FileContentRef,
     first: u16,
     cancelled: &AtomicBool,
-) -> Result<reviewq_app::history::NativeParts, AppError> {
+) -> Result<reviewq_core::history::NativeParts, AppError> {
     verify_content(source, &reference)?;
     let start = reference.position.offset;
     let mut budget = READ_BUDGET;
@@ -244,7 +244,7 @@ pub(super) fn parts(
         &reference.position,
     )?;
     verify_content(source, &reference)?;
-    Ok(reviewq_app::history::NativeParts {
+    Ok(reviewq_core::history::NativeParts {
         parts,
         next: record.next_part,
     })
@@ -554,7 +554,7 @@ fn tool_parent(
             0,
             0,
         ) && &candidate.id == parent
-            && candidate.kind == reviewq_app::history::VisibleKind::Assistant
+            && candidate.kind == reviewq_core::history::VisibleKind::Assistant
         {
             return Some(candidate.claude_tool_calls);
         }
@@ -802,7 +802,7 @@ mod result_tests {
     use std::io::Write;
     use std::sync::atomic::AtomicBool;
 
-    use reviewq_app::hosts::identity::HostProvider;
+    use reviewq_core::hosts::identity::HostProvider;
 
     use super::{Source, final_response};
 

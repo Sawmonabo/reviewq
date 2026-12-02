@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{HistoryParent, HistorySession};
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding};
-use reviewq_app::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
+use reviewq_core::access::AppError;
+use reviewq_core::history::{HistoryParent, HistorySession};
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
+use reviewq_core::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
 use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};

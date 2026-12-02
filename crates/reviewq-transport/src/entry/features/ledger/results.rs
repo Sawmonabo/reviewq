@@ -1,8 +1,8 @@
 //! The app's ledger results mapped field by field to the tools' result DTOs.
 
-use reviewq_app::access::AppError;
-use reviewq_app::ledger::passes::owed;
-use reviewq_app::ledger::{
+use reviewq_core::access::AppError;
+use reviewq_core::ledger::passes::owed;
+use reviewq_core::ledger::{
     Author, FindingLine, FindingRecord, HoldReceipt, LedgerEntries, LedgerPage, NoteKey, NoteLine,
     NoteRecord, OpenPass, RecordReceipt, SubmitReceipt, default_category,
 };

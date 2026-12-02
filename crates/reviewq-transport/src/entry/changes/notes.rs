@@ -3,11 +3,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{
     DiscussionDraft, DiscussionInvalidation, DiscussionScope, DiscussionTarget, NoteAddress,
 };
-use reviewq_app::reading::displayed_markdown;
+use reviewq_core::reading::displayed_markdown;
 use reviewq_protocol::api::changes::notes::{DiscussionDestination, DiscussionDestinationResponse};
 use reviewq_protocol::api::changes::{
     DiscussionResolution, NoteKind, PatchDiscussion, PatchDiscussionNote,

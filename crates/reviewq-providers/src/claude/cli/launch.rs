@@ -1,10 +1,10 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::hosts::HostProof;
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
-use reviewq_app::launch::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::hosts::HostProof;
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
     NativeLauncher, NativeModelReader,
 };
@@ -196,7 +196,7 @@ impl ClaudeCli {
                 binding,
                 source,
                 activity: None,
-                metadata: reviewq_app::hosts::NativeSessionMetadata {
+                metadata: reviewq_core::hosts::NativeSessionMetadata {
                     name,
                     started_at_ms: job_started_at_ms,
                     ..Default::default()
@@ -219,7 +219,7 @@ impl ClaudeCli {
             return Err(AppError::StaleRevision);
         }
         if let Invocation::Skill { skill, .. } = &input.invocation {
-            use reviewq_app::settings::NativeSkillReader;
+            use reviewq_core::settings::NativeSkillReader;
             if !self
                 .skills(input.checkout.root.clone())
                 .await?

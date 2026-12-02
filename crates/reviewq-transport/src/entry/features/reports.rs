@@ -18,8 +18,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use futures_util::stream::try_unfold;
-use reviewq_app::access::AppError;
-use reviewq_app::reports::{
+use reviewq_core::access::AppError;
+use reviewq_core::reports::{
     self as app, ContextKey, ContextPosition, ContextRequest, Descriptor, MAX_REPORT_PAGE,
     ReportPosition,
 };

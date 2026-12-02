@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
-use reviewq_app::history::HistorySession;
-use reviewq_app::hosts::HostPhase;
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
-use reviewq_app::notifications::TrackedNative;
+use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::HostPhase;
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_core::notifications::TrackedNative;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;

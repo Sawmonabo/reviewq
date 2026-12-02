@@ -1,9 +1,9 @@
 use std::io::{Read, Write};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{ToolState, VisibleKind, VisiblePartKind};
-use reviewq_app::hosts::Question;
-use reviewq_app::hosts::identity::HostProvider;
+use reviewq_core::access::AppError;
+use reviewq_core::history::{ToolState, VisibleKind, VisiblePartKind};
+use reviewq_core::hosts::Question;
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 

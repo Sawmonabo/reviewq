@@ -3,8 +3,8 @@
 //! `read_agent_transcript`. Each reads through the store or history read the browser uses, so
 //! the actor's scope and the session's history checks are the browser's.
 
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::reports::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::reports::{
     self as app, Collection, ContextKey, ContextPosition, ContextRequest, Descriptor,
     FindingSelection, ReportPosition,
 };

@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
 use reqwest::header;
-use reviewq_app::access::{AppError, AppFuture, Service};
-use reviewq_app::git_hosting::{GitLabOrigin, MrIdentity};
-use reviewq_app::queue::{ReviewAuthor, ReviewSource};
-use reviewq_app::settings::SourceLease;
-use reviewq_app::sources::{
+use reviewq_core::access::{AppError, AppFuture, Service};
+use reviewq_core::git_hosting::{GitLabOrigin, MrIdentity};
+use reviewq_core::queue::{ReviewAuthor, ReviewSource};
+use reviewq_core::settings::SourceLease;
+use reviewq_core::sources::{
     AuthenticatedReviewHead, MatchedReview, MergeRequestAddress, ReviewSourceReader, ReviewTarget,
     UnverifiedTrack, UpdateSeek, WorkflowSnapshot,
 };
-use reviewq_app::workspace::ConfiguredProject;
+use reviewq_core::workspace::ConfiguredProject;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::provider::ProjectId;
 use reviewq_protocol::ids::{GitSha, TicketKey};
@@ -61,7 +61,7 @@ impl ReviewSourceReader for GitLab {
     fn verify_launch_checkout(
         &self,
         project: ConfiguredProject,
-        checkout: reviewq_app::settings::scope::CheckoutBinding,
+        checkout: reviewq_core::settings::scope::CheckoutBinding,
     ) -> AppFuture<'_, ()> {
         Box::pin(async move {
             // Git not answering in time is told apart from GitLab not answering.
@@ -105,7 +105,7 @@ impl ReviewSourceReader for GitLab {
     fn discovery_evidence(
         &self,
         identity: MrIdentity,
-    ) -> AppFuture<'_, reviewq_app::sources::DiscoveryEvidence> {
+    ) -> AppFuture<'_, reviewq_core::sources::DiscoveryEvidence> {
         Box::pin(self.read_discovery_evidence(identity))
     }
 
@@ -130,7 +130,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, reviewq_app::sources::OpenListing> {
+    ) -> AppFuture<'_, reviewq_core::sources::OpenListing> {
         Box::pin(self.match_open_reviews(project, keys))
     }
 
@@ -138,7 +138,7 @@ impl ReviewSourceReader for GitLab {
         &self,
         project: ConfiguredProject,
         seek: UpdateSeek,
-    ) -> AppFuture<'_, reviewq_app::sources::ProjectHistoryPage> {
+    ) -> AppFuture<'_, reviewq_core::sources::ProjectHistoryPage> {
         Box::pin(self.history_page(project, seek))
     }
 
@@ -160,7 +160,7 @@ impl ReviewSourceReader for GitLab {
     fn verify_history_candidates(
         &self,
         project: ConfiguredProject,
-        candidates: Vec<reviewq_app::sources::HistoryCandidate>,
+        candidates: Vec<reviewq_core::sources::HistoryCandidate>,
     ) -> AppFuture<'_, Vec<MatchedReview>> {
         Box::pin(self.history_candidates(project, candidates))
     }
@@ -188,7 +188,7 @@ enum Listing {
     /// GitLab's own, newest created first.
     Created,
     /// Oldest update first, from a time inclusive when given, read as
-    /// [`reviewq_app::sources::UpdateSeek`] says.
+    /// [`reviewq_core::sources::UpdateSeek`] says.
     UpdatedFrom(Option<i64>),
     /// Newest update first.
     Updated,

@@ -14,8 +14,8 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_app::access::AppError;
-use reviewq_app::ledger::{
+use reviewq_core::access::AppError;
+use reviewq_core::ledger::{
     CallBinding, GateRequest, HookSession, HostSession, passes, publish, readback, record,
 };
 use reviewq_protocol::reply::Success;

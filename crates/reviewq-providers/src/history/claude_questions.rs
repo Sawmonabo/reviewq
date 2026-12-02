@@ -1,6 +1,6 @@
-use reviewq_app::history::{QuestionOutcome, VisiblePartKind};
-use reviewq_app::hosts::Question;
-use reviewq_app::hosts::identity::HostProvider;
+use reviewq_core::history::{QuestionOutcome, VisiblePartKind};
+use reviewq_core::hosts::Question;
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_protocol::ids::InputId;
 
 use super::file::Lines;
@@ -81,7 +81,7 @@ mod tests {
     use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
 
-    use reviewq_app::history::NativePosition;
+    use reviewq_core::history::NativePosition;
     use serde_json::{Value, json};
 
     use super::*;

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{authorize_registration, register_proven};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{authorize_registration, register_proven};
 use reviewq_protocol::api::sessions::{
     HostProviderDto, RegisterSessionRequest, RegisteredSession, RegisteredSessionResponse,
 };

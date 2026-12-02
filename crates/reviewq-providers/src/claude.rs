@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::HistorySession;
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
-use reviewq_app::hosts::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::{
     ClaudeAnchor, ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress,
     ClaudeQuestionAnswers, HostProof, MessageBody, ProvenClaudeChild, QuestionStatus,
 };

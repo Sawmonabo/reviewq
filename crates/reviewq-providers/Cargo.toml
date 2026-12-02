@@ -16,7 +16,7 @@ percent-encoding = "2.3"
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf-literal", "perf-dfa", "unicode-case"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 rustix = { version = "1", features = ["fs", "process"] }
-reviewq-app = { path = "../reviewq-app" }
+reviewq-core.workspace = true
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true

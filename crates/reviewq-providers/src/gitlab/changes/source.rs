@@ -1,4 +1,4 @@
-use reviewq_app::access::AppFuture;
+use reviewq_core::access::AppFuture;
 
 mod index;
 mod window;

@@ -1,6 +1,6 @@
 use std::io::{self, Cursor, Read};
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use tokio::sync::mpsc;
 
 use super::{Response, ResponseReader};

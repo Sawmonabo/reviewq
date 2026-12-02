@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::changes::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::changes::{
     PatchBytes, PatchContent, PatchFile, PatchRange, PatchRead, PatchRevision, PatchSourcePage,
     PatchSourceRequest, PatchSourceTarget, PatchSourceWindow,
 };
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Mutex;
 

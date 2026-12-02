@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::HistorySession;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{NativeTerminal, TerminalHandoff, TerminalInstruction};
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{NativeTerminal, TerminalHandoff, TerminalInstruction};
 use reviewq_platform::terminal::open_in_windows_terminal;
 
 use crate::claude::jobs::{Job, JobKind, claude_job, native_command};

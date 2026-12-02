@@ -6,8 +6,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::system::{SystemControl, SystemFacts, SystemMode, SystemRefusal};
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::system::{SystemControl, SystemFacts, SystemMode, SystemRefusal};
 use reviewq_platform::systemd;
 use tokio::sync::watch;
 

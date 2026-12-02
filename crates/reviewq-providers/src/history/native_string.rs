@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 
 const BLOCK_BYTES: usize = 32 * 1024;
 

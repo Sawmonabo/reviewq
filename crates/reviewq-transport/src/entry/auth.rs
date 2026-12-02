@@ -6,7 +6,7 @@ use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, Uri, header};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reviewq_app::access::{Actor, AppError};
+use reviewq_core::access::{Actor, AppError};
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
 

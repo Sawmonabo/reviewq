@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::FollowupResume;
-use reviewq_app::launch::LaunchProgress;
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::FollowupResume;
+use reviewq_core::launch::LaunchProgress;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
-use reviewq_app::settings::ActiveSource;
-use reviewq_app::sources::ReviewSourceReader;
+use reviewq_core::access::AppError;
+use reviewq_core::settings::ActiveSource;
+use reviewq_core::sources::ReviewSourceReader;
 
 use super::Entry;
 

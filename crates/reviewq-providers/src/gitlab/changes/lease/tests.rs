@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use reviewq_app::changes::{PatchRevision, SourcePage};
-use reviewq_app::git_hosting::GitLabOrigin;
+use reviewq_core::changes::{PatchRevision, SourcePage};
+use reviewq_core::git_hosting::GitLabOrigin;
 use reviewq_protocol::ids::GitSha;
 use tokio::sync::watch;
 

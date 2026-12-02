@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use percent_encoding::percent_decode_str;
-use reviewq_app::access::AppError;
-use reviewq_app::settings::scope::Identity;
-use reviewq_app::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, ProjectView};
+use reviewq_core::access::AppError;
+use reviewq_core::settings::scope::Identity;
+use reviewq_core::settings::{CatalogItem, CatalogKind, CatalogPage, CatalogQuery, ProjectView};
 use reviewq_protocol::ids::provider::ProjectId;
 use serde::Deserialize;
 use url::Url;

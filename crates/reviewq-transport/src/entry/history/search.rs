@@ -3,19 +3,19 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::history::search::rpc::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::history::search::rpc::{
     RpcSearchEntry, RpcSearchPage, RpcSearchPoint, RpcSearchQuery,
 };
-use reviewq_app::history::search::{
+use reviewq_core::history::search::{
     DocumentMatchMode, HistorySearch, SearchCursor, SearchHit, SearchPage, SearchPoint,
     SourceObservation,
 };
-use reviewq_app::history::{
+use reviewq_core::history::{
     ContentReference, FileContentRef, HistoryBookmark, HistorySession, NativeRpcStamp,
     RpcContentRef,
 };
-use reviewq_app::reading::Literal;
+use reviewq_core::reading::Literal;
 use reviewq_protocol::api::transcripts::search::{
     TranscriptSearchDestination, TranscriptSearchDestinationResponse, TranscriptSearchDocument,
     TranscriptSearchHit, TranscriptSearchPage, TranscriptSearchResponse,
@@ -198,7 +198,7 @@ impl SearchScope<'_> {
         }
     }
 
-    fn rpc_anchor(&self, page: reviewq_app::history::NativePosition, generation: &str) -> Cursor {
+    fn rpc_anchor(&self, page: reviewq_core::history::NativePosition, generation: &str) -> Cursor {
         Cursor::new(self.run, self.session, generation, (32, 64 * 1024), page)
     }
 

@@ -2,10 +2,10 @@
 
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{HistorySession, VisibleKind};
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{ClaudeAnchor, MessageBody};
+use reviewq_core::access::AppError;
+use reviewq_core::history::{HistorySession, VisibleKind};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{ClaudeAnchor, MessageBody};
 use reviewq_protocol::ids::InputId;
 
 use super::{file, locator, records};

@@ -4,7 +4,7 @@ use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::{AppError, SourceProblem};
+use reviewq_core::access::{AppError, SourceProblem};
 use reviewq_protocol::reply::{ErrorBody, ErrorCode, Failure};
 use reviewq_protocol::tools::field_errors::{FieldError, bounded_field_errors};
 use serde::Deserialize;

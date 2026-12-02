@@ -5,13 +5,13 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_app::access::AppError;
-use reviewq_app::events::Snapshot;
-use reviewq_app::hosts::HostPhase;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::queue::{MAX_QUEUE_PAGE, PageContext, QueueItem, RunPosition, SessionPosition};
-use reviewq_app::settings::ActiveSource;
-use reviewq_app::sources::{SourceFailure, SourceSync};
+use reviewq_core::access::AppError;
+use reviewq_core::events::Snapshot;
+use reviewq_core::hosts::HostPhase;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::queue::{MAX_QUEUE_PAGE, PageContext, QueueItem, RunPosition, SessionPosition};
+use reviewq_core::settings::ActiveSource;
+use reviewq_core::sources::{SourceFailure, SourceSync};
 use reviewq_protocol::api::queue::{
     CompactTicket, FocusedLaunch, MergeRequestRow, QueueStatus, QueueSync, ReviewOverview,
     ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse, RunStage, RunSummary,
@@ -222,7 +222,7 @@ pub(super) async fn run(
 
 pub(super) async fn read_run(
     entry: &Entry,
-    actor: reviewq_app::access::Actor,
+    actor: reviewq_core::access::Actor,
     id: RunId,
     query: PageQuery,
 ) -> Result<RunDetailResponse, AppError> {
@@ -288,7 +288,7 @@ pub(super) async fn read_run(
     success(data, cursor)
 }
 
-fn session_metadata(value: &reviewq_app::hosts::NativeSessionMetadata) -> SessionMetadata {
+fn session_metadata(value: &reviewq_core::hosts::NativeSessionMetadata) -> SessionMetadata {
     SessionMetadata {
         name: value.name.clone(),
         status: value.status.clone(),

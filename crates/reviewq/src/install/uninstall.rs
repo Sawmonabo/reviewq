@@ -9,11 +9,11 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use data_encoding::HEXLOWER;
+use reviewq_core::Core;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;
 use reviewq_providers::HookRevocation;
-use reviewq_store::SqliteStore;
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::text::{clip, with_full_stop};
 use sha2::Digest;
@@ -317,7 +317,7 @@ fn delete_data(paths: &Paths, expected: Option<&str>) -> Result<Vec<Left>, Failu
     let held = if paths::exists(&paths.profile)? {
         let database = AbsolutePath::from_canonical(paths.profile.join("reviewq.sqlite3"))?;
         // ReviewQ is already removed here, so no `reviewq` command is left to run again.
-        let held = SqliteStore::hold_stopped(&database)?.ok_or_else(|| {
+        let held = Core::hold_stopped(&database)?.ok_or_else(|| {
             refused(format!(
                 "Another ReviewQ process, such as `reviewq serve`, still has the data open, so {nothing}. Stop it, then delete {} yourself.",
                 folders(paths)

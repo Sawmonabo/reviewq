@@ -3,8 +3,8 @@
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::NativeTerminalFailure;
+use reviewq_core::access::AppError;
+use reviewq_core::history::NativeTerminalFailure;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::records::{ID_BYTES, invalid, object, string};

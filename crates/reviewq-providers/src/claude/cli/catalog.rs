@@ -1,7 +1,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::{AppError, Part};
+use reviewq_core::access::{AppError, Part};
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -142,10 +142,10 @@ async fn read_response(
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use reviewq_app::access::AppFuture;
-use reviewq_app::launch::{NativeModel, NativeModelReader};
-use reviewq_app::settings::scope::NativeSkill;
-use reviewq_app::settings::{NativeSkillOption, NativeSkillReader};
+use reviewq_core::access::AppFuture;
+use reviewq_core::launch::{NativeModel, NativeModelReader};
+use reviewq_core::settings::scope::NativeSkill;
+use reviewq_core::settings::{NativeSkillOption, NativeSkillReader};
 
 impl NativeModelReader for ClaudeCli {
     fn models(&self, checkout: AbsolutePath) -> AppFuture<'_, Vec<NativeModel>> {

@@ -4,10 +4,10 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::history::HistorySession;
-use reviewq_app::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
-use reviewq_app::hosts::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::{
     ClaudeContext, ClaudeHeartbeat, ClaudeHost, ClaudeOffer, HostActivity, HostPhase,
 };
 use reviewq_protocol::ids::SessionKey;

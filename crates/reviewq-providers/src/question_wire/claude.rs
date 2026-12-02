@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use reviewq_app::hosts::{Question, QuestionOption};
+use reviewq_core::hosts::{Question, QuestionOption};
 use serde::Deserialize;
 
 use super::visible;

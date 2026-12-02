@@ -1,9 +1,9 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::recovery::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::recovery::{
     InterruptClaim, InterruptGuard, InterruptState, NativeJobInterrupt,
 };
 

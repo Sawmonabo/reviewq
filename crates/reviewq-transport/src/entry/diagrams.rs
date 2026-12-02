@@ -8,10 +8,10 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use reviewq_app::access::{Actor, AppError};
+use reviewq_core::access::{Actor, AppError};
 /// The key of a drawing made ahead, owned with the diagram source it digests.
-pub(super) use reviewq_app::reports::drawing_digest as digest;
-use reviewq_app::reports::{DRAWING_RECIPE, DrawingRenderer, ReportReference, mermaid_sources};
+pub(super) use reviewq_core::reports::drawing_digest as digest;
+use reviewq_core::reports::{DRAWING_RECIPE, DrawingRenderer, ReportReference, mermaid_sources};
 use reviewq_protocol::api::reports::{DocumentDisplay, DrawingHint};
 use reviewq_protocol::ids::{PageCursor, ReportHash, RunId};
 use serde::{Deserialize, Serialize};

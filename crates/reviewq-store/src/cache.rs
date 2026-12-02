@@ -3,7 +3,7 @@
 
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -37,14 +37,14 @@ const CACHE_META: &str = "CREATE TABLE cache_meta (
 /// lock on Linux prefers a waiting writer: a swap waits only for the connections already
 /// open, and connections asked for meanwhile wait for the swap.
 pub struct Cache {
-    data_dir: DataDir,
+    data_dir: Arc<DataDir>,
     store_id: Uuid,
     spec: CacheSpec,
     last_replaced: RwLock<Option<Instant>>,
 }
 
 impl Cache {
-    pub(crate) fn new(data_dir: DataDir, store_id: Uuid, spec: CacheSpec) -> Self {
+    pub(crate) fn new(data_dir: Arc<DataDir>, store_id: Uuid, spec: CacheSpec) -> Self {
         Self {
             data_dir,
             store_id,
@@ -287,7 +287,7 @@ mod tests {
     fn cache(database: &Path, store_id: Uuid) -> Cache {
         let data_dir =
             DataDir::resolve(&AbsolutePath::from_canonical(database.to_owned()).unwrap()).unwrap();
-        Cache::new(data_dir, store_id, SPEC)
+        Cache::new(data_dir.into(), store_id, SPEC)
     }
 
     /// A cache file for this store that records a step this build does not have, or one SQLite

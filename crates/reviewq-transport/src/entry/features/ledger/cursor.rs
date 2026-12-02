@@ -2,8 +2,8 @@
 //! so an agent passes back only a cursor ReviewQ issued. The store checks that it belongs to
 //! the run and selection it continues.
 
-use reviewq_app::access::{AppError, FieldError};
-use reviewq_app::ledger::{LedgerCursor, LedgerSelection};
+use reviewq_core::access::{AppError, FieldError};
+use reviewq_core::ledger::{LedgerCursor, LedgerSelection};
 use reviewq_protocol::ids::PageCursor;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::tools::Tool;

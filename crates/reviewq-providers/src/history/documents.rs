@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::FileContentRef;
-use reviewq_app::history::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, Window};
-use reviewq_app::history::search::SourceObservation;
-use reviewq_app::hosts::identity::SessionTarget;
+use reviewq_core::access::AppError;
+use reviewq_core::history::FileContentRef;
+use reviewq_core::history::document::{Index, MAX_INDEX_BYTES, Query, SourcePages, Window};
+use reviewq_core::history::search::SourceObservation;
+use reviewq_core::hosts::identity::SessionTarget;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait::{Place, Places, Turn};

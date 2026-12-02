@@ -3,9 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::events::Snapshot;
-use reviewq_app::notifications::{
+use reviewq_core::access::AppError;
+use reviewq_core::events::Snapshot;
+use reviewq_core::notifications::{
     self as app, InboxPosition, InboxView, MAX_INBOX_PAGE, NotificationAction,
 };
 use reviewq_protocol::api::notifications as dto;

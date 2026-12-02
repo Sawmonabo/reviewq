@@ -1,7 +1,7 @@
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use reviewq_utils::fs::temp_file_in;
 use tokio::io::AsyncWriteExt;
 

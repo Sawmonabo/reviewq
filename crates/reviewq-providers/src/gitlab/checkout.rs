@@ -1,6 +1,6 @@
 use percent_encoding::percent_decode_str;
-use reviewq_app::access::AppError;
-use reviewq_app::workspace::ConfiguredProject;
+use reviewq_core::access::AppError;
+use reviewq_core::workspace::ConfiguredProject;
 use url::Url;
 
 use super::GitLab;

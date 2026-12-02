@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::search::SourceObservation;
-use reviewq_app::hosts::identity::SessionTarget;
+use reviewq_core::access::AppError;
+use reviewq_core::history::search::SourceObservation;
+use reviewq_core::hosts::identity::SessionTarget;
 use reviewq_utils::fs::scratch_file_in;
 
 use super::{Body, NativeValue, RecordWindow, Source, file, project_body, stream_value};

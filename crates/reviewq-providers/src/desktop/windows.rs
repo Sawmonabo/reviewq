@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
-use reviewq_app::access::AppFuture;
-use reviewq_app::notifications::{DesktopClaim, DesktopNotifier};
+use reviewq_core::access::AppFuture;
+use reviewq_core::notifications::{DesktopClaim, DesktopNotifier};
 use reviewq_platform::desktop::DesktopOutcome;
 use reviewq_platform::desktop::windows::{WindowsDesktop, tag};
 

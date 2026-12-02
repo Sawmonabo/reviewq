@@ -4,12 +4,12 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::queue::{
+use reviewq_core::access::AppError;
+use reviewq_core::queue::{
     MAX_QUEUE_PAGE, QueueFacet, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePhase,
     QueuePosition, QueueSortKey, SprintFilter, SprintPair,
 };
-use reviewq_app::settings::scope::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
+use reviewq_core::settings::scope::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::PageCursor;
 use reviewq_protocol::ids::provider::UpstreamIdDto;

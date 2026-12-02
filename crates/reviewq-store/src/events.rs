@@ -1,18 +1,45 @@
-//! The change journal: a bounded window of rows after the head and floor in `store_meta`,
-//! each holding the text of the resource keys a write changed. Below it, the keys' text form
-//! and same-snapshot projection helpers, which only this crate's features use.
+//! The change journal: a bounded window of rows after the head and floor in `store_meta`, each
+//! holding the text a feature wrote for what a write changed, which the store does not read.
+//! And topics: the names features give to changes a background job waits for.
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::events::{EventLog, MAX_REPLAY_LIMIT, Replay, Snapshot};
-use reviewq_protocol::events::{Invalidation, ResetReason, ResourceKey};
-use reviewq_protocol::ids::numbers::EventCursor;
+use std::sync::{Mutex, PoisonError};
+
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
-use crate::{Error, SqliteStore, WriteTransaction};
+use crate::{Error, WriteTransaction};
 
 const RETAINED_EVENTS: i64 = 4096;
-const FORMAT: u8 = 1;
+
+/// A name a feature gives to one kind of change that a background job waits for. The text is
+/// for people reading logs; only equality matters.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Topic(&'static str);
+
+impl Topic {
+    pub const fn new(name: &'static str) -> Self {
+        Self(name)
+    }
+}
+
+/// Wakes when a commit touched any of its topics since the job last looked. Ten commits before
+/// the job looks give one wake.
+pub struct Subscription {
+    receiver: watch::Receiver<()>,
+}
+
+impl Subscription {
+    /// Waits for a commit that touched one of the topics. `Err` once the store has gone.
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.receiver.changed().await
+    }
+
+    /// Marks every wake so far as seen, so a wake raised by the job's own writes during the
+    /// pass it is about to make is dropped.
+    pub fn mark_seen(&mut self) {
+        self.receiver.borrow_and_update();
+    }
+}
 
 /// The floor, the head and the rows after a cursor, read from one snapshot.
 pub struct Rows {
@@ -21,140 +48,59 @@ pub struct Rows {
     pub rows: Vec<(u64, String)>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct StoredInvalidation {
-    format: u8,
-    keys: Vec<StoredKey>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    discussion: Option<DiscussionObservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    discussion_denied_at: Option<u64>,
-}
+/// Every live subscription. A subscription that has gone is dropped from the list; dropping the
+/// list with the store ends every subscription.
+#[derive(Default)]
+pub(crate) struct Subscribers(Mutex<Vec<Subscriber>>);
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct DiscussionObservation {
-    pub(crate) settings: u64,
-    pub(crate) observed_at: i64,
-    pub(crate) fingerprint: [u8; 32],
-}
+impl Subscribers {
+    pub(crate) fn subscribe(&self, topics: &[Topic]) -> Subscription {
+        let (sender, receiver) = watch::channel(());
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        list.retain(|subscriber| !subscriber.sender.is_closed());
+        list.push(Subscriber {
+            topics: topics.into(),
+            sender,
+        });
+        Subscription { receiver }
+    }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "id")]
-enum StoredKey {
-    Queue,
-    QueueSync,
-    Review(Option<String>),
-    Run(Option<String>),
-    Session(Option<String>),
-    History(Option<String>),
-    Changes(Option<String>),
-    Discussions(Option<String>),
-    Report(Option<String>),
-    Action(Option<String>),
-    Followup(Option<String>),
-    Ticket(Option<String>),
-    Notification(Option<String>),
-    Settings,
-}
-
-impl From<&ResourceKey> for StoredKey {
-    fn from(value: &ResourceKey) -> Self {
-        match value {
-            ResourceKey::Queue => Self::Queue,
-            ResourceKey::QueueSync => Self::QueueSync,
-            ResourceKey::Review(id) => Self::Review(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Run(id) => Self::Run(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Session(id) => Self::Session(id.as_ref().map(ToString::to_string)),
-            ResourceKey::History(id) => Self::History(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Changes(id) => Self::Changes(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Discussions(id) => Self::Discussions(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Report(id) => Self::Report(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Action(id) => Self::Action(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Followup(id) => Self::Followup(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Ticket(id) => Self::Ticket(id.as_ref().map(ToString::to_string)),
-            ResourceKey::Notification(id) => {
-                Self::Notification(id.as_ref().map(ToString::to_string))
+    /// Wakes every subscription whose topics hold one of `touched`.
+    pub(crate) fn announce(&self, touched: &[Topic]) {
+        if touched.is_empty() {
+            return;
+        }
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        list.retain(|subscriber| !subscriber.sender.is_closed());
+        for subscriber in list.iter() {
+            if subscriber
+                .topics
+                .iter()
+                .any(|topic| touched.contains(topic))
+            {
+                subscriber.sender.send_replace(());
             }
-            ResourceKey::Settings => Self::Settings,
         }
     }
 }
 
-impl TryFrom<StoredKey> for ResourceKey {
-    type Error = AppError;
-
-    fn try_from(value: StoredKey) -> Result<Self, AppError> {
-        fn key<T: std::str::FromStr>(value: Option<String>) -> Result<Option<T>, AppError> {
-            value
-                .map(|id| id.parse().map_err(|_| AppError::Internal))
-                .transpose()
-        }
-        Ok(match value {
-            StoredKey::Queue => Self::Queue,
-            StoredKey::QueueSync => Self::QueueSync,
-            StoredKey::Review(id) => Self::Review(key(id)?),
-            StoredKey::Run(id) => Self::Run(key(id)?),
-            StoredKey::Session(id) => Self::Session(key(id)?),
-            StoredKey::History(id) => Self::History(key(id)?),
-            StoredKey::Changes(id) => Self::Changes(key(id)?),
-            StoredKey::Discussions(id) => Self::Discussions(key(id)?),
-            StoredKey::Report(id) => Self::Report(key(id)?),
-            StoredKey::Action(id) => Self::Action(key(id)?),
-            StoredKey::Followup(id) => Self::Followup(key(id)?),
-            StoredKey::Ticket(id) => Self::Ticket(key(id)?),
-            StoredKey::Notification(id) => Self::Notification(key(id)?),
-            StoredKey::Settings => Self::Settings,
-        })
-    }
-}
-
-impl WriteTransaction<'_> {
-    /// Records a versioned, bounded journal entry in the mutation transaction.
-    pub(crate) fn emit(&mut self, keys: &[ResourceKey]) -> Result<EventCursor, AppError> {
-        self.emit_observation(keys, None, None)
-    }
-
-    pub(crate) fn emit_observation(
-        &mut self,
-        keys: &[ResourceKey],
-        discussion: Option<DiscussionObservation>,
-        discussion_denied_at: Option<u64>,
-    ) -> Result<EventCursor, AppError> {
-        let invalidation = Invalidation::new(keys.to_vec()).ok_or(AppError::InvalidRequest)?;
-        let entry = StoredInvalidation {
-            format: FORMAT,
-            keys: invalidation.keys().iter().map(StoredKey::from).collect(),
-            discussion,
-            discussion_denied_at,
-        };
-        let resources = serde_json::to_string(&entry).map_err(|_| AppError::Internal)?;
-        let cursor = record(self, &resources)?;
-        self.desktop_changed |= keys
-            .iter()
-            .any(|key| matches!(key, ResourceKey::Notification(_)));
-        EventCursor::try_from(cursor).map_err(|_| AppError::Internal)
-    }
-}
-
-impl EventLog for SqliteStore {
-    fn replay(&self, after: EventCursor, limit: u16) -> AppFuture<'_, Replay> {
-        Box::pin(async move {
-            if !(1..=MAX_REPLAY_LIMIT).contains(&limit) {
-                return Err(AppError::InvalidRequest);
-            }
-            self.read(move |tx| replay(tx, after, limit)).await
-        })
-    }
+/// One subscription's topics and the sender that wakes it.
+struct Subscriber {
+    topics: Box<[Topic]>,
+    sender: watch::Sender<()>,
 }
 
 /// Appends one row with `resources`, prunes to the retained window, moves the head, and
-/// returns the new cursor. The head is announced after commit.
+/// returns the new cursor. The head is announced after commit. The floor never moves down, so
+/// a journal emptied with its floor at the head keeps refusing cursors below it.
 pub fn record(tx: &mut WriteTransaction<'_>, resources: &str) -> Result<u64, Error> {
     let cursor = head(tx)?
         .checked_add(1)
         .and_then(|cursor| i64::try_from(cursor).ok())
         .ok_or(Error::Internal)?;
-    let floor = (cursor - RETAINED_EVENTS).max(0);
+    let floor = i64::try_from(floor(tx)?)
+        .map_err(|_| Error::Internal)?
+        .max(cursor - RETAINED_EVENTS);
     tx.execute(
         "INSERT INTO events(cursor, resources) VALUES(?1, ?2)",
         params![cursor, resources],
@@ -212,53 +158,4 @@ pub fn rows_after(connection: &Connection, after: u64, limit: u16) -> Result<Row
         }
     }
     Ok(Rows { floor, head, rows })
-}
-
-pub(crate) fn snapshot<T>(connection: &Connection, value: T) -> Result<Snapshot<T>, AppError> {
-    Ok(Snapshot {
-        value,
-        cursor: EventCursor::try_from(head(connection)?).map_err(|_| AppError::Internal)?,
-    })
-}
-
-fn replay(connection: &Connection, after: EventCursor, limit: u16) -> Result<Replay, AppError> {
-    let Rows { floor, head, rows } = rows_after(connection, after.get(), limit)?;
-    let floor = EventCursor::try_from(floor).map_err(|_| AppError::Internal)?;
-    let head = EventCursor::try_from(head).map_err(|_| AppError::Internal)?;
-    let reason = if after < floor {
-        Some(ResetReason::CursorExpired)
-    } else if after > head {
-        Some(ResetReason::CursorAhead)
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
-        return Ok(Replay::Reset {
-            floor,
-            head,
-            reason,
-        });
-    }
-
-    let mut events = Vec::with_capacity(rows.len());
-    for (cursor, resources) in rows {
-        let cursor = EventCursor::try_from(cursor).map_err(|_| AppError::Internal)?;
-        let event: StoredInvalidation =
-            serde_json::from_str(&resources).map_err(|_| AppError::Internal)?;
-        if event.format != FORMAT {
-            return Err(AppError::Internal);
-        }
-        let keys: Vec<_> = event
-            .keys
-            .into_iter()
-            .map(ResourceKey::try_from)
-            .collect::<Result<_, _>>()?;
-        let invalidation = Invalidation::new(keys).ok_or(AppError::Internal)?;
-        events.push((cursor, invalidation));
-    }
-    Ok(Replay::Batch {
-        floor,
-        head,
-        events,
-    })
 }

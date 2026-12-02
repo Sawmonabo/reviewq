@@ -1,4 +1,4 @@
-use reviewq_app::changes::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
+use reviewq_core::changes::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text};
 use reviewq_protocol::api::changes::{DiscussionResolution, PatchDiscussion, PatchDiscussionText};
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::Semaphore;

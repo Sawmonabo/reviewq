@@ -1,7 +1,7 @@
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::Snapshot;
-use reviewq_app::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
-use reviewq_app::queue::{ManagementFilter, RunSummary};
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::events::Snapshot;
+use reviewq_core::hosts::{DeliveryReceipt, MessageBody, MessageReplay, SubmitMessage};
+use reviewq_core::queue::{ManagementFilter, RunSummary};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
     GetReview, ReadAgentTranscript, ReportRead, ReviewFilter, SearchReviews, SendAgentMessage,
@@ -136,7 +136,7 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
             .map(recovery::episode)
             .transpose()?;
         let delivery = if let Some(submission) = args.message_submission_id {
-            let stored = reviewq_app::hosts::receipt(
+            let stored = reviewq_core::hosts::receipt(
                 entry.store.as_ref(),
                 actor.clone(),
                 run.clone(),
@@ -288,10 +288,10 @@ pub(super) fn run_summary(entry: &Entry, review: &ReviewId, run: &RunSummary) ->
     })
 }
 
-fn provider_label(provider: reviewq_app::hosts::identity::HostProvider) -> &'static str {
+fn provider_label(provider: reviewq_core::hosts::identity::HostProvider) -> &'static str {
     match provider {
-        reviewq_app::hosts::identity::HostProvider::Codex => "codex",
-        reviewq_app::hosts::identity::HostProvider::Claude => "claude",
+        reviewq_core::hosts::identity::HostProvider::Codex => "codex",
+        reviewq_core::hosts::identity::HostProvider::Claude => "claude",
     }
 }
 

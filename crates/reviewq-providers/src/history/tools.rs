@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::ToolState;
+use reviewq_core::access::AppError;
+use reviewq_core::history::ToolState;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 use struson::writer::{JsonStreamWriter, JsonWriter};
 

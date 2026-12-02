@@ -3,9 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{TerminalHandoff, TerminalInstruction};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{TerminalHandoff, TerminalInstruction};
 use reviewq_protocol::api::sessions::{
     HostProviderDto, TerminalHandoff as HandoffDto, TerminalResponse, TerminalResult,
 };

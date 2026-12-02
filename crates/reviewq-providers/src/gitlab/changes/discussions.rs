@@ -1,13 +1,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{
     Discussion, DiscussionAnchor, DiscussionLine, DiscussionNote, DiscussionPage,
     DiscussionPageRequest, DiscussionPosition, DiscussionRange, PatchRevision, discussion_page_at,
 };
-use reviewq_app::git_hosting::MrIdentity;
-use reviewq_app::sources::{
+use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::sources::{
     DiscoveryEvidence, DiscussionNoteTime, ReviewSourceReader, WorkflowDiscussion, WorkflowNote,
     WorkflowSnapshot,
 };
@@ -370,7 +370,7 @@ impl GitLab {
                 Some(
                     discussions
                         .into_iter()
-                        .map(|thread| reviewq_app::sources::DiscoveryDiscussion {
+                        .map(|thread| reviewq_core::sources::DiscoveryDiscussion {
                             resolution: thread.resolution,
                             notes: thread.notes.iter().map(DiscussionNoteTime::from).collect(),
                         })

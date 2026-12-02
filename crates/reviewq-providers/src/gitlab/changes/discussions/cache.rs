@@ -2,9 +2,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{Discussion, DiscussionDraft, DiscussionScope};
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{Discussion, DiscussionDraft, DiscussionScope};
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
@@ -324,7 +324,7 @@ pub(super) fn discussion_bytes(thread: &Discussion) -> usize {
     size_of::<Discussion>()
         + thread.id.capacity()
         + anchor_bytes(thread.anchor.as_ref())
-        + thread.notes.capacity() * size_of::<reviewq_app::changes::DiscussionNote>()
+        + thread.notes.capacity() * size_of::<reviewq_core::changes::DiscussionNote>()
         + thread
             .notes
             .iter()
@@ -340,7 +340,7 @@ pub(super) fn draft_bytes(note: &DiscussionDraft) -> usize {
         + anchor_bytes(note.anchor.as_ref())
 }
 
-fn anchor_bytes(anchor: Option<&reviewq_app::changes::DiscussionAnchor>) -> usize {
+fn anchor_bytes(anchor: Option<&reviewq_core::changes::DiscussionAnchor>) -> usize {
     anchor.map_or(0, |a| {
         a.old_path.capacity()
             + a.new_path.capacity()

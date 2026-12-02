@@ -3,8 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::queue::{SprintPair, collect_sprint_pairs};
+use reviewq_core::access::AppError;
+use reviewq_core::queue::{SprintPair, collect_sprint_pairs};
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::ids::provider::UpstreamIdDto;
 

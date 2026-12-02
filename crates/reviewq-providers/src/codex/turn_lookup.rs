@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use reviewq_protocol::ids::TurnId;
 
 use super::Codex;

@@ -1,8 +1,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use reviewq_app::access::AppFuture;
-use reviewq_app::notifications::{DesktopClaim, DesktopNotifier};
+use reviewq_core::access::AppFuture;
+use reviewq_core::notifications::{DesktopClaim, DesktopNotifier};
 use reviewq_platform::desktop::{DesktopOutcome, notify_send};
 use url::Url;
 

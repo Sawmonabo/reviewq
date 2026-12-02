@@ -1,14 +1,14 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use reviewq_app::access::{AppError, AppFuture, Service};
-use reviewq_app::changes::{
+use reviewq_core::access::{AppError, AppFuture, Service};
+use reviewq_core::changes::{
     ApprovalView, ChangeSource, DiscussionDrafts, DiscussionPage, DiscussionPageRequest,
     DiscussionScope, DiscussionTarget, NoteAddress, PatchBytes, PatchFile, PatchFileSelection,
     PatchPagePreview, PatchPathCursor, PatchPathPage, PatchRead, PatchRevision, PatchSearchPage,
     PatchSearchRequest, PatchSourcePage, PatchSourceRequest, SourcePage,
 };
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::ids::GitSha;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -178,7 +178,7 @@ impl ChangeSource for GitLab {
         revision: String,
         ordinal: u32,
         hint: Option<String>,
-    ) -> AppFuture<'_, reviewq_app::changes::SelectedPatch> {
+    ) -> AppFuture<'_, reviewq_core::changes::SelectedPatch> {
         Box::pin(self.selected_patch(source, revision, ordinal, hint))
     }
 

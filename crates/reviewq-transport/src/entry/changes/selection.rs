@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
 use reviewq_protocol::reply::Success;

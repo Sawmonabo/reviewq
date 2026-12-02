@@ -1,9 +1,9 @@
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{VisibleKind, VisiblePartKind};
-use reviewq_app::hosts::Question;
+use reviewq_core::access::AppError;
+use reviewq_core::history::{VisibleKind, VisiblePartKind};
+use reviewq_core::hosts::Question;
 use reviewq_protocol::ids::{AgentSessionId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 

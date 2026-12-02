@@ -8,23 +8,24 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
-use reviewq_app::access::Actor;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{ClaudeCompanion, LeadStore, NativeHost, recover_delivery};
-use reviewq_app::launch::{
+use reviewq_core::access::Actor;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, recover_delivery};
+use reviewq_core::launch::{
     LaunchStore, NativeLauncher, NativeLaunchers, NativeModelReader, NativeModels,
 };
-use reviewq_app::notifications::DesktopStore;
-use reviewq_app::reports::DrawingRenderer;
-use reviewq_app::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
-use reviewq_app::sources::{ReviewSourceReader, SourceRefreshStore};
-use reviewq_app::workspace::{WorkspaceConfig, WorkspaceStore};
+use reviewq_core::notifications::DesktopStore;
+use reviewq_core::reports::DrawingRenderer;
+use reviewq_core::settings::{NativeSkillReader, NativeSkills, RuntimeSources};
+use reviewq_core::sources::{ReviewSourceReader, SourceRefreshStore};
+use reviewq_core::workspace::{WorkspaceConfig, WorkspaceStore};
+use reviewq_core::{Core, Options};
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
     Claude, ClaudeCli, ClaudeWorkflow, Codex, FileHistory, GitLab, SourceAccounts, SourceNetwork,
     Terminal, TerminalProvider, Workflows,
 };
-use reviewq_store::SqliteStore;
+use reviewq_store::events::Subscription;
 use reviewq_transport::{
     BrowserDesktop, ServiceEndpoint, ServiceIdentity, StartupState, WorkflowIntegration,
 };
@@ -120,13 +121,12 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .transpose()?
         .unwrap_or(browser);
     let store = Arc::new(
-        SqliteStore::open(
-            AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
-            reviewq_protocol::tools::deadlines::LONG,
-        )
+        Core::open(Options {
+            database: AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
+        })
         .await?,
     );
-    let identity = store.identity();
+    let identity = store.store().identity();
     let store_id = identity.store_id.to_string();
     if let Some(managed) = &managed {
         managed.check_store(&store_id, STORE_FORMAT)?;
@@ -240,7 +240,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(Arc::new);
     let claude_workflow = claude.as_ref().map(|native| {
         Arc::new(ClaudeWorkflow::new(native.clone(), store.clone()))
-            as Arc<dyn reviewq_app::workflow::NativeWorkflowProof>
+            as Arc<dyn reviewq_core::workflow::NativeWorkflowProof>
     });
     let workflow = Arc::new(Workflows::new(codex.clone()).with_claude(claude_workflow));
     let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
@@ -272,7 +272,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     };
     let claude_interrupt = claude_cli
         .clone()
-        .map(|cli| cli as Arc<dyn reviewq_app::hosts::recovery::NativeJobInterrupt>);
+        .map(|cli| cli as Arc<dyn reviewq_core::hosts::recovery::NativeJobInterrupt>);
     let launchers = NativeLaunchers {
         codex: codex.map(|host| host as Arc<dyn NativeLauncher>),
         claude: claude_cli.map(|host| host as Arc<dyn NativeLauncher>),
@@ -356,7 +356,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             web: &web,
             retained_assets: retained_assets.as_deref(),
             drawing_renderer,
-            commits: store.watch_events(),
+            commits: store.store().watch_events(),
             shutdown: wait.clone(),
             startup,
         },
@@ -415,7 +415,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             workers.push(tokio::spawn(dispatch_deliveries(
                 store.clone(),
                 host,
-                store.subscribe_deliveries(),
+                store.subscribe(&[DELIVERY]),
                 source.clone(),
             )));
         }
@@ -454,7 +454,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         let _ = worker.await;
     }
     fs::remove_file(profile.join(RUNTIME))?;
-    store.close(SqliteStore::CLOSE_DEADLINE).await?;
+    store.close().await?;
     if options.managed {
         install::bridge::clear(&endpoint)?;
     }
@@ -497,14 +497,14 @@ async fn check_codex_hooks(host: Arc<dyn NativeHost>, paths: install::paths::Pat
 async fn dispatch_deliveries(
     store: Arc<dyn LeadStore>,
     host: Arc<dyn NativeHost>,
-    mut commits: watch::Receiver<()>,
+    mut commits: Subscription,
     sources: Arc<RuntimeSources>,
 ) {
     const CONCURRENCY: usize = 4;
     let mut running = tokio::task::JoinSet::new();
     let mut active = HashMap::new();
     loop {
-        commits.borrow_and_update();
+        commits.mark_seen();
         let mut retry = false;
         if running.len() < CONCURRENCY {
             match store
@@ -526,7 +526,7 @@ async fn dispatch_deliveries(
                         let task = running.spawn(async move {
                             if !matches!(
                                 tokio::time::timeout(
-                                    reviewq_app::hosts::DELIVERY_LIMIT,
+                                    reviewq_core::hosts::DELIVERY_LIMIT,
                                     recover_delivery(store, host.as_ref(), candidate, sources)
                                 )
                                 .await,

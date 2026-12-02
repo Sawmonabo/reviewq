@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::hosts::ClaudeWorkflowStore;
-use reviewq_app::hosts::identity::LeadTarget;
-use reviewq_app::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::hosts::ClaudeWorkflowStore;
+use reviewq_core::hosts::identity::LeadTarget;
+use reviewq_core::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
 use reviewq_protocol::ids::TurnId;
 
 use super::Claude;

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::{HistorySession, NativeHistoryPage, NativePosition};
-use reviewq_app::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
-use reviewq_app::hosts::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::{HistorySession, NativeHistoryPage, NativePosition};
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget, NativeBinding, NativeIdentity};
+use reviewq_core::hosts::{
     DeliveryObservation, DispatchGuard, FollowupResume, HookApproval, HostActivity, HostPhase,
     HostProof, LiveHooks, MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
 };
@@ -76,52 +76,52 @@ impl NativeHost for Codex {
     fn history_content(
         &self,
         target: HistorySession,
-        reference: reviewq_app::history::RpcContentRef,
+        reference: reviewq_core::history::RpcContentRef,
         offset: u64,
         limit: u32,
-    ) -> AppFuture<'_, reviewq_app::history::NativeContent> {
+    ) -> AppFuture<'_, reviewq_core::history::NativeContent> {
         Box::pin(self.read_item_content(target, reference, offset, limit))
     }
 
     fn history_document(
         &self,
         target: HistorySession,
-        reference: reviewq_app::history::RpcContentRef,
-        query: reviewq_app::history::document::Query,
-    ) -> AppFuture<'_, reviewq_app::history::document::Window> {
+        reference: reviewq_core::history::RpcContentRef,
+        query: reviewq_core::history::document::Query,
+    ) -> AppFuture<'_, reviewq_core::history::document::Window> {
         Box::pin(self.read_item_document(target, reference, query))
     }
 
     fn history_stamp(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, reviewq_app::history::NativeRpcStamp> {
+    ) -> AppFuture<'_, reviewq_core::history::NativeRpcStamp> {
         Box::pin(self.read_history_stamp(target, false))
     }
 
     fn history_search_stamp(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, reviewq_app::history::NativeRpcStamp> {
+    ) -> AppFuture<'_, reviewq_core::history::NativeRpcStamp> {
         Box::pin(self.read_history_stamp(target, true))
     }
 
     fn history_search(
         &self,
         target: HistorySession,
-        input: reviewq_app::history::search::rpc::RpcSearchQuery,
-    ) -> AppFuture<'_, reviewq_app::history::search::rpc::RpcSearchPage> {
+        input: reviewq_core::history::search::rpc::RpcSearchQuery,
+    ) -> AppFuture<'_, reviewq_core::history::search::rpc::RpcSearchPage> {
         Box::pin(self.search_rpc_history(target, input))
     }
 
     fn history_signals(
         &self,
         target: HistorySession,
-        source: Option<(AbsolutePath, reviewq_app::history::SourceAnchor)>,
+        source: Option<(AbsolutePath, reviewq_core::history::SourceAnchor)>,
         generation: String,
     ) -> AppFuture<
         '_,
-        Option<tokio::sync::broadcast::Receiver<reviewq_app::history::NativeLiveSignal>>,
+        Option<tokio::sync::broadcast::Receiver<reviewq_core::history::NativeLiveSignal>>,
     > {
         Box::pin(self.open_history_signals(target, source, generation))
     }
@@ -129,15 +129,15 @@ impl NativeHost for Codex {
     fn history_plan(
         &self,
         target: HistorySession,
-    ) -> AppFuture<'_, reviewq_app::history::NativePlan> {
+    ) -> AppFuture<'_, reviewq_core::history::NativePlan> {
         Box::pin(self.read_current_plan(target))
     }
 
     fn history_navigation(
         &self,
         target: HistorySession,
-        query: reviewq_app::history::NavigationQuery,
-    ) -> AppFuture<'_, reviewq_app::history::NativeNavigation> {
+        query: reviewq_core::history::NavigationQuery,
+    ) -> AppFuture<'_, reviewq_core::history::NativeNavigation> {
         Box::pin(self.read_prompt_navigation(target, query))
     }
 
@@ -163,7 +163,7 @@ impl NativeHost for Codex {
         &self,
         target: LeadTarget,
         turn: TurnId,
-    ) -> AppFuture<'_, reviewq_app::hosts::recovery::InterruptState> {
+    ) -> AppFuture<'_, reviewq_core::hosts::recovery::InterruptState> {
         Box::pin(self.stop_exact_turn(target, turn))
     }
 
@@ -211,7 +211,7 @@ impl Codex {
         &self,
         thread: Thread,
         native_id: AgentSessionId,
-        parent: Option<reviewq_app::history::HistoryParent>,
+        parent: Option<reviewq_core::history::HistoryParent>,
     ) -> Result<HostProof, AppError> {
         validate_native_id(&native_id)?;
         if thread.id != native_id.as_str()

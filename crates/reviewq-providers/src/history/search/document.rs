@@ -1,12 +1,12 @@
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::FileContentRef;
-use reviewq_app::history::document::{Position, Query, WindowResult};
-use reviewq_app::history::search::SearchPoint;
-use reviewq_app::history::search::document::{Projection, occurrences, project};
-use reviewq_app::hosts::identity::SessionTarget;
-use reviewq_app::reading::table::paged::MAX_INDEXED_BYTES;
+use reviewq_core::access::AppError;
+use reviewq_core::history::FileContentRef;
+use reviewq_core::history::document::{Position, Query, WindowResult};
+use reviewq_core::history::search::SearchPoint;
+use reviewq_core::history::search::document::{Projection, occurrences, project};
+use reviewq_core::hosts::identity::SessionTarget;
+use reviewq_core::reading::table::paged::MAX_INDEXED_BYTES;
 use reviewq_utils::wait::{self, Budget};
 
 use super::{MatchSource, Matches};

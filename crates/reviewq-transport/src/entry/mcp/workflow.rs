@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::followups::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::followups::{
     MonitorCommand, MonitorReceipt, MonitorReplay, MonitorRequest, MonitorState,
     OriginalMonitorRequest,
 };
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::launch::{Cause, LaunchDoor, LaunchStage};
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::launch::{Cause, LaunchDoor, LaunchStage};
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
@@ -154,7 +154,7 @@ const LAUNCH_UNKNOWN: &str = "ReviewQ has no launch for this submissionId.";
 
 fn launch_output(
     entry: &Entry,
-    stored: reviewq_app::launch::LaunchReceipt,
+    stored: reviewq_core::launch::LaunchReceipt,
 ) -> Result<Value, AppError> {
     let url = dashboard(entry, &stored.review, stored.run.as_ref());
     let receipt = launch::project_receipt(stored)?;

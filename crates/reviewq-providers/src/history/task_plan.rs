@@ -4,9 +4,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{NativeTask, TaskStatus};
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding};
+use reviewq_core::access::AppError;
+use reviewq_core::history::{NativeTask, TaskStatus};
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding};
 use rustix::fs::{self, Dir, Mode, OFlags, ResolveFlags};
 use serde::Deserialize;
 

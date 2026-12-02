@@ -2,14 +2,14 @@
 //! has already refused every shape it states, so a field it guarantees maps to
 //! `InvalidRequest` only if the two ever disagree.
 
-use reviewq_app::access::AppError;
-use reviewq_app::followups::NextAction;
-use reviewq_app::ledger::record::FindingInput;
-use reviewq_app::ledger::{
+use reviewq_core::access::AppError;
+use reviewq_core::followups::NextAction;
+use reviewq_core::ledger::record::FindingInput;
+use reviewq_core::ledger::{
     FindingAssessment, FindingFields, FindingOutcome, FindingPatch, LedgerRead, LedgerSelection,
     NoteKey, NoteWrite, SubmitReview,
 };
-use reviewq_app::reports::{
+use reviewq_core::reports::{
     Assessment, FindingBasis, FindingDetails, FindingLocation, RevisionEvidence,
 };
 use reviewq_protocol::api::reports::{NoteSection, Verdict};

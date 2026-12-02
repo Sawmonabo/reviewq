@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use reviewq_app::changes::{PATCH_SOURCE_BYTES, PatchRange, PatchRead, PatchSourceTarget};
+use reviewq_core::changes::{PATCH_SOURCE_BYTES, PatchRange, PatchRead, PatchSourceTarget};
 
 use super::super::source::SEEK_BEHIND_BYTES;
 use super::{BodyPolicy, Storage};

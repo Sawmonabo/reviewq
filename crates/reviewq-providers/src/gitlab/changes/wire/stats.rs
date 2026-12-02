@@ -1,4 +1,4 @@
-use reviewq_app::changes::LineChanges;
+use reviewq_core::changes::LineChanges;
 
 pub(in crate::gitlab::changes) const HUNK_HEADER_PREFIX: usize = 96;
 

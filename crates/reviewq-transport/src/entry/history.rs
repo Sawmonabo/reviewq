@@ -4,8 +4,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use drawing_hints::InlineDisplay;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::history::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::history::{
     FilePosition, HistorySession, NativeHistoryPage, NativePosition, QuestionOutcome, ToolState,
     TurnWindow, VisibleEntry, VisibleKind, VisiblePart, VisiblePartKind,
 };
@@ -364,10 +364,10 @@ async fn around_page(
     entry: &Entry,
     session: HistorySession,
     id: &InputId,
-    anchor: Option<(String, reviewq_app::history::HistoryBookmark)>,
+    anchor: Option<(String, reviewq_core::history::HistoryBookmark)>,
     limit: u16,
 ) -> Result<NativeHistoryPage, AppError> {
-    use reviewq_app::history::{HistoryBookmark, SourceAnchor};
+    use reviewq_core::history::{HistoryBookmark, SourceAnchor};
     if let Some((generation, HistoryBookmark::Rpc(position))) = anchor.as_ref() {
         if entry
             .file_history
@@ -517,7 +517,7 @@ fn encode(
                         entry
                             .content
                             .as_ref()
-                            .and_then(reviewq_app::history::ContentReference::file)
+                            .and_then(reviewq_core::history::ContentReference::file)
                             .is_some()
                     })
                     .map_or(0, |entry| entry.parts.len().min(part_limit));
@@ -570,7 +570,7 @@ fn encode_entry(
             let file = entry
                 .content
                 .as_ref()
-                .and_then(reviewq_app::history::ContentReference::file)
+                .and_then(reviewq_core::history::ContentReference::file)
                 .ok_or(AppError::Internal)?;
             Some(parts::cursor(endpoint, run, session, file, first)?)
         }

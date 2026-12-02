@@ -30,7 +30,7 @@ const STAGE_FILES: [&str; 4] = [
 
 /// The private folder that holds the database, its SQLite files, the side caches and the
 /// staging folders.
-pub(crate) struct DataDir {
+pub struct DataDir {
     directory: File,
     path: PathBuf,
     name: OsString,
@@ -79,7 +79,7 @@ impl DataDir {
     }
 
     /// The database file's path.
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 

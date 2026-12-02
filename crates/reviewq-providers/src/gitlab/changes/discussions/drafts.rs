@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{
     DiscussionDraft, DiscussionDrafts, DiscussionScope, DiscussionTarget, NoteAddress,
     PatchRevision,
 };
-use reviewq_app::git_hosting::MrIdentity;
-use reviewq_app::settings::scope::Identity;
+use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::settings::scope::Identity;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

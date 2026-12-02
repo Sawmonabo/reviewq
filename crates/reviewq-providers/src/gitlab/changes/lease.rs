@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::changes::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::changes::{
     PatchBytes, PatchContent, PatchFile, PatchFileSelection, PatchPagePreview, PatchSourceTarget,
     PatchSourceWindow, SourcePage,
 };
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait::{Place, Places, Turn};
 use tokio::sync::{Mutex, OnceCell, OwnedSemaphorePermit, Semaphore};

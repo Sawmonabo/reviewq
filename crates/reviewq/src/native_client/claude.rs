@@ -2,9 +2,9 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey, TurnId};
 use reviewq_protocol::reply::ErrorCode;
 use reviewq_protocol::tools::calls::{CallerBinding, ToolCallRequest};

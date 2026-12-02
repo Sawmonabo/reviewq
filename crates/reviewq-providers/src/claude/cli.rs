@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::process::Command;
 use tokio::sync::Mutex;

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use reviewq_app::history::FilePosition;
+use reviewq_core::history::FilePosition;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait;
 

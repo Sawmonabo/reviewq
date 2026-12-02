@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::FileContentRef;
-use reviewq_app::history::document::MAX_INDEX_BYTES;
-use reviewq_app::history::search::index::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::FileContentRef;
+use reviewq_core::history::document::MAX_INDEX_BYTES;
+use reviewq_core::history::search::index::{
     CandidateIndex, CandidateWriter, IndexProof, SearchIndex,
 };
-use reviewq_app::history::search::{HistorySearch, SourceObservation};
-use reviewq_app::hosts::identity::SessionTarget;
-use reviewq_app::reading::{FoldedText, displayed_markdown};
+use reviewq_core::history::search::{HistorySearch, SourceObservation};
+use reviewq_core::hosts::identity::SessionTarget;
+use reviewq_core::reading::{FoldedText, displayed_markdown};
 use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 

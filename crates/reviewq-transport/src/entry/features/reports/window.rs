@@ -5,8 +5,8 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::AppError;
-use reviewq_app::reports::{
+use reviewq_core::access::AppError;
+use reviewq_core::reports::{
     DISPLAY_INDEX_FORMAT, DisplayBlockKind, DisplayWindowPosition, DisplayWindowState,
     ReportReference,
 };

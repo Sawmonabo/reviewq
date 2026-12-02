@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::Snapshot;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::launch::{self as app, Blocked, Cause, NativeModels};
-use reviewq_app::settings::{NativeSkills, RuntimeSources};
-use reviewq_app::workspace::ConfiguredProject;
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::events::Snapshot;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::launch::{self as app, Blocked, Cause, NativeModels};
+use reviewq_core::settings::{NativeSkills, RuntimeSources};
+use reviewq_core::workspace::ConfiguredProject;
 use reviewq_protocol::ids::ReviewId;
 
 use crate::entry::{Entry, Store};

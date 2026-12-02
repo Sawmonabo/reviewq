@@ -1,6 +1,6 @@
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{ChangeSource, PatchFileSelection, PatchPagePreview, SelectedPatch};
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{ChangeSource, PatchFileSelection, PatchPagePreview, SelectedPatch};
+use reviewq_core::git_hosting::MrIdentity;
 
 use super::GitLab;
 use super::lease::{INLINE_LIMIT, Key};

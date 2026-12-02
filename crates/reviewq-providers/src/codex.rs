@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use reviewq_utils::fs::AbsolutePath;
 
 mod attention;

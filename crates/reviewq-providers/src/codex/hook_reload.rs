@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reviewq_app::hosts::LiveHooks;
+use reviewq_core::hosts::LiveHooks;
 use reviewq_protocol::ids::AgentSessionId;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};

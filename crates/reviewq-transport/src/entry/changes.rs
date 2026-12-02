@@ -3,14 +3,14 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::changes::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::changes::{
     Discussion, DiscussionAnchor, DiscussionInvalidation, DiscussionLine, DiscussionPage,
     DiscussionPageRequest, DiscussionPosition, DiscussionTarget, NoteAddress, PatchFile,
     PatchFileSelection, PatchPagePreview,
 };
-use reviewq_app::queue::ReviewSource;
-use reviewq_app::settings::ActiveSource;
+use reviewq_core::queue::ReviewSource;
+use reviewq_core::settings::ActiveSource;
 use reviewq_protocol::api::changes as dto;
 use reviewq_protocol::api::changes::DiscussionResolution;
 use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};

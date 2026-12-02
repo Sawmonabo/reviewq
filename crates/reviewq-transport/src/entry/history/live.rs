@@ -7,11 +7,11 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, stream};
-use reviewq_app::access::AppError;
-use reviewq_app::history::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::{
     HistorySession, NativeHistoryReader, NativeLiveSignal, NativeRpcStamp, SourceAnchor,
 };
-use reviewq_app::hosts::NativeHost;
+use reviewq_core::hosts::NativeHost;
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, broadcast, watch};
@@ -174,7 +174,7 @@ async fn run(
             }
             Ok(None)
                 if session.binding.identity().provider()
-                    == reviewq_app::hosts::identity::HostProvider::Codex
+                    == reviewq_core::hosts::identity::HostProvider::Codex
                     && host.is_some() =>
             {
                 match host
@@ -279,7 +279,7 @@ async fn run(
             && live.is_none()
             && let Some(host) = host.as_ref()
             && session.binding.identity().provider()
-                == reviewq_app::hosts::identity::HostProvider::Codex
+                == reviewq_core::hosts::identity::HostProvider::Codex
             && tokio::time::Instant::now() >= retry_live
             && let Some(generation) = selected_generation
         {

@@ -2,9 +2,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{PatchFile, PatchMetrics, PatchRead};
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{PatchFile, PatchMetrics, PatchRead};
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::api::changes::PatchAvailability;
 use sha2::{Digest, Sha256};
 use struson::reader::{JsonReader, JsonStreamReader};

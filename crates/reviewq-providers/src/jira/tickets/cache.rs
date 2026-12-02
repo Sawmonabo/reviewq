@@ -3,8 +3,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::sources::{CommentOrder, TicketComment, TicketCommentPage, TicketOpening};
+use reviewq_core::access::AppError;
+use reviewq_core::sources::{CommentOrder, TicketComment, TicketCommentPage, TicketOpening};
 use reviewq_protocol::ids::TicketKey;
 use tokio::sync::OnceCell;
 

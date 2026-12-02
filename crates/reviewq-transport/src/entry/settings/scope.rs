@@ -1,4 +1,4 @@
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use reviewq_protocol::api::settings as dto;
 use reviewq_protocol::ids::ResourceId;
 use reviewq_utils::fs::AbsolutePath;
@@ -9,8 +9,8 @@ pub(super) fn draft(
     boards: Vec<dto::BoardScope>,
     repositories: Vec<dto::RepositoryBinding>,
     additional_reviewers: Vec<ResourceId>,
-) -> Result<reviewq_app::settings::scope::WorkspaceDraft, AppError> {
-    Ok(reviewq_app::settings::scope::WorkspaceDraft {
+) -> Result<reviewq_core::settings::scope::WorkspaceDraft, AppError> {
+    Ok(reviewq_core::settings::scope::WorkspaceDraft {
         boards: boards
             .into_iter()
             .map(board_draft)
@@ -25,8 +25,8 @@ pub(super) fn draft(
 
 fn board_draft(
     value: dto::BoardScope,
-) -> Result<reviewq_app::settings::scope::BoardSelectionDraft, AppError> {
-    Ok(reviewq_app::settings::scope::BoardSelectionDraft {
+) -> Result<reviewq_core::settings::scope::BoardSelectionDraft, AppError> {
+    Ok(reviewq_core::settings::scope::BoardSelectionDraft {
         scope_id: value.scope_id.as_str().to_owned(),
         board_id: parse(value.board_id.as_str())?,
         enabled: value.enabled,
@@ -43,12 +43,12 @@ fn board_draft(
 
 fn repo_draft(
     value: dto::RepositoryBinding,
-) -> Result<reviewq_app::settings::scope::RepositoryDraft, AppError> {
-    Ok(reviewq_app::settings::scope::RepositoryDraft {
+) -> Result<reviewq_core::settings::scope::RepositoryDraft, AppError> {
+    Ok(reviewq_core::settings::scope::RepositoryDraft {
         project: value.project_id,
         checkout: value.checkout.map(path).transpose()?,
         board_selection: value.board_selection,
-        default_skills: reviewq_app::settings::scope::DefaultSkills {
+        default_skills: reviewq_core::settings::scope::DefaultSkills {
             codex: value.default_skills.codex.map(skill_draft).transpose()?,
             claude: value.default_skills.claude.map(skill_draft).transpose()?,
         },
@@ -62,11 +62,11 @@ pub(super) fn path(value: String) -> Result<AbsolutePath, AppError> {
     AbsolutePath::from_canonical(value.into()).map_err(|_| AppError::InvalidRequest)
 }
 
-fn skill_draft(value: dto::Skill) -> Result<reviewq_app::settings::scope::NativeSkill, AppError> {
+fn skill_draft(value: dto::Skill) -> Result<reviewq_core::settings::scope::NativeSkill, AppError> {
     if value.name.is_empty() || value.name.len() > 256 || value.name.chars().any(char::is_control) {
         return Err(AppError::InvalidRequest);
     }
-    Ok(reviewq_app::settings::scope::NativeSkill {
+    Ok(reviewq_core::settings::scope::NativeSkill {
         name: value.name,
         path: path(value.path)?,
     })
@@ -80,7 +80,7 @@ fn numbers(values: Vec<ResourceId>) -> Result<Vec<u64>, AppError> {
 }
 
 pub(super) fn board(
-    value: reviewq_app::settings::scope::BoardScope,
+    value: reviewq_core::settings::scope::BoardScope,
 ) -> Result<dto::BoardScope, AppError> {
     let selection = value.selection;
     Ok(dto::BoardScope {
@@ -101,7 +101,7 @@ pub(super) fn board(
 }
 
 pub(super) fn repo(
-    value: reviewq_app::settings::scope::RepositoryBinding,
+    value: reviewq_core::settings::scope::RepositoryBinding,
 ) -> Result<dto::RepositoryBinding, AppError> {
     Ok(dto::RepositoryBinding {
         project_id: value.project,
@@ -119,7 +119,7 @@ pub(super) fn repo(
 }
 
 pub(super) fn skill(
-    value: reviewq_app::settings::scope::NativeSkill,
+    value: reviewq_core::settings::scope::NativeSkill,
 ) -> Result<dto::Skill, AppError> {
     Ok(dto::Skill {
         name: value.name,

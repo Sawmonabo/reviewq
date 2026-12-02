@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
-use reviewq_app::access::AppError;
-use reviewq_app::sources::{
+use reviewq_core::access::AppError;
+use reviewq_core::sources::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
 use reviewq_protocol::ids::TicketKey;

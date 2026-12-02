@@ -3,10 +3,10 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::recovery::{NativeFailure, RecoveryKind};
-use reviewq_app::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
-use reviewq_app::notifications::{NativeAttention, NativeOccurrence, TrackedNative};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::recovery::{NativeFailure, RecoveryKind};
+use reviewq_core::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
+use reviewq_core::notifications::{NativeAttention, NativeOccurrence, TrackedNative};
 use reviewq_platform::process;
 use reviewq_protocol::api::notifications::NotificationKind;
 use serde::Deserialize;

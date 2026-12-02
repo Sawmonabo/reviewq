@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::post;
 use axum::{Json, Router};
-use reviewq_app::access::{Actor, AppError};
+use reviewq_core::access::{Actor, AppError};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::managing::{MAX_MANAGEMENT_REQUEST_BYTES, ManageRequest};
 use reviewq_protocol::tools::{Tool, ToolGroup};

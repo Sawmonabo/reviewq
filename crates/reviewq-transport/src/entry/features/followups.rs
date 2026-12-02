@@ -10,8 +10,8 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
-use reviewq_app::access::AppError;
-use reviewq_app::followups::{
+use reviewq_core::access::AppError;
+use reviewq_core::followups::{
     self as app, AssessmentPosition, AssessmentSelection, MAX_ASSESSMENTS, MAX_RESULTS,
     ResultPosition,
 };

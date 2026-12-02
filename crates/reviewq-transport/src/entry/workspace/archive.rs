@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::queue::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::queue::{
     ArchiveDate, ArchiveFilter, ArchiveMetadata, ArchivePosition, ArchiveScope, MAX_QUEUE_PAGE,
     read_archive_metadata,
 };

@@ -1,7 +1,7 @@
 use std::io::Read;
 
-use reviewq_app::access::AppError;
-use reviewq_app::changes::PatchMetrics;
+use reviewq_core::access::AppError;
+use reviewq_core::changes::PatchMetrics;
 use reviewq_protocol::api::changes::PatchAvailability;
 use struson::reader::{JsonReader, JsonStreamReader};
 

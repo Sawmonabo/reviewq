@@ -1,5 +1,5 @@
-use reviewq_app::access::AppError;
-use reviewq_app::reports::{DisplayBlockKind, DisplayFallback, DisplayLayout, DisplayWindowBlock};
+use reviewq_core::access::AppError;
+use reviewq_core::reports::{DisplayBlockKind, DisplayFallback, DisplayLayout, DisplayWindowBlock};
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::ids::numbers::SafeCount;
 
@@ -19,7 +19,7 @@ pub(super) fn remove_tables(blocks: &mut [dto::DisplayBlock]) {
 }
 
 pub(super) fn project_table(
-    page: reviewq_app::reading::table::paged::TablePage,
+    page: reviewq_core::reading::table::paged::TablePage,
 ) -> Result<dto::table::TablePage, AppError> {
     Ok(dto::table::TablePage {
         header: page.header,

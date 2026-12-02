@@ -3,11 +3,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::decisions::{
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::decisions::{
     Decision, DecisionRequest, DecisionResult, Disposition, execute_decision,
 };
-use reviewq_app::events::Snapshot;
+use reviewq_core::events::Snapshot;
 use reviewq_protocol::api::decisions as dto;
 use reviewq_protocol::ids::CheckpointId;
 use reviewq_protocol::reply::Success;
@@ -138,9 +138,9 @@ pub(in crate::entry) fn project_disposition(value: Disposition) -> dto::Disposit
 }
 
 pub(in crate::entry) fn project_attention(
-    frontier: &reviewq_app::decisions::Frontier,
+    frontier: &reviewq_core::decisions::Frontier,
 ) -> Result<dto::Attention, AppError> {
-    use reviewq_app::decisions::ObservedAttention;
+    use reviewq_core::decisions::ObservedAttention;
     use reviewq_protocol::ids::{ResourceId, RunId};
 
     let resource = |value: &str| ResourceId::new(value).map_err(|_| AppError::Internal);

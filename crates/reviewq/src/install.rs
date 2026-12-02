@@ -1,11 +1,12 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use reviewq_app::hosts::HookApproval;
+use reviewq_core::Core;
+use reviewq_core::hosts::HookApproval;
 use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;
-use reviewq_store::SqliteStore;
+use reviewq_store::Store;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
@@ -29,6 +30,7 @@ pub(crate) use managed::{Managed, StartupPermission};
 use paths::Paths;
 pub(crate) use retention::PREVIOUS_ASSETS;
 use reviewq_utils::fs::AbsolutePath;
+use reviewq_utils::text::with_full_stop;
 use service::StartupCheck;
 
 pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -739,9 +741,9 @@ async fn stored(paths: &Paths, supported: bool) -> Result<Option<String>, Failur
         Ok(_) => {
             let path = AbsolutePath::from_canonical(database.clone())?;
             let identity = if supported {
-                SqliteStore::probe(path).await
+                Core::probe(path).await
             } else {
-                SqliteStore::probe_identity(path).await
+                Store::probe_identity(path).await
             }
             .map_err(|error| {
                 let file = database.display();
@@ -750,7 +752,7 @@ async fn stored(paths: &Paths, supported: bool) -> Result<Option<String>, Failur
                         "This build cannot read ReviewQ's data at {file}: a different build made it. To start fresh on this build, run `reviewq uninstall`, move that file away, then install again."
                     )
                 } else {
-                    format!("Cannot verify {file} ({error}).")
+                    format!("Cannot verify {file}. {}", with_full_stop(&error.to_string()))
                 }
             })?;
             Ok(Some(identity.store_id.to_string()))

@@ -3,10 +3,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, AppError};
-use reviewq_app::events::Snapshot;
-use reviewq_app::settings as app;
-use reviewq_app::settings::scope::{Connection, Identity, JiraTokenType, Provider};
+use reviewq_core::access::{Actor, AppError};
+use reviewq_core::events::Snapshot;
+use reviewq_core::settings as app;
+use reviewq_core::settings::scope::{Connection, Identity, JiraTokenType, Provider};
 use reviewq_protocol::api::settings as dto;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{PageCursor, ResourceId};
@@ -58,7 +58,7 @@ pub(super) async fn checkout_skills(
     headers: HeaderMap,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<dto::CheckoutSkillsResponse>, ApiError> {
-    use reviewq_app::hosts::identity::HostProvider;
+    use reviewq_core::hosts::identity::HostProvider;
     use reviewq_protocol::api::sessions::HostProviderDto;
 
     let actor = entry.auth.browser_actor(&headers, true)?;

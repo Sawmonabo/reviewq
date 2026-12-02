@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::ops::Range;
 
-use reviewq_app::history::VisiblePartKind;
+use reviewq_core::history::VisiblePartKind;
 use serde::Deserialize;
 use serde_json::json;
 

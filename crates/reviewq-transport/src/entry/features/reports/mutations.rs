@@ -3,9 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::{MessageBody, ReportQuote, ReportRef};
-use reviewq_app::reports::{DispositionEdit, ViewedReport};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::{MessageBody, ReportQuote, ReportRef};
+use reviewq_core::reports::{DispositionEdit, ViewedReport};
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::api::sessions::DeliveryReceiptResponse;
 use reviewq_protocol::ids::{ReportHash, ResourceId};
@@ -113,7 +113,7 @@ pub(in crate::entry::features) async fn feedback(
         &input.quote,
         input.quote_ref,
     )?;
-    let receipt = reviewq_app::reports::send_feedback(
+    let receipt = reviewq_core::reports::send_feedback(
         entry.store.as_ref(),
         actor,
         run,

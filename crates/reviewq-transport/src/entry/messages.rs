@@ -5,9 +5,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_app::access::AppError;
-use reviewq_app::events::Snapshot;
-use reviewq_app::hosts::{DeliveryOutcome, DeliveryReceipt, MessageBody, receipt, send_message};
+use reviewq_core::access::AppError;
+use reviewq_core::events::Snapshot;
+use reviewq_core::hosts::{DeliveryOutcome, DeliveryReceipt, MessageBody, receipt, send_message};
 use reviewq_protocol::api::sessions::{
     DeliveryReceipt as ReceiptDto, DeliveryReceiptResponse, DeliveryReceiptState, ObservedInputDto,
     SendMessageRequest,
@@ -129,7 +129,7 @@ pub(super) async fn list(
     super::error::ApiQuery(query): super::error::ApiQuery<MessageQuery>,
 ) -> Result<Json<Success<reviewq_protocol::api::sessions::messages::MessageHistoryPage>>, ApiError>
 {
-    use reviewq_app::hosts::{MAX_MESSAGE_HISTORY_PAGE, MessagePosition};
+    use reviewq_core::hosts::{MAX_MESSAGE_HISTORY_PAGE, MessagePosition};
     use reviewq_protocol::ids::PageCursor;
     use reviewq_protocol::reply::Page;
 
@@ -198,9 +198,9 @@ pub(super) async fn list(
 fn project_message(
     run: &RunId,
     session: &SessionKey,
-    value: reviewq_app::hosts::RecordedMessage,
+    value: reviewq_core::hosts::RecordedMessage,
 ) -> Result<reviewq_protocol::api::sessions::messages::MessageHistoryItem, AppError> {
-    use reviewq_app::hosts::RecordedPurpose as Purpose;
+    use reviewq_core::hosts::RecordedPurpose as Purpose;
     use reviewq_protocol::api::sessions::RecordedPurpose;
     use reviewq_protocol::api::sessions::messages::{MessageAttachment, MessageHistoryItem};
 
@@ -266,9 +266,9 @@ pub(super) fn display_message_id(
 }
 
 pub(in crate::entry) fn recorded_state(
-    value: reviewq_app::hosts::DeliveryState,
+    value: reviewq_core::hosts::DeliveryState,
 ) -> reviewq_protocol::api::sessions::DeliveryState {
-    use reviewq_app::hosts::DeliveryState as State;
+    use reviewq_core::hosts::DeliveryState as State;
     use reviewq_protocol::api::sessions::DeliveryState;
     match value {
         State::Queued => DeliveryState::Queued,

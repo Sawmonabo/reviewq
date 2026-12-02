@@ -5,9 +5,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::MessageBody;
-use reviewq_app::reports::{QuoteResolution, ReportReference};
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::MessageBody;
+use reviewq_core::reports::{QuoteResolution, ReportReference};
 use reviewq_protocol::api::reports::{OffsetUnit, QuoteResolveRequest, ResolvedQuote};
 use reviewq_protocol::reply::Success;
 

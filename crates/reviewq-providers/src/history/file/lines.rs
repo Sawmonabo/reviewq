@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 
 use super::{BLOCK, FileInput, block_size, check_read_cancelled, io_error};
 

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::settings::scope::BoardScope;
-use reviewq_app::sources::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::settings::scope::BoardScope;
+use reviewq_core::sources::{
     CommentOrder, ScopedSprint, ScopedTicket, SprintPage, TicketCommentPage, TicketIdentity,
     TicketOpening, TicketPage, TicketSourceReader,
 };
@@ -32,7 +32,7 @@ impl TicketSourceReader for Jira {
         &self,
         board: BoardScope,
         keys: Vec<TicketKey>,
-    ) -> AppFuture<'_, Vec<(TicketKey, reviewq_app::queue::ArchiveMembership)>> {
+    ) -> AppFuture<'_, Vec<(TicketKey, reviewq_core::queue::ArchiveMembership)>> {
         Box::pin(self.archive_board(board, keys))
     }
     fn issue_identity(&self, key: TicketKey) -> AppFuture<'_, Option<TicketIdentity>> {

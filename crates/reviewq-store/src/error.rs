@@ -4,30 +4,29 @@ use std::path::{Path, PathBuf};
 
 use reviewq_utils::WaitError;
 
-/// A failure of the store. The unit variants print the texts a person reads today for the same
-/// kinds of failure.
+/// A failure of the store. Every text is a sentence a person may read.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("store path {path:?}: {reason}")]
+    #[error("Store path {path:?}: {reason}.")]
     Path { path: PathBuf, reason: &'static str },
     #[error(
-        "store path {0:?}: a different ReviewQ build made this data, and this build cannot read it"
+        "Store path {0:?}: a different ReviewQ build made this data, and this build cannot read it."
     )]
     OtherBuild(PathBuf),
     /// The data directory's lock is held, the wait for room was spent, or an index build runs.
-    #[error("service is busy")]
+    #[error("Service is busy.")]
     Busy,
     /// `close` began, a worker is gone, or a side database cannot be used yet.
     #[error("ReviewQ could not complete this request.")]
     Unavailable,
     /// A worker panicked, a lock was poisoned, or a stored value is out of range.
-    #[error("internal service error")]
+    #[error("Internal service error.")]
     Internal,
     /// Only the search index raises it: its file reached its size limit.
-    #[error("payload exceeds its limit")]
+    #[error("Payload exceeds its limit.")]
     Full,
     /// Only the search index raises it: the index a build meant to extend was replaced.
-    #[error("cursor expired")]
+    #[error("Cursor expired.")]
     Stale,
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),

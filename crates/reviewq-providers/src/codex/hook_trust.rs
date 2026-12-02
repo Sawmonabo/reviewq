@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::HookApproval;
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::HookApproval;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};

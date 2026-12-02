@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::hosts::ObservedInput;
-use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_app::launch::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::hosts::ObservedInput;
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_core::launch::{
     Invocation, LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult, NativeLauncher,
     ObservedLaunchSettings,
 };

@@ -3,11 +3,11 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::actions::{
+use reviewq_core::access::AppError;
+use reviewq_core::actions::{
     ActionDeclaration, CommentTarget, Intent, declare_publication, reconcile_publication,
 };
-use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;

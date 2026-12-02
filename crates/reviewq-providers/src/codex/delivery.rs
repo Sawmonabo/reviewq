@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_app::hosts::{
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_core::hosts::{
     DeliveryObservation, DispatchGuard, MessageBody, ObservedInput, ReportRef,
 };
-use reviewq_app::workflow::{WorkflowBinding, WorkflowReadiness};
+use reviewq_core::workflow::{WorkflowBinding, WorkflowReadiness};
 use reviewq_protocol::ids::DeliveryId;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};

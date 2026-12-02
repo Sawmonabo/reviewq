@@ -1,12 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use reviewq_app::history::search::HistorySearch;
-use reviewq_app::history::{
+use reviewq_core::history::search::HistorySearch;
+use reviewq_core::history::{
     HistorySession, NativeHistoryReader, NativePosition, ToolState, VisiblePartKind,
 };
-use reviewq_app::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
-use reviewq_app::reading::Literal;
+use reviewq_core::hosts::identity::{HostProvider, NativeBinding, NativeIdentity, SessionTarget};
+use reviewq_core::reading::Literal;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 

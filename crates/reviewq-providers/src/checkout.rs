@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::{AppError, Part};
-use reviewq_app::settings::scope::CheckoutBinding;
+use reviewq_core::access::{AppError, Part};
+use reviewq_core::settings::scope::CheckoutBinding;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;

@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::search::{HistorySearch, SearchPage, SourceObservation};
-use reviewq_app::history::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::search::{HistorySearch, SearchPage, SourceObservation};
+use reviewq_core::history::{
     FileContentRef, HistorySession, NativeContent, NativeFinalResponse, NativeHead,
     NativeHistoryPage, NativeHistoryReader, NativeNavigation, NativePlan, NativePosition,
     NavigationQuery, SourceAnchor,
 };
-use reviewq_app::hosts::{ObservedAsyncQuestion, QuestionForm};
+use reviewq_core::hosts::{ObservedAsyncQuestion, QuestionForm};
 use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -82,7 +82,7 @@ impl Drop for Cancel {
 impl FileHistory {
     pub fn with_search_index(
         mut self,
-        index: Arc<dyn reviewq_app::history::search::index::SearchIndex>,
+        index: Arc<dyn reviewq_core::history::search::index::SearchIndex>,
     ) -> Self {
         self.search_index = Some(Arc::new(search::Acceleration::new(index)));
         self
@@ -174,9 +174,9 @@ impl NativeHistoryReader for FileHistory {
     fn extend_overview(
         &self,
         session: HistorySession,
-        checkpoint: reviewq_app::history::PromptOverviewCheckpoint,
-        pinned_start: Option<reviewq_app::history::FilePosition>,
-    ) -> AppFuture<'_, Option<reviewq_app::history::PromptOverviewCheckpoint>> {
+        checkpoint: reviewq_core::history::PromptOverviewCheckpoint,
+        pinned_start: Option<reviewq_core::history::FilePosition>,
+    ) -> AppFuture<'_, Option<reviewq_core::history::PromptOverviewCheckpoint>> {
         self.inspect(session, move |source, cancel| {
             navigation::extend(&source, checkpoint, pinned_start, cancel)
         })
@@ -246,7 +246,7 @@ impl NativeHistoryReader for FileHistory {
     fn watch(
         &self,
         session: HistorySession,
-    ) -> AppFuture<'_, Option<Box<dyn reviewq_app::history::NativeHistoryWatch>>> {
+    ) -> AppFuture<'_, Option<Box<dyn reviewq_core::history::NativeHistoryWatch>>> {
         self.inspect(session, move |source, _| watch::watch(source))
     }
 
@@ -306,7 +306,7 @@ impl NativeHistoryReader for FileHistory {
         session: HistorySession,
         reference: FileContentRef,
         first: u16,
-    ) -> AppFuture<'_, reviewq_app::history::NativeParts> {
+    ) -> AppFuture<'_, reviewq_core::history::NativeParts> {
         Box::pin(async move {
             self.inspect(session, move |source, cancel| {
                 file::parts(&source, reference, first, cancel)
@@ -346,8 +346,8 @@ impl NativeHistoryReader for FileHistory {
         &self,
         session: HistorySession,
         reference: FileContentRef,
-        query: reviewq_app::history::document::Query,
-    ) -> AppFuture<'_, reviewq_app::history::document::Window> {
+        query: reviewq_core::history::document::Query,
+    ) -> AppFuture<'_, reviewq_core::history::document::Window> {
         Box::pin(async move {
             // One deadline for the place, the lock and the read slot, so together they wait
             // at most `LONG`.
@@ -487,7 +487,7 @@ pub(crate) async fn verify_pending_async_question(
     path: std::path::PathBuf,
     mut evidence: ObservedAsyncQuestion,
 ) -> Result<bool, AppError> {
-    if evidence.state != reviewq_app::hosts::QuestionStatus::Submitting {
+    if evidence.state != reviewq_core::hosts::QuestionStatus::Submitting {
         return Err(AppError::PreconditionFailed);
     }
     let stopped = Cancel(Arc::new(AtomicBool::new(false)));
@@ -498,17 +498,17 @@ pub(crate) async fn verify_pending_async_question(
         return Err(AppError::Conflict);
     }
     session.source = Some(source);
-    evidence.state = reviewq_app::hosts::QuestionStatus::Pending;
+    evidence.state = reviewq_core::hosts::QuestionStatus::Pending;
     tokio::task::spawn_blocking(move || {
         let source = locator::locate(&session, &cancel)?.ok_or(AppError::Unavailable)?;
         let form = questions::prove(&source, &evidence, &cancel)?;
         match form.state {
-            reviewq_app::hosts::QuestionStatus::Pending
+            reviewq_core::hosts::QuestionStatus::Pending
                 if !form.questions.iter().any(|q| q.secret) =>
             {
                 Ok(true)
             }
-            reviewq_app::hosts::QuestionStatus::Answered => Ok(false),
+            reviewq_core::hosts::QuestionStatus::Answered => Ok(false),
             _ => Err(AppError::Forbidden),
         }
     })

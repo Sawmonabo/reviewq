@@ -13,10 +13,10 @@ use reviewq_utils::{WaitError, wait};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::cache::Cache;
-use crate::connection::{Builds, DISPLAY_CACHE};
+use crate::cache::{Cache, CacheSpec};
+use crate::events::{Subscribers, Subscription, Topic};
 use crate::files::DataDir;
-use crate::hosts::claude::watch::CompanionWatch;
+use crate::schema::Schema;
 use crate::{Error, SearchIndex, events};
 
 mod open;
@@ -26,9 +26,9 @@ pub use open::{StoppedStore, StoreIdentity};
 
 const QUEUE_CAPACITY: usize = 64;
 
-pub struct SqliteStore {
-    pub(crate) companions: Arc<CompanionWatch>,
-    pub(crate) display_builds: Arc<Builds>,
+pub struct Store {
+    /// A handle of its own on the data directory, so it never extends the workers' lock.
+    folder: Arc<DataDir>,
     search_index: SearchIndex,
     identity: StoreIdentity,
     /// The longest a call waits for room in a worker queue.
@@ -38,44 +38,43 @@ pub struct SqliteStore {
     closing: watch::Sender<bool>,
     /// The latest journal head, announced after each commit that recorded a journal row.
     events: watch::Sender<u64>,
-    delivery_wakeup: watch::Sender<()>,
-    desktop_wakeup: watch::Sender<()>,
+    /// The jobs waiting for commits that touch their topics.
+    subscribers: Arc<Subscribers>,
 }
 
-impl SqliteStore {
+impl Store {
     /// How long `close` waits for accepted work to drain. A call still waiting for room leaves
     /// as `close` begins, so this covers the queued jobs and the writer's closing checkpoint,
     /// which syncs to disk.
     pub const CLOSE_DEADLINE: Duration = Duration::from_secs(10);
 
     /// Creates or verifies and opens a private database under its data directory's exclusive
-    /// lock. `limit` is the longest a call waits for room in a worker queue.
-    pub async fn open(path: AbsolutePath, limit: Duration) -> Result<Self, Error> {
+    /// lock, with every owner's schema steps run and SQL functions registered on both workers.
+    /// `Error::OtherBuild` when the file records an owner or step `schemas` does not have.
+    /// `limit` is the longest a call waits for room in a worker queue.
+    pub async fn open(
+        path: AbsolutePath,
+        schemas: Vec<Schema>,
+        limit: Duration,
+    ) -> Result<Self, Error> {
         tokio::task::spawn_blocking(move || {
-            let companions = Arc::new(CompanionWatch::start());
-            let (data_dir, identity, reader, writer) = open::open_data_dir(&path, &companions)?;
+            let (data_dir, identity, reader, writer) = open::open_data_dir(&path, &schemas)?;
             let head = events::head(&reader)?;
             let (events, _) = watch::channel(head);
-            let (delivery_wakeup, _) = watch::channel(());
-            let (desktop_wakeup, _) = watch::channel(());
-            // The cache keeps a handle of its own on the folder, so it never extends the lock.
-            let display_cache =
-                Cache::new(DataDir::resolve(&path)?, identity.store_id, DISPLAY_CACHE);
+            let folder = Arc::new(DataDir::resolve(&path)?);
             let data_dir = Arc::new(data_dir);
             let reader = Worker::start(reader, data_dir.clone(), false)?;
             let search_index = SearchIndex::new(&data_dir);
             let writer = Worker::start(writer, data_dir, true)?;
             Ok(Self {
-                companions,
-                display_builds: Arc::new(Builds::new(display_cache)),
+                folder,
                 search_index,
                 identity,
                 limit,
                 workers: Mutex::new(Workers { reader, writer }),
                 closing: watch::channel(false).0,
                 events,
-                delivery_wakeup,
-                desktop_wakeup,
+                subscribers: Arc::default(),
             })
         })
         .await
@@ -86,13 +85,17 @@ impl SqliteStore {
     /// no process has the database open, and reads which store is there without changing it.
     /// Returns `None` when another process holds the lock. Keep the returned value alive for as
     /// long as the data directory must stay closed.
-    pub fn hold_stopped(path: &AbsolutePath) -> Result<Option<StoppedStore>, Error> {
-        open::hold_stopped(path)
+    pub fn hold_stopped(
+        path: &AbsolutePath,
+        schemas: &[Schema],
+    ) -> Result<Option<StoppedStore>, Error> {
+        open::hold_stopped(path, schemas)
     }
 
-    /// Verifies a stopped existing database without mutating it or its sidecars.
-    pub async fn probe(path: AbsolutePath) -> Result<StoreIdentity, Error> {
-        tokio::task::spawn_blocking(move || open::probe(&path, open::Depth::Supported))
+    /// Verifies a stopped existing database without mutating it or its sidecars: a sound file
+    /// that records no owner or step `schemas` does not have.
+    pub async fn probe(path: AbsolutePath, schemas: Vec<Schema>) -> Result<StoreIdentity, Error> {
+        tokio::task::spawn_blocking(move || open::probe(&path, open::Depth::Supported, &schemas))
             .await
             .map_err(|_| Error::Internal)?
     }
@@ -101,7 +104,7 @@ impl SqliteStore {
     /// mutating it or its sidecars. For handing a data directory back to the build that made
     /// it, which verifies its own schema when it opens the store.
     pub async fn probe_identity(path: AbsolutePath) -> Result<StoreIdentity, Error> {
-        tokio::task::spawn_blocking(move || open::probe(&path, open::Depth::Identity))
+        tokio::task::spawn_blocking(move || open::probe(&path, open::Depth::Identity, &[]))
             .await
             .map_err(|_| Error::Internal)?
     }
@@ -110,9 +113,20 @@ impl SqliteStore {
         &self.identity
     }
 
+    /// The data directory that holds the database.
+    pub fn folder(&self) -> &DataDir {
+        &self.folder
+    }
+
     /// The full-text index of agent transcripts, one per store.
     pub fn search_index(&self) -> &SearchIndex {
         &self.search_index
+    }
+
+    /// A side database beside this store's, owned by this store. Its repair memory lives in
+    /// the returned value, so a caller keeps one for the life of the store.
+    pub fn cache(&self, spec: CacheSpec) -> Cache {
+        Cache::new(self.folder.clone(), self.identity.store_id, spec)
     }
 
     /// The latest journal head. Consumers recover missed events from the durable journal.
@@ -120,13 +134,9 @@ impl SqliteStore {
         self.events.subscribe()
     }
 
-    /// Wake the delivery dispatcher only after a committed outbox change.
-    pub fn subscribe_deliveries(&self) -> watch::Receiver<()> {
-        self.delivery_wakeup.subscribe()
-    }
-
-    pub fn subscribe_desktop(&self) -> watch::Receiver<()> {
-        self.desktop_wakeup.subscribe()
+    /// Wakes after each commit that touched one of `topics` since the job last looked.
+    pub fn subscribe(&self, topics: &[Topic]) -> Subscription {
+        self.subscribers.subscribe(topics)
     }
 
     /// Refuses new work, sends away calls waiting for room, then drains accepted work and joins
@@ -208,8 +218,7 @@ impl SqliteStore {
         F: FnOnce(&mut WriteTransaction<'_>, P) -> Result<T, E> + Send + 'static,
     {
         let events = self.events.clone();
-        let delivery_wakeup = self.delivery_wakeup.clone();
-        let desktop_wakeup = self.desktop_wakeup.clone();
+        let subscribers = self.subscribers.clone();
         self.submit(true, move |connection| {
             let prepared = prepare(connection)?;
             let transaction = connection
@@ -218,26 +227,19 @@ impl SqliteStore {
             let mut tx = WriteTransaction {
                 transaction,
                 head: None,
-                delivery_changed: false,
-                desktop_changed: false,
+                touched: Vec::new(),
             };
             let result = f(&mut tx, prepared)?;
             let WriteTransaction {
                 transaction,
                 head,
-                delivery_changed,
-                desktop_changed,
+                touched,
             } = tx;
             transaction.commit().map_err(Error::from)?;
             if let Some(head) = head {
                 events.send_replace(head);
             }
-            if delivery_changed {
-                delivery_wakeup.send_replace(());
-            }
-            if desktop_changed {
-                desktop_wakeup.send_replace(());
-            }
+            subscribers.announce(&touched);
             Ok(result)
         })
         .await
@@ -314,8 +316,18 @@ pub struct WriteTransaction<'c> {
     transaction: Transaction<'c>,
     /// The journal head the write recorded, announced after commit.
     pub(crate) head: Option<u64>,
-    pub(crate) delivery_changed: bool,
-    pub(crate) desktop_changed: bool,
+    /// The topics the write touched, announced after commit.
+    touched: Vec<Topic>,
+}
+
+impl WriteTransaction<'_> {
+    /// Wakes the jobs subscribed to `topic` once this write commits. Touching twice is the same
+    /// as once, and a write that rolls back wakes nothing.
+    pub fn touch(&mut self, topic: Topic) {
+        if !self.touched.contains(&topic) {
+            self.touched.push(topic);
+        }
+    }
 }
 
 impl<'c> Deref for WriteTransaction<'c> {
@@ -389,12 +401,12 @@ mod tests {
     use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
 
-    use super::{Error, QUEUE_CAPACITY, SqliteStore};
+    use super::{Error, QUEUE_CAPACITY, Store};
 
     type Call = JoinHandle<Result<(), Error>>;
 
     /// Holds the writer until the returned sender is dropped, then fills its queue.
-    async fn hold_and_fill(store: &Arc<SqliteStore>) -> (mpsc::Sender<()>, Call, Vec<Call>) {
+    async fn hold_and_fill(store: &Arc<Store>) -> (mpsc::Sender<()>, Call, Vec<Call>) {
         let (release, held) = mpsc::channel::<()>();
         let (started, running) = oneshot::channel();
         let holder = tokio::spawn({
@@ -434,8 +446,9 @@ mod tests {
                     .unwrap();
                 let path = temp.path().join("queue.sqlite3");
                 let store = Arc::new(
-                    SqliteStore::open(
+                    Store::open(
                         AbsolutePath::from_canonical(path).unwrap(),
+                        Vec::new(),
                         Duration::from_secs(55),
                     )
                     .await
@@ -466,10 +479,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let closing = tokio::spawn({
                     let store = store.clone();
-                    async move { store.close(SqliteStore::CLOSE_DEADLINE).await }
+                    async move { store.close(Store::CLOSE_DEADLINE).await }
                 });
                 // The writer is still held, so the waiter can only leave because `close` began.
-                let left = tokio::time::timeout(SqliteStore::CLOSE_DEADLINE, waiting)
+                let left = tokio::time::timeout(Store::CLOSE_DEADLINE, waiting)
                     .await
                     .unwrap()
                     .unwrap();

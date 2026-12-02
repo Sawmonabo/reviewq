@@ -8,12 +8,12 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::search::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::search::{
     HistorySearch, MAX_SEARCH_HITS, SearchPage, SearchPoint, SourceObservation,
 };
-use reviewq_app::history::{FileContentRef, FilePosition, VisiblePartKind};
-use reviewq_app::hosts::identity::SessionTarget;
+use reviewq_core::history::{FileContentRef, FilePosition, VisiblePartKind};
+use reviewq_core::hosts::identity::SessionTarget;
 use reviewq_protocol::ids::InputId;
 use sha2::{Digest, Sha256};
 

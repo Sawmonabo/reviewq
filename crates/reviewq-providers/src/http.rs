@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode, Url, header};
-use reviewq_app::access::{AppError, Part, Service, SourceProblem};
-use reviewq_app::settings::SourceLease;
+use reviewq_core::access::{AppError, Part, Service, SourceProblem};
+use reviewq_core::settings::SourceLease;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep_until, timeout_at};
 

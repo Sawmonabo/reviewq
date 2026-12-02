@@ -3,8 +3,8 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::AppError;
-use reviewq_app::reports::ReportReference;
+use reviewq_core::access::AppError;
+use reviewq_core::reports::ReportReference;
 use reviewq_protocol::api::reports::table::{
     ReportTable, ReportTableContent, ReportTableRange, ReportTableResponse,
 };

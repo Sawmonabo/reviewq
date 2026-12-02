@@ -1,6 +1,6 @@
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::NativeHistoryWatch;
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::NativeHistoryWatch;
 use tokio::sync::mpsc;
 
 use super::locator::Source;

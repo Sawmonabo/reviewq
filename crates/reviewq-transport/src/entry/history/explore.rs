@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::AppError;
-use reviewq_app::history::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::{
     HistoryBookmark, HistorySession, NativeNavigation, NavigationQuery, PromptOverviewCheckpoint,
     PromptPosition,
 };
@@ -548,11 +548,11 @@ pub(in crate::entry) async fn plan(
                         id: task.id,
                         title: task.title,
                         status: match task.status {
-                            reviewq_app::history::TaskStatus::Pending => PlanTaskStatus::Pending,
-                            reviewq_app::history::TaskStatus::InProgress => {
+                            reviewq_core::history::TaskStatus::Pending => PlanTaskStatus::Pending,
+                            reviewq_core::history::TaskStatus::InProgress => {
                                 PlanTaskStatus::InProgress
                             }
-                            reviewq_app::history::TaskStatus::Completed => {
+                            reviewq_core::history::TaskStatus::Completed => {
                                 PlanTaskStatus::Completed
                             }
                         },

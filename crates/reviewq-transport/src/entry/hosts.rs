@@ -5,12 +5,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::identity::LeadTarget;
-use reviewq_app::hosts::{
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::identity::LeadTarget;
+use reviewq_core::hosts::{
     ClaudeContext, HookApproval, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
 };
-use reviewq_app::ledger::readback::RULE;
+use reviewq_core::ledger::readback::RULE;
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::{Failure, Success};

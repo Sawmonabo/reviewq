@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use reviewq_app::access::{AppError, AppFuture, Service, SourceProblem};
-use reviewq_app::settings::scope::{Connection, VerifiedAccount};
-use reviewq_app::settings::{
+use reviewq_core::access::{AppError, AppFuture, Service, SourceProblem};
+use reviewq_core::settings::scope::{Connection, VerifiedAccount};
+use reviewq_core::settings::{
     CatalogKind, CatalogPage, CatalogQuery, ConnectionAuthority, ConnectionSources, ProjectView,
     SecretToken,
 };
@@ -47,10 +47,10 @@ impl SourceAccounts {
 impl ConnectionSources for SourceAccounts {
     fn verify_draft_checkout<'a>(
         &'a self,
-        gitlab: &'a reviewq_app::settings::SavedConnection,
+        gitlab: &'a reviewq_core::settings::SavedConnection,
         project: ProjectId,
         checkout: reviewq_utils::fs::AbsolutePath,
-    ) -> AppFuture<'a, reviewq_app::settings::scope::CheckoutBinding> {
+    ) -> AppFuture<'a, reviewq_core::settings::scope::CheckoutBinding> {
         Box::pin(async move {
             let Connection::GitLab { origin } = &gitlab.account.connection else {
                 return Err(AppError::InvalidRequest);
@@ -62,17 +62,17 @@ impl ConnectionSources for SourceAccounts {
     }
     fn verify_scope<'a>(
         &'a self,
-        gitlab: &'a reviewq_app::settings::SavedConnection,
-        jira: &'a reviewq_app::settings::SavedConnection,
-        draft: reviewq_app::settings::scope::WorkspaceDraft,
-    ) -> AppFuture<'a, reviewq_app::settings::scope::WorkspaceScope> {
+        gitlab: &'a reviewq_core::settings::SavedConnection,
+        jira: &'a reviewq_core::settings::SavedConnection,
+        draft: reviewq_core::settings::scope::WorkspaceDraft,
+    ) -> AppFuture<'a, reviewq_core::settings::scope::WorkspaceScope> {
         Box::pin(self.validate_workspace(gitlab, jira, draft))
     }
     fn review_source(
         &self,
-        saved: &reviewq_app::settings::SavedConnection,
-        lease: reviewq_app::settings::SourceLease,
-    ) -> Result<Arc<dyn reviewq_app::sources::ReviewSourceReader>, AppError> {
+        saved: &reviewq_core::settings::SavedConnection,
+        lease: reviewq_core::settings::SourceLease,
+    ) -> Result<Arc<dyn reviewq_core::sources::ReviewSourceReader>, AppError> {
         let Connection::GitLab { origin } = &saved.account.connection else {
             return Err(AppError::InvalidRequest);
         };
@@ -94,9 +94,9 @@ impl ConnectionSources for SourceAccounts {
 
     fn ticket_source(
         &self,
-        saved: &reviewq_app::settings::SavedConnection,
-        lease: reviewq_app::settings::SourceLease,
-    ) -> Result<Arc<dyn reviewq_app::sources::TicketSourceReader>, AppError> {
+        saved: &reviewq_core::settings::SavedConnection,
+        lease: reviewq_core::settings::SourceLease,
+    ) -> Result<Arc<dyn reviewq_core::sources::TicketSourceReader>, AppError> {
         let token = saved.token.as_ref().ok_or(AppError::Unauthorized)?;
         let cloud = saved
             .account

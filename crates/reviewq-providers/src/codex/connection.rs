@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
-use reviewq_app::access::{AppError, Part};
-use reviewq_app::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
-use reviewq_app::launch::LaunchProgress;
+use reviewq_core::access::{AppError, Part};
+use reviewq_core::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
+use reviewq_core::launch::LaunchProgress;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;

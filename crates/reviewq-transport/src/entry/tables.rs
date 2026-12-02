@@ -3,10 +3,10 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::reading::table::paged::{self, Index};
-use reviewq_app::reading::table::{self, Column, Inline, MIN_TABLE_BYTES};
-use reviewq_app::reports::{
+use reviewq_core::access::AppError;
+use reviewq_core::reading::table::paged::{self, Index};
+use reviewq_core::reading::table::{self, Column, Inline, MIN_TABLE_BYTES};
+use reviewq_core::reports::{
     DisplayBlockKind, DisplayIndex, HtmlRendering, build_report_display_index,
 };
 use reviewq_protocol::api::reports::table::{PreparedTable, TableInline};

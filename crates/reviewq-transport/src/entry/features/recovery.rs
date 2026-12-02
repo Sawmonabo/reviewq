@@ -4,8 +4,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::recovery as app;
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::recovery as app;
 use reviewq_protocol::api::sessions::recovery::{
     CancelRecovery, CancelRecoveryResponse, Episode, InterruptReceipt, InterruptRequest,
     InterruptResponse, InterruptTarget, InterruptTargetResponse, RecoveryPreferences,
@@ -178,7 +178,7 @@ async fn interrupt(
             .finish_interrupt(claim, app::InterruptState::Interrupted)
             .await?
     } else {
-        reviewq_app::events::Snapshot {
+        reviewq_core::events::Snapshot {
             value: claim.state,
             cursor: claim.cursor,
         }

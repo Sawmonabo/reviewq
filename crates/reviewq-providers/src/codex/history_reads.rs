@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::document::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::document::{
     Index, MAX_INDEX_BYTES, Position, Query, SourcePages, Window, WindowResult,
 };
-use reviewq_app::history::{
+use reviewq_core::history::{
     ContentReference, HistorySession, NativeContent, NativeHistoryPage, NativePlan, NativePosition,
     RpcContentRef, VisibleEntry, VisiblePartKind,
 };
@@ -331,12 +331,12 @@ impl Codex {
         &self,
         session: HistorySession,
         find: bool,
-    ) -> Result<reviewq_app::history::NativeRpcStamp, AppError> {
+    ) -> Result<reviewq_core::history::NativeRpcStamp, AppError> {
         let thread = self.bound_history_thread(&session).await?;
         let generation = self.history_generation(&thread).await?;
         let page = self.turns(&thread.id, None, false, 1, false).await?;
         let Some(turn) = page.data.first() else {
-            return Ok(reviewq_app::history::NativeRpcStamp {
+            return Ok(reviewq_core::history::NativeRpcStamp {
                 generation,
                 tail: None,
             });
@@ -402,7 +402,7 @@ impl Codex {
                 if gap { "unavailable" } else { "empty" }
             )
         };
-        Ok(reviewq_app::history::NativeRpcStamp {
+        Ok(reviewq_core::history::NativeRpcStamp {
             generation,
             tail: Some(tail),
         })

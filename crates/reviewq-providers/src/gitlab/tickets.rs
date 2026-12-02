@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use aho_corasick::AhoCorasick;
 use futures_util::future::try_join;
 use futures_util::stream::{self, StreamExt};
-use reviewq_app::access::AppError;
-use reviewq_app::sources::{
+use reviewq_core::access::AppError;
+use reviewq_core::sources::{
     HistoryCandidate, MAX_PUBLICATION_REVIEWS, MatchedReview, OpenListing, ProjectHistoryPage,
     ProjectHistoryRow, UpdateSeek,
 };
-use reviewq_app::workspace::ConfiguredProject;
+use reviewq_core::workspace::ConfiguredProject;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::ProjectId;

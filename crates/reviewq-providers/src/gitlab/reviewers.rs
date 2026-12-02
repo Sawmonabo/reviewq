@@ -1,8 +1,8 @@
 //! Authenticated GitLab people search and saved reviewer identity reads.
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use reviewq_app::access::AppError;
-use reviewq_app::settings::{CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer};
+use reviewq_core::access::AppError;
+use reviewq_core::settings::{CatalogItem, CatalogPage, CatalogQuery, CatalogReviewer};
 use serde::Deserialize;
 
 use super::{GitLab, METADATA_LIMIT, next_page};

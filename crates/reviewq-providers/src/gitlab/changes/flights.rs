@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 use std::sync::{Arc, Mutex, Weak};
 
-use reviewq_app::access::AppError;
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::access::AppError;
+use reviewq_core::git_hosting::MrIdentity;
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::GitLab;

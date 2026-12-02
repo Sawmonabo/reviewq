@@ -3,14 +3,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::history::HistorySession;
-use reviewq_app::hosts::identity::HostProvider;
-use reviewq_app::hosts::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::history::HistorySession;
+use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::hosts::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
     QuestionReceipt, QuestionStatus, QuestionsPort,
 };
-use reviewq_app::record::until_recorded;
+use reviewq_core::record::until_recorded;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
@@ -52,7 +52,7 @@ struct NativeForm {
 }
 
 impl QuestionsPort for Codex {
-    fn supports_questions(&self, identity: &reviewq_app::hosts::identity::NativeIdentity) -> bool {
+    fn supports_questions(&self, identity: &reviewq_core::hosts::identity::NativeIdentity) -> bool {
         identity.profile() == &self.profile && identity.provider() == HostProvider::Codex
     }
 

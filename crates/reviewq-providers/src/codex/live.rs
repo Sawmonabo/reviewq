@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{HistorySession, NativeLiveSignal, SourceAnchor};
-use reviewq_app::hosts::identity::HostProvider;
+use reviewq_core::access::AppError;
+use reviewq_core::history::{HistorySession, NativeLiveSignal, SourceAnchor};
+use reviewq_core::hosts::identity::HostProvider;
 use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::Value;

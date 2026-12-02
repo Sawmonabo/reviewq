@@ -1,5 +1,5 @@
-use reviewq_app::access::AppError;
-use reviewq_app::history::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::{
     HistoryBookmark, HistorySession, NativeHistoryPage, NativeNavigation, NativePosition,
     NavigationQuery, PromptGroup, PromptPosition, PromptPreview, VisibleKind,
 };
@@ -104,7 +104,7 @@ impl Codex {
                                 let (base, turn) =
                                     page.within.as_ref().ok_or(AppError::Unavailable)?;
                                 let mut position = base.clone();
-                                position.within = Some(reviewq_app::history::TurnWindow {
+                                position.within = Some(reviewq_core::history::TurnWindow {
                                     turn: turn.clone(),
                                     forward: true,
                                     item_cursor: None,

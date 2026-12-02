@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use reviewq_app::access::Actor;
-use reviewq_app::history::{
+use reviewq_core::access::Actor;
+use reviewq_core::history::{
     ContentReference, FileContentRef, RpcContentRef, VisibleEntry, VisiblePart,
 };
 use reviewq_protocol::api::transcripts::TranscriptPart;

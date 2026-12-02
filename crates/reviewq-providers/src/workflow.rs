@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_app::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_core::workflow::{NativeCall, NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
 use reviewq_protocol::ids::TurnId;
 
 use crate::Codex;
@@ -55,12 +55,12 @@ impl Workflows {
 impl NativeWorkflowProof for Workflows {
     fn prepare_recovery(
         &self,
-        candidate: &reviewq_app::hosts::recovery::Candidate,
+        candidate: &reviewq_core::hosts::recovery::Candidate,
     ) -> AppFuture<
         '_,
         (
-            reviewq_app::hosts::recovery::RecoveryAuthorization,
-            reviewq_app::workflow::ReadyWorkflow,
+            reviewq_core::hosts::recovery::RecoveryAuthorization,
+            reviewq_core::workflow::ReadyWorkflow,
         ),
     > {
         let lead = candidate.lead.clone();
@@ -80,8 +80,8 @@ impl NativeWorkflowProof for Workflows {
 
     fn observe_attention(
         &self,
-        target: reviewq_app::notifications::TrackedNative,
-    ) -> AppFuture<'_, Option<reviewq_app::notifications::NativeAttention>> {
+        target: reviewq_core::notifications::TrackedNative,
+    ) -> AppFuture<'_, Option<reviewq_core::notifications::NativeAttention>> {
         Box::pin(async move {
             match target.session.binding.identity().provider() {
                 HostProvider::Codex => {

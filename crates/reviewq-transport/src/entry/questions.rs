@@ -4,10 +4,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use reviewq_app::access::{Actor, ActorScope, AppError};
-use reviewq_app::history::HistoryBookmark;
-use reviewq_app::hosts::identity::{HostProvider, NativeIdentity};
-use reviewq_app::hosts::{
+use reviewq_core::access::{Actor, ActorScope, AppError};
+use reviewq_core::history::HistoryBookmark;
+use reviewq_core::hosts::identity::{HostProvider, NativeIdentity};
+use reviewq_core::hosts::{
     ObservedAsyncQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
     QuestionStatus, QuestionsPort,
 };

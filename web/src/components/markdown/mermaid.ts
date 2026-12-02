@@ -7,7 +7,7 @@ let engine: Promise<typeof Mermaid> | undefined;
 // diagram: the text of a `pre` whose code has the `language-mermaid` class. The syntax tree
 // drops the block's last line ending and the HTML step adds "\n", while every other line
 // ending stays as written, "\r" included. `diagram_source` in
-// crates/reviewq-app/src/reports/drawings.rs writes the same text for the drawings ReviewQ
+// crates/reviewq-core/src/reports/drawings.rs writes the same text for the drawings ReviewQ
 // makes ahead, which this page finds by its SHA-256.
 export function diagramSource(node: Element | undefined) {
   const child = node?.children[0];

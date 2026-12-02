@@ -1949,7 +1949,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
- "reviewq-app",
+ "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-providers",
@@ -1969,7 +1969,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "reviewq-app"
+name = "reviewq-core"
 version = "0.1.0"
 dependencies = [
  "futures-util",
@@ -1978,16 +1978,20 @@ dependencies = [
  "markdown",
  "reviewq-platform",
  "reviewq-protocol",
+ "reviewq-store",
  "reviewq-utils",
  "rusqlite",
  "satteri-pulldown-cmark",
  "scraper",
+ "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2029,7 +2033,7 @@ dependencies = [
  "percent-encoding",
  "regex",
  "reqwest",
- "reviewq-app",
+ "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
@@ -2050,15 +2054,9 @@ dependencies = [
 name = "reviewq-store"
 version = "0.1.0"
 dependencies = [
- "reviewq-app",
- "reviewq-platform",
- "reviewq-protocol",
  "reviewq-utils",
  "rusqlite",
  "rustix",
- "serde",
- "serde_json",
- "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2077,7 +2075,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
- "reviewq-app",
+ "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",

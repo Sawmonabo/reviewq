@@ -1,14 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_app::actions::run_due_publications;
-use reviewq_app::followups::{poll_monitored_reviews, run_due_followups};
-use reviewq_app::hosts::recovery::run_due_recoveries;
-use reviewq_app::ledger::publish::settle_due;
-use reviewq_app::notifications::poll_native_attention;
-use reviewq_app::settings::RuntimeSources;
-use reviewq_app::workflow::NativeWorkflowProof;
-use reviewq_store::{SqliteStore, WATCH_TICK};
+use reviewq_core::actions::run_due_publications;
+use reviewq_core::followups::{poll_monitored_reviews, run_due_followups};
+use reviewq_core::hosts::recovery::run_due_recoveries;
+use reviewq_core::ledger::publish::settle_due;
+use reviewq_core::notifications::poll_native_attention;
+use reviewq_core::settings::RuntimeSources;
+use reviewq_core::workflow::NativeWorkflowProof;
+use reviewq_core::{Core, WATCH_TICK};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -23,7 +23,7 @@ use tokio::time::MissedTickBehavior;
 /// skips that step for the tick, as a settle error does. Every step that reads whether a
 /// Claude session is live or gone asks the store's one companion watch.
 pub(super) async fn run(
-    store: Arc<SqliteStore>,
+    store: Arc<Core>,
     sources: Arc<RuntimeSources>,
     native: Arc<dyn NativeWorkflowProof>,
     settle_only: bool,
@@ -37,7 +37,7 @@ pub(super) async fn run(
 }
 
 /// Ends silent and dead companions every `WATCH_TICK`, which also reads the watch each time.
-async fn watch_companions(store: Arc<SqliteStore>) {
+async fn watch_companions(store: Arc<Core>) {
     let first = tokio::time::Instant::now() + WATCH_TICK;
     let mut tick = tokio::time::interval_at(first, WATCH_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -48,7 +48,7 @@ async fn watch_companions(store: Arc<SqliteStore>) {
 }
 
 async fn work(
-    store: Arc<SqliteStore>,
+    store: Arc<Core>,
     sources: Arc<RuntimeSources>,
     native: Arc<dyn NativeWorkflowProof>,
     settle_only: bool,

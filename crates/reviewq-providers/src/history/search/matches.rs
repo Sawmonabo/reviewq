@@ -5,10 +5,10 @@ use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::FileContentRef;
-use reviewq_app::history::search::{DocumentMatch, DocumentMatchMode, SearchHit, SearchPoint};
-use reviewq_app::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
+use reviewq_core::access::AppError;
+use reviewq_core::history::FileContentRef;
+use reviewq_core::history::search::{DocumentMatch, DocumentMatchMode, SearchHit, SearchPoint};
+use reviewq_core::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
 
 use super::{BODY_STEP, Body, CONTENT_BYTES, DECODE_BLOCK, check_cancel, file, native_string};
 
@@ -174,8 +174,8 @@ impl Matches<'_> {
         &mut self,
         text: &str,
         final_block: bool,
-    ) -> reviewq_app::reading::TextPoint {
-        use reviewq_app::reading::TextPoint;
+    ) -> reviewq_core::reading::TextPoint {
+        use reviewq_core::reading::TextPoint;
         let folded = FoldedText::new(text);
         let cut = if final_block {
             TextPoint {

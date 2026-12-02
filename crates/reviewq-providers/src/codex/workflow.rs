@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use reviewq_app::access::{AppError, AppFuture};
-use reviewq_app::hosts::DispatchGuard;
-use reviewq_app::hosts::identity::LeadTarget;
-use reviewq_app::workflow::{
+use reviewq_core::access::{AppError, AppFuture};
+use reviewq_core::hosts::DispatchGuard;
+use reviewq_core::hosts::identity::LeadTarget;
+use reviewq_core::workflow::{
     NativeCall, NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness,
 };
 use reviewq_protocol::ids::{InputId, TurnId};

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;

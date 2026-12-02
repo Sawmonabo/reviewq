@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 
 use percent_encoding::percent_decode_str;
-use reviewq_app::access::AppError;
-use reviewq_app::git_hosting::MrIdentity;
-use reviewq_app::queue::ReviewSource;
-use reviewq_app::sources::{
+use reviewq_core::access::AppError;
+use reviewq_core::git_hosting::MrIdentity;
+use reviewq_core::queue::ReviewSource;
+use reviewq_core::sources::{
     AuthenticatedReviewHead, MergeRequestAddress, ReviewTarget, UnverifiedTrack,
 };
-use reviewq_app::workspace::ConfiguredProject;
+use reviewq_core::workspace::ConfiguredProject;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use serde::Deserialize;
 use url::Url;

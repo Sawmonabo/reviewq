@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{QuestionOutcome, VisibleKind, VisiblePartKind};
-use reviewq_app::hosts::Question;
+use reviewq_core::access::AppError;
+use reviewq_core::history::{QuestionOutcome, VisibleKind, VisiblePartKind};
+use reviewq_core::hosts::Question;
 use reviewq_protocol::ids::{AgentSessionId, InputId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 

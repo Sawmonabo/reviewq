@@ -4,12 +4,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use reviewq_app::access::AppError;
-use reviewq_app::hosts::{
+use reviewq_core::access::AppError;
+use reviewq_core::hosts::{
     ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeTurnResult,
     DeliveryWork, ObservedInput,
 };
-use reviewq_app::ledger::{GateRequest, HookSession};
+use reviewq_core::ledger::{GateRequest, HookSession};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::StopCheckReply;
 use reviewq_utils::fs::AbsolutePath;
@@ -203,8 +203,8 @@ enum ChildStatus {
 }
 
 impl ChildStatus {
-    fn facts(self) -> (&'static str, reviewq_app::hosts::HostPhase) {
-        use reviewq_app::hosts::HostPhase;
+    fn facts(self) -> (&'static str, reviewq_core::hosts::HostPhase) {
+        use reviewq_core::hosts::HostPhase;
         match self {
             Self::Pending => ("pending", HostPhase::Working),
             Self::Running => ("running", HostPhase::Working),
@@ -333,11 +333,11 @@ pub(super) async fn hook(
                         parent: child.parent_id.as_deref().map(parse).transpose()?,
                         cwd: AbsolutePath::from_canonical(child.child_cwd)
                             .map_err(|_| AppError::InvalidRequest)?,
-                        activity: reviewq_app::hosts::HostActivity {
+                        activity: reviewq_core::hosts::HostActivity {
                             phase,
                             has_questions: false,
                         },
-                        metadata: reviewq_app::hosts::NativeSessionMetadata {
+                        metadata: reviewq_core::hosts::NativeSessionMetadata {
                             name: child_label(child.name, 512),
                             status: Some(status.to_owned()),
                             started_at_ms: child.started_at_ms.filter(|time| *time > 0),

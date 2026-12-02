@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use reviewq_app::access::AppError;
-use reviewq_app::settings::SavedConnection;
-use reviewq_app::settings::scope::{
+use reviewq_core::access::AppError;
+use reviewq_core::settings::SavedConnection;
+use reviewq_core::settings::scope::{
     BoardScope, Connection, MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES, RepositoryBinding,
     WorkspaceDraft, WorkspaceScope,
 };
-use reviewq_app::sources::ReviewSourceReader;
+use reviewq_core::sources::ReviewSourceReader;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::provider::ProjectId;
 
@@ -160,7 +160,7 @@ pub(super) async fn checked_checkout(
     source: &crate::GitLab,
     project: ProjectId,
     path: &reviewq_utils::fs::AbsolutePath,
-) -> Result<reviewq_app::settings::scope::CheckoutBinding, AppError> {
+) -> Result<reviewq_core::settings::scope::CheckoutBinding, AppError> {
     let (checked, remote) = checkout::verify_checkout(path).await?;
     source
         .verify_checkout(source.configured_project(project), remote)

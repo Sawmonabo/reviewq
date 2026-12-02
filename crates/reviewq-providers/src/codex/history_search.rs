@@ -1,16 +1,16 @@
 use std::collections::VecDeque;
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::document::{Position, Query as DocumentQuery};
-use reviewq_app::history::search::document::{occurrences, project};
-use reviewq_app::history::search::rpc::{
+use reviewq_core::access::AppError;
+use reviewq_core::history::document::{Position, Query as DocumentQuery};
+use reviewq_core::history::search::document::{occurrences, project};
+use reviewq_core::history::search::rpc::{
     RpcSearchEntry, RpcSearchPage, RpcSearchPoint, RpcSearchQuery,
 };
-use reviewq_app::history::search::{DocumentMatch, DocumentMatchMode, MAX_SEARCH_HITS, SearchHit};
-use reviewq_app::history::{
+use reviewq_core::history::search::{DocumentMatch, DocumentMatchMode, MAX_SEARCH_HITS, SearchHit};
+use reviewq_core::history::{
     HistorySession, NativePosition, RpcContentRef, VisibleEntry, VisibleKind, VisiblePartKind,
 };
-use reviewq_app::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
+use reviewq_core::reading::{FoldedText, Literal, TextMatch, displayed_markdown};
 use reviewq_protocol::ids::{InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
@@ -390,7 +390,7 @@ impl RpcMatches<'_> {
             let mut folded = FoldedText::new(&text[byte..end]);
             let done = end == text.len();
             let mut cut = if done {
-                reviewq_app::reading::TextPoint {
+                reviewq_core::reading::TextPoint {
                     byte: end - byte,
                     utf16: text[byte..end].encode_utf16().count(),
                 }

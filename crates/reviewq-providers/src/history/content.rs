@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_app::access::AppError;
-use reviewq_app::history::{FileContentRef, NativeContent};
+use reviewq_core::access::AppError;
+use reviewq_core::history::{FileContentRef, NativeContent};
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::wait;

@@ -5,8 +5,8 @@
 
 use std::str::FromStr;
 
-use reviewq_app::access::AppError;
-use reviewq_app::ledger::{CallBinding, HostSession};
+use reviewq_core::access::AppError;
+use reviewq_core::ledger::{CallBinding, HostSession};
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::tools::{self, MAX_LEDGER_RESULT_BYTES, TOOLS, ToolGroup};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, RequestMetaObject, Tool};

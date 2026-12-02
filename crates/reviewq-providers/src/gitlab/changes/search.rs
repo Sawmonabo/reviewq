@@ -1,10 +1,10 @@
 use regex::bytes::{Regex, RegexBuilder};
-use reviewq_app::access::AppError;
-use reviewq_app::changes::{
+use reviewq_core::access::AppError;
+use reviewq_core::changes::{
     PatchBytes, PatchFile, PatchMetrics, PatchSearchCursor, PatchSearchMatch, PatchSearchPage,
     PatchSearchRequest,
 };
-use reviewq_app::git_hosting::MrIdentity;
+use reviewq_core::git_hosting::MrIdentity;
 use reviewq_protocol::api::changes::PatchAvailability;
 
 use super::lease::Key;

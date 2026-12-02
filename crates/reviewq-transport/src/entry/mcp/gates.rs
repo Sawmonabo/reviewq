@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use reviewq_app::access::AppError;
+use reviewq_core::access::AppError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// How many tool calls run at once.
