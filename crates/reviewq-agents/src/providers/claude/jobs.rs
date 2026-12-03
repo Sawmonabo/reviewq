@@ -162,7 +162,7 @@ pub(super) async fn terminal(
         Ok(program) => program,
         Err(refusal) => return Ok(refusal),
     };
-    let id = session.binding.identity().native_id().as_str();
+    let id = session.binding.identity().agent_session_id().as_str();
     let command = program_command(
         &program.executable,
         program.config_dir.as_deref(),
@@ -173,7 +173,7 @@ pub(super) async fn terminal(
             kind: JobKind::Interactive,
             pid: Some(_),
             ..
-        }) => return Ok(TerminalHandoff::ForegroundClaude),
+        }) => return Ok(TerminalHandoff::ForegroundAgent),
         Some(Job {
             kind: JobKind::Background,
             id: Some(job),

@@ -10,57 +10,74 @@
 //! while an outage that fails every launch still costs one try per wait. The other host's
 //! launches are not held.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::text::with_full_stop;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
 use super::queue::{Place, Slot, WaitCause};
 use crate::Error;
-use crate::sessions::identity::HostProvider;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The agents' breakers by agent ID, each made closed when a launch of its agent first
+/// enters the line.
 pub(super) struct CircuitBreakers {
-    codex: Arc<CircuitBreaker>,
-    claude: Arc<CircuitBreaker>,
+    slots: Arc<Semaphore>,
+    by_agent: Mutex<HashMap<ProviderId, Arc<CircuitBreaker>>>,
 }
 
 impl CircuitBreakers {
     pub(super) fn new(slots: Arc<Semaphore>) -> Self {
-        let breaker = |host| {
-            Arc::new(CircuitBreaker {
-                slots: slots.clone(),
-                host,
-                state: Mutex::default(),
-            })
-        };
         Self {
-            codex: breaker(HostProvider::Codex),
-            claude: breaker(HostProvider::Claude),
+            slots,
+            by_agent: Mutex::default(),
         }
     }
 
-    pub(super) fn breaker(&self, host: HostProvider) -> &Arc<CircuitBreaker> {
-        match host {
-            HostProvider::Codex => &self.codex,
-            HostProvider::Claude => &self.claude,
+    /// The breaker of the agent `host`, made with `name` as what it logs the agent by, or else
+    /// its ID.
+    pub(super) fn breaker(
+        &self,
+        host: &ProviderId,
+        name: Option<&'static str>,
+    ) -> Arc<CircuitBreaker> {
+        let mut breakers = self
+            .by_agent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(breaker) = breakers.get(host) {
+            return breaker.clone();
         }
+        let breaker = Arc::new(CircuitBreaker {
+            slots: self.slots.clone(),
+            name: name.map_or_else(|| Cow::Owned(host.to_string()), Cow::Borrowed),
+            state: Mutex::default(),
+        });
+        breakers.insert(host.clone(), breaker.clone());
+        breaker
     }
 
     /// What the breaker of `host` waits out while it is open.
-    pub(super) fn cause(&self, host: HostProvider) -> Option<WaitCause> {
-        self.breaker(host).cause()
+    pub(super) fn cause(&self, host: &ProviderId) -> Option<WaitCause> {
+        let breakers = self
+            .by_agent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        breakers.get(host).and_then(|breaker| breaker.cause())
     }
 }
 
 pub(super) struct CircuitBreaker {
     slots: Arc<Semaphore>,
-    host: HostProvider,
+    /// The agent's name in what the breaker logs.
+    name: Cow<'static, str>,
     state: Mutex<State>,
 }
 
@@ -124,7 +141,7 @@ impl Drop for Probe {
 impl CircuitBreaker {
     pub(super) fn cause(&self) -> Option<WaitCause> {
         let state = self.state.lock().ok()?;
-        state.closed.as_ref().map(|closed| closed.cause)
+        state.closed.as_ref().map(|closed| closed.cause.clone())
     }
 
     /// Puts the launch at `place`, which entered the line at `since_ms` and failed `failures`
@@ -142,7 +159,7 @@ impl CircuitBreaker {
         let arrival = state.arrivals;
         let closed = state.closed.as_mut()?;
         let (go, gone) = oneshot::channel();
-        place.waits_on(Some(closed.cause));
+        place.waits_on(Some(closed.cause.clone()));
         closed.waiting.insert(
             (failures, since_ms, arrival),
             Waiter {
@@ -182,10 +199,10 @@ impl CircuitBreaker {
         let pause = match state.closed.as_mut() {
             Some(closed) if probed => {
                 closed.probing = false;
-                closed.cause = cause;
                 for waiter in closed.waiting.values() {
-                    waiter.place.waits_on(Some(cause));
+                    waiter.place.waits_on(Some(cause.clone()));
                 }
+                closed.cause = cause;
                 let fresher = closed.waiting.keys().map(|key| key.0).min();
                 match fresher {
                     Some(fresher) if fresher < failures => {
@@ -213,7 +230,7 @@ impl CircuitBreaker {
                 });
                 eprintln!(
                     "{} launches wait. {} One tries again by itself, and the rest follow once it gets going.",
-                    host_name(self.host),
+                    self.name,
                     with_full_stop(&error.to_string())
                 );
                 FIRST_PAUSE
@@ -232,7 +249,7 @@ impl CircuitBreaker {
             return;
         };
         if state.closed.is_some() {
-            eprintln!("{} launches go on.", host_name(self.host));
+            eprintln!("{} launches go on.", self.name);
             self.open(&mut state);
         }
     }
@@ -352,11 +369,4 @@ impl CircuitBreaker {
 pub(super) fn own_pause(failures: u32) -> Duration {
     let doublings = failures.saturating_sub(1).min(5);
     (FIRST_PAUSE * 2_u32.pow(doublings)).min(LAST_PAUSE)
-}
-
-fn host_name(host: HostProvider) -> &'static str {
-    match host {
-        HostProvider::Codex => "Codex",
-        HostProvider::Claude => "Claude Code",
-    }
 }

@@ -16,9 +16,9 @@ use super::queue::LaunchStore;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::capabilities::LaunchConfirmation;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{AgentLauncher, SessionProof};
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::LeadTarget;
 use crate::{Core, Error};
 
 /// What an agent is asked about an attempt whose outcome ReviewQ does not know: the attempt,
@@ -127,7 +127,7 @@ async fn prove(
     if value.state != LaunchState::Uncertain {
         return Ok(receipt);
     }
-    let agent = &core.providers()?.agents().get(value.provider)?.provider;
+    let agent = &core.providers()?.agents().get(&value.provider)?.provider;
     if agent.descriptor().capabilities.launch_confirmation == LaunchConfirmation::Job {
         if value.agent_home.is_none() {
             return Ok(receipt);
@@ -144,7 +144,7 @@ async fn prove(
             return Ok(receipt);
         };
         return match core
-            .confirm_claude_launch(
+            .confirm_job_launch(
                 actor,
                 value.review.clone(),
                 value.submission.clone(),
@@ -180,7 +180,7 @@ async fn prove(
         .value;
     let Some(target) = selected.lead().filter(|target| {
         Some(target.session_key()) == value.session.as_ref()
-            && Some(target.binding().identity().native_id()) == value.native.as_ref()
+            && Some(target.binding().identity().agent_session_id()) == value.native.as_ref()
     }) else {
         return Ok(receipt);
     };
@@ -233,10 +233,10 @@ mod tests {
     use super::{LaunchCheck, LaunchCheckResult, NeverStartedReads};
     use crate::Error;
     use crate::launch::{LaunchInput, LaunchOutcome, LaunchProgress};
+    use crate::providers::agents::identity::LeadTarget;
     use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
     use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
     use crate::sessions::ObservedInput;
-    use crate::sessions::identity::{HostProvider, LeadTarget};
 
     /// A conversation that shows no turn, or, once `started`, the review's turn.
     struct Host {
@@ -298,7 +298,7 @@ mod tests {
             ),
             AgentBinding::new(
                 AgentIdentity::new(
-                    HostProvider::Codex,
+                    "agent".parse().unwrap(),
                     profile.clone(),
                     "thread".parse().unwrap(),
                 ),

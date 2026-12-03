@@ -9,7 +9,6 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::retry::until_recorded;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{
     Question, QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey,
     QuestionOption, QuestionReceipt,
@@ -27,6 +26,8 @@ use super::Codex;
 use super::connection::AnswerError;
 use super::session::{Thread, ThreadState, TurnState, canonical_cwd};
 use super::transcript::{self, proof};
+
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 const MAX_QUESTIONS: usize = 16;
 const MAX_OPTIONS: usize = 32;
@@ -115,7 +116,7 @@ impl AgentQuestions for Codex {
         &self,
         identity: &reviewq_core::providers::agents::identity::AgentIdentity,
     ) -> bool {
-        identity.profile() == &self.profile && identity.provider() == HostProvider::Codex
+        identity.agent_home() == &self.profile && DESCRIPTOR.owns(identity.provider())
     }
 
     fn questions(
@@ -126,12 +127,12 @@ impl AgentQuestions for Codex {
         Box::pin(async move {
             let session = access.session();
             let native = session.binding.identity();
-            if native.profile() != &self.profile || native.provider() != HostProvider::Codex {
+            if native.agent_home() != &self.profile || !DESCRIPTOR.owns(native.provider()) {
                 return Err(Error::NotFound);
             }
             let mut forms = self
                 .connection
-                .questions(native.native_id().as_str(), request.as_deref())?;
+                .questions(native.agent_session_id().as_str(), request.as_deref())?;
             // A remembered socket handle can only describe the currently bound cwd and lineage.
             // Durable receipts below remain readable with their independently verified file.
             let live_path = if forms.is_empty() {
@@ -216,8 +217,8 @@ impl AgentQuestions for Codex {
         // a place, for the reservation and for its check included.
         let write_by = tokio::time::Instant::now() + LONG;
         Box::pin(async move {
-            if answer.identity().profile() != &self.profile
-                || answer.identity().provider() != HostProvider::Codex
+            if answer.identity().agent_home() != &self.profile
+                || !DESCRIPTOR.owns(answer.identity().provider())
             {
                 return Err(Error::NotFound);
             }
@@ -234,7 +235,7 @@ impl AgentQuestions for Codex {
                 return self.receipt_form(&answer.access, saved);
             }
             let forms = self.connection.questions(
-                answer.identity().native_id().as_str(),
+                answer.identity().agent_session_id().as_str(),
                 Some(&answer.request),
             )?;
             let Some(form) = forms.into_iter().next() else {
@@ -369,7 +370,7 @@ impl Codex {
         active: bool,
     ) -> Result<Thread, Error> {
         let thread = self
-            .read_thread(session.binding.identity().native_id())
+            .read_thread(session.binding.identity().agent_session_id())
             .await?;
         let cwd_matches = if active {
             canonical_cwd(thread.cwd.clone()).await? == *session.binding.cwd()
@@ -404,7 +405,12 @@ impl Codex {
         receipt: QuestionReceipt,
     ) -> Result<QuestionForm, Error> {
         let forms = self.connection.questions(
-            access.session().binding.identity().native_id().as_str(),
+            access
+                .session()
+                .binding
+                .identity()
+                .agent_session_id()
+                .as_str(),
             Some(&receipt.key.request),
         )?;
         let live = forms.into_iter().find(|form| receipt.matches(form));
@@ -607,7 +613,7 @@ impl Questions {
         let live = self
             .0
             .get_mut(&answer.request)
-            .filter(|live| live.thread == answer.identity().native_id().as_str())
+            .filter(|live| live.thread == answer.identity().agent_session_id().as_str())
             .ok_or(Error::NotFound)?;
         if live.form.state != QuestionState::Pending {
             return Ok((live.form.clone(), None));

@@ -17,10 +17,10 @@ use crate::reports::{
     DraftSelection, FindingFields, FindingPatch, NoteKey, NoteWrite, RecordField, RecordReceipt,
     RecordWrite, WriteRefusal,
 };
-use crate::sessions::identity::HostProvider::Claude;
 use crate::sessions::run_lead;
 use crate::{Core, Error};
 use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
+use reviewq_protocol::ids::ProviderId;
 
 mod presence;
 mod publishing;
@@ -64,6 +64,11 @@ async fn open(path: AbsolutePath) -> Core {
         .await
         .unwrap();
     store
+}
+
+/// The lead's agent, as the store names it.
+fn agent() -> ProviderId {
+    "claude".parse().unwrap()
 }
 
 /// A read by the lead, which is not replayed.
@@ -143,7 +148,7 @@ async fn file_notes(store: &Core, sections: &[NoteSection]) {
         let id = format!("note-{section}");
         store
             .reports()
-            .write_record(Claude, call(&id), write)
+            .write_record(&agent(), call(&id), write)
             .await
             .unwrap()
             .unwrap();
@@ -189,14 +194,14 @@ fn pass_hold_and_start_follow_lead_activity() {
         // sight of that turn, and reopens when the next turn starts without any call.
         store
             .reports()
-            .hold_pass(Claude, call("ask"), "Which branch is the base?".into())
+            .hold_pass(&agent(), call("ask"), "Which branch is the base?".into())
             .await
             .unwrap()
             .unwrap();
         let state = async || {
             let page = store
                 .reports()
-                .draft_page(Claude, lead(), short(), None)
+                .draft_page(&agent(), lead(), short(), None)
                 .await
                 .unwrap();
             page.pass.map(|pass| (pass.state, pass.question))
@@ -222,7 +227,7 @@ fn pass_hold_and_start_follow_lead_activity() {
         store
             .reports()
             .write_record(
-                Claude,
+                &agent(),
                 call("file"),
                 RecordWrite::CreateFinding(Box::new(fields())),
             )
@@ -253,7 +258,7 @@ fn draft_writes_are_idempotent() {
         let first = store
             .reports()
             .write_record(
-                Claude,
+                &agent(),
                 call("file"),
                 RecordWrite::CreateFinding(Box::new(fields())),
             )
@@ -263,7 +268,7 @@ fn draft_writes_are_idempotent() {
         let replayed = store
             .reports()
             .write_record(
-                Claude,
+                &agent(),
                 call("file"),
                 RecordWrite::CreateFinding(Box::new(fields())),
             )
@@ -274,7 +279,7 @@ fn draft_writes_are_idempotent() {
         let equal = store
             .reports()
             .write_record(
-                Claude,
+                &agent(),
                 call("file-again"),
                 RecordWrite::CreateFinding(Box::new(fields())),
             )
@@ -289,10 +294,11 @@ fn draft_writes_are_idempotent() {
             reply_to_note: Some(Some(note.into())),
             ..FindingPatch::default()
         };
+        let lead_agent = agent();
         let write = |name: &'static str, at: RecordRevision, patch| {
             store
                 .reports()
-                .write_record(Claude, call(name), change(at, patch))
+                .write_record(&lead_agent, call(name), change(at, patch))
         };
         let commented = FindingPatch {
             proposed_comment: Some(Some("Reuse the stored key.".into())),
@@ -338,14 +344,14 @@ fn draft_writes_are_idempotent() {
         let create = RecordWrite::CreateFinding(Box::new(orphan));
         let orphan = store
             .reports()
-            .write_record(Claude, call("orphan"), create)
+            .write_record(&agent(), call("orphan"), create)
             .await
             .unwrap();
         assert_eq!(orphan, Err(WriteRefusal::ReplyWithoutComment));
         let full = DraftSelection::Findings(vec![id]);
         let DraftEntries::Full { findings, .. } = store
             .reports()
-            .draft_page(Claude, lead(), full, None)
+            .draft_page(&agent(), lead(), full, None)
             .await
             .unwrap()
             .entries
@@ -363,7 +369,7 @@ fn draft_writes_are_idempotent() {
         let store = open(path).await;
         let page = store
             .reports()
-            .draft_page(Claude, lead(), short(), None)
+            .draft_page(&agent(), lead(), short(), None)
             .await
             .unwrap();
         let DraftEntries::Short { findings, notes } = page.entries else {

@@ -8,19 +8,21 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentSessions, CallerClaim, CallerLookup, SessionProof,
 };
 use reviewq_core::reports::runs_called_from;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::lead_for_run;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{lead_of_registered_session, runs_with_subagent, subagent_recordings};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::api::sessions::TerminalHandoff;
-use reviewq_protocol::ids::{AgentSessionId, ResourceId, RunId, TurnId};
+use reviewq_protocol::ids::{AgentSessionId, ProviderId, ResourceId, RunId, TurnId};
 use rusqlite::Connection;
 use serde_json::{Map, Value};
+
+use super::descriptor::DESCRIPTOR;
 
 #[cfg(test)]
 mod tests;
@@ -121,18 +123,19 @@ fn find(
     thread: &AgentSessionId,
     parent: Option<&AgentSessionId>,
 ) -> Result<(LeadTarget, Option<AgentSessionId>), Error> {
-    if let Some(lead) = lead_of_registered_session(db, HostProvider::Codex, thread)? {
+    let codex = DESCRIPTOR.provider_id()?;
+    if let Some(lead) = lead_of_registered_session(db, &codex, thread)? {
         return Ok((lead, None));
     }
     let mut lead = None;
     if let Some(parent) = parent {
-        lead = lead_of_registered_session(db, HostProvider::Codex, parent)?;
+        lead = lead_of_registered_session(db, &codex, parent)?;
         if lead.is_none() {
-            lead = bound_child_lead(db, parent)?;
+            lead = bound_child_lead(db, &codex, parent)?;
         }
     }
     if lead.is_none() {
-        lead = discovered_lead(db, thread)?;
+        lead = discovered_lead(db, &codex, thread)?;
     }
     let lead = lead.ok_or(Error::Forbidden)?;
     Ok((lead, Some(thread.clone())))
@@ -153,32 +156,44 @@ fn turn_field<T: FromStr>(
 
 /// The lead of the run `parent` is already bound to as a child: a discovered child session
 /// of the run, or a thread whose earlier tool call the run accepted.
-fn bound_child_lead(db: &Connection, parent: &AgentSessionId) -> Result<Option<LeadTarget>, Error> {
-    let mut runs = runs_with_subagent(db, HostProvider::Codex, parent)?;
-    for run in runs_called_from(db, HostProvider::Codex, parent)? {
+fn bound_child_lead(
+    db: &Connection,
+    codex: &ProviderId,
+    parent: &AgentSessionId,
+) -> Result<Option<LeadTarget>, Error> {
+    let mut runs = runs_with_subagent(db, codex, parent)?;
+    for run in runs_called_from(db, codex, parent)? {
         if !runs.contains(&run) {
             runs.push(run);
         }
     }
-    run_codex_lead(db, &runs)
+    run_codex_lead(db, codex, &runs)
 }
 
 /// The lead of the run whose discovered children include `thread`. A thread recorded twice,
 /// even by one run under two profiles, has no lead.
-fn discovered_lead(db: &Connection, thread: &AgentSessionId) -> Result<Option<LeadTarget>, Error> {
-    let runs = subagent_recordings(db, HostProvider::Codex, thread)?;
-    run_codex_lead(db, &runs)
+fn discovered_lead(
+    db: &Connection,
+    codex: &ProviderId,
+    thread: &AgentSessionId,
+) -> Result<Option<LeadTarget>, Error> {
+    let runs = subagent_recordings(db, codex, thread)?;
+    run_codex_lead(db, codex, &runs)
 }
 
 /// The one run's lead, when its own Codex thread binds to it as a registered lead.
-fn run_codex_lead(db: &Connection, runs: &[RunId]) -> Result<Option<LeadTarget>, Error> {
+fn run_codex_lead(
+    db: &Connection,
+    codex: &ProviderId,
+    runs: &[RunId],
+) -> Result<Option<LeadTarget>, Error> {
     let [run] = runs else {
         return Ok(None);
     };
     let Some(lead) = lead_for_run(db, run)? else {
         return Ok(None);
     };
-    let thread = lead.binding().identity().native_id();
-    let bound = lead_of_registered_session(db, HostProvider::Codex, thread)?;
+    let thread = lead.binding().identity().agent_session_id();
+    let bound = lead_of_registered_session(db, codex, thread)?;
     Ok(bound.filter(|bound| bound == &lead))
 }

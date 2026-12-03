@@ -6,8 +6,7 @@ import type {
   Preselect,
   ProviderLists,
 } from "./generated/providers";
-import type { HostProviderDto } from "./generated/sessions";
-import type { Provider } from "./generated/settings";
+import type { DefaultSkills, Provider } from "./generated/settings";
 
 /** What every screen draws provider text from: the lists the page was served with. */
 export type Providers = {
@@ -65,11 +64,11 @@ export function preselectedAgent(lists: Providers, mode: Preselect): AgentProvid
 }
 
 /**
- * A listed agent's ID as today's launch, session and settings requests type it: their closed list
- * holds exactly the agents the service lists.
+ * A listed agent's ID as the repository default skills type it: their closed list holds exactly
+ * the agents the service lists.
  */
-export function agentKey(agent: AgentProviderInfo): HostProviderDto {
-  return agent.id as HostProviderDto;
+export function agentKey(agent: AgentProviderInfo): keyof DefaultSkills {
+  return agent.id as keyof DefaultSkills;
 }
 
 /**

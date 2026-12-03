@@ -8,7 +8,7 @@ use reviewq_core::transcripts::{
     Position, TranscriptSession, TurnWindow, VisibleItem, VisibleKind, VisiblePage, VisiblePart,
     VisiblePartKind,
 };
-use reviewq_protocol::ids::{InputId, TurnId};
+use reviewq_protocol::ids::{InputId, TranscriptItemId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -112,7 +112,7 @@ impl LiveTranscript for Codex {
     fn around(
         &self,
         session: TranscriptSession,
-        item: InputId,
+        item: TranscriptItemId,
         anchor: Option<(Position, String)>,
         limit: u16,
     ) -> BoxFuture<'_, Result<VisiblePage, Error>> {

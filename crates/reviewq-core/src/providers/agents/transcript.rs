@@ -9,12 +9,11 @@ use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::transcripts::ToolKind;
-use reviewq_protocol::ids::{AgentSessionId, InputId};
+use reviewq_protocol::ids::{AgentSessionId, TranscriptItemId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::broadcast;
 
 use super::identity::AgentBinding;
-use crate::sessions::identity::HostProvider;
 use crate::sessions::{ObservedAgentQuestion, QuestionForm};
 use crate::transcripts::file::locate::{FileSource, IdentityRecord};
 use crate::transcripts::file::records::{
@@ -45,7 +44,7 @@ pub trait LiveTranscript: Send + Sync {
     fn around(
         &self,
         session: TranscriptSession,
-        item: InputId,
+        item: TranscriptItemId,
         anchor: Option<(Position, String)>,
         limit: u16,
     ) -> BoxFuture<'_, Result<VisiblePage>>;
@@ -116,8 +115,8 @@ pub struct FileLayout {
 /// pages the file; the format says where the file lies, which row proves the session, and
 /// what each row shows.
 pub trait TranscriptFormat: Send + Sync {
-    /// The agent that writes this format.
-    fn agent(&self) -> HostProvider;
+    /// The ID of the agent that writes this format.
+    fn agent(&self) -> &'static str;
 
     /// Where this agent keeps its transcript files.
     fn layout(&self) -> FileLayout;

@@ -1,4 +1,4 @@
-import type { HostProviderDto } from "../../../api/generated/sessions";
+import type { ProviderId } from "../../../api/generated/ids";
 import { agentShortLabel } from "../../../api/providers";
 import { deliveryLabels, pendingDelivery } from "../delivery-labels";
 import { AgentMark } from "./AgentMark";
@@ -12,7 +12,7 @@ export function ItemHeading({
 }: {
   readonly row: MessageRow;
   readonly author: Author | undefined;
-  readonly provider: HostProviderDto;
+  readonly provider: ProviderId;
 }) {
   const timestamp = row.entry?.timestamp ?? row.delivery?.createdAt;
   return (

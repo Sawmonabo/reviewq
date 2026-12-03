@@ -3,6 +3,7 @@
 //! the reply's cursor.
 
 use reviewq_protocol::api::reports::{NoteSection, PassState};
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{DiscussionId, FindingId, PageCursor, ReceiptId, ResourceId, RunId};
@@ -23,7 +24,6 @@ use super::{FindingRecord, NoteKey, NoteRecord, OpenPass, Reports, default_categ
 use crate::Error;
 use crate::providers::agents::provider::CallerLookup;
 use crate::rows::{parse, stored, text};
-use crate::sessions::identity::HostProvider;
 
 /// Budget of one `read_draft` page: the sum of the UTF-8 bytes of the text fields of the
 /// records on it. A page holds whole records within the budget, and always at least one: a
@@ -91,14 +91,15 @@ impl Reports<'_> {
     /// Reads one page of the run's draft in one read: `selection` continued at `after`.
     pub(crate) async fn draft_page(
         self,
-        provider: HostProvider,
+        provider: &ProviderId,
         caller: CallerLookup,
         selection: DraftSelection,
         after: Option<DraftPosition>,
     ) -> Result<DraftPage, Error> {
+        let agent = refusals::CallingAgent::new(self.core, provider);
         self.core
             .store()
-            .read(move |db| read(db, provider, &caller, selection, after))
+            .read(move |db| read(db, &agent, &caller, selection, after))
             .await
     }
 }
@@ -115,7 +116,7 @@ impl Reports<'_> {
 /// field error for a caller tied to no review. Other store errors pass through.
 pub async fn read_draft(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: ReadDraft,
     after: Option<DraftPosition>,
@@ -162,12 +163,12 @@ pub async fn read_draft(
 
 fn read(
     db: &Connection,
-    provider: HostProvider,
+    agent: &refusals::CallingAgent,
     lookup: &CallerLookup,
     selection: DraftSelection,
     after: Option<DraftPosition>,
 ) -> Result<DraftPage, Error> {
-    let lead = refusals::caller(db, provider, lookup, Tool::ReadDraft)?.lead;
+    let lead = refusals::caller(db, agent, lookup, Tool::ReadDraft)?.lead;
     let run = lead.run_id();
     let sequence = sequence(db, run.as_str())?;
     let start = match after {

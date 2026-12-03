@@ -5,15 +5,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reviewq_core::Core;
 use reviewq_core::sessions::deliver_one;
-use reviewq_core::sessions::identity::HostProvider;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_store::events::Subscription;
 
 /// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time.
-pub(super) async fn dispatch_deliveries(
-    core: Core,
-    agent: HostProvider,
-    mut commits: Subscription,
-) {
+pub(super) async fn dispatch_deliveries(core: Core, agent: ProviderId, mut commits: Subscription) {
     const CONCURRENCY: usize = 4;
     let mut running = tokio::task::JoinSet::new();
     let mut active = HashMap::new();
@@ -23,7 +19,7 @@ pub(super) async fn dispatch_deliveries(
         if running.len() < CONCURRENCY {
             match core
                 .sessions()
-                .recoverable_deliveries(agent, None, CONCURRENCY as u16)
+                .recoverable_deliveries(&agent, None, CONCURRENCY as u16)
                 .await
             {
                 Ok(batch) => {
@@ -35,7 +31,7 @@ pub(super) async fn dispatch_deliveries(
                         if active.values().any(|running| running == &id) {
                             continue;
                         }
-                        let core = core.clone();
+                        let (core, agent) = (core.clone(), agent.clone());
                         let task = running.spawn(async move {
                             if !matches!(
                                 tokio::time::timeout(
@@ -55,7 +51,7 @@ pub(super) async fn dispatch_deliveries(
             }
         }
         let due = if running.len() < CONCURRENCY && !retry {
-            match core.sessions().next_delivery_due(agent).await {
+            match core.sessions().next_delivery_due(&agent).await {
                 Ok(due) => due,
                 Err(_) => {
                     retry = true;

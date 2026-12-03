@@ -8,6 +8,7 @@
 
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::{FindingId, RunId};
 use reviewq_protocol::tools::Tool;
@@ -28,7 +29,6 @@ use super::{
 use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::queue;
-use crate::sessions::identity::HostProvider;
 
 /// Who last changed a record.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,13 +169,14 @@ impl Reports<'_> {
     /// stores.
     pub(crate) async fn write_record(
         self,
-        provider: HostProvider,
+        provider: &ProviderId,
         caller: CallerLookup,
         request: RecordWrite,
     ) -> Result<Result<Recorded, WriteRefusal>, Error> {
+        let agent = refusals::CallingAgent::new(self.core, provider);
         self.core
             .store()
-            .write(move |tx| write(tx, provider, &caller, request))
+            .write(move |tx| write(tx, &agent, &caller, request))
             .await
     }
 }
@@ -184,7 +185,7 @@ impl Reports<'_> {
 /// tied to no review is refused inside the write.
 pub(super) async fn write_record(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     subject: Subject,
     request: RecordWrite,
@@ -321,13 +322,13 @@ pub(super) fn input_revision(value: u64) -> Result<RecordRevision, Error> {
 /// disposition.
 fn write(
     tx: &mut WriteTransaction<'_>,
-    provider: HostProvider,
+    agent: &refusals::CallingAgent,
     lookup: &CallerLookup,
     request: RecordWrite,
 ) -> Result<Result<Recorded, WriteRefusal>, Error> {
     let db = &**tx;
     let tool = request.tool();
-    let caller = refusals::caller(db, provider, lookup, tool)?;
+    let caller = refusals::caller(db, agent, lookup, tool)?;
     let run = caller.lead.run_id().clone();
     let target = match &request {
         RecordWrite::CreateFinding(_) => NEW_FINDING.to_owned(),

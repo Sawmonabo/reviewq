@@ -2,6 +2,7 @@
 //! run page and the agent tools read it.
 
 use reviewq_protocol::api::sessions as dto;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{AgentSessionId, PageCursor, ResourceId, RunId, SessionKey};
 use reviewq_protocol::reply::Page;
 use reviewq_protocol::timestamp::Timestamp;
@@ -12,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::launch::{self, LaunchDetails, RequestEvidence};
+use crate::providers::agents::identity::LeadTarget;
 use crate::queue::{self, Context, PageContext};
 use crate::rows::{parse, parsed, path, text};
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::session_state::{self, SessionMetadata};
 use crate::sessions::{Sessions, lead_for_run, scope};
 use crate::{Core, Error};
@@ -55,7 +56,7 @@ struct SessionPosition {
 struct SessionSummary {
     session_key: SessionKey,
     parent: Option<SessionKey>,
-    provider: HostProvider,
+    provider: ProviderId,
     agent_id: AgentSessionId,
     cwd: AbsolutePath,
     metadata: SessionMetadata,
@@ -124,7 +125,7 @@ fn project(core: &Core, value: RunDetail) -> Result<dto::RunDetail, Error> {
             Ok(dto::SessionSummary {
                 session_key: row.session_key,
                 parent_session_key: row.parent,
-                provider: queue::provider(row.provider),
+                provider: row.provider,
                 agent_session_id: ResourceId::new(row.agent_id.as_str())
                     .map_err(|_| Error::Internal)?,
                 cwd: row.cwd.as_path().display().to_string(),
@@ -149,8 +150,10 @@ fn project(core: &Core, value: RunDetail) -> Result<dto::RunDetail, Error> {
         review_id: lead.review_id().clone(),
         run_id: lead.run_id().clone(),
         lead_session_key: lead.session_key().clone(),
-        lead_agent_session_id: ResourceId::new(lead.binding().identity().native_id().as_str())
-            .map_err(|_| Error::Internal)?,
+        lead_agent_session_id: ResourceId::new(
+            lead.binding().identity().agent_session_id().as_str(),
+        )
+        .map_err(|_| Error::Internal)?,
         lead_cwd: lead.binding().cwd().as_path().display().to_string(),
         lead_metadata: metadata(value.lead_metadata),
         sessions: Page::new(sessions, next).ok_or(Error::Internal)?,

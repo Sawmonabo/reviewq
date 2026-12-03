@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::actor::Actor;
 use crate::followups::LEAD_CONTEXT_READY;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, text};
@@ -21,7 +22,6 @@ use crate::sessions::delivery::{
     self, Delivery, emit_delivery, find_receipt, insert_intent, purpose_label, request_hasher,
     validate_target,
 };
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::bytes;
 use crate::sessions::questions::agent_questions;
 use crate::sessions::{
@@ -334,20 +334,30 @@ pub(in crate::sessions) fn authorize_followup_dispatch(
     db: &Connection,
     claim: DeliveryClaim,
     pending_threads: Vec<AgentSessionId>,
+    followups: bool,
 ) -> Result<(), Error> {
     let target = &claim.target;
     let identity = target.binding().identity();
-    if claim.purpose != MessagePurpose::ThreadFollowup || identity.provider() != HostProvider::Codex
-    {
+    if claim.purpose != MessagePurpose::ThreadFollowup || !followups {
         return Err(Error::Forbidden);
     }
     if !pending_threads.is_empty() {
         let ids: Vec<_> = pending_threads.iter().map(AgentSessionId::as_str).collect();
         let ids = serde_json::to_string(&ids).map_err(|_| Error::Internal)?;
-        let pending: bool = db.prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM json_each(?3) pending CROSS JOIN sessions s
-             WHERE s.run_id=?1 AND s.provider='codex' AND s.agent_home=?2 AND s.agent_id=pending.value)",
-        )?.query_row(params![target.run_id().as_str(), bytes(identity.profile()), ids], |row| row.get(0))?;
+        let pending: bool = db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM json_each(?3) pending CROSS JOIN sessions s
+             WHERE s.run_id=?1 AND s.provider=?4 AND s.agent_home=?2 AND s.agent_id=pending.value)",
+            )?
+            .query_row(
+                params![
+                    target.run_id().as_str(),
+                    bytes(identity.agent_home()),
+                    ids,
+                    identity.provider().as_str()
+                ],
+                |row| row.get(0),
+            )?;
         if pending {
             return Err(Error::PreconditionFailed);
         }

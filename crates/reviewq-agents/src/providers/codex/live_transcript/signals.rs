@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::{LiveSignal, SourceAnchor, TranscriptSession};
 use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
@@ -10,6 +9,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::providers::codex::Codex;
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 const MAX_DELTA_BYTES: usize = 8 * 1024;
 const PENDING_DELTAS: usize = 4;
@@ -37,7 +37,7 @@ impl Codex {
         generation: String,
     ) -> Result<Option<broadcast::Receiver<LiveSignal>>, Error> {
         let identity = source.binding.identity();
-        if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
             return Ok(None);
         }
         let thread = self.bound_history_thread(&source).await?;

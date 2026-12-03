@@ -4,9 +4,9 @@ import type { KeyboardEvent } from "react";
 import { readOverview } from "../../api/review";
 import type { RunStartRequest } from "../../api/generated/launch";
 import type { ReviewOverview } from "../../api/generated/queue";
-import type { HostProviderDto } from "../../api/generated/sessions";
+import type { ProviderId } from "../../api/generated/ids";
 import { runCatalog } from "../../api/launch";
-import { agentKey, preselectedAgent, providers } from "../../api/providers";
+import { preselectedAgent, providers } from "../../api/providers";
 import { readQueue } from "../../api/workspace";
 import { Modal } from "../../components/Modal";
 import { Loading } from "../../components/Loading";
@@ -76,12 +76,12 @@ function LaunchEditor({
   const lists = providers();
   const [targets, setTargets] = useState(initialTargets);
   // A refused start's agent is kept only while the lists still name it.
-  const [provider, setProvider] = useState<HostProviderDto>(() =>
+  const [provider, setProvider] = useState<ProviderId>(() =>
     mode === "register"
-      ? agentKey(preselectedAgent(lists, "register"))
+      ? preselectedAgent(lists, "register").id
       : draft && lists.agentFor(draft.provider)
         ? draft.provider
-        : agentKey(preselectedAgent(lists, "launch")),
+        : preselectedAgent(lists, "launch").id,
   );
   const agent = lists.agentFor(provider);
   const form = useLaunchForm(draft);
@@ -370,7 +370,7 @@ function LaunchEditor({
               disabled={busy || attempts.length > 0}
               onChange={(event) => {
                 const chosen = lists.agentFor(event.currentTarget.value);
-                if (chosen) setProvider(agentKey(chosen));
+                if (chosen) setProvider(chosen.id);
                 setAgentSessionId("");
                 resetOptions();
               }}

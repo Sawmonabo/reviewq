@@ -2,15 +2,16 @@
 //! order, the claim fences, reconciliation and exact receipt lookup.
 
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::DeliveryFence;
 use reviewq_protocol::ids::{DeliveryId, InputId, ReceiptId, ReportHash, SubmissionId, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::rows::{parse, text};
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
 use crate::sessions::{AsyncQuestionDispatch, MessageBody, MessagePurpose, ReportQuote, ReportRef};
@@ -19,7 +20,7 @@ use crate::{Core, Error};
 pub(super) use admission::{admit, find_receipt, insert_intent, read_receipt, replay};
 pub(super) use admission::{request_hasher, validate_target};
 pub(super) use claims::{authorize_dispatch, claim};
-pub(super) use outcome::{finish, finish_claude_drop};
+pub(super) use outcome::{finish, finish_dropped};
 pub use send_loop::{DELIVERY_LIMIT, DispatchGuard, FollowupResume, deliver_one};
 
 mod admission;
@@ -45,9 +46,10 @@ const RECEIPT_COLUMNS: &str =
      d.receipt_id, d.report_hash, d.current_receipt_id, o.reconcile_cursor, o.uncertain_turn_id, o.uncertain_input_id, d.operation, d.outcome_detail";
 const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
      LEFT JOIN outbox o ON o.delivery_id=d.message_id";
-/// Deliveries due in order within each session. A queued message waits behind one still being
-/// sent. In a Codex session it does not wait behind an uncertain one, which is only ever read
-/// back and never sent again, so what follows cannot overtake it.
+/// Deliveries due in order within each session of the agent `?1`. A queued message waits
+/// behind one still being sent. In a session ReviewQ sends to itself it does not wait behind an
+/// uncertain one, which is only ever read back and never sent again, so what follows cannot
+/// overtake it.
 pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.message_id=o.delivery_id
     JOIN sessions s ON s.run_id=m.run_id AND s.session_key=m.session_key
     WHERE s.provider=?1 AND NOT EXISTS (
@@ -56,7 +58,7 @@ pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.messa
           AND prior.message_id<>m.message_id
           AND prior.state IN ('queued','dispatching','uncertain')
           AND ((prior.state<>'queued' AND m.state='queued'
-                AND (prior.state='dispatching' OR s.provider<>'codex'))
+                AND (prior.state='dispatching' OR s.delivery<>'direct'))
             OR (prior.state='queued' AND m.state='queued'
                 AND prior.purpose IN ('user','report_feedback') AND m.purpose NOT IN ('user','report_feedback'))
             OR ((prior.state='queued')=(m.state='queued')
@@ -65,15 +67,8 @@ pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.messa
               AND (prior.created_at_ms, prior.rowid) < (m.created_at_ms, m.rowid)))
     )";
 
-/// The durable state used by the send and lookup operations.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryState {
-    Queued,
-    Dispatching,
-    Started,
-    Rejected,
-    Uncertain,
-}
+/// The durable state used by the send and lookup operations, as the wire names it too.
+pub use reviewq_protocol::api::sessions::DeliveryState;
 
 /// Distinguishes safe dispatch from states requiring native reconciliation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,7 +248,7 @@ impl Core {
 
 pub(super) fn recoverable(
     connection: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
     after: Option<DeliveryRecoveryCursor>,
     limit: u16,
 ) -> Result<Vec<RecoverableDelivery>, Error> {
@@ -293,7 +288,7 @@ pub(super) fn recoverable(
 
 pub(super) fn next_due(
     connection: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
 ) -> Result<Option<i64>, Error> {
     let sql =
         format!("SELECT o.due_at_ms {SCHEDULE_FROM} ORDER BY o.due_at_ms, o.delivery_id LIMIT 1");

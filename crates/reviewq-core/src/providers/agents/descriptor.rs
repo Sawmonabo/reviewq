@@ -1,6 +1,9 @@
 //! What an agent declares about itself: its ID, names, mark, home folder, texts and
 //! capabilities. Each agent holds one as a constant in its own folder.
 
+use reviewq_protocol::ids::{AgentSessionId, InvalidId, ProviderId, SessionKey};
+
+use crate::Error;
 use crate::providers::agents::capabilities::AgentCapabilities;
 
 pub use reviewq_protocol::providers::Preselect;
@@ -30,6 +33,27 @@ pub struct AgentDescriptor {
     pub home: AgentHome,
     pub texts: AgentTexts,
     pub capabilities: AgentCapabilities,
+}
+
+impl AgentDescriptor {
+    /// The agent's ID as a value, as the registry keys it.
+    pub fn provider_id(&self) -> Result<ProviderId, Error> {
+        ProviderId::new(self.id).map_err(|_| Error::Internal)
+    }
+
+    /// Whether `id` is this agent's ID.
+    pub fn owns(&self, id: &ProviderId) -> bool {
+        id.as_str() == self.id
+    }
+
+    /// ReviewQ's key for the agent's session `id`: the ID, after the declared prefix when the
+    /// agent declares one.
+    pub fn session_key(&self, id: &AgentSessionId) -> Result<SessionKey, InvalidId> {
+        match self.session_key_prefix {
+            None => id.as_str().parse(),
+            Some(prefix) => format!("{prefix}{id}").parse(),
+        }
+    }
 }
 
 /// The agent's mark, drawn by one SVG path on a 24 by 24 box.

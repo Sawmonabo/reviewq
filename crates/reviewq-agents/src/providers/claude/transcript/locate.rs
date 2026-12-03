@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::SessionProof;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::locate::{
     self, IDENTITY_SCAN_BYTES, MAX_DISCOVERY_ENTRIES, fs_error,
 };
@@ -16,6 +15,8 @@ use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::{CLAUDE, read_identity};
+
+use crate::providers::claude::descriptor::DESCRIPTOR;
 
 /// The canonical path of the file that proves the Claude lead `binding` names: `path` when
 /// its rows prove it, or, with no `path`, the file found under the profile's project folders.
@@ -67,15 +68,15 @@ pub(crate) fn inspect_claude_lead(
     native: AgentSessionId,
     cancelled: &AtomicBool,
 ) -> Result<SessionProof, Error> {
-    let identity = AgentIdentity::new(HostProvider::Claude, profile, native);
-    let profile_root = identity.profile().as_path();
+    let identity = AgentIdentity::new(DESCRIPTOR.provider_id()?, profile, native);
+    let profile_root = identity.agent_home().as_path();
     let projects = profile_root.join("projects");
     let directory = match fs::symlink_metadata(&projects) {
         Ok(metadata) if metadata.is_dir() => fs::read_dir(&projects).map_err(fs_error)?,
         Ok(_) => return Err(Error::Forbidden),
         Err(error) => return Err(fs_error(error)),
     };
-    let filename = format!("{}.jsonl", identity.native_id());
+    let filename = format!("{}.jsonl", identity.agent_session_id());
     let mut found = None;
     for (index, directory) in directory.enumerate() {
         if cancelled.load(Ordering::Relaxed) {
@@ -108,7 +109,8 @@ pub(crate) fn inspect_claude_lead(
             let Ok(record) = record else {
                 continue;
             };
-            if record.sidechain || record.session.as_deref() != Some(identity.native_id().as_str())
+            if record.sidechain
+                || record.session.as_deref() != Some(identity.agent_session_id().as_str())
             {
                 continue;
             }
@@ -154,14 +156,14 @@ pub(crate) fn verified_claude_child(
     let parent = root.binding.identity();
     let child_identity = child.identity();
     if root.parent.is_some()
-        || parent.provider() != HostProvider::Claude
-        || child_identity.provider() != HostProvider::Claude
-        || parent.profile() != child_identity.profile()
-        || parent.native_id() == child_identity.native_id()
+        || !DESCRIPTOR.owns(parent.provider())
+        || !DESCRIPTOR.owns(child_identity.provider())
+        || parent.agent_home() != child_identity.agent_home()
+        || parent.agent_session_id() == child_identity.agent_session_id()
     {
         return Err(Error::Forbidden);
     }
-    let id = child_identity.native_id().as_str();
+    let id = child_identity.agent_session_id().as_str();
     if id.is_empty()
         || id.len() > 128
         || !id
@@ -177,7 +179,7 @@ pub(crate) fn verified_claude_child(
         .join(format!("agent-{id}.jsonl"));
     let relation = TranscriptParent {
         session_key: root.target.session_key().clone(),
-        session_id: parent.native_id().clone(),
+        session_id: parent.agent_session_id().clone(),
         root_session_id: None,
         source: root.source.clone(),
     };

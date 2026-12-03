@@ -1,5 +1,6 @@
 //! One review with its runs.
 
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -11,7 +12,6 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::decisions::{self, Frontier};
 use crate::rows::{parse, parsed, text};
-use crate::sessions::identity::HostProvider;
 use crate::sessions::scope;
 use crate::settings;
 
@@ -28,7 +28,7 @@ pub struct RunSummary {
     pub run_id: RunId,
     pub started_at_ms: i64,
     pub lead_session_key: SessionKey,
-    pub provider: HostProvider,
+    pub provider: ProviderId,
     pub lead_name: Option<String>,
 }
 

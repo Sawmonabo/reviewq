@@ -12,11 +12,11 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::actor::Actor;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{PolledSend, TranscriptAnchor};
 use crate::providers::agents::services::Polling;
 use crate::rows::parse;
 use crate::sessions::delivery;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
@@ -274,7 +274,12 @@ fn offer(
     let next = tx
         .query_row(
             &query,
-            params!["claude", lead.run_id().as_str(), key, now],
+            params![
+                lead.binding().identity().provider().as_str(),
+                lead.run_id().as_str(),
+                key,
+                now
+            ],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()?;
@@ -443,7 +448,7 @@ fn finish(
         };
     }
     if confirmed_late_drop {
-        delivery::finish_claude_drop(tx, claim)?;
+        delivery::finish_dropped(tx, claim)?;
     } else {
         delivery::finish(tx, claim, observation)?;
     }

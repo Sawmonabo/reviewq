@@ -123,7 +123,7 @@ impl Claude {
         session: TranscriptSession,
         operation: impl FnOnce(TranscriptSession, &AtomicBool) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
-        if session.binding.identity().profile() != &self.home || session.source.is_none() {
+        if session.binding.identity().agent_home() != &self.home || session.source.is_none() {
             return Err(Error::Forbidden);
         }
         self.blocking_read(move |stopped| operation(session, stopped))

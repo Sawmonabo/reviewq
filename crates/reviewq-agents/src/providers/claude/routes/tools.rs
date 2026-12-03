@@ -6,7 +6,6 @@ use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim};
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
 use reviewq_core::sessions::HookSession;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error, Result, reports};
 use reviewq_protocol::tools::calls::{CompactionReply, ToolCallRequest};
 use reviewq_protocol::tools::managing::ManageRequest;
@@ -14,6 +13,7 @@ use reviewq_protocol::tools::{Tool, ToolGroup};
 use serde_json::value::RawValue;
 
 use super::ClaudeRoutes;
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::provider::ClaudeSessions;
 use crate::tools::reviewing;
 
@@ -32,7 +32,7 @@ pub(super) async fn reviewing(
     routes.proof.require(&request.headers, &session).await?;
     let result = reviewing::call(
         &routes.core,
-        HostProvider::Claude,
+        &DESCRIPTOR.provider_id()?,
         caller,
         tool,
         &call.input,

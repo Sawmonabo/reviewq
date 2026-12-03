@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessBinding};
 use reviewq_core::sessions::{
     DeliveryObservation, DispatchGuard, MessageBody, ObservedInput, ReportRef,
@@ -14,6 +14,8 @@ use tokio::time::{Instant, timeout_at};
 use super::Codex;
 use super::connection::CallError;
 use super::session::{Item, ThreadState, TurnState, canonical_cwd};
+
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 /// The part of a delivery attempt kept after the native submit must be written: up to
 /// `DEADLINE` for the write, as much for its reply, and the rest for the readback that finds
@@ -353,10 +355,10 @@ impl Codex {
         latest_only: bool,
     ) -> DeliveryObservation {
         let identity = lead.binding().identity();
-        if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
             return DeliveryObservation::Uncertain;
         }
-        let Ok(thread) = self.read_thread(identity.native_id()).await else {
+        let Ok(thread) = self.read_thread(identity.agent_session_id()).await else {
             return DeliveryObservation::Uncertain;
         };
         if thread.cwd != lead.binding().cwd().as_path()

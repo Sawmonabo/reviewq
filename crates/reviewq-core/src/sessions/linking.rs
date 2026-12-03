@@ -4,6 +4,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
 use reviewq_store::WriteTransaction;
@@ -15,7 +16,8 @@ use uuid::Uuid;
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::capabilities::Metadata;
-use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use crate::providers::agents::descriptor::AgentDescriptor;
+use crate::providers::agents::identity::{AgentBinding, AgentIdentity, LeadTarget, SessionTarget};
 use crate::providers::agents::provider::SessionProof;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::providers::git_hosting::reviews::ReviewSource;
@@ -23,10 +25,9 @@ use crate::queue;
 use crate::queue::resolve::{ReviewResolution, resolve_review};
 use crate::rows::{parse, parsed, path, text};
 use crate::sessions::Sessions;
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::session_state::{
-    SessionActivity, SessionMetadata, activity_columns, record_metadata, record_session_state,
-    session_facts,
+    SessionActivity, SessionFacts, SessionMetadata, activity_columns, record_metadata,
+    record_session_state,
 };
 use crate::{Core, Error};
 
@@ -35,9 +36,9 @@ use crate::{Core, Error};
 pub struct RegisterLead {
     pub expected_settings: Revision,
     pub review: ReviewSource,
-    pub provider: HostProvider,
-    pub profile: AbsolutePath,
-    pub native_id: AgentSessionId,
+    pub provider: ProviderId,
+    pub agent_home: AbsolutePath,
+    pub agent_session_id: AgentSessionId,
     pub session_key: SessionKey,
     pub cwd: AbsolutePath,
     pub native_source: Option<AbsolutePath>,
@@ -45,6 +46,8 @@ pub struct RegisterLead {
     pub metadata: SessionMetadata,
     /// How much of `metadata` the session's agent tells, as its capabilities declare.
     pub metadata_told: Metadata,
+    /// What the session's row keeps of its agent's registration.
+    pub(crate) facts: SessionFacts,
 }
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
@@ -52,10 +55,10 @@ pub struct RegisterLead {
 /// session gets a block or a read-back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HookSession {
-    /// Claude's hook: the ReviewQ session key of the linked conversation.
-    Claude(SessionKey),
-    /// Codex's hook: the thread it ran for.
-    Codex(AgentSessionId),
+    /// A hook that names the ReviewQ session key of the linked conversation.
+    Linked(SessionKey),
+    /// A hook that names the agent's own session it ran for.
+    Thread(ProviderId, AgentSessionId),
 }
 
 /// One scoped review and its requested or default registered lead.
@@ -110,7 +113,7 @@ impl Sessions<'_> {
         &self,
         actor: Actor,
         review: ReviewId,
-        provider: HostProvider,
+        provider: ProviderId,
         agent_session: AgentSessionId,
     ) -> Result<Snapshot<Registration>, Error> {
         let (revision, review) = authorize_registration(self.core, actor, review).await?;
@@ -125,13 +128,13 @@ impl Sessions<'_> {
             .find(|repository| repository.project == *review.identity.project_id())
             .and_then(|repository| repository.checkout.as_ref())
             .map(|checkout| checkout.root.as_path().to_string_lossy().into_owned());
-        let agent = &self.core.providers()?.agents().get(provider)?.provider;
+        let agent = &self.core.providers()?.agents().get(&provider)?.provider;
         if !agent.present() {
             return Err(Error::Unavailable);
         }
         let proof = agent.sessions().prove(agent_session.clone()).await?;
-        if proof.binding.identity().provider() != provider
-            || proof.binding.identity().native_id() != &agent_session
+        if proof.binding.identity().provider() != &provider
+            || proof.binding.identity().agent_session_id() != &agent_session
         {
             return Err(Error::Conflict);
         }
@@ -317,42 +320,40 @@ async fn register_proven(
     expected_settings: Revision,
 ) -> Result<Snapshot<LeadTarget>, Error> {
     let identity = proof.binding.identity();
-    let session_key = identity
-        .provider()
-        .session_key(identity.native_id())
+    let (descriptor, facts) = lead_terms(core, identity.provider())?;
+    let session_key = descriptor
+        .session_key(identity.agent_session_id())
         .map_err(|_| Error::InvalidRequest)?;
-    let metadata_told = metadata_told(core, identity.provider())?;
     core.sessions()
         .register_lead(
             Actor::agent_session(identity.clone()),
             RegisterLead {
                 expected_settings,
                 review,
-                provider: identity.provider(),
-                profile: identity.profile().clone(),
-                native_id: identity.native_id().clone(),
+                provider: identity.provider().clone(),
+                agent_home: identity.agent_home().clone(),
+                agent_session_id: identity.agent_session_id().clone(),
                 session_key,
                 cwd: proof.binding.cwd().clone(),
                 native_source: proof.source,
                 activity: proof.activity,
                 metadata: proof.metadata,
-                metadata_told,
+                metadata_told: descriptor.capabilities.metadata,
+                facts,
             },
         )
         .await
 }
 
-/// How much of a session's metadata the agent `provider` tells, as its capabilities declare.
-/// Every listed agent is registered, an absent one with its own descriptor.
-pub(crate) fn metadata_told(core: &Core, provider: HostProvider) -> Result<Metadata, Error> {
-    Ok(core
-        .providers()?
-        .agents()
-        .get(provider)?
-        .provider
-        .descriptor()
-        .capabilities
-        .metadata)
+/// The descriptor of the agent `provider`, which keys its sessions and says how much of their
+/// metadata it tells, and the facts its sessions' rows keep. Every listed agent is registered,
+/// an absent one with its own descriptor.
+pub(crate) fn lead_terms(
+    core: &Core,
+    provider: &ProviderId,
+) -> Result<(&'static AgentDescriptor, SessionFacts), Error> {
+    let agent = core.providers()?.agents().get(provider)?;
+    Ok((agent.descriptor(), SessionFacts::of(agent)))
 }
 
 /// Links either provider using its independently verified native identity, to the review the
@@ -384,7 +385,7 @@ pub(crate) fn register(
     if crate::settings::revision(tx)? != input.expected_settings {
         return Err(Error::StaleRevision);
     }
-    let identity = AgentIdentity::new(input.provider, input.profile, input.native_id);
+    let identity = AgentIdentity::new(input.provider, input.agent_home, input.agent_session_id);
     let binding = AgentBinding::new(identity, input.cwd);
     match actor.scope() {
         ActorScope::LocalOperator => {}
@@ -463,7 +464,7 @@ pub(crate) fn register(
         params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), unix_millis().ok_or(Error::Internal)?],
     )?;
     let (phase, questions) = activity_columns(input.activity);
-    let facts = session_facts(native.provider());
+    let facts = input.facts;
     tx.execute(
         "INSERT INTO sessions(session_key, run_id, provider, agent_home, agent_id, cwd, source_path, state, questions_pending,
            delivery, reports_presence, run_activity_holds_messages)
@@ -472,8 +473,8 @@ pub(crate) fn register(
             input.session_key.as_str(),
             run_id.as_str(),
             native.provider().as_str(),
-            bytes(native.profile()),
-            native.native_id().as_str(),
+            bytes(native.agent_home()),
+            native.agent_session_id().as_str(),
             bytes(binding.cwd()),
             input.native_source.as_ref().map(bytes), phase, questions,
             facts.delivery, facts.reports_presence, facts.run_activity_holds_messages
@@ -526,7 +527,7 @@ pub fn lead_for_run(connection: &Connection, run_id: &RunId) -> Result<Option<Le
 /// `Forbidden`.
 pub fn lead_of_registered_session(
     db: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
     agent_id: &AgentSessionId,
 ) -> Result<Option<LeadTarget>, Error> {
     let mut statement = db.prepare_cached(
@@ -556,7 +557,7 @@ pub fn lead_of_registered_session(
 /// The runs that recorded `agent_id`, a session of `provider`, as a subagent: at most two.
 pub fn runs_with_subagent(
     db: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
     agent_id: &AgentSessionId,
 ) -> Result<Vec<RunId>, Error> {
     subagent_runs(
@@ -572,7 +573,7 @@ pub fn runs_with_subagent(
 /// A session one run recorded twice, under two profiles, gives that run twice.
 pub fn subagent_recordings(
     db: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
     agent_id: &AgentSessionId,
 ) -> Result<Vec<RunId>, Error> {
     subagent_runs(
@@ -585,30 +586,29 @@ pub fn subagent_recordings(
 }
 
 /// The session a hook names, its run, and whether it is that run's registered lead. `None`
-/// for a session in no run, or a Codex thread that two profiles share.
+/// for a session in no run, or an agent's session that two agent homes share.
 pub(crate) fn session_in_run(
     db: &Connection,
     session: &HookSession,
 ) -> Result<Option<(RunId, SessionKey, bool)>, Error> {
-    let (sql, key) = match session {
-        HookSession::Claude(key) => (
-            "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
-             FROM sessions s JOIN runs r USING(run_id) WHERE s.session_key=?1",
-            key.as_str(),
-        ),
-        HookSession::Codex(thread) => (
-            "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
-             FROM sessions s JOIN runs r USING(run_id)
-             WHERE s.agent_id=?1 AND s.provider='codex' LIMIT 2",
-            thread.as_str(),
-        ),
+    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+    let rows: Vec<(String, String, bool)> = match session {
+        HookSession::Linked(key) => db
+            .prepare_cached(
+                "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
+                 FROM sessions s JOIN runs r USING(run_id) WHERE s.session_key=?1",
+            )?
+            .query_map([key.as_str()], read)?
+            .collect::<Result<_, _>>()?,
+        HookSession::Thread(provider, thread) => db
+            .prepare_cached(
+                "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
+                 FROM sessions s JOIN runs r USING(run_id)
+                 WHERE s.agent_id=?1 AND s.provider=?2 LIMIT 2",
+            )?
+            .query_map([thread.as_str(), provider.as_str()], read)?
+            .collect::<Result<_, _>>()?,
     };
-    let mut statement = db.prepare_cached(sql)?;
-    let rows: Vec<(String, String, bool)> = statement
-        .query_map(params![key], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
     match rows.as_slice() {
         [(run, session, lead)] => Ok(Some((parse(run)?, parse(session)?, *lead))),
         _ => Ok(None),
@@ -683,7 +683,7 @@ pub(in crate::sessions) fn lead_for_agent_session(
 ) -> Result<Option<LeadTarget>, Error> {
     let existing = tx.query_row(
         "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
-        params![identity.provider().as_str(), bytes(identity.profile()), identity.native_id().as_str()],
+        params![identity.provider().as_str(), bytes(identity.agent_home()), identity.agent_session_id().as_str()],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
     ).optional()?;
     let Some((run, parent)) = existing else {
@@ -720,13 +720,16 @@ pub(in crate::sessions) fn allow_target(
     Ok(())
 }
 
-/// Whether `lead` is a Claude Code lead that is its run's current lead and that its own session
-/// may reach; `NotFound` otherwise.
+/// Whether `lead` is a lead whose agent reports its presence, that is its run's current lead
+/// and that its own session may reach; `NotFound` otherwise.
 pub fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
     let native = lead.binding().identity();
-    if native.provider() != HostProvider::Claude
-        || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
-    {
+    let reports_presence: bool = db
+        .prepare_cached("SELECT reports_presence FROM sessions WHERE session_key=?1")?
+        .query_row([lead.session_key().as_str()], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false);
+    if !reports_presence || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead) {
         return Err(Error::NotFound);
     }
     allow_target(db, &Actor::agent_session(native.clone()), lead)
@@ -740,8 +743,8 @@ fn session_review(connection: &Connection, native: &AgentIdentity) -> Result<Rev
          WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
             params![
                 native.provider().as_str(),
-                native.profile().as_path().as_os_str().as_bytes(),
-                native.native_id().as_str()
+                native.agent_home().as_path().as_os_str().as_bytes(),
+                native.agent_session_id().as_str()
             ],
             |row| row.get::<_, String>(0),
         )
@@ -753,7 +756,7 @@ fn session_review(connection: &Connection, native: &AgentIdentity) -> Result<Rev
 fn subagent_runs(
     db: &Connection,
     sql: &str,
-    provider: HostProvider,
+    provider: &ProviderId,
     agent_id: &AgentSessionId,
 ) -> Result<Vec<RunId>, Error> {
     let mut statement = db.prepare_cached(sql)?;

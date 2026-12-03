@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use reviewq_protocol::api::notifications::NotificationSource;
 use reviewq_protocol::api::reports::{PassKind, PassState};
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{GitSha, InvalidId, ReviewId, TurnId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::reviewing::WaitForUser;
@@ -26,7 +27,6 @@ use crate::notifications::{Observation, publish, record_notification};
 use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::rows::{parse, text};
-use crate::sessions::identity::HostProvider;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
 /// is newer than the hold, a started ReviewQ message or a new Claude turn. Writes that see a
@@ -125,7 +125,7 @@ pub(crate) struct PassRow {
 /// errors pass through.
 pub async fn wait_for_user(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: WaitForUser,
 ) -> Result<HeldReceipt, Error> {
@@ -453,12 +453,12 @@ pub(crate) fn resume_pass(
 /// question.
 pub(crate) fn hold_pass(
     tx: &mut WriteTransaction<'_>,
-    provider: HostProvider,
+    agent: &refusals::CallingAgent,
     lookup: &CallerLookup,
     question: &str,
 ) -> Result<Option<HoldReceipt>, Error> {
     let db = &**tx;
-    let caller = refusals::caller(db, provider, lookup, Tool::WaitForUser)?;
+    let caller = refusals::caller(db, agent, lookup, Tool::WaitForUser)?;
     if let Some((stored, _)) = tool_calls::replay(db, &caller, Tool::WaitForUser, RUN_TARGET)? {
         return tool_calls::hold_from(&stored);
     }

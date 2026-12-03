@@ -8,6 +8,7 @@ use reviewq_core::launch::{
 };
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::AgentIdentity;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
     AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model, PolledSend,
@@ -15,7 +16,6 @@ use reviewq_core::providers::agents::provider::{
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
-use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::readiness::ReadyWorkflow;
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
@@ -28,7 +28,7 @@ use reviewq_core::transcripts::{
     Content, LiveContentRef, LiveSignal, LiveStamp, Navigation, NavigationQuery, Plan, Position,
     SourceAnchor, TranscriptSession, VisiblePage, document,
 };
-use reviewq_protocol::ids::{DeliveryId, InputId, TurnId};
+use reviewq_protocol::ids::{DeliveryId, InputId, TranscriptItemId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::broadcast;
 
@@ -269,7 +269,7 @@ impl LiveTranscript for AbsentPart {
     fn around(
         &self,
         _: TranscriptSession,
-        _: InputId,
+        _: TranscriptItemId,
         _: Option<(Position, String)>,
         _: u16,
     ) -> BoxFuture<'_, Result<VisiblePage, Error>> {

@@ -18,9 +18,7 @@ pub use archive::{
     ArchivePage, ArchivePosition, ArchiveScope, ArchiveTarget,
 };
 pub use history::{HistoryPage, HistoryStart, ProjectHistoryStore};
-pub use item::{
-    CompactTicket, Context, FocusedLaunch, QueueItem, ReviewSignals, project_review, provider,
-};
+pub use item::{CompactTicket, Context, FocusedLaunch, QueueItem, ReviewSignals, project_review};
 pub use list::{
     QueueFacet, QueueFacets, QueueFilter, QueueListItem, QueueOrder, QueueOwnership, QueuePage,
     QueuePhase, QueuePosition, QueueSortKey, SprintFilter, SprintPair, UnmatchedTicket,

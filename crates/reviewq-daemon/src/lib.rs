@@ -19,7 +19,6 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, wsl};
@@ -228,8 +227,8 @@ pub async fn run(options: Options) -> Result<(), Error> {
         .filter(|agent| {
             sends_allowed && agent.provider.has_program() && agent.provider.direct_send().is_some()
         })
-        .map(|agent| agent.provider.descriptor().id.parse::<HostProvider>())
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|agent| agent.id.clone())
+        .collect::<Vec<_>>();
     // Each agent ReviewQ trusts the hooks of, when it has its program.
     let hook_trusts = store
         .providers()?

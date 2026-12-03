@@ -13,7 +13,7 @@ use reviewq_core::reports::{
     Collection, ContextKey, ContextPosition, ContextRequest, FindingSelection, HistoryPosition,
     PageLimit, PublishedFinding,
 };
-use reviewq_core::sessions::messages::{self, recorded_state};
+use reviewq_core::sessions::messages;
 use reviewq_core::{Error, Result};
 use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::ids::numbers::Revision;
@@ -223,7 +223,7 @@ pub(super) async fn get(
                 last.map_or(Value::Null, |value| {
                     json!({
                         "submissionId":value.submission_id.as_str(),
-                        "state": recorded_state(value.state),
+                        "state": value.state,
                         "serviceAdmitted":value.service_admitted,
                         "updatedAt":Timestamp::from_unix_milliseconds(value.updated_at_ms),
                         "outcomeDetail":value.outcome_detail,

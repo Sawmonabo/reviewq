@@ -1,6 +1,7 @@
 //! Recovery of a lead whose turn failed: episodes, the user's preferences, the failures an
 //! agent observes, and cancelling or completing an episode.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -8,26 +9,25 @@ use reviewq_protocol::api::sessions::recovery::{
     CancelRecoveryResponse, Episode as WireEpisode, RecoveryPreferences,
     RecoveryPreferencesResponse, RecoveryStateResponse,
 };
-use reviewq_protocol::api::sessions::{Kind as WireKind, RecoveryState as WireState};
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::UserId;
-use reviewq_protocol::ids::{GitSha, ReportHash, ResourceId, RunId, SessionKey, TurnId};
-use reviewq_protocol::labelled;
+use reviewq_protocol::ids::{
+    GitSha, ProviderId, ReportHash, ResourceId, RunId, SessionKey, TurnId,
+};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::timestamp::Timestamp;
 
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::agents::identity::LeadTarget;
 use crate::sessions::Sessions;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::ReadyWorkflow;
 
 use crate::Core;
 use crate::events::snapshot;
 use crate::queue;
 use crate::rows::parse;
-use crate::sessions::identity::HostProvider;
 use crate::sessions::linking::allow_target;
 use crate::settings;
 use crate::transcripts::TranscriptSession;
@@ -52,11 +52,8 @@ const IN_SCOPE:&str="
    AND NOT EXISTS(SELECT 1 FROM runs newer JOIN runs original ON original.run_id=e.run_id
       WHERE newer.review_id=e.review_id AND (newer.started_at_ms,newer.run_id)>(original.started_at_ms,original.run_id))";
 
-labelled!(RecoveryKind { UsageLimit=>"usage_limit",ModelCapacity=>"model_capacity",Access=>"access" });
-labelled!(RecoveryState {
-    Disabled=>"disabled", Waiting=>"waiting", Queued=>"queued", Started=>"started",
-    Uncertain=>"uncertain", Cancelled=>"cancelled", Complete=>"complete",
-});
+/// Why a lead's turn failed and how its episode stands, as the wire names them too.
+pub use reviewq_protocol::api::sessions::{Kind as RecoveryKind, RecoveryState};
 
 pub struct Preferences {
     pub revision: Revision,
@@ -181,25 +178,36 @@ impl Sessions<'_> {
             .read(|db| snapshot(db, preferences(db)?))
             .await?;
         Ok(Success {
-            data: project_preferences(stored.value),
+            data: project_preferences(stored.value, resuming(self.core)?),
             cursor: stored.cursor,
         })
     }
 
+    /// Saves whether ReviewQ resumes a lead's failed turn by itself: `auto_resume` names each
+    /// agent whose leads it resumes, with one setting they share.
     pub async fn save_recovery_preferences(
         &self,
         actor: Actor,
         expected: Revision,
-        automatic: bool,
+        auto_resume: BTreeMap<ProviderId, bool>,
     ) -> Result<RecoveryPreferencesResponse, Error> {
         actor.require_operator()?;
+        let resuming = resuming(self.core)?;
+        let mut values = auto_resume.values();
+        let automatic = *values.next().ok_or(Error::InvalidRequest)?;
+        if auto_resume.len() != resuming.len()
+            || !resuming.iter().all(|id| auto_resume.contains_key(id))
+            || values.any(|value| *value != automatic)
+        {
+            return Err(Error::InvalidRequest);
+        }
         let stored = self
             .core
             .store()
             .write(move |tx| set_preferences(tx, expected, automatic))
             .await?;
         Ok(Success {
-            data: project_preferences(stored.value),
+            data: project_preferences(stored.value, resuming),
             cursor: stored.cursor,
         })
     }
@@ -211,15 +219,16 @@ impl Sessions<'_> {
         run: RunId,
         session: SessionKey,
     ) -> Result<RecoveryStateResponse, Error> {
+        let resuming = resuming(self.core)?;
         let stored = self
             .core
             .store()
             .read(move |db| {
                 let lead = lead(db, &actor, &run, &session)?;
-                // Only a Codex lead is resumed, so another host's lead has no episode, and
-                // the managing `get_review`, which reads this for every lead, still answers.
-                let codex = lead.binding().identity().provider() == HostProvider::Codex;
-                snapshot(db, if codex { latest(db, &lead)? } else { None })
+                // Only a lead of an agent ReviewQ resumes has an episode, and the managing
+                // `get_review`, which reads this for every lead, still answers for the others.
+                let resumed = resuming.contains(lead.binding().identity().provider());
+                snapshot(db, if resumed { latest(db, &lead)? } else { None })
             })
             .await?;
         Ok(Success {
@@ -237,8 +246,9 @@ impl Sessions<'_> {
         expected: Revision,
     ) -> Result<CancelRecoveryResponse, Error> {
         actor.require_operator()?;
+        let resuming = resuming(self.core)?;
         let stored = self.core.store().write(move |tx| {
-            let lead=target(tx,&actor,&run,&session)?;
+            let lead=target(tx,&actor,&run,&session,&resuming)?;
             let current=latest(tx,&lead)?.ok_or(Error::NotFound)?;
             if current.id!=episode_id || current.revision!=expected {return Err(Error::StaleRevision);}
             if matches!(current.state,crate::sessions::recovery::RecoveryState::Complete | crate::sessions::recovery::RecoveryState::Cancelled) {
@@ -261,15 +271,28 @@ impl Sessions<'_> {
     }
 }
 
-/// The Codex lead `session` of `run` whose recovery the actor may change.
+/// The agents whose leads ReviewQ resumes, in the registry's order.
+fn resuming(core: &Core) -> Result<Vec<ProviderId>, Error> {
+    Ok(core
+        .providers()?
+        .agents()
+        .iter()
+        .filter(|agent| agent.recovers_lost_session)
+        .map(|agent| agent.id.clone())
+        .collect())
+}
+
+/// The lead `session` of `run`, of one of the agents in `resuming`, whose recovery the actor
+/// may change.
 fn target(
     db: &Connection,
     actor: &Actor,
     run: &RunId,
     session: &SessionKey,
+    resuming: &[ProviderId],
 ) -> Result<LeadTarget, Error> {
     let lead = lead(db, actor, run, session)?;
-    if lead.binding().identity().provider() != HostProvider::Codex {
+    if !resuming.contains(lead.binding().identity().provider()) {
         return Err(Error::NotFound);
     }
     Ok(lead)
@@ -564,10 +587,13 @@ fn decode(row: &Row<'_>, due_column: usize) -> Result<Episode, Error> {
     })
 }
 
-fn project_preferences(value: Preferences) -> RecoveryPreferences {
+fn project_preferences(value: Preferences, resuming: Vec<ProviderId>) -> RecoveryPreferences {
     RecoveryPreferences {
         revision: value.revision,
-        auto_resume_codex_reviews: value.automatic,
+        auto_resume: resuming
+            .into_iter()
+            .map(|id| (id, value.automatic))
+            .collect(),
     }
 }
 
@@ -576,20 +602,8 @@ fn project_episode(value: Episode) -> Result<WireEpisode, Error> {
         episode_id: ResourceId::new(&value.id).map_err(|_| Error::Internal)?,
         revision: value.revision,
         failed_turn_id: value.turn.clone(),
-        kind: match value.kind {
-            RecoveryKind::UsageLimit => WireKind::UsageLimit,
-            RecoveryKind::ModelCapacity => WireKind::ModelCapacity,
-            RecoveryKind::Access => WireKind::Access,
-        },
-        state: match value.state {
-            RecoveryState::Disabled => WireState::Disabled,
-            RecoveryState::Waiting => WireState::Waiting,
-            RecoveryState::Queued => WireState::Queued,
-            RecoveryState::Started => WireState::Started,
-            RecoveryState::Uncertain => WireState::Uncertain,
-            RecoveryState::Cancelled => WireState::Cancelled,
-            RecoveryState::Complete => WireState::Complete,
-        },
+        kind: value.kind,
+        state: value.state,
         reason: value.reason,
         next_attempt_at: if matches!(
             (value.kind, value.state),

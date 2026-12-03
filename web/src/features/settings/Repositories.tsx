@@ -157,7 +157,7 @@ export function Repositories({
                     checkout: repo.checkout ?? "",
                     gitlab: gitHostingDraft,
                     token: connection.token,
-                    provider: agentKey(agent),
+                    provider: agent.id,
                   }}
                   agent={agent}
                   selected={repo.defaultSkills[agentKey(agent)] ?? null}

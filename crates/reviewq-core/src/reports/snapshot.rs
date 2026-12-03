@@ -24,11 +24,11 @@ use super::refusals;
 use super::tool_calls::{self, submit_from};
 use super::{FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId, ReportLinks};
 use crate::Error;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, parsed_optional, stored, text};
-use crate::sessions::identity::{HostProvider, LeadTarget};
 
 /// What `submit_review` reads before composing.
 pub enum ClosingRead {
@@ -195,10 +195,10 @@ pub struct ParentFinding {
 /// the caller records.
 pub(crate) fn closing(
     db: &Connection,
-    provider: HostProvider,
+    agent: &refusals::CallingAgent,
     lookup: &CallerLookup,
 ) -> Result<ClosingRead, Error> {
-    let caller = refusals::caller(db, provider, lookup, Tool::SubmitReview)?;
+    let caller = refusals::caller(db, agent, lookup, Tool::SubmitReview)?;
     if let Some((stored, _)) = tool_calls::replay(db, &caller, Tool::SubmitReview, RUN_TARGET)? {
         return Ok(ClosingRead::Replayed(submit_from(&stored)?.0));
     }

@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::sessions::{HostProviderDto, ObservedInputDto};
+use crate::api::sessions::ObservedInputDto;
 use crate::api::settings::Skill;
+use crate::ids::ProviderId;
 use crate::ids::TranscriptGeneration;
 use crate::ids::TranscriptItemId;
 use crate::ids::TurnId;
@@ -23,7 +24,7 @@ pub const LAUNCH_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(schemars::JsonSchema)]
 pub struct RunCatalogRequest {
     pub review_id: ReviewId,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
 }
 
 #[derive(Deserialize)]
@@ -31,7 +32,7 @@ pub struct RunCatalogRequest {
 #[derive(schemars::JsonSchema)]
 pub struct PrepareRequest {
     pub review_id: ReviewId,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub invocation: Option<Invocation>,
@@ -43,7 +44,7 @@ pub struct PrepareRequest {
 #[derive(schemars::JsonSchema)]
 pub struct StartRequest {
     pub review_id: ReviewId,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub expected_settings_revision: Revision,
     pub source_sha: GitSha,
     pub submission_id: SubmissionId,
@@ -72,7 +73,7 @@ pub enum Invocation {
 #[derive(schemars::JsonSchema)]
 pub struct Catalog {
     pub review_id: ReviewId,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub settings_revision: Revision,
     pub checkout: String,
     pub default_skill: Option<Skill>,
@@ -106,7 +107,7 @@ pub struct Model {
 #[derive(schemars::JsonSchema)]
 pub struct Preview {
     pub review_id: ReviewId,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub settings_revision: Revision,
     pub source_sha: GitSha,
     pub checkout: String,
@@ -197,16 +198,17 @@ pub struct Receipt {
     pub waiting: Option<Waiting>,
 }
 
-labelled!(
-    /// What a launch in line waits out, as far as the step that failed tells.
-    Waiting {
-        Codex => "codex",
-        Claude => "claude",
-        Gitlab => "gitlab",
-        /// ReviewQ itself was busy, such as its store.
-        Reviewq => "reviewq",
-    }
-);
+/// What a launch in line waits out, as far as the step that failed tells.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(schemars::JsonSchema)]
+pub enum Waiting {
+    /// A provider that was busy or out of reach: the launch's agent or the Git hosting
+    /// provider.
+    Provider { provider: ProviderId },
+    /// ReviewQ itself was busy, such as its store.
+    Reviewq,
+}
 
 pub type ReceiptResponse = Success<Receipt>;
 

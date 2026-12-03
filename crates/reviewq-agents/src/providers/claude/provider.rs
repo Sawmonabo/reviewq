@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
@@ -15,10 +16,9 @@ use reviewq_core::providers::agents::provider::{
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::TranscriptFormat;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{
-    ClaudeContext, MessageBody, ProvenSubagent, SessionActivity, SessionMetadata, run_lead,
+    HookContext, MessageBody, ProvenSubagent, SessionActivity, SessionMetadata, run_lead,
 };
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::api::sessions::TerminalHandoff;
@@ -294,15 +294,15 @@ impl Claude {
             let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Forbidden)?;
             let binding = AgentBinding::new(
                 AgentIdentity::new(
-                    HostProvider::Claude,
-                    root.binding.identity().profile().clone(),
+                    DESCRIPTOR.provider_id()?,
+                    root.binding.identity().agent_home().clone(),
                     child.id,
                 ),
                 cwd,
             );
             let source = verified_claude_child(&root, &binding, cancelled)?;
-            let id = binding.identity().native_id().as_str();
-            let session_key = format!("claude:{}:{id}", root.binding.identity().native_id());
+            let id = binding.identity().agent_session_id().as_str();
+            let session_key = format!("claude:{}:{id}", root.binding.identity().agent_session_id());
             Ok(ProvenSubagent {
                 session_key,
                 generation: child.generation,
@@ -318,14 +318,17 @@ impl Claude {
     }
 
     /// Proves the session a plugin hook names from its transcript in this home folder.
-    pub(crate) async fn prove(&self, context: ClaudeContext) -> Result<SessionProof, Error> {
+    pub(crate) async fn prove(&self, context: HookContext) -> Result<SessionProof, Error> {
         if context.agent_home != self.home {
             return Err(Error::Forbidden);
         }
         validate_id(&context.session_id)?;
         self.blocking_read(move |stopped| {
-            let identity =
-                AgentIdentity::new(HostProvider::Claude, context.agent_home, context.session_id);
+            let identity = AgentIdentity::new(
+                DESCRIPTOR.provider_id()?,
+                context.agent_home,
+                context.session_id,
+            );
             let binding = AgentBinding::new(identity, context.cwd);
             let source = claude_lead_source(&binding, context.transcript.as_ref(), stopped)?
                 .ok_or(Error::NotFound)?;
@@ -363,7 +366,7 @@ fn find(
         Err(Error::NotFound) => return Err(Error::Forbidden),
         Err(error) => return Err(error),
     };
-    if lead.binding().identity().provider() != HostProvider::Claude {
+    if !DESCRIPTOR.owns(lead.binding().identity().provider()) {
         return Err(Error::Forbidden);
     }
     Ok((lead, subagent.cloned()))

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use reviewq_protocol::api::launch as dto;
 use reviewq_protocol::api::queue::MergeRequestState;
-use reviewq_protocol::api::sessions::HostProviderDto;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_utils::fs::AbsolutePath;
@@ -21,7 +21,6 @@ use crate::events::Snapshot;
 use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::reports::reminder::Rules;
-use crate::sessions::identity::HostProvider;
 use crate::settings::NativeSkill;
 use crate::settings::workspace::CheckoutBinding;
 use crate::{Core, Error};
@@ -63,7 +62,7 @@ pub struct LaunchInput {
     pub prior_source: ReviewSource,
     pub source: ReviewSource,
     pub settings: Revision,
-    pub provider: HostProvider,
+    pub provider: ProviderId,
     pub checkout: CheckoutBinding,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -108,7 +107,7 @@ pub struct LaunchPreparation {
     pub prior_source: ReviewSource,
     pub source: ReviewSource,
     pub settings: Revision,
-    pub provider: HostProvider,
+    pub provider: ProviderId,
     pub checkout: CheckoutBinding,
     pub default_skill: Option<NativeSkill>,
     pub models: Vec<Model>,
@@ -197,9 +196,10 @@ impl Preparer {
         &self,
         actor: Actor,
         review: ReviewId,
-        provider: HostProvider,
+        provider: ProviderId,
     ) -> Result<Snapshot<LaunchPreparation>, Blocked> {
-        let host = WaitCause::Host(provider);
+        let host = WaitCause::Provider(provider.clone());
+        let git_hosting = WaitCause::Provider(git_hosting(&self.core).on(host.clone())?);
         let active = self
             .core
             .settings()
@@ -209,7 +209,7 @@ impl Preparer {
         let reader = active
             .reader
             .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::NotConnected, None)))
-            .on(WaitCause::GitLab)?
+            .on(git_hosting.clone())?
             .reviews;
         let stored = self
             .core
@@ -241,10 +241,10 @@ impl Preparer {
         let agent = &self
             .core
             .providers()
-            .on(host)?
+            .on(host.clone())?
             .agents()
-            .get(provider)
-            .on(host)?
+            .get(&provider)
+            .on(host.clone())?
             .provider;
         if !agent.has_program() {
             return Err(Error::PreconditionFailed).on(host);
@@ -258,17 +258,32 @@ impl Preparer {
             .map_err(|error| Blocked {
                 on: match error {
                     Error::GitUnanswered => WaitCause::ReviewQ,
-                    _ => WaitCause::GitLab,
+                    _ => git_hosting.clone(),
                 },
                 error,
             })?;
         let (source, models, skills) = tokio::try_join!(
-            async { reader.review(identity.clone()).await.on(WaitCause::GitLab) },
-            async { launcher.models(checkout.root.clone()).await.on(host) },
-            async { launcher.skills(checkout.root.clone()).await.on(host) },
+            async {
+                reader
+                    .review(identity.clone())
+                    .await
+                    .on(git_hosting.clone())
+            },
+            async {
+                launcher
+                    .models(checkout.root.clone())
+                    .await
+                    .on(host.clone())
+            },
+            async {
+                launcher
+                    .skills(checkout.root.clone())
+                    .await
+                    .on(host.clone())
+            },
         )?;
         if source.identity != identity {
-            return Err(Error::Conflict).on(WaitCause::GitLab);
+            return Err(Error::Conflict).on(git_hosting);
         }
         let current = self
             .core
@@ -282,10 +297,7 @@ impl Preparer {
         {
             return Err(Error::StaleRevision).on(WaitCause::ReviewQ);
         }
-        let default_skill = match provider {
-            HostProvider::Codex => repository.default_skills.codex.clone(),
-            HostProvider::Claude => repository.default_skills.claude.clone(),
-        };
+        let default_skill = repository.default_skills.get(&provider).cloned();
         let rules = Arc::clone(self.core.reports().rules().on(WaitCause::ReviewQ)?);
         Ok(Snapshot {
             cursor: current.cursor,
@@ -305,12 +317,24 @@ impl Preparer {
     }
 }
 
+/// The ID of the Git hosting provider, as its registry holds it, which a launch that waits on
+/// it names.
+pub(super) fn git_hosting(core: &Core) -> Result<ProviderId, Error> {
+    let provider = core
+        .providers()?
+        .git_hosting()
+        .iter()
+        .next()
+        .ok_or(Error::Internal)?;
+    ProviderId::new(provider.descriptor().id).map_err(|_| Error::Internal)
+}
+
 /// What the launch of `review` on `provider` needs, read now; a failure is its error alone.
 pub(super) async fn load(
     core: &Core,
     actor: Actor,
     review: ReviewId,
-    provider: HostProvider,
+    provider: ProviderId,
 ) -> Result<Snapshot<LaunchPreparation>, Error> {
     Preparer::new(core)
         .load(actor, review, provider)
@@ -356,10 +380,7 @@ pub(super) fn preview(
     let invocation = project_invocation(input.invocation)?;
     Ok(dto::Preview {
         review_id: input.review.clone(),
-        provider: match input.provider {
-            HostProvider::Codex => HostProviderDto::Codex,
-            HostProvider::Claude => HostProviderDto::Claude,
-        },
+        provider: input.provider.clone(),
         settings_revision: input.settings,
         source_sha: input.source.head_sha.clone(),
         checkout: path(&input.checkout.root)?,

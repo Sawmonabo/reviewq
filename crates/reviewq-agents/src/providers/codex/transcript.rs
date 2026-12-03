@@ -10,7 +10,6 @@ use std::sync::atomic::AtomicBool;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{ObservedAgentQuestion, QuestionForm};
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
@@ -30,6 +29,8 @@ use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use envelope::{Level, RecordType};
 
+use crate::providers::codex::descriptor::DESCRIPTOR;
+
 mod envelope;
 mod failure;
 pub(crate) mod proof;
@@ -46,8 +47,8 @@ const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct CodexFormat;
 
 impl TranscriptFormat for CodexFormat {
-    fn agent(&self) -> HostProvider {
-        HostProvider::Codex
+    fn agent(&self) -> &'static str {
+        DESCRIPTOR.id
     }
 
     fn layout(&self) -> FileLayout {
@@ -89,7 +90,7 @@ impl TranscriptFormat for CodexFormat {
         parent: Option<&TranscriptParent>,
     ) -> bool {
         let expected = parent.map(|parent| parent.session_id.as_str());
-        record.session.as_deref() == Some(binding.identity().native_id().as_str())
+        record.session.as_deref() == Some(binding.identity().agent_session_id().as_str())
             && record.parent.as_deref() == expected
             && same_cwd(record, binding)
     }

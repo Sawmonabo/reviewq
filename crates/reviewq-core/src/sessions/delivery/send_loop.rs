@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, GitSha, RunId, SessionKey, SubmissionId};
 use tokio::time::Instant;
 
@@ -7,7 +8,6 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::identity::SessionTarget;
 use crate::retry::until_recorded;
-use crate::sessions::identity::HostProvider;
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::{self, ReadinessBinding, ReadinessRequirements};
 use crate::sessions::{
@@ -43,7 +43,7 @@ pub struct FollowupResume {
 
 impl FollowupResume {
     pub fn thread(&self) -> &AgentSessionId {
-        self.claim.target.binding().identity().native_id()
+        self.claim.target.binding().identity().agent_session_id()
     }
 
     pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
@@ -141,11 +141,11 @@ impl DispatchGuard {
 /// `direct_send` part or reads whether it started a turn, and records the outcome.
 pub async fn deliver_one(
     core: Core,
-    agent: HostProvider,
+    agent: ProviderId,
     candidate: RecoverableDelivery,
 ) -> Result<(), Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
-    let registered = core.providers()?.agents().get(agent)?;
+    let registered = core.providers()?.agents().get(&agent)?;
     let host = registered.provider.direct_send().ok_or(Error::Internal)?;
     let Some(claim) = core
         .sessions()
@@ -262,24 +262,26 @@ impl Sessions<'_> {
     /// State is a hint; dispatch must first confirm queued state and acquire a fence.
     pub async fn recoverable_deliveries(
         &self,
-        provider: HostProvider,
+        provider: &ProviderId,
         after: Option<DeliveryRecoveryCursor>,
         limit: u16,
     ) -> Result<Vec<RecoverableDelivery>, Error> {
         if !(1..=MAX_RECOVERY_LIMIT).contains(&limit) {
             return Err(Error::InvalidRequest);
         }
+        let provider = provider.clone();
         self.core
             .store()
-            .read(move |tx| super::recoverable(tx, provider, after, limit))
+            .read(move |tx| super::recoverable(tx, &provider, after, limit))
             .await
     }
 
     /// Earliest durable due time, including work whose backoff has not elapsed.
-    pub async fn next_delivery_due(&self, provider: HostProvider) -> Result<Option<i64>, Error> {
+    pub async fn next_delivery_due(&self, provider: &ProviderId) -> Result<Option<i64>, Error> {
+        let provider = provider.clone();
         self.core
             .store()
-            .read(move |tx| super::next_due(tx, provider))
+            .read(move |tx| super::next_due(tx, &provider))
             .await
     }
 
@@ -349,10 +351,23 @@ impl Sessions<'_> {
         claim: DeliveryClaim,
         pending_threads: Vec<AgentSessionId>,
     ) -> Result<(), Error> {
+        let followups = self
+            .core
+            .providers()?
+            .agents()
+            .get(claim.target.binding().identity().provider())?
+            .descriptor()
+            .capabilities
+            .followups;
         self.core
             .store()
             .write(move |tx| {
-                readiness::authorize_followup_dispatch(tx, claim.clone(), pending_threads)?;
+                readiness::authorize_followup_dispatch(
+                    tx,
+                    claim.clone(),
+                    pending_threads,
+                    followups,
+                )?;
                 super::mark_sent(tx, &claim)
             })
             .await

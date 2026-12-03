@@ -3,15 +3,15 @@
 
 use futures_util::future::BoxFuture;
 
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::services::SessionCallbacks;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::subagents::record_reported_subagent;
 use crate::{Core, Error};
 
 impl SessionCallbacks for Core {
-    fn pending_claude_launch(
+    fn pending_launch(
         &self,
-        context: crate::sessions::ClaudeContext,
+        context: crate::sessions::HookContext,
     ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             self.store()

@@ -2,7 +2,7 @@
 //! pages before and after it; the page read, from a cursor or around one item.
 
 use reviewq_protocol::api::transcripts::{Direction, TranscriptToolState};
-use reviewq_protocol::ids::{DeliveryId, InputId, RunId, SessionKey, TurnId};
+use reviewq_protocol::ids::{DeliveryId, InputId, RunId, SessionKey, TranscriptItemId, TurnId};
 
 use super::Transcripts;
 use super::content::ContentReference;
@@ -374,6 +374,8 @@ async fn around_page(
     anchor: Option<(String, Bookmark)>,
     limit: u16,
 ) -> Result<VisiblePage, Error> {
+    // The agent's live reader names items by their visible identity.
+    let item = TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal)?;
     if let Some((generation, Bookmark::Live(position))) = anchor.as_ref() {
         if transcripts
             .files()
@@ -388,7 +390,7 @@ async fn around_page(
             .ok_or(Error::Unavailable)?
             .around(
                 session,
-                id.clone(),
+                item,
                 Some((position.clone(), generation.clone())),
                 limit,
             )
@@ -415,6 +417,6 @@ async fn around_page(
     transcripts
         .live()?
         .ok_or(Error::Unavailable)?
-        .around(session, id.clone(), None, limit)
+        .around(session, item, None, limit)
         .await
 }

@@ -17,12 +17,12 @@ use super::evidence::publication_observation;
 use super::{Action, ActionWork, Actions, PublicationEvidence, TargetObservation, by_id, current};
 use crate::events::{Snapshot, snapshot};
 use crate::notifications::{Observation, record_notification};
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
 use crate::rows::{parse, text};
 use crate::sessions::MessageBody;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::presence::presence_unknown;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{

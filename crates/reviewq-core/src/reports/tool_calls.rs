@@ -3,6 +3,7 @@
 
 use reviewq_protocol::api::followups::NextAction;
 use reviewq_protocol::api::reports::{DiscussionAssessment, PassKind};
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{AgentSessionId, DiscussionId, FindingId, RunId};
 use reviewq_protocol::tools::Tool;
@@ -15,12 +16,11 @@ use crate::Error;
 use crate::providers::agents::provider::ToolCaller;
 use crate::reports::{HoldReceipt, NoteKey, RecordReceipt};
 use crate::rows::{parse, stored};
-use crate::sessions::identity::HostProvider;
 
 /// The runs that accepted a tool call from `session`, a session of `provider`: at most two.
 pub fn runs_called_from(
     db: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
     session: &AgentSessionId,
 ) -> Result<Vec<RunId>, Error> {
     let mut statement = db.prepare_cached(

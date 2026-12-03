@@ -11,7 +11,6 @@ use std::sync::atomic::AtomicBool;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::json::{ID_BYTES, NameBudget, invalid, object, string};
 use reviewq_core::transcripts::file::locate::{IdentityRecord, same_cwd};
@@ -25,6 +24,8 @@ use reviewq_protocol::ids::{AgentSessionId, InputId};
 use struson::reader::{JsonReader, JsonStreamReader};
 
 use questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
+
+use crate::providers::claude::descriptor::DESCRIPTOR;
 
 pub(crate) mod locate;
 pub(crate) mod prompt;
@@ -40,8 +41,8 @@ pub(crate) static CLAUDE: ClaudeFormat = ClaudeFormat;
 pub(crate) struct ClaudeFormat;
 
 impl TranscriptFormat for ClaudeFormat {
-    fn agent(&self) -> HostProvider {
-        HostProvider::Claude
+    fn agent(&self) -> &'static str {
+        DESCRIPTOR.id
     }
 
     fn layout(&self) -> FileLayout {
@@ -89,7 +90,7 @@ impl TranscriptFormat for ClaudeFormat {
         binding: &AgentBinding,
         parent: Option<&TranscriptParent>,
     ) -> bool {
-        let id = binding.identity().native_id().as_str();
+        let id = binding.identity().agent_session_id().as_str();
         match parent {
             Some(parent) => {
                 record.sidechain

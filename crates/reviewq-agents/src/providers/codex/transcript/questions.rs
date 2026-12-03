@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::request_id;
 use reviewq_core::sessions::{
     ObservedAgentQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey,
@@ -22,6 +21,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::CODEX;
+use crate::providers::codex::descriptor::DESCRIPTOR;
 use crate::providers::codex::questions::{ASYNC_FORM_BYTES, AsyncQuestions};
 use parts::{QUESTION_TURN_BYTES, bind_question_turn};
 
@@ -558,7 +558,7 @@ fn raw_record(
 }
 
 fn event(bytes: &[u8], source: &FileSource, marker: &[u8]) -> Option<Row> {
-    if source.format.agent() != HostProvider::Codex
+    if source.format.agent() != DESCRIPTOR.id
         || !bytes.windows(marker.len()).any(|bytes| bytes == marker)
     {
         return None;

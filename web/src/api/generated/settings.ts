@@ -3,8 +3,7 @@
  * Do not edit it by hand.
  */
 
-import type {EventCursor, PageCursor, ProjectId, ResourceId, Revision} from "./ids";
-import type {HostProviderDto} from "./sessions";
+import type {EventCursor, PageCursor, ProjectId, ProviderId, ResourceId, Revision} from "./ids";
 
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -168,7 +167,7 @@ export interface CatalogResult {
 export interface CheckoutSkills {
   checkout: string;
   projectId: ProjectId;
-  provider: HostProviderDto;
+  provider: ProviderId;
   settingsRevision: Revision;
   skills: Skill[];
   [k: string]: unknown;
@@ -182,7 +181,7 @@ export interface CheckoutSkillsRequest {
   expectedRevision: Revision;
   gitlab: GitlabDraft;
   projectId: ProjectId;
-  provider: HostProviderDto;
+  provider: ProviderId;
   token: TokenInput;
 }
 /**

@@ -19,7 +19,6 @@ use crate::providers::git_hosting::descriptor::GitHostingDescriptor;
 use crate::providers::git_hosting::registry::GitHostingRegistry;
 use crate::providers::issue_trackers::descriptor::IssueTrackerDescriptor;
 use crate::providers::issue_trackers::registry::IssueTrackerRegistry;
-use crate::sessions::identity::HostProvider;
 use crate::{Error, Result};
 
 pub mod agents;
@@ -96,7 +95,7 @@ impl Registries {
     }
 
     /// The format of `agent`'s own transcript files, whether or not the agent is set up here.
-    pub fn transcript_format(&self, agent: HostProvider) -> Result<&'static dyn TranscriptFormat> {
+    pub fn transcript_format(&self, agent: &ProviderId) -> Result<&'static dyn TranscriptFormat> {
         Ok(self.agents.get(agent)?.provider.transcript())
     }
 
@@ -177,6 +176,7 @@ pub fn tool_names<'a>(
         answers_by_tool: answering(QuestionAnswers::Pending),
         answers_elsewhere: answering(QuestionAnswers::Held),
         note_id: host.note_id,
+        agents: agents.iter().map(|agent| agent.id.to_owned()).collect(),
     })
 }
 

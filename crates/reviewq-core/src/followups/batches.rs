@@ -21,10 +21,10 @@ use super::checks::{
 };
 use super::observations::transfer;
 use crate::Error;
+use crate::providers::agents::identity::LeadTarget;
 use crate::reports::passes::open_for_batch;
 use crate::rows::{parse, stored};
 use crate::sessions::DeliveryOutcome;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{MessageAdmission, ReadinessBinding};
 use crate::settings;

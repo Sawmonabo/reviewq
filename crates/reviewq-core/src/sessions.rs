@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use reviewq_protocol::ids::AgentSessionId;
+use reviewq_protocol::ids::{AgentSessionId, ProviderId};
 use reviewq_store::events::Topic;
 use reviewq_store::{Schema, SqlFunctions};
 use reviewq_utils::fs::AbsolutePath;
@@ -46,7 +46,6 @@ pub(crate) use linking::{ReadScope, authorize_run, scope, session_in_run};
 
 mod callbacks;
 mod delivery;
-pub mod identity;
 pub mod interrupt;
 pub(crate) mod linking;
 pub mod messages;
@@ -101,9 +100,10 @@ impl Core {
     }
 }
 
-/// The session a Claude Code hook names: its ID, its home folder, its folder and, when the
-/// hook names it, its transcript.
-pub struct ClaudeContext {
+/// The session an agent's hook names: its agent, its ID, its home folder, its folder and, when
+/// the hook names it, its transcript.
+pub struct HookContext {
+    pub provider: ProviderId,
     pub session_id: AgentSessionId,
     pub agent_home: AbsolutePath,
     pub cwd: AbsolutePath,

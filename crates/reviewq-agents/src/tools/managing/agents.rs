@@ -394,6 +394,8 @@ pub(super) async fn start(
     until: Instant,
 ) -> Result<Value> {
     let core = services.core;
+    // The agent is checked against the registry first, as the browser's launch checks it.
+    core.providers()?.agents().get(&args.provider)?;
     let canonical = serde_json::to_vec(&args).map_err(|_| Error::Internal)?;
     let digest: [u8; 32] = Sha256::digest(canonical).into();
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
@@ -505,7 +507,7 @@ async fn message_output(
     let target = receipt.value.target.clone();
     let companion = services
         .core
-        .claude_companion_available(actor, target.clone())
+        .presence_live(actor, target.clone())
         .await?
         .map(|available| json!({"available": available}));
     Ok(json!({

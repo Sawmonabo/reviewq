@@ -17,7 +17,6 @@ use super::source::SourceAnchor;
 use crate::actor::Actor;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::AgentProvider;
-use crate::sessions::identity::HostProvider;
 use crate::{Core, Error};
 
 type SourceKey = (RunId, SessionKey);
@@ -323,8 +322,14 @@ async fn run(
     publish: watch::Sender<Option<Update>>,
     fragments: broadcast::Sender<Arc<Fragment>>,
 ) {
+    // Only the live agent's own sessions are read live.
     let host = live_agent
         .as_deref()
+        .filter(|agent| {
+            agent
+                .descriptor()
+                .owns(session.binding.identity().provider())
+        })
         .and_then(AgentProvider::live_transcript);
     let mut previous: Option<SourceAnchor> = None;
     let mut last_live: Option<LiveStamp> = None;
@@ -349,10 +354,7 @@ async fn run(
                     stamp.reset || last_live.is_some(),
                 )
             }
-            Ok(None)
-                if session.binding.identity().provider() == HostProvider::Codex
-                    && host.is_some() =>
-            {
+            Ok(None) if host.is_some() => {
                 match host
                     .as_ref()
                     .expect("matched host")
@@ -458,7 +460,6 @@ async fn run(
         if availability == StreamAvailability::Available
             && live.is_none()
             && let Some(host) = host.as_ref()
-            && session.binding.identity().provider() == HostProvider::Codex
             && tokio::time::Instant::now() >= retry_live
             && let Some(generation) = selected_generation
         {

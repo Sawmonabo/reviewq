@@ -11,9 +11,9 @@ use super::{
     recoverable_label, registered_lead, send_authorized,
 };
 use crate::Error;
-use crate::sessions::identity::HostProvider;
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
+use crate::sessions::session_state::sends_directly;
 
 pub(in crate::sessions) fn claim(
     tx: &mut WriteTransaction<'_>,
@@ -63,7 +63,7 @@ pub(in crate::sessions) fn claim(
                     [delivery_id.as_str()],
                 )?;
                 if let Some(guard) = &guard {
-                    outcome::advance(
+                    outcome::advance_owner(
                         tx,
                         &target,
                         &delivery.receipt.submission_id,
@@ -90,10 +90,10 @@ pub(in crate::sessions) fn claim(
                 dispatch_work(tx, &delivery, target.target())?,
             )
         }
-        // A Codex attempt cut off before its send was authorized sent nothing, as after a
-        // restart, so it is dispatched again rather than read back.
+        // An attempt ReviewQ sends itself that was cut off before its send was authorized sent
+        // nothing, as after a restart, so it is dispatched again rather than read back.
         RecoverableDeliveryState::Dispatching
-            if target.binding().identity().provider() == HostProvider::Codex
+            if sends_directly(tx, target.session_key().as_str())?
                 && !send_authorized(tx, &delivery_id)? =>
         {
             (

@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LAUNCH_WAIT;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{DeliveryId, ReviewId, SubmissionId};
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 
@@ -26,9 +27,9 @@ use super::progress::{LaunchOutcome, LaunchStart};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{AgentProvider, SessionProof};
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::{HostProvider, LeadTarget};
 
 pub(super) mod pending;
 mod retry;
@@ -50,11 +51,10 @@ const FAILURES_KEPT: usize = 256;
 const LONGEST_WAIT_MS: i64 = LAUNCH_WAIT.as_millis() as i64;
 
 /// What a launch that failed for a passing reason waits out, as far as the step that failed
-/// tells: its agent host, GitLab, or ReviewQ itself being busy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// tells: a provider, its agent or the Git hosting provider, or ReviewQ itself being busy.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WaitCause {
-    Host(HostProvider),
-    GitLab,
+    Provider(ProviderId),
     ReviewQ,
 }
 
@@ -120,7 +120,7 @@ pub(super) trait LaunchStore: Send + Sync {
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>>;
 
-    fn confirm_claude_launch(
+    fn confirm_job_launch(
         &self,
         actor: Actor,
         review: ReviewId,
@@ -340,7 +340,7 @@ impl LaunchQueue {
         &self,
         store: Arc<dyn LaunchStore>,
         agent: Arc<dyn AgentProvider>,
-        provider: HostProvider,
+        provider: ProviderId,
         actor: Actor,
         request: LaunchRequest,
         prepare: impl Fn() -> F + Send + Sync + 'static,
@@ -361,6 +361,12 @@ impl LaunchQueue {
         tokio::spawn(async move { line.admit(launch, prepare).await })
             .await
             .map_err(|_| Error::Internal)?
+    }
+
+    /// Names the agent `provider` `name` in what its breaker logs; a launch entered before
+    /// then names it by its ID.
+    pub(super) fn name_agent(&self, provider: &ProviderId, name: &'static str) {
+        self.breakers.breaker(provider, Some(name));
     }
 
     async fn admit<F>(
@@ -421,7 +427,7 @@ impl LaunchQueue {
                 own: false,
             }));
         }
-        let held = self.breakers.cause(launch.provider);
+        let held = self.breakers.cause(&launch.provider);
         let slot = match held {
             Some(_) => Slot::Breaker,
             None => match Slot::ask(&self.slots) {

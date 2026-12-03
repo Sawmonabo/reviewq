@@ -6,6 +6,7 @@ use std::hash::Hash;
 use std::os::unix::ffi::OsStrExt;
 
 use reviewq_protocol::api::settings::{self as dto, BoardSelection, BoardType};
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::ResourceId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{BoardId, FilterId, ProjectId, StatusId, UserId};
@@ -28,7 +29,6 @@ use crate::providers::git_hosting::reviews::ConfiguredProject;
 use crate::providers::ids::ProviderIds;
 use crate::providers::issue_trackers::provider::{BoardScope, IssueTrackerIdKind};
 use crate::rows::{parsed, parsed_optional};
-use crate::sessions::identity::HostProvider;
 use crate::{Core, Error, queue, rows, settings};
 
 pub const MAX_CONFIGURED_BOARDS: usize = 128;
@@ -103,6 +103,34 @@ pub struct BoardSelectionDraft {
 pub struct DefaultSkills {
     pub codex: Option<NativeSkill>,
     pub claude: Option<NativeSkill>,
+}
+
+impl DefaultSkills {
+    /// The skill `agent`'s launches start with when none is chosen.
+    pub fn get(&self, agent: &ProviderId) -> Option<&NativeSkill> {
+        self.slots()
+            .into_iter()
+            .find(|(id, _)| *id == agent.as_str())
+            .and_then(|(_, skill)| skill)
+    }
+
+    /// Each slot with the ID of the agent it is for. The settings keep one slot per agent by
+    /// name until they hold one entry per agent ID.
+    fn slots(&self) -> [(&'static str, Option<&NativeSkill>); 2] {
+        [
+            ("codex", self.codex.as_ref()),
+            ("claude", self.claude.as_ref()),
+        ]
+    }
+
+    /// The slot of the agent whose ID is `agent`.
+    fn slot_mut(&mut self, agent: &str) -> Option<&mut Option<NativeSkill>> {
+        match agent {
+            "codex" => Some(&mut self.codex),
+            "claude" => Some(&mut self.claude),
+            _ => None,
+        }
+    }
 }
 
 /// A subset of the already verified workspace. Only the local proof builds this value.
@@ -416,15 +444,12 @@ pub(super) fn replace(db: &Database, origin: &str, scope: WorkspaceScope) -> Res
              VALUES (?1,?2,?3,?4,?5)",
             params![id, repo.path, checkout, common, selection],
         )?;
-        for (agent, skill) in [
-            (HostProvider::Codex, repo.default_skills.codex.as_ref()),
-            (HostProvider::Claude, repo.default_skills.claude.as_ref()),
-        ] {
+        for (agent, skill) in repo.default_skills.slots() {
             if let Some(skill) = skill {
                 db.execute(
                     "INSERT INTO settings_repository_skills(project_id,provider,skill,skill_path)
                      VALUES (?1,?2,?3,?4)",
-                    params![id, agent.as_str(), skill.name, bytes(&skill.path)],
+                    params![id, agent, skill.name, bytes(&skill.path)],
                 )?;
             }
         }
@@ -683,11 +708,9 @@ fn read_skills(db: &Database) -> Result<HashMap<ProjectId, DefaultSkills>, Error
     let mut skills = HashMap::<ProjectId, DefaultSkills>::new();
     while let Some(row) = rows.next()? {
         let repository = skills.entry(parsed(row, 0)?).or_default();
-        let slot = match row.get::<_, String>(1)?.parse::<HostProvider>() {
-            Ok(HostProvider::Codex) => &mut repository.codex,
-            Ok(HostProvider::Claude) => &mut repository.claude,
-            Err(_) => return Err(Error::Internal),
-        };
+        let slot = repository
+            .slot_mut(rows::text(row, 1)?)
+            .ok_or(Error::Internal)?;
         *slot = Some(NativeSkill {
             name: row.get(2)?,
             path: rows::path(row.get(3)?)?,

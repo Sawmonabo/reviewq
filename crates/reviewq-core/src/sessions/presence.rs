@@ -38,11 +38,11 @@ pub use facts::{PresenceGeneration, ProofFacts, StoredPresence, proof_facts, sto
 
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::services::{AgentStore, Presence};
 use crate::queue;
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::{allow_target, ensure_lead};
 use crate::sessions::session_state::{activity_columns, record_session_state};
 use crate::sessions::turns::record_turn;
@@ -293,7 +293,7 @@ impl Presence for Core {
         })
     }
 
-    fn claude_companion_available(
+    fn presence_live(
         &self,
         actor: Actor,
         target: SessionTarget,
@@ -555,7 +555,7 @@ fn heartbeat(
         if let Some((kind, native_ref)) = kind
             && let Some(id) = crate::notifications::record_agent_attention(
                 db,
-                HostProvider::Claude,
+                lead.binding().identity().provider(),
                 lead.target(),
                 crate::notifications::NativeOccurrence {
                     kind,
@@ -696,7 +696,7 @@ fn permission_alert(
     };
     crate::notifications::record_agent_attention(
         db,
-        crate::sessions::identity::HostProvider::Claude,
+        lead.binding().identity().provider(),
         lead.target(),
         occurrence,
     )

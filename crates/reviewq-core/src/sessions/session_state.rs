@@ -5,9 +5,9 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
-use crate::providers::agents::capabilities::Metadata;
+use crate::providers::agents::capabilities::{Delivery, Metadata};
+use crate::providers::agents::registry::RegisteredAgent;
 use crate::reports::passes::{lead_started, mark_started};
-use crate::sessions::identity::HostProvider;
 
 /// Bounded presentation facts observed from the exact native session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -55,20 +55,51 @@ pub(crate) struct SessionFacts {
     pub(crate) run_activity_holds_messages: bool,
 }
 
-/// The stored facts of `provider`'s sessions. The one place that knows them until the agent
-/// registry carries them in each agent's descriptor.
-pub(crate) fn session_facts(provider: HostProvider) -> SessionFacts {
-    match provider {
-        HostProvider::Codex => SessionFacts {
-            delivery: "direct",
-            reports_presence: false,
-            run_activity_holds_messages: true,
-        },
-        HostProvider::Claude => SessionFacts {
-            delivery: "polling",
-            reports_presence: true,
-            run_activity_holds_messages: false,
-        },
+/// Whether ReviewQ sends messages to the session `key` itself, as its stored facts say.
+pub(crate) fn sends_directly(db: &Connection, key: &str) -> Result<bool, Error> {
+    Ok(db
+        .prepare_cached("SELECT delivery='direct' FROM sessions WHERE session_key=?1")?
+        .query_row([key], |row| row.get(0))?)
+}
+
+impl SessionFacts {
+    /// The facts the session `key` keeps, which its subagents share.
+    pub(crate) fn stored(db: &Connection, key: &str) -> Result<Self, Error> {
+        let (delivery, reports_presence, run_activity_holds_messages): (String, bool, bool) = db
+            .prepare_cached(
+                "SELECT delivery,reports_presence,run_activity_holds_messages
+                 FROM sessions WHERE session_key=?1",
+            )?
+            .query_row([key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let delivery = [Delivery::Direct, Delivery::Polling]
+            .into_iter()
+            .map(delivery_label)
+            .find(|label| *label == delivery)
+            .ok_or(Error::Internal)?;
+        Ok(Self {
+            delivery,
+            reports_presence,
+            run_activity_holds_messages,
+        })
+    }
+
+    /// The stored facts of `agent`'s sessions: how messages reach it, as the registry set it,
+    /// and two of its declared capabilities.
+    pub(crate) fn of(agent: &RegisteredAgent) -> Self {
+        let capabilities = &agent.descriptor().capabilities;
+        Self {
+            delivery: delivery_label(agent.delivery),
+            reports_presence: capabilities.reports_presence,
+            run_activity_holds_messages: capabilities.run_activity_holds_messages,
+        }
+    }
+}
+
+/// How a session's row stores the way messages reach it.
+fn delivery_label(delivery: Delivery) -> &'static str {
+    match delivery {
+        Delivery::Direct => "direct",
+        Delivery::Polling => "polling",
     }
 }
 

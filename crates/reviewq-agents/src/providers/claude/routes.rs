@@ -10,13 +10,13 @@ use std::sync::{Arc, LazyLock, Weak};
 use futures_util::future::BoxFuture;
 use http::HeaderValue;
 use reviewq_core::actor::Actor;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::routes::{
     HeaderMap, Method, Route, RouteAccess, RouteHandler, RouteRequest, reply,
 };
 use reviewq_core::providers::agents::services::{AgentStore, SessionCallbacks, ToolDispatch};
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
-use reviewq_core::sessions::{ClaudeContext, link_proven};
+use reviewq_core::sessions::{HookContext, link_proven};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_core::{Core, Error, Result, WeakCore};
 use reviewq_protocol::api::queue::ReviewSelection;
@@ -31,6 +31,7 @@ use tokio::sync::watch;
 
 use crate::link::{Linked, protocol};
 use crate::providers::claude::Claude;
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::plugin_sessions::PluginProof;
 use crate::tools::reviewing::MAX_TOOL_BODY_BYTES;
 
@@ -149,8 +150,7 @@ impl ClaudeRoutes<'_> {
             Err(error) => return Err(error),
         };
         let registration = registered.and_then(|value| value.value.as_ref().map(selection));
-        let pending_launch =
-            registration.is_none() && self.core.pending_claude_launch(context).await?;
+        let pending_launch = registration.is_none() && self.core.pending_launch(context).await?;
         reply(&Registration {
             protocol_version: 1,
             registration,
@@ -165,7 +165,7 @@ impl ClaudeRoutes<'_> {
     async fn registered_lead(
         &self,
         command: &ClaudeCommand,
-    ) -> Result<(LeadTarget, ClaudeContext, AgentBinding)> {
+    ) -> Result<(LeadTarget, HookContext, AgentBinding)> {
         if command.protocol_version != 1 {
             return Err(Error::PreconditionFailed);
         }
@@ -175,7 +175,7 @@ impl ClaudeRoutes<'_> {
         let context = command.context()?;
         let binding = AgentBinding::new(
             AgentIdentity::new(
-                HostProvider::Claude,
+                context.provider.clone(),
                 context.agent_home.clone(),
                 context.session_id.clone(),
             ),
@@ -237,8 +237,9 @@ struct ClaudeCommand {
 }
 
 impl ClaudeCommand {
-    fn context(&self) -> Result<ClaudeContext> {
-        Ok(ClaudeContext {
+    fn context(&self) -> Result<HookContext> {
+        Ok(HookContext {
+            provider: DESCRIPTOR.provider_id()?,
             session_id: parse(&self.session_id)?,
             agent_home: absolute(self.agent_home.clone())?,
             cwd: absolute(self.cwd.clone())?,

@@ -180,7 +180,12 @@ impl Codex {
     /// The observation carries no thread data, so the stored name, status and start time stay.
     /// Otherwise the read fails and nothing is stored.
     async fn without_daemon(&self, target: TrackedSession) -> Result<Option<Attention>, Error> {
-        let thread = target.session.binding.identity().native_id().as_str();
+        let thread = target
+            .session
+            .binding
+            .identity()
+            .agent_session_id()
+            .as_str();
         if matches!(self.connection.reach(), Reach::Bound(_)) {
             return Err(Error::Unavailable);
         }

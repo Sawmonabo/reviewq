@@ -10,7 +10,6 @@ use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::capabilities::ToolTransport;
 use reviewq_core::providers::agents::provider::CallerClaim;
 use reviewq_core::providers::agents::registry::RegisteredAgent;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::tools::managing::MAX_MANAGEMENT_RESULT_BYTES;
 use reviewq_protocol::tools::{self, MAX_TOOL_RESULT_BYTES, TOOLS, ToolGroup, ToolNames};
@@ -85,17 +84,11 @@ impl Server {
     ) -> Result<CallToolResult, Error> {
         let core = self.dispatcher.core();
         let agent = mcp_agent(core)?;
-        let provider = agent
-            .provider
-            .descriptor()
-            .id
-            .parse::<HostProvider>()
-            .map_err(|_| Error::Internal)?;
         let caller = agent
             .provider
             .sessions()
             .read_caller(CallerClaim::Mcp(meta.0.0))?;
-        let result = reviewing::call(core, provider, caller, tool, &Value::Object(input)).await?;
+        let result = reviewing::call(core, &agent.id, caller, tool, &Value::Object(input)).await?;
         reviewing_result(&result)
     }
 }

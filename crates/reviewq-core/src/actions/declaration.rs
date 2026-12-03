@@ -20,10 +20,10 @@ use uuid::Uuid;
 
 use super::{Action, Actions, by_id, confirms_prior_target, emit, project, verified_lead};
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::pending_agent_input;
 use crate::sessions::run_lead;
 use crate::{Core, Error, settings};

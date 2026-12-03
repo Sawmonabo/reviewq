@@ -5,14 +5,13 @@
 use std::path::{Path, PathBuf};
 
 use reviewq_platform::terminal::open_in_windows_terminal;
-use reviewq_protocol::api::sessions::{HostProviderDto, TerminalHandoff, TerminalResult};
+use reviewq_protocol::api::sessions::{TerminalHandoff, TerminalResult};
 use reviewq_protocol::ids::{ResourceId, RunId, SessionKey};
 
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::sessions::Sessions;
-use crate::sessions::identity::HostProvider;
 use crate::transcripts::TranscriptSession;
 
 /// An agent's program and home folder as configured, which each hand-off resolves again, so
@@ -36,7 +35,7 @@ impl TerminalProgram {
         let home = tokio::fs::canonicalize(&self.home)
             .await
             .map_err(|_| Error::Unavailable)?;
-        if home != session.binding.identity().profile().as_path() {
+        if home != session.binding.identity().agent_home().as_path() {
             return Ok(Err(TerminalHandoff::ConfigureProvider));
         }
         let Ok(executable) = tokio::fs::canonicalize(&self.executable).await else {
@@ -117,12 +116,9 @@ impl Sessions<'_> {
             .session(actor, run.clone(), session.clone())
             .await?;
         let identity = found.value.binding.identity();
-        let provider = match identity.provider() {
-            HostProvider::Codex => HostProviderDto::Codex,
-            HostProvider::Claude => HostProviderDto::Claude,
-        };
+        let provider = identity.provider().clone();
         let agent_session_id =
-            ResourceId::new(identity.native_id().as_str()).map_err(|_| Error::Internal)?;
+            ResourceId::new(identity.agent_session_id().as_str()).map_err(|_| Error::Internal)?;
         let handoff = self.handoff(&found.value, open).await?;
         Ok(Snapshot {
             value: TerminalResult {
@@ -152,7 +148,7 @@ impl Sessions<'_> {
             return Ok(TerminalHandoff::RestoreCheckout);
         }
         let identity = session.binding.identity();
-        let id = identity.native_id().as_str();
+        let id = identity.agent_session_id().as_str();
         if !uuid::Uuid::parse_str(id)
             .is_ok_and(|value| !value.is_nil() && value.hyphenated().to_string() == id)
         {

@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::Error;
 use reviewq_core::actions::{DECLARE, RECONCILE};
-use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::reply::Success;
 

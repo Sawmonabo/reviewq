@@ -7,6 +7,7 @@ use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, ReviewId, RunId, SessionKey, SubmissionId,
@@ -28,12 +29,14 @@ use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::providers::agents::capabilities::{LaunchConfirmation, Metadata};
+use crate::providers::agents::capabilities::LaunchConfirmation;
+use crate::providers::agents::descriptor::AgentDescriptor;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::SessionProof;
 use crate::rows::parse;
-use crate::sessions::identity::{HostProvider, LeadTarget};
-use crate::sessions::linking::metadata_told;
-use crate::sessions::{ClaudeContext, ObservedInput, RegisterLead};
+use crate::sessions::linking::lead_terms;
+use crate::sessions::session_state::SessionFacts;
+use crate::sessions::{HookContext, ObservedInput, RegisterLead};
 use crate::settings;
 
 /// An attempt that never reached the agent: a first turn is sent only once its run is
@@ -92,7 +95,7 @@ pub struct LaunchReceipt {
     /// The attempt's checkout, read with `agent_home`.
     pub checkout: Option<AbsolutePath>,
     pub observed_input: Option<ObservedInput>,
-    pub provider: HostProvider,
+    pub provider: ProviderId,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -161,7 +164,7 @@ impl LaunchStore for Core {
             let needs_turn = self
                 .providers()?
                 .agents()
-                .get(input.provider)?
+                .get(&input.provider)?
                 .provider
                 .descriptor()
                 .capabilities
@@ -269,7 +272,7 @@ impl LaunchStore for Core {
                     // The agent identity columns remain empty until roster readback.
                     let changed = tx.execute(
                         "UPDATE launch_attempts SET agent_locator=json(?3)
-                     WHERE id=?1 AND actor=?2 AND provider='claude' AND state='pending'
+                     WHERE id=?1 AND actor=?2 AND needs_turn=0 AND state='pending'
                        AND (agent_locator IS NULL OR (
                          json_extract(agent_locator,'$.agent_home')=json_extract(?3,'$.agent_home')
                          AND json_extract(agent_locator,'$.name')=json_extract(?3,'$.name')
@@ -311,7 +314,7 @@ impl LaunchStore for Core {
                        AND (agent_id IS NULL OR (agent_id=?3 AND agent_home=?2))
                        AND (?10 IS NULL OR agent_job_id IS NULL OR agent_job_id=?10)",
                     params![
-                        id.as_str(), bytes(native.profile()), native.native_id().as_str(),
+                        id.as_str(), bytes(native.agent_home()), native.agent_session_id().as_str(),
                         settings.as_ref().map(|settings| &settings.model),
                         settings.as_ref().and_then(|settings| settings.effort.as_deref()), unix_millis().ok_or(Error::Internal)?,
                         issuer.as_slice(), native.provider().as_str(), bytes(binding.cwd()),
@@ -360,17 +363,17 @@ impl LaunchStore for Core {
         Box::pin(async move {
             self.record_launch_native(actor.clone(), id.clone(), proof.clone(), None, settings)
                 .await?;
-            let told = metadata_told(self, proof.binding.identity().provider())?;
+            let terms = lead_terms(self, proof.binding.identity().provider())?;
             self.store()
                 .write(move |tx| {
                     let bound = check(tx, &actor, &id)?;
-                    register_bound(tx, actor, &id, bound, proof, told)
+                    register_bound(tx, actor, &id, bound, proof, terms)
                 })
                 .await
         })
     }
 
-    fn confirm_claude_launch(
+    fn confirm_job_launch(
         &self,
         actor: Actor,
         review: ReviewId,
@@ -380,7 +383,7 @@ impl LaunchStore for Core {
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         Box::pin(async move {
             validate_job(&job)?;
-            let told = metadata_told(self, proof.binding.identity().provider())?;
+            let terms = lead_terms(self, proof.binding.identity().provider())?;
             self.store().write(move |tx| {
                 let stored = previous(tx, &actor, Some(&review), &submission, None)?
                     .ok_or(Error::NotFound)?;
@@ -389,10 +392,10 @@ impl LaunchStore for Core {
                 let (Some(home), Some(checkout)) = (&value.agent_home, &value.checkout) else {
                     return Err(Error::Conflict);
                 };
-                if native.provider() != value.provider
-                    || native.profile() != home
+                if native.provider() != &value.provider
+                    || native.agent_home() != home
                     || proof.binding.cwd() != checkout
-                    || value.native.as_ref().is_some_and(|expected| expected != native.native_id())
+                    || value.native.as_ref().is_some_and(|expected| expected != native.agent_session_id())
                     || value.job.as_ref().is_some_and(|expected| expected != &job)
                 {
                     return Err(Error::Conflict);
@@ -401,8 +404,8 @@ impl LaunchStore for Core {
                     return Ok(Snapshot { cursor: stored.cursor, value });
                 }
                 let claimed: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider='claude' AND agent_home=?2 AND agent_id=?3)",
-                    params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str()],
+                    "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider=?4 AND agent_home=?2 AND agent_id=?3)",
+                    params![value.id.as_str(), bytes(native.agent_home()), native.agent_session_id().as_str(), native.provider().as_str()],
                     |row| row.get(0),
                 )?;
                 if claimed {
@@ -411,12 +414,12 @@ impl LaunchStore for Core {
                 // The provider already created this job. Reconcile the old attempt even
                 // if its original MR head or settings changed after launch.
                 let settings = settings::revision(tx)?;
-                register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof, told)?;
+                register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof, terms)?;
                 let time = unix_millis().ok_or(Error::Internal)?;
                 tx.execute(
                     "UPDATE launch_attempts SET state='confirmed',agent_home=?2,agent_id=?3,agent_job_id=?4,
                       updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
-                    params![value.id.as_str(), bytes(native.profile()), native.native_id().as_str(), job, time],
+                    params![value.id.as_str(), bytes(native.agent_home()), native.agent_session_id().as_str(), job, time],
                 )?;
                 crate::reports::passes::open_for_launch(tx, value.id.as_str(), time)?;
                 crate::events::record(tx, &[ResourceKey::Review(Some(review))])?;
@@ -573,9 +576,9 @@ impl LaunchStore for Core {
     }
 }
 
-/// Whether a launch made in the last 30 seconds, in the context's folder and home folder, may
-/// still become the context's session.
-pub(crate) fn pending_launches(db: &Connection, context: &ClaudeContext) -> Result<bool, Error> {
+/// Whether a launch of the context's agent made in the last 30 seconds, in the context's folder
+/// and home folder, may still become the context's session.
+pub(crate) fn pending_launches(db: &Connection, context: &HookContext) -> Result<bool, Error> {
     let profile = context.agent_home.as_path().as_os_str().as_bytes();
     let reserved_profile = serde_json::to_string(profile).map_err(|_| Error::Internal)?;
     // The provisional hint only drives the companion's bounded startup retries.
@@ -584,13 +587,13 @@ pub(crate) fn pending_launches(db: &Connection, context: &ClaudeContext) -> Resu
         "SELECT EXISTS(
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
                        JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
-                       WHERE l.provider='claude' AND l.checkout=?2 AND l.created_at_ms>?3
+                       WHERE l.provider=?6 AND l.checkout=?2 AND l.created_at_ms>?3
                          AND l.agent_id=?1 AND l.agent_home=?4 AND l.state IN ('pending','confirmed','uncertain')
                        UNION ALL
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
                        JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
                        JOIN settings_repositories b ON b.project_id=r.project_id AND b.checkout=l.checkout AND b.common_dir=l.common_dir
-                       WHERE l.provider='claude' AND l.checkout=?2 AND l.created_at_ms>?3
+                       WHERE l.provider=?6 AND l.checkout=?2 AND l.created_at_ms>?3
                          AND l.agent_id IS NULL AND l.state='pending'
                          AND json_extract(l.agent_locator,'$.agent_home')=?5)",
         params![
@@ -599,29 +602,32 @@ pub(crate) fn pending_launches(db: &Connection, context: &ClaudeContext) -> Resu
             unix_millis().ok_or(Error::Internal)?.saturating_sub(30_000),
             profile,
             reserved_profile,
+            context.provider.as_str(),
         ],
         |row| row.get(0),
     )?)
 }
 
-/// The job a lead was launched with, which an interrupt stops: `None` for a Codex lead
-/// launched without one, and `Forbidden` for a lead no single live attempt launched.
+/// The job a lead was launched with, which an interrupt stops: `None` for a lead whose launch
+/// a first turn confirms and that has no job, and `Forbidden` for a lead no single live attempt
+/// launched.
 pub(crate) fn interrupt_job(db: &Connection, target: &LeadTarget) -> Result<Option<String>, Error> {
     let address = target.binding().identity();
-    let (count, distinct_jobs, job): (i64, i64, Option<String>) = db.query_row(
-        "SELECT count(*),count(DISTINCT agent_job_id),min(agent_job_id) FROM launch_attempts
+    let (count, distinct_jobs, job, needs_turn): (i64, i64, Option<String>, bool) = db.query_row(
+        "SELECT count(*),count(DISTINCT agent_job_id),min(agent_job_id),coalesce(max(needs_turn),0)
+         FROM launch_attempts
          WHERE run_id=?1 AND provider=?2 AND agent_id=?3
            AND state IN ('pending','confirmed','uncertain')",
         params![
             target.run_id().as_str(),
             address.provider().as_str(),
-            address.native_id().as_str()
+            address.agent_session_id().as_str()
         ],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    match (address.provider(), count, distinct_jobs, job) {
-        (HostProvider::Codex, count, 0, None) if count > 0 => Ok(None),
-        (HostProvider::Claude, _, 1, Some(job))
+    match (needs_turn, count, distinct_jobs, job) {
+        (true, count, 0, None) if count > 0 => Ok(None),
+        (false, _, 1, Some(job))
             if !job.is_empty()
                 && job.len() <= 64
                 && job.bytes().all(|b| b.is_ascii_alphanumeric()) =>
@@ -638,7 +644,7 @@ fn register_bound(
     id: &DeliveryId,
     bound: Bound,
     proof: SessionProof,
-    metadata_told: Metadata,
+    (descriptor, facts): (&'static AgentDescriptor, SessionFacts),
 ) -> Result<LeadTarget, Error> {
     let found = tx.query_row(
         "SELECT run_id FROM launch_attempts WHERE id=?1",
@@ -654,9 +660,8 @@ fn register_bound(
     }
     let native = proof.binding.identity();
     let source = crate::queue::source(tx, &bound.review)?;
-    let session_key = native
-        .provider()
-        .session_key(native.native_id())
+    let session_key = descriptor
+        .session_key(native.agent_session_id())
         .map_err(|_| Error::Internal)?;
     let registered = crate::sessions::linking::register(
         tx,
@@ -664,15 +669,16 @@ fn register_bound(
         RegisterLead {
             expected_settings: bound.settings,
             review: source,
-            provider: native.provider(),
-            profile: native.profile().clone(),
-            native_id: native.native_id().clone(),
+            provider: native.provider().clone(),
+            agent_home: native.agent_home().clone(),
+            agent_session_id: native.agent_session_id().clone(),
             session_key,
             cwd: proof.binding.cwd().clone(),
             native_source: proof.source,
             activity: proof.activity,
             metadata: proof.metadata,
-            metadata_told,
+            metadata_told: descriptor.capabilities.metadata,
+            facts,
         },
     )?
     .value;

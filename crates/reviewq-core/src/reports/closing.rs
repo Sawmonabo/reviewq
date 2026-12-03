@@ -12,6 +12,7 @@ use reviewq_protocol::api::reports::{
     ClosingVerdict, Coverage, DiscussionAssessment, FailureKind, PassKind, Publication,
     ReportSummary, Verdict, VersionKind, VersionState,
 };
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{FindingId, ReceiptId, ReportHash, RunId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
@@ -35,7 +36,6 @@ use super::{
 use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::rows::parse;
-use crate::sessions::identity::HostProvider;
 
 /// Recomposes after a stale snapshot before a publish gives up.
 pub(super) const MAX_RECOMPOSES: usize = 3;
@@ -97,7 +97,7 @@ fn kept_changing_for_agent() -> String {
 /// race on its own run recomposes.
 pub async fn submit_review(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: reviewing::SubmitReview,
 ) -> Result<SubmitReceipt, Error> {
@@ -108,7 +108,7 @@ pub async fn submit_review(
 /// `submit_review`'s closing call, without the tool's input and reply shapes.
 async fn close(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: &ClosingCall,
 ) -> Result<SubmitReceipt, Error> {

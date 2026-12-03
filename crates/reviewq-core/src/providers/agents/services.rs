@@ -16,13 +16,13 @@ use tokio::time::Instant;
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::installer::InstallContext;
 use crate::providers::agents::provider::TranscriptAnchor;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
-    AgentWrite, ClaudeContext, DeliveryClaim, HeldQuestion, LeaseAck, LeaseOffer, LeaseOutcome,
+    AgentWrite, DeliveryClaim, HeldQuestion, HookContext, LeaseAck, LeaseOffer, LeaseOutcome,
     LeaseSend, PermissionChange, PermissionPresence, PolledMessage, PresenceEvent,
     PresenceGeneration, PresenceReply, PresenceReport, PresenceSteps, ProvenSubagent, TurnResult,
 };
@@ -100,9 +100,9 @@ pub trait ToolDispatch: Send + Sync {
 
 /// Sessions an agent's own routes report: launches waiting to be claimed and subagents.
 pub trait SessionCallbacks: Send + Sync {
-    /// Whether a launch made in the last 30 seconds, in the context's folder and home folder,
-    /// may still become the context's session.
-    fn pending_claude_launch(&self, context: ClaudeContext) -> BoxFuture<'_, Result<bool>>;
+    /// Whether a launch of the context's agent made in the last 30 seconds, in the context's
+    /// folder and home folder, may still become the context's session.
+    fn pending_launch(&self, context: HookContext) -> BoxFuture<'_, Result<bool>>;
 
     fn record_subagent(&self, lead: LeadTarget, child: ProvenSubagent)
     -> BoxFuture<'_, Result<()>>;
@@ -120,7 +120,8 @@ pub trait Presence: Send + Sync {
         write: AgentWrite<()>,
     ) -> BoxFuture<'_, Result<()>>;
 
-    fn claude_companion_available(
+    /// Whether the lead at `target` has a live presence; `None` when its agent reports none.
+    fn presence_live(
         &self,
         actor: Actor,
         target: SessionTarget,

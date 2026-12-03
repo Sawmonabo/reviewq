@@ -7,7 +7,6 @@ use reviewq_core::providers::agents::capabilities::{
 use reviewq_core::providers::agents::descriptor::{
     AgentDescriptor, AgentHome, AgentMark, AgentTexts, Preselect,
 };
-use reviewq_core::reports::refusals::CLAUDE_NOT_LINKED;
 
 pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "claude",
@@ -33,7 +32,7 @@ pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
         unusable: "Claude Code could not start, or answered what ReviewQ cannot read. Check that Claude Code is installed and up to date.",
         install_unavailable: "Claude Code unavailable. Set claudeCommand in runtime.json and retry install.",
         outdated_tool_reply: "This ReviewQ tool is not available; ask the user to run /reload-plugins to load the current ReviewQ tools.",
-        not_linked: CLAUDE_NOT_LINKED,
+        not_linked: "This conversation is not linked to a ReviewQ review, so ReviewQ did nothing with this call. Ask the user to link it by running /reviewq <merge request or ticket> in this conversation, then call {tool} again.",
     },
     capabilities: AgentCapabilities {
         delivered_messages: DeliveredMessages::TranscriptFirst,

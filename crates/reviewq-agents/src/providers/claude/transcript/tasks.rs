@@ -45,7 +45,7 @@ pub(super) fn read(
     if exact.hyphenated().to_string() != session || exact.is_nil() {
         return Err(Error::Unavailable);
     }
-    let root = open_path(binding.identity().profile().as_path())?;
+    let root = open_path(binding.identity().agent_home().as_path())?;
     let dir = match fs::openat2(
         root,
         Path::new("tasks").join(session),

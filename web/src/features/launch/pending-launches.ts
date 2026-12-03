@@ -2,6 +2,7 @@ import { ApiResponseError } from "../../api/client";
 import type { LaunchWaitMs, Preview, Receipt, RunStartRequest } from "../../api/generated/launch";
 import type { LongDeadlineMs } from "../../api/generated/tools";
 import { cancelRun, prepareRun, startRun } from "../../api/launch";
+import { providers } from "../../api/providers";
 import { savedValue, saveValue } from "../../lib/view-preferences";
 
 export type PendingLaunch = {
@@ -626,7 +627,8 @@ function savedRequest(value: unknown): RunStartRequest | undefined {
   const valid =
     typeof reviewId === "string" &&
     /^[A-Za-z0-9_-]{1,512}$/.test(reviewId) &&
-    (provider === "codex" || provider === "claude") &&
+    typeof provider === "string" &&
+    providers().agentFor(provider) !== undefined &&
     typeof expectedSettingsRevision === "string" &&
     /^(?:0|[1-9][0-9]{0,18})$/.test(expectedSettingsRevision) &&
     BigInt(expectedSettingsRevision) <= 9223372036854775807n &&

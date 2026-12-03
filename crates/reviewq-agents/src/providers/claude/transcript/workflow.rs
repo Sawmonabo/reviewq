@@ -4,7 +4,6 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::records::{ReadMode, Window, read_record};
 use reviewq_core::transcripts::file::{FileSource, locate, position, reader};
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
@@ -15,6 +14,7 @@ use serde_json::Value;
 
 use super::CLAUDE;
 use super::records::{RecordType, same_session};
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::tool_modules::TOOL_PREFIX;
 
 const SCAN_BYTES: u64 = 16 * 1024 * 1024;
@@ -184,7 +184,7 @@ fn scan(
 }
 
 fn source(session: &TranscriptSession, cancelled: &AtomicBool) -> Result<FileSource, Error> {
-    if session.binding.identity().provider() != HostProvider::Claude || session.parent.is_some() {
+    if !DESCRIPTOR.owns(session.binding.identity().provider()) || session.parent.is_some() {
         return Err(Error::Forbidden);
     }
     locate::open(&CLAUDE, session, cancelled)?.ok_or(Error::NotFound)

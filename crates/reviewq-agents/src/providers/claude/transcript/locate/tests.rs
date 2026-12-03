@@ -2,11 +2,11 @@ use std::fs;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 
 use super::claude_lead_source;
+use crate::providers::claude::descriptor::DESCRIPTOR;
 
 /// A Claude lead's file is the named place before Claude Code writes there, the place a
 /// proving file is found, and no place once the named file holds another conversation.
@@ -18,7 +18,7 @@ fn claude_lead_file_is_named_found_or_refused() {
     let id = "5f69903e-32ab-4713-81c1-8b67c73ed553";
     let binding = AgentBinding::new(
         AgentIdentity::new(
-            HostProvider::Claude,
+            DESCRIPTOR.provider_id().unwrap(),
             absolute(root.clone()),
             id.parse().unwrap(),
         ),

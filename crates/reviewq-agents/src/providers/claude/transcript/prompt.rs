@@ -5,13 +5,14 @@ use std::sync::atomic::AtomicBool;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_core::sessions::MessageBody;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::records::{ReadMode, Window, read_record};
 use reviewq_core::transcripts::file::{locate, position, reader};
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
 
 use super::CLAUDE;
+
+use crate::providers::claude::descriptor::DESCRIPTOR;
 
 const OBSERVATION_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_NATIVE_PROMPT_BYTES: usize = 48_000;
@@ -22,7 +23,7 @@ pub(crate) fn claude_anchor(
     session: &TranscriptSession,
     cancelled: &AtomicBool,
 ) -> Result<TranscriptAnchor, Error> {
-    if session.parent.is_some() || session.binding.identity().provider() != HostProvider::Claude {
+    if session.parent.is_some() || !DESCRIPTOR.owns(session.binding.identity().provider()) {
         return Err(Error::Forbidden);
     }
     let source = locate::open(&CLAUDE, session, cancelled)?.ok_or(Error::NotFound)?;
@@ -50,7 +51,7 @@ pub(crate) fn claude_confirm_prompt(
     text: &MessageBody,
     cancelled: &AtomicBool,
 ) -> Result<(), Error> {
-    if session.parent.is_some() || session.binding.identity().provider() != HostProvider::Claude {
+    if session.parent.is_some() || !DESCRIPTOR.owns(session.binding.identity().provider()) {
         return Err(Error::Forbidden);
     }
     let source = locate::open(&CLAUDE, session, cancelled)?.ok_or(Error::NotFound)?;

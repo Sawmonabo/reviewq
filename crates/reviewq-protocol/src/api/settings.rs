@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::sessions::HostProviderDto;
+use crate::ids::ProviderId;
 use crate::ids::numbers::Revision;
 use crate::ids::provider::ProjectId;
 use crate::ids::{PageCursor, ResourceId};
@@ -117,7 +117,7 @@ pub struct CheckoutSkillsRequest {
     pub token: TokenInput,
     pub project_id: ProjectId,
     pub checkout: String,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
 }
 
 #[derive(Serialize)]
@@ -127,7 +127,7 @@ pub struct CheckoutSkills {
     pub settings_revision: Revision,
     pub project_id: ProjectId,
     pub checkout: String,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub skills: Vec<Skill>,
 }
 

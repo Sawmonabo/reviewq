@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use reviewq_protocol::api::launch as dto;
-use reviewq_protocol::api::sessions::HostProviderDto;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::{GitSha, ReviewId, SubmissionId};
 use reviewq_protocol::tools::managing::StartReview;
@@ -17,7 +17,6 @@ use tokio::sync::watch;
 use self::queue::LaunchStore;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::sessions::identity::HostProvider;
 use crate::{Core, Error};
 
 pub use attempts::{LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
@@ -41,6 +40,8 @@ mod prepare;
 mod progress;
 mod queue;
 mod receipts;
+#[cfg(test)]
+mod tests;
 
 /// Launch's own tables: the attempts, the saved line, and the request evidence an older build
 /// recorded, kept read-only.
@@ -91,11 +92,12 @@ impl Launch<'_> {
         actor: Actor,
         request: dto::RunCatalogRequest,
     ) -> Result<Snapshot<dto::Catalog>, Error> {
+        self.core.providers()?.agents().get(&request.provider)?;
         let found = prepare::load(
             self.core,
             actor,
             request.review_id.clone(),
-            provider(request.provider),
+            request.provider.clone(),
         )
         .await?;
         let value = found.value;
@@ -140,26 +142,20 @@ impl Launch<'_> {
         actor: Actor,
         request: dto::PrepareRequest,
     ) -> Result<Snapshot<dto::Preview>, Error> {
+        let agent = &self
+            .core
+            .providers()?
+            .agents()
+            .get(&request.provider)?
+            .provider;
         let selection = selection(
             request.invocation,
             request.context,
             request.model,
             request.effort,
         )?;
-        let prepared = prepare::load(
-            self.core,
-            actor,
-            request.review_id,
-            provider(request.provider),
-        )
-        .await?;
+        let prepared = prepare::load(self.core, actor, request.review_id, request.provider).await?;
         let input = prepared.value.select(selection)?;
-        let agent = &self
-            .core
-            .providers()?
-            .agents()
-            .get(input.provider)?
-            .provider;
         Ok(Snapshot {
             value: prepare::preview(input, agent.launcher())?,
             cursor: prepared.cursor,
@@ -171,6 +167,7 @@ impl Launch<'_> {
     /// page follows it by reading its receipt.
     pub async fn start(&self, actor: Actor, body: &[u8]) -> Result<ReceiptReply, Error> {
         let command = LaunchCommand::from_dashboard(body)?;
+        self.core.providers()?.agents().get(&command.provider)?;
         let (review, submission) = (command.review.clone(), command.submission.clone());
         let stored = match self.execute(actor.clone(), command).await? {
             Started::Saved(stored) => *stored,
@@ -377,7 +374,7 @@ impl ReceiptReply {
 /// One launch as its requester asked for it.
 pub struct LaunchCommand {
     pub(crate) review: ReviewId,
-    pub(crate) provider: HostProvider,
+    pub(crate) provider: ProviderId,
     pub(crate) submission: SubmissionId,
     pub(crate) selection: LaunchSelection,
     pub(crate) expected_revision: Option<Revision>,
@@ -396,7 +393,7 @@ impl LaunchCommand {
         let request = serde_json::to_string(&input).map_err(|_| Error::Internal)?;
         Ok(Self {
             review: input.review_id,
-            provider: provider(input.provider),
+            provider: input.provider,
             submission: input.submission_id,
             selection: selection(
                 Some(input.invocation),
@@ -418,7 +415,7 @@ impl LaunchCommand {
         let request = serde_json::to_string(&args).map_err(|_| Error::Internal)?;
         Ok(Self {
             review,
-            provider: provider(args.provider),
+            provider: args.provider,
             submission: args.submission_id,
             selection: selection(args.invocation, args.context, args.model, args.effort)?,
             expected_revision: None,
@@ -511,20 +508,26 @@ async fn execute(core: &Core, actor: Actor, command: LaunchCommand) -> Result<St
     if !core.sends_allowed() {
         return Err(Error::Forbidden);
     }
-    let agent = core.providers()?.agents().get(provider)?.provider.clone();
+    let registered = core.providers()?.agents().get(&provider)?;
+    core.0
+        .launch
+        .queue
+        .name_agent(&provider, registered.descriptor().name);
+    let agent = registered.provider.clone();
     // An agent without its program is refused before anything is saved, which no retry
     // changes.
     if !agent.has_program() {
         return Err(Error::PreconditionFailed);
     }
     let preparer = Arc::new(prepare::Preparer::new(core));
-    let (reader, lined) = (actor.clone(), review.clone());
+    let (reader, lined, agent_id) = (actor.clone(), review.clone(), provider.clone());
     // Prepared afresh for each try the line makes, so a later one checks the MR as it is then.
     let prepare = move || {
         let (preparer, reader, review) = (preparer.clone(), reader.clone(), review.clone());
         let (selection, expected_sha) = (selection.clone(), expected_sha.clone());
+        let agent_id = agent_id.clone();
         async move {
-            let prepared = preparer.load(reader, review, provider).await?;
+            let prepared = preparer.load(reader, review, agent_id).await?;
             let refused = |error| queue::Blocked {
                 error,
                 on: WaitCause::ReviewQ,
@@ -561,13 +564,6 @@ async fn execute(core: &Core, actor: Actor, command: LaunchCommand) -> Result<St
         )
         .await?;
     Ok(Started::Lined(entered))
-}
-
-fn provider(value: HostProviderDto) -> HostProvider {
-    match value {
-        HostProviderDto::Codex => HostProvider::Codex,
-        HostProviderDto::Claude => HostProvider::Claude,
-    }
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {

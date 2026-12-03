@@ -1,6 +1,6 @@
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type { ComponentProps } from "react";
-import type { HostProviderDto } from "../../../api/generated/sessions";
+import type { ProviderId } from "../../../api/generated/ids";
 import { ItemBody } from "./ItemBody";
 import { ItemHeading } from "./ItemHeading";
 import { messageAuthor } from "./message-author";
@@ -21,7 +21,7 @@ type Props = Omit<
   readonly previous: VisibleRow | undefined;
   readonly measure: (node: Element | null) => void;
   readonly child: boolean;
-  readonly provider: HostProviderDto;
+  readonly provider: ProviderId;
   readonly generation: string | undefined;
   readonly onExpandRun: (run: ToolRun) => void;
   readonly onInspect: (at: ReadTarget) => void;

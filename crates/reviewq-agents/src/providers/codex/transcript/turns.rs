@@ -6,13 +6,14 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
 use reviewq_core::transcripts::file::{Cancel, FileSource, locate, reader};
 use struson::reader::{JsonReader, ValueType};
 
 use super::envelope::{self, EventType, Level, RecordType};
 use super::{CODEX, SEARCH_BYTES};
+
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 struct Metadata {
     outer: RecordType,
@@ -30,7 +31,7 @@ pub(crate) async fn codex_turn_settings(
     path: PathBuf,
     turn: String,
 ) -> Result<Option<(String, String)>, Error> {
-    let thread = binding.identity().native_id().to_string();
+    let thread = binding.identity().agent_session_id().to_string();
     scan(binding, path, move |row| {
         let applied = row.outer == RecordType::EventMsg
             && row.kind == EventType::ThreadSettingsApplied
@@ -110,7 +111,7 @@ async fn scan<T: Send + 'static>(
     path: PathBuf,
     mut select: impl FnMut(Metadata) -> Option<T> + Send + 'static,
 ) -> Result<Option<T>, Error> {
-    if binding.identity().provider() != HostProvider::Codex {
+    if !DESCRIPTOR.owns(binding.identity().provider()) {
         return Err(Error::Forbidden);
     }
     let cancel = Cancel::new();

@@ -23,7 +23,7 @@ impl Codex {
         owner: &TranscriptSession,
         position: Option<&NativeChildCursor>,
     ) -> Result<DiscoveredChildren, Error> {
-        let parent = owner.binding.identity().native_id();
+        let parent = owner.binding.identity().agent_session_id();
         let mut archived = position.is_some_and(|value| value.archived);
         let mut cursor = position.map(|value| value.cursor.as_str());
         let mut children = Vec::new();

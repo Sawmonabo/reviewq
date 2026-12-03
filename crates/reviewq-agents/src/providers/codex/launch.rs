@@ -7,9 +7,9 @@ use reviewq_core::launch::{
     Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress,
     ObservedLaunchSettings,
 };
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use reviewq_core::sessions::ObservedInput;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
@@ -22,6 +22,8 @@ use super::connection::{CallError, Tools};
 use super::delivery::proved_new_turn;
 use super::session::Item;
 use super::session::{Thread, ThreadState, canonical_cwd};
+
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 /// The first pause before sending a first turn refused as busy again; each later pause
 /// doubles, up to `TURN_RETRY_LAST_PAUSE`.
@@ -152,7 +154,7 @@ impl Codex {
         {
             return LaunchOutcome::NeverStarted;
         }
-        let native = lead.binding().identity().native_id();
+        let native = lead.binding().identity().agent_session_id();
         let name: String = format!(
             "{}!{} {}",
             input.source.project_path,
@@ -332,10 +334,10 @@ impl Codex {
     /// never taken to mean the turn did not arrive.
     async fn never_turned(&self, lead: &LeadTarget) -> bool {
         let identity = lead.binding().identity();
-        if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
             return false;
         }
-        let Ok(thread) = self.read_thread(identity.native_id()).await else {
+        let Ok(thread) = self.read_thread(identity.agent_session_id()).await else {
             return false;
         };
         matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded)
@@ -351,10 +353,10 @@ impl Codex {
         id: DeliveryId,
     ) -> Result<Option<ObservedInput>, Error> {
         let identity = lead.binding().identity();
-        if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
             return Ok(None);
         }
-        let thread = self.read_thread(identity.native_id()).await?;
+        let thread = self.read_thread(identity.agent_session_id()).await?;
         if thread.cwd != lead.binding().cwd().as_path()
             && canonical_cwd(thread.cwd.clone()).await.as_ref().ok() != Some(lead.binding().cwd())
         {

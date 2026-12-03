@@ -150,8 +150,10 @@ mod tests {
     use reviewq_core::providers::http::HttpClient;
     use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
     use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-    use reviewq_core::sessions::identity::HostProvider;
-    use reviewq_core::{Core, Options};
+    use reviewq_core::{Core, Error, Options};
+    use reviewq_protocol::api::{launch, sessions, settings};
+    use reviewq_protocol::ids::ProviderId;
+    use reviewq_protocol::tools::managing::StartReview;
     use reviewq_utils::fs::AbsolutePath;
 
     use super::AGENT_PROVIDERS;
@@ -161,7 +163,8 @@ mod tests {
     /// registration says so before core opens. No agent declares how a message reaches it or
     /// whether it resumes a lost session: the registry reads both from the parts each agent
     /// fills, present or not. Core's registry of built agents does not keep core open. Nothing
-    /// here runs either program.
+    /// here runs either program. A request naming an agent the registry does not hold is
+    /// refused.
     #[tokio::test]
     async fn each_agent_builds_from_what_start_up_found_as_its_registration_says() {
         let folder = tempfile::tempdir().unwrap();
@@ -221,24 +224,66 @@ mod tests {
         ]);
         let none = build([found(None, None), found(None, None)]);
 
+        // The list holds Codex, then Claude Code.
+        let [codex_id, claude_id] =
+            [0, 1].map(|at| AGENT_PROVIDERS[at].descriptor.provider_id().unwrap());
         for registry in [&full, &none] {
-            let codex = registry.get(HostProvider::Codex).unwrap();
+            let codex = registry.get(&codex_id).unwrap();
             assert_eq!(codex.delivery, Delivery::Direct);
             assert!(codex.recovers_lost_session);
-            let claude = registry.get(HostProvider::Claude).unwrap();
+            let claude = registry.get(&claude_id).unwrap();
             assert_eq!(claude.delivery, Delivery::Polling);
             assert!(!claude.recovers_lost_session);
         }
-        let installed = |registry: &AgentRegistry, id| {
+        let installed = |registry: &AgentRegistry, id: &ProviderId| {
             let provider = &registry.get(id).unwrap().provider;
             (provider.present(), provider.has_program())
         };
-        assert_eq!(installed(&full, HostProvider::Codex), (true, true));
-        assert_eq!(installed(&home_only, HostProvider::Codex), (false, false));
-        assert_eq!(installed(&none, HostProvider::Codex), (false, false));
-        assert_eq!(installed(&full, HostProvider::Claude), (true, true));
-        assert_eq!(installed(&home_only, HostProvider::Claude), (true, false));
-        assert_eq!(installed(&none, HostProvider::Claude), (false, false));
+        assert_eq!(installed(&full, &codex_id), (true, true));
+        assert_eq!(installed(&home_only, &codex_id), (false, false));
+        assert_eq!(installed(&none, &codex_id), (false, false));
+        assert_eq!(installed(&full, &claude_id), (true, true));
+        assert_eq!(installed(&home_only, &claude_id), (true, false));
+        assert_eq!(installed(&none, &claude_id), (false, false));
+
+        // A request naming an agent is refused as `invalid_request` unless the registry holds
+        // it: the value does not decode, or it names no agent, as a Git hosting ID does.
+        let long = "a".repeat(33);
+        for value in ["codex", "Codex", "gitlab", "nope", "", long.as_str()] {
+            let named = serde_json::to_string(value).unwrap();
+            let decoded = [
+                serde_json::from_str::<launch::StartRequest>(&format!(
+                    r#"{{"reviewId":"r-1","provider":{named},"expectedSettingsRevision":"3","sourceSha":"0123456789abcdef0123456789abcdef01234567","submissionId":"s-1","model":null,"effort":null,"invocation":{{"kind":"custom","prompt":"Review it."}},"context":null}}"#
+                ))
+                .map(|request| request.provider),
+                serde_json::from_str::<sessions::RegisterSessionRequest>(&format!(
+                    r#"{{"reviewId":"r-1","provider":{named},"agentSessionId":"s-1"}}"#
+                ))
+                .map(|request| request.provider),
+                serde_json::from_str::<launch::RunCatalogRequest>(&format!(
+                    r#"{{"reviewId":"r-1","provider":{named}}}"#
+                ))
+                .map(|request| request.provider),
+                serde_json::from_str::<settings::CheckoutSkillsRequest>(&format!(
+                    r#"{{"expectedRevision":"1","gitlab":{{"origin":"https://h.example"}},"token":{{"action":"keep"}},"projectId":"42","checkout":"/c","provider":{named}}}"#
+                ))
+                .map(|request| request.provider),
+                serde_json::from_str::<StartReview>(&format!(
+                    r#"{{"target":"!1","provider":{named},"submissionId":"s-1","expectedSha":null,"invocation":null,"context":null,"model":null,"effort":null}}"#
+                ))
+                .map(|request| request.provider),
+            ];
+            for provider in decoded {
+                let checked = provider.map(|id| full.get(&id).map(|agent| agent.id.clone()));
+                match checked {
+                    Ok(Ok(id)) => assert_eq!((value, id), ("codex", codex_id.clone())),
+                    Ok(Err(error)) => {
+                        assert!(matches!(error, Error::InvalidRequest) && value != "codex");
+                    }
+                    Err(_) => assert!(["Codex", "", long.as_str()].contains(&value), "{value:?}"),
+                }
+            }
+        }
 
         let http = Arc::new(HttpClient::new().unwrap());
         let hosting = GitHostingServices {

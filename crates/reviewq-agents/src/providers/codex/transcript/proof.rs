@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{QuestionAnchor, QuestionKey, answer_digest};
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, string};
 use reviewq_core::transcripts::file::{Cancel, locate, position, reader};
@@ -19,6 +18,7 @@ use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use super::envelope::{self, EventType, Level, RecordType, ResponseType};
 use super::{CODEX, SEARCH_BYTES, turns};
+use crate::providers::codex::descriptor::DESCRIPTOR;
 use crate::providers::codex::questions::QUESTION_TOOL;
 
 /// The call fields of a call's opening row.
@@ -76,7 +76,7 @@ pub(crate) async fn codex_question_answered(
     key: QuestionKey,
     digest: Option<[u8; 32]>,
 ) -> Result<Option<QuestionState>, Error> {
-    if session.binding.identity().provider() != HostProvider::Codex {
+    if !DESCRIPTOR.owns(session.binding.identity().provider()) {
         return Err(Error::Forbidden);
     }
     let cancel = Cancel::new();
@@ -147,7 +147,7 @@ async fn codex_call(
     position: Option<u64>,
     expected_question_turn: Option<TurnId>,
 ) -> Result<(String, u64), Error> {
-    if binding.identity().provider() != HostProvider::Codex {
+    if !DESCRIPTOR.owns(binding.identity().provider()) {
         return Err(Error::Forbidden);
     }
     let cancel = Cancel::new();

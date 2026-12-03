@@ -12,9 +12,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::identity::LeadTarget;
 use crate::rows::parse;
 use crate::sessions::Sessions;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
 use crate::sessions::recovery::{cancel_interrupted, emit};
 use crate::{Core, Error};

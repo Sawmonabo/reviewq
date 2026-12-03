@@ -9,8 +9,7 @@ use reviewq_protocol::api::sessions::messages::{
 };
 use reviewq_protocol::api::sessions::{
     DeliveryReceipt as ReceiptDto, DeliveryReceiptResponse, DeliveryReceiptState,
-    DeliveryReportRef, DeliveryState as WireDeliveryState, ObservedInputDto,
-    RecordedPurpose as WirePurpose,
+    DeliveryReportRef, ObservedInputDto,
 };
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{
@@ -25,8 +24,8 @@ use sha2::{Digest, Sha256};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::identity::LeadTarget;
 use crate::rows::{parse, text};
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::{DeliveryOutcome, DeliveryReceipt, DeliveryState, Sessions, authorize_run};
 
 const MAX_MESSAGE_CHARACTERS: usize = 12_000;
@@ -161,14 +160,8 @@ pub struct MessagePosition {
     pub row_id: i64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecordedPurpose {
-    User,
-    ReportFeedback,
-    Recovery,
-    ThreadFollowup,
-    Publication,
-}
+/// Why a message was recorded, as the wire names it too.
+pub use reviewq_protocol::api::sessions::RecordedPurpose;
 
 pub struct MessageAttachment {
     pub receipt_id: Option<ReceiptId>,
@@ -353,17 +346,6 @@ pub fn project(stored: Snapshot<DeliveryReceipt>) -> Result<DeliveryReceiptRespo
     })
 }
 
-/// A message's delivery state as the wire names it.
-pub fn recorded_state(value: DeliveryState) -> WireDeliveryState {
-    match value {
-        DeliveryState::Queued => WireDeliveryState::Queued,
-        DeliveryState::Dispatching => WireDeliveryState::Dispatching,
-        DeliveryState::Started => WireDeliveryState::Started,
-        DeliveryState::Rejected => WireDeliveryState::Rejected,
-        DeliveryState::Uncertain => WireDeliveryState::Uncertain,
-    }
-}
-
 /// The ID the browser and the transcript show for a message, made from its correlation with
 /// the agent, so the stored ID never leaves the service.
 pub fn display_message_id(
@@ -491,22 +473,8 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         || attachment.report_hash.is_some()
         || attachment.current_receipt_id.is_some()
         || attachment.quote.is_some();
-    let purpose = match text(row, 2)? {
-        "user" => RecordedPurpose::User,
-        "report_feedback" => RecordedPurpose::ReportFeedback,
-        "recovery" => RecordedPurpose::Recovery,
-        "thread_followup" => RecordedPurpose::ThreadFollowup,
-        "publication" => RecordedPurpose::Publication,
-        _ => return Err(Error::Internal),
-    };
-    let state = match text(row, 3)? {
-        "queued" => DeliveryState::Queued,
-        "dispatching" => DeliveryState::Dispatching,
-        "started" => DeliveryState::Started,
-        "rejected" => DeliveryState::Rejected,
-        "uncertain" => DeliveryState::Uncertain,
-        _ => return Err(Error::Internal),
-    };
+    let purpose: RecordedPurpose = text(row, 2)?.parse().map_err(|_| Error::Internal)?;
+    let state: DeliveryState = text(row, 3)?.parse().map_err(|_| Error::Internal)?;
     Ok(RecordedMessage {
         position: MessagePosition {
             created_at_ms: row.get(13)?,
@@ -553,14 +521,8 @@ fn project_message(
     Ok(MessageHistoryItem {
         message_id: display_message_id(run, session, value.message_id.as_str())?,
         submission_id: value.submission_id.clone(),
-        purpose: match value.purpose {
-            RecordedPurpose::User => WirePurpose::User,
-            RecordedPurpose::ReportFeedback => WirePurpose::ReportFeedback,
-            RecordedPurpose::Recovery => WirePurpose::Recovery,
-            RecordedPurpose::ThreadFollowup => WirePurpose::ThreadFollowup,
-            RecordedPurpose::Publication => WirePurpose::Publication,
-        },
-        state: recorded_state(value.state),
+        purpose: value.purpose,
+        state: value.state,
         outcome_detail: value.outcome_detail,
         followup_batch_id: value
             .followup_batch_id

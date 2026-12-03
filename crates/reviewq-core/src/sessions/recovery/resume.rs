@@ -10,11 +10,11 @@ use uuid::Uuid;
 
 use super::{IN_SCOPE, emit, preferences};
 use crate::followups::adopt_resumed_turn;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::reports::reminder::Rules;
 use crate::rows::parse;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{
     MessageAdmission, ReadinessBinding, ReadinessRequirements, ReadyWorkflow, Requirement,

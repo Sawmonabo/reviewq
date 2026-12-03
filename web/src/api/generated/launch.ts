@@ -3,8 +3,18 @@
  * Do not edit it by hand.
  */
 
-import type {EventCursor, GitSha, ResourceId, ReviewId, Revision, RunId, SessionKey, SubmissionId} from "./ids";
-import type {HostProviderDto, ObservedInputDto} from "./sessions";
+import type {
+  EventCursor,
+  GitSha,
+  ProviderId,
+  ResourceId,
+  ReviewId,
+  Revision,
+  RunId,
+  SessionKey,
+  SubmissionId
+} from "./ids";
+import type {ObservedInputDto} from "./sessions";
 import type {Skill} from "./settings";
 import type {Timestamp} from "./timestamp";
 
@@ -34,7 +44,16 @@ export type LaunchState = "queued" | "pending" | "confirmed" | "rejected" | "unc
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "Waiting".
  */
-export type Waiting = "codex" | "claude" | "gitlab" | "reviewq";
+export type Waiting =
+  | {
+      kind: "provider";
+      provider: ProviderId;
+      [k: string]: unknown;
+    }
+  | {
+      kind: "reviewq";
+      [k: string]: unknown;
+    };
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "LaunchWaitMs".
@@ -100,7 +119,7 @@ export interface Catalog {
   checkout: string;
   defaultSkill: Skill | null;
   models: Model[];
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewId: ReviewId;
   settingsRevision: Revision;
   skills: AvailableSkill[];
@@ -174,7 +193,7 @@ export interface Preview {
   invocation: Invocation;
   model: string | null;
   prompt: string;
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewId: ReviewId;
   settingsRevision: Revision;
   sourceSha: GitSha;
@@ -185,7 +204,7 @@ export interface Preview {
  * via the `definition` "RunCatalogRequest".
  */
 export interface RunCatalogRequest {
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewId: ReviewId;
 }
 /**
@@ -208,7 +227,7 @@ export interface RunPrepareRequest {
   effort?: string | null;
   invocation?: RunPrepareRequestInvocation | null;
   model?: string | null;
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewId: ReviewId;
 }
 /**
@@ -232,7 +251,7 @@ export interface RunStartRequest {
   expectedSettingsRevision: Revision;
   invocation: RunStartRequestInvocation;
   model?: string | null;
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewId: ReviewId;
   sourceSha: GitSha;
   submissionId: SubmissionId;

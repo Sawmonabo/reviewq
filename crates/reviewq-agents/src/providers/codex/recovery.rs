@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::InterruptState;
 use reviewq_core::sessions::readiness::{Readiness, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{RecoveryAuthorization, RecoveryKind};
@@ -198,7 +198,7 @@ impl Codex {
             }
             Err(_) => return Ok(InterruptState::Deferred),
         }
-        let thread_id = lead.binding().identity().native_id().as_str();
+        let thread_id = lead.binding().identity().agent_session_id().as_str();
         match self
             .connection
             .interrupt(json!({"threadId":thread_id,"turnId":id.as_str()}))

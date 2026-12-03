@@ -7,7 +7,6 @@ use futures_util::{SinkExt, StreamExt};
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::providers::agents::provider::TrackedSession;
 use reviewq_core::sessions::SessionState;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
@@ -19,6 +18,7 @@ use super::{
     Codex, Error, LeadTarget, Readiness, ReadinessCheck, ReadinessHold, ThreadState,
     verify_resumed_followup,
 };
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 #[tokio::test]
 async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
@@ -124,7 +124,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
         ),
         AgentBinding::new(
             AgentIdentity::new(
-                HostProvider::Codex,
+                DESCRIPTOR.provider_id().unwrap(),
                 profile.clone(),
                 thread_id.parse().unwrap(),
             ),

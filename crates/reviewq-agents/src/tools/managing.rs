@@ -9,8 +9,8 @@ use std::net::SocketAddr;
 use reviewq_core::actor::Actor;
 use reviewq_core::launch::{Unsaved, WaitCause};
 use reviewq_core::queue::RunSummary;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error};
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::{Tool, ToolNames};
@@ -207,13 +207,14 @@ fn unsaved_status(names: &ToolNames, unsaved: Unsaved) -> String {
     }
 }
 
-/// The display name of the agent `provider`, as its descriptor gives it.
-fn agent_name(provider: HostProvider) -> &'static str {
+/// The display name of the agent `provider`, as its descriptor gives it; `None` for another
+/// kind of provider.
+fn agent_name(provider: &ProviderId) -> Option<&'static str> {
     AGENT_PROVIDERS
         .iter()
         .map(|registration| registration.descriptor)
-        .find(|descriptor| descriptor.id == provider.as_str())
-        .map_or(provider.as_str(), |descriptor| descriptor.name)
+        .find(|descriptor| descriptor.owns(provider))
+        .map(|descriptor| descriptor.name)
 }
 
 /// The sentence for a launch in line because `name` was busy or out of reach.
@@ -237,8 +238,10 @@ fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, Error> {
 fn queued_status(names: &ToolNames, cause: Option<WaitCause>) -> String {
     let waits = match cause {
         None => "Queued for a free slot; ReviewQ starts it by itself when one frees.".to_owned(),
-        Some(WaitCause::Host(provider)) => busy(agent_name(provider)),
-        Some(WaitCause::GitLab) => busy(&names.git_hosting),
+        // A launch waits on its agent or on the Git hosting provider.
+        Some(WaitCause::Provider(provider)) => {
+            busy(agent_name(&provider).unwrap_or(&names.git_hosting))
+        }
         Some(WaitCause::ReviewQ) => {
             "Queued: ReviewQ was busy, so it waits and tries again by itself.".to_owned()
         }

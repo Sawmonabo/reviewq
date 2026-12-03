@@ -9,14 +9,15 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use super::answers::{check, offset, question_state};
+use super::answers::{offset, question_state};
 use crate::Error;
 use crate::actor::Actor;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::rows::{parse, text};
 use crate::sessions::delivery::{find_receipt, insert_intent};
-use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::session_state::sends_directly;
 use crate::sessions::{
     AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAgentQuestion, QuestionAnchor,
     QuestionKey, SubmitMessage,
@@ -81,6 +82,7 @@ pub(crate) fn remember(
     Ok(changed != 0)
 }
 
+/// Admits the answer to `question`, after the caller checked `session` in the same transaction.
 pub(super) fn admit(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
@@ -90,11 +92,7 @@ pub(super) fn admit(
     body: MessageBody,
     digest: [u8; 32],
 ) -> Result<QuestionState, Error> {
-    check(tx, &actor, &session)?;
     let target = &session.target;
-    if session.binding.identity().provider() != HostProvider::Codex {
-        return Err(Error::Forbidden);
-    }
     if body.as_str().len() > 48_000 {
         return Err(Error::PayloadTooLarge);
     }
@@ -192,7 +190,8 @@ pub(in crate::sessions) fn binding(
         target.run_id().clone(),
         target.session_key().clone(),
     )?;
-    if session.target != *target || session.binding.identity().provider() != HostProvider::Codex {
+    // An answer goes as a message ReviewQ sends the session itself.
+    if session.target != *target || !sends_directly(db, target.session_key().as_str())? {
         return Err(Error::Conflict);
     }
     Ok(session)

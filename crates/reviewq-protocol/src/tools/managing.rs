@@ -8,10 +8,10 @@ use crate::api::followups::Selection;
 use crate::api::launch::Invocation;
 use crate::api::reports::FeedbackReference;
 use crate::api::reports::FindingKind;
-use crate::api::sessions::HostProviderDto;
 use crate::api::sessions::questions::Values;
 use crate::api::transcripts::Direction;
 use crate::ids::PageCursor;
+use crate::ids::ProviderId;
 use crate::ids::numbers::Revision;
 use crate::ids::numbers::SafeCount;
 use crate::ids::{GitSha, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId};
@@ -179,7 +179,7 @@ pub struct SendAgentMessage {
 #[derive(schemars::JsonSchema)]
 pub struct StartReview {
     pub target: String,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub submission_id: SubmissionId,
     pub expected_sha: Option<GitSha>,
     pub invocation: Option<Invocation>,

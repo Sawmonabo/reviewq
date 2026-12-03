@@ -22,6 +22,7 @@ use crate::launch::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, Observe
 use crate::launch::progress::{LaunchOutcome, LaunchProgress, LaunchStart};
 use crate::launch::{Invocation, LaunchCheck, LaunchCheckResult, LaunchInput};
 use crate::providers::agents::descriptor::AgentDescriptor;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Model,
     SessionProof, SkillOption,
@@ -32,7 +33,6 @@ use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::reports::reminder::Rules;
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::settings::workspace::CheckoutBinding;
 use crate::{Core, Error};
 
@@ -90,7 +90,7 @@ impl LaunchStore for Store {
                     agent_home: None,
                     checkout: None,
                     observed_input: None,
-                    provider: HostProvider::Codex,
+                    provider: "agent".parse().unwrap(),
                     created_at_ms: 0,
                     updated_at_ms: 0,
                 },
@@ -151,7 +151,7 @@ impl LaunchStore for Store {
         unreachable!()
     }
 
-    fn confirm_claude_launch(
+    fn confirm_job_launch(
         &self,
         _: Actor,
         _: ReviewId,
@@ -321,7 +321,7 @@ async fn launches_beyond_the_slots_start_when_one_frees() {
         line.enter(
             store.clone(),
             host.clone(),
-            HostProvider::Codex,
+            "agent".parse().unwrap(),
             Actor::local_operator(),
             request(&input, n),
             move || std::future::ready(Ok(input.clone())),
@@ -382,7 +382,7 @@ async fn an_outage_costs_one_try_per_wait() {
         line.enter(
             store.clone(),
             host.clone(),
-            HostProvider::Codex,
+            "agent".parse().unwrap(),
             Actor::local_operator(),
             request(&input, n),
             move || {
@@ -393,7 +393,7 @@ async fn an_outage_costs_one_try_per_wait() {
                 std::future::ready(if outage.load(Ordering::SeqCst) || n == stubborn {
                     Err(Blocked {
                         error: Error::Unavailable,
-                        on: WaitCause::GitLab,
+                        on: WaitCause::Provider("git-host".parse().unwrap()),
                     })
                 } else {
                     Ok(input.clone())
@@ -413,7 +413,7 @@ async fn an_outage_costs_one_try_per_wait() {
     let withdrawn = enter(total).await.unwrap();
     assert!(matches!(
         withdrawn.stage(),
-        LaunchQueueState::Queued(Some(WaitCause::GitLab))
+        LaunchQueueState::Queued(Some(WaitCause::Provider(ref host))) if host.as_str() == "git-host"
     ));
     let (actor, review, last) = (Actor::local_operator(), input.review.clone(), nth(total));
     line.withdraw(store.as_ref(), &actor, &review, &last)
@@ -623,7 +623,7 @@ fn input() -> LaunchInput {
         prior_source: source.clone(),
         source,
         settings: Revision::try_from(1_u64).unwrap(),
-        provider: HostProvider::Codex,
+        provider: "agent".parse().unwrap(),
         checkout: CheckoutBinding {
             root: checkout.clone(),
             common_dir: checkout,
@@ -646,6 +646,7 @@ fn input() -> LaunchInput {
                 exact: "[1-9][0-9]{0,18}",
                 description: "A note ID.",
             },
+            agents: Vec::new(),
         })),
     }
 }

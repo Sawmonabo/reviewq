@@ -3,7 +3,7 @@
 
 use reviewq_protocol::api::queue as dto;
 use reviewq_protocol::api::reports::Coverage;
-use reviewq_protocol::api::sessions::HostProviderDto;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{GitSha, ReviewId, RunId, SessionKey, TicketKey};
 use reviewq_protocol::timestamp::Timestamp;
@@ -17,7 +17,6 @@ use crate::decisions::{self, Decision};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, parsed, parsed_optional, text};
 use crate::sessions::SessionState;
-use crate::sessions::identity::HostProvider;
 
 pub(super) const ITEM_COLUMNS: &str =
     "r.review_id, r.origin, r.project_id, r.iid, r.project_path, r.title, r.head_sha, r.state, r.updated_at_ms,
@@ -73,10 +72,10 @@ pub struct ReviewSignals {
     pub queue_state: String,
     pub run: Option<RunId>,
     pub focus: Option<SessionKey>,
-    pub focused_provider: Option<HostProvider>,
+    pub focused_provider: Option<ProviderId>,
     pub focused_lead_name: Option<String>,
     pub focused_activity: Option<SessionState>,
-    pub registered_providers: Vec<HostProvider>,
+    pub registered_providers: Vec<ProviderId>,
     pub unread_non_reply_count: u64,
     pub focused_launch: Option<FocusedLaunch>,
     pub focused_report_reviewed_sha: Option<GitSha>,
@@ -198,19 +197,14 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
         has_agent_questions: signals.has_questions,
         focused_run_id: signals.run.clone(),
         focus_session_key: signals.focus.clone(),
-        focused_provider: signals.focused_provider.map(provider),
+        focused_provider: signals.focused_provider.clone(),
         focused_activity: signals.focused_activity.map(|phase| match phase {
             SessionState::Idle => dto::FocusedActivity::Idle,
             SessionState::Working => dto::FocusedActivity::Working,
             SessionState::Blocked => dto::FocusedActivity::Blocked,
             SessionState::Failed => dto::FocusedActivity::Failed,
         }),
-        registered_providers: signals
-            .registered_providers
-            .iter()
-            .copied()
-            .map(provider)
-            .collect(),
+        registered_providers: signals.registered_providers.clone(),
         unread_non_reply_count: SafeCount::new(signals.unread_non_reply_count)
             .ok_or(Error::Internal)?,
         current_disposition: item
@@ -240,14 +234,6 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
             .as_ref()
             .and_then(|_| Timestamp::from_unix_milliseconds(signals.last_activity_ms)),
     })
-}
-
-/// The wire form of an agent's kind.
-pub fn provider(value: HostProvider) -> HostProviderDto {
-    match value {
-        HostProvider::Codex => HostProviderDto::Codex,
-        HostProvider::Claude => HostProviderDto::Claude,
-    }
 }
 
 pub(super) fn queue_item(row: &Row<'_>) -> Result<QueueItem, Error> {

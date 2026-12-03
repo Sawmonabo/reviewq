@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::reply::{self, Success};
 use serde::{Deserialize, Serialize};

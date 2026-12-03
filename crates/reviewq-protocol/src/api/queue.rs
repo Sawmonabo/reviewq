@@ -6,8 +6,8 @@ use crate::api::decisions::Attention;
 use crate::api::decisions::DecisionView;
 use crate::api::decisions::Disposition;
 use crate::api::reports::Coverage;
-use crate::api::sessions::HostProviderDto;
 use crate::api::settings::ConnectionsState;
+use crate::ids::ProviderId;
 use crate::ids::numbers::EventCursor;
 use crate::ids::numbers::{Revision, SafeCount};
 use crate::ids::provider::{BoardId, MergeRequestIid, ProjectId, SprintId, UserId};
@@ -109,10 +109,10 @@ pub struct MergeRequestRow {
     pub has_agent_questions: bool,
     pub focused_run_id: Option<RunId>,
     pub focus_session_key: Option<SessionKey>,
-    pub focused_provider: Option<HostProviderDto>,
+    pub focused_provider: Option<ProviderId>,
     pub focused_lead_name: Option<String>,
     pub focused_activity: Option<FocusedActivity>,
-    pub registered_providers: Vec<HostProviderDto>,
+    pub registered_providers: Vec<ProviderId>,
     pub unread_non_reply_count: SafeCount,
     pub current_disposition: Option<Disposition>,
     pub focused_launch: Option<FocusedLaunch>,
@@ -287,7 +287,7 @@ pub type ReviewOverviewResponse = Success<ReviewOverview>;
 pub struct RunSummary {
     pub run_id: RunId,
     pub lead_session_key: SessionKey,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub lead_name: Option<String>,
     pub started_at: Option<Timestamp>,
 }

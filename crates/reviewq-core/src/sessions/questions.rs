@@ -223,6 +223,16 @@ pub enum QuestionAdmission {
 }
 
 impl Sessions<'_> {
+    /// Whether the agent of `session` keeps its questions for ReviewQ to answer later.
+    fn answers_later(&self, session: &TranscriptSession) -> Result<bool, Error> {
+        let agent = self
+            .core
+            .providers()?
+            .agents()
+            .get(session.binding.identity().provider())?;
+        Ok(agent.descriptor().capabilities.question_answers == QuestionAnswers::Pending)
+    }
+
     /// The question forms of the session `session` of `run`, from `request` when the caller
     /// names one: the agent's own when it can serve them here, else the answer attempts of an
     /// agent that keeps its requests, which also shows the questions its transcript holds.
@@ -343,10 +353,11 @@ impl Sessions<'_> {
         session: TranscriptSession,
         request: Option<String>,
     ) -> Result<Vec<ObservedAgentQuestion>, Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store()
             .read(move |db| {
-                check(db, &actor, &session)?;
+                check(db, &actor, &session, answers_later)?;
                 agent_questions::list(db, &session, request.as_deref(), false)
             })
             .await
@@ -361,9 +372,11 @@ impl Sessions<'_> {
         body: MessageBody,
         digest: [u8; 32],
     ) -> Result<QuestionState, Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store()
             .write(move |tx| {
+                check(tx, &actor, &session, answers_later)?;
                 agent_questions::admit(tx, actor, session, submission, question, body, digest)
             })
             .await
@@ -377,10 +390,11 @@ impl Sessions<'_> {
         request: String,
         digest: [u8; 32],
     ) -> Result<Option<QuestionState>, Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store()
             .read(move |db| {
-                check(db, &actor, &session)?;
+                check(db, &actor, &session, answers_later)?;
                 let digest = agent_questions::request_digest(&session.target, &request, digest);
                 agent_questions::replay(db, &actor, &session.target, &submission, &request, &digest)
             })
@@ -393,10 +407,11 @@ impl Sessions<'_> {
         session: TranscriptSession,
         request: Option<String>,
     ) -> Result<Vec<QuestionReceipt>, Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store()
             .read(move |db| {
-                check(db, &actor, &session)?;
+                check(db, &actor, &session, answers_later)?;
                 let (address, count) = if request.is_some() {
                     (" AND request_id=?2", 2)
                 } else {
@@ -429,10 +444,11 @@ impl Sessions<'_> {
         submission: SubmissionId,
         digest: [u8; 32],
     ) -> Result<Option<QuestionReceipt>, Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store()
             .read(move |db| {
-                check(db, &actor, &session)?;
+                check(db, &actor, &session, answers_later)?;
                 replay(db, &actor, &session, &request, &submission, Some(digest))
             })
             .await
@@ -445,9 +461,10 @@ impl Sessions<'_> {
         submission: SubmissionId,
         receipt: QuestionReceipt,
     ) -> Result<QuestionAdmission, Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store()
-            .write(move |tx| reserve(tx, actor, session, submission, receipt))
+            .write(move |tx| reserve(tx, actor, session, submission, receipt, answers_later))
             .await
     }
 
@@ -459,9 +476,10 @@ impl Sessions<'_> {
         attempt_id: ReceiptId,
         state: QuestionState,
     ) -> Result<(), Error> {
+        let answers_later = self.answers_later(&session)?;
         self.core
             .store().write(move |tx| {
-                check(tx, &actor, &session)?;
+                check(tx, &actor, &session, answers_later)?;
                 let state = match state {
                     QuestionState::Answered => "answered",
                     QuestionState::Closed => "closed",

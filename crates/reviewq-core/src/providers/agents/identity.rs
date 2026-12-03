@@ -1,37 +1,39 @@
 //! Who a session is, as every agent contract call names it.
 
-use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
+use reviewq_protocol::ids::{AgentSessionId, ProviderId, ReviewId, RunId, SessionKey};
 use reviewq_utils::fs::AbsolutePath;
-
-use crate::sessions::identity::HostProvider;
 
 /// The agent, the agent's home folder and the agent's own ID of one session.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct AgentIdentity {
-    provider: HostProvider,
-    profile: AbsolutePath,
-    native_id: AgentSessionId,
+    provider: ProviderId,
+    agent_home: AbsolutePath,
+    agent_session_id: AgentSessionId,
 }
 
 impl AgentIdentity {
-    pub fn new(provider: HostProvider, profile: AbsolutePath, native_id: AgentSessionId) -> Self {
+    pub fn new(
+        provider: ProviderId,
+        agent_home: AbsolutePath,
+        agent_session_id: AgentSessionId,
+    ) -> Self {
         Self {
             provider,
-            profile,
-            native_id,
+            agent_home,
+            agent_session_id,
         }
     }
 
-    pub fn provider(&self) -> HostProvider {
-        self.provider
+    pub fn provider(&self) -> &ProviderId {
+        &self.provider
     }
 
-    pub fn profile(&self) -> &AbsolutePath {
-        &self.profile
+    pub fn agent_home(&self) -> &AbsolutePath {
+        &self.agent_home
     }
 
-    pub fn native_id(&self) -> &AgentSessionId {
-        &self.native_id
+    pub fn agent_session_id(&self) -> &AgentSessionId {
+        &self.agent_session_id
     }
 }
 
@@ -83,5 +85,38 @@ impl SessionTarget {
 
     pub fn session_key(&self) -> &SessionKey {
         &self.session_key
+    }
+}
+
+/// The immutable exact lead address and its verified provider binding.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct LeadTarget {
+    target: SessionTarget,
+    binding: AgentBinding,
+}
+
+impl LeadTarget {
+    pub fn new(target: SessionTarget, binding: AgentBinding) -> Self {
+        Self { target, binding }
+    }
+
+    pub fn target(&self) -> &SessionTarget {
+        &self.target
+    }
+
+    pub fn review_id(&self) -> &ReviewId {
+        self.target.review_id()
+    }
+
+    pub fn run_id(&self) -> &RunId {
+        self.target.run_id()
+    }
+
+    pub fn session_key(&self) -> &SessionKey {
+        self.target.session_key()
+    }
+
+    pub fn binding(&self) -> &AgentBinding {
+        &self.binding
     }
 }

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::SessionProof;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::{FollowupResume, SessionActivity, SessionMetadata, SessionState};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::AgentSessionId;
@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 use super::Codex;
 use super::recovery::CodexErrorInfo;
+
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 #[derive(Deserialize)]
 pub(super) struct ThreadRead {
@@ -211,7 +213,7 @@ impl Codex {
             .unwrap_or(thread.cwd);
         let cwd = AbsolutePath::from_canonical(cwd).map_err(|_| Error::Unavailable)?;
         let binding = AgentBinding::new(
-            AgentIdentity::new(HostProvider::Codex, self.profile.clone(), native_id),
+            AgentIdentity::new(DESCRIPTOR.provider_id()?, self.profile.clone(), native_id),
             cwd,
         );
         let source = match thread.path {
@@ -235,10 +237,10 @@ impl Codex {
 
     pub(super) async fn verified_thread(&self, lead: &LeadTarget) -> Result<Thread, Error> {
         let expected = lead.binding().identity();
-        if expected.profile() != &self.profile || expected.provider() != HostProvider::Codex {
+        if expected.agent_home() != &self.profile || !DESCRIPTOR.owns(expected.provider()) {
             return Err(Error::NotFound);
         }
-        let thread = self.read_thread(expected.native_id()).await?;
+        let thread = self.read_thread(expected.agent_session_id()).await?;
         if canonical_cwd(thread.cwd.clone()).await? != *lead.binding().cwd() {
             return Err(Error::Conflict);
         }
@@ -247,10 +249,10 @@ impl Codex {
 
     pub(super) async fn retained_thread(&self, lead: &LeadTarget) -> Result<Thread, Error> {
         let expected = lead.binding().identity();
-        if expected.profile() != &self.profile || expected.provider() != HostProvider::Codex {
+        if expected.agent_home() != &self.profile || !DESCRIPTOR.owns(expected.provider()) {
             return Err(Error::NotFound);
         }
-        let thread = self.read_thread(expected.native_id()).await?;
+        let thread = self.read_thread(expected.agent_session_id()).await?;
         if !retained_cwd(&thread, lead.binding().cwd()).await? {
             return Err(Error::Conflict);
         }
@@ -262,10 +264,10 @@ impl Codex {
         session: &TranscriptSession,
     ) -> Result<Thread, Error> {
         let identity = session.binding.identity();
-        if identity.provider() != HostProvider::Codex || identity.profile() != &self.profile {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.profile {
             return Err(Error::NotFound);
         }
-        let thread = self.read_thread(identity.native_id()).await?;
+        let thread = self.read_thread(identity.agent_session_id()).await?;
         if thread.parent_thread_id.as_deref()
             != session
                 .parent

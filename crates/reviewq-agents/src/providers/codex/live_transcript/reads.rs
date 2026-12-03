@@ -8,7 +8,7 @@ use reviewq_core::transcripts::{
     Content, ContentReference, LiveContentRef, Plan, Position, TranscriptSession, VisibleItem,
     VisiblePage, VisiblePartKind,
 };
-use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
+use reviewq_protocol::ids::{InputId, ReportHash, TranscriptItemId, TurnId};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -272,7 +272,7 @@ impl Codex {
     pub(in crate::providers::codex) async fn read_around_item(
         &self,
         session: TranscriptSession,
-        id: InputId,
+        id: TranscriptItemId,
         anchor: Option<(Position, String)>,
         limit: u16,
     ) -> Result<VisiblePage, Error> {
@@ -290,7 +290,7 @@ impl Codex {
             let index = page
                 .entries
                 .iter()
-                .position(|entry| entry.id == id)
+                .position(|entry| entry.id.as_str() == id.as_str())
                 .filter(|_| page.generation == generation)
                 .ok_or(Error::CursorExpired)?;
             let first = index.saturating_sub(usize::from(limit / 2));
@@ -312,7 +312,11 @@ impl Codex {
             let page = self
                 .read_history(session.clone(), position.clone(), limit)
                 .await?;
-            if page.entries.iter().any(|entry| entry.id == id) {
+            if page
+                .entries
+                .iter()
+                .any(|entry| entry.id.as_str() == id.as_str())
+            {
                 return Ok(page);
             }
             let Some(next) = page.older.filter(|next| next != &position) else {

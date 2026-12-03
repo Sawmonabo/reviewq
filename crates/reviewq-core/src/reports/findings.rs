@@ -4,6 +4,7 @@
 use reviewq_protocol::api::reports::{
     FindingBasis, FindingConclusion, FindingKind, FindingLocation, Severity,
 };
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::provider::NoteId;
 use reviewq_protocol::ids::{FindingId, GitSha};
@@ -22,7 +23,6 @@ use super::records::{
 use super::{Author, RecordWrite, Reports, WriteRefusal};
 use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-use crate::sessions::identity::HostProvider;
 
 labelled!(
     /// Whether a saved finding is in the run's active set, as its draft row stores it.
@@ -185,7 +185,7 @@ pub fn default_category(kind: FindingKind) -> &'static str {
 /// verified child of it. Other store errors pass through.
 pub async fn save_finding(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: SaveFinding,
 ) -> Result<FindingReceipt, Error> {
@@ -235,7 +235,7 @@ pub async fn save_finding(
 /// store errors pass through.
 pub async fn set_finding_outcome(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: SetFindingOutcome,
 ) -> Result<FindingReceipt, Error> {

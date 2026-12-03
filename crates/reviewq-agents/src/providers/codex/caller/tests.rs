@@ -1,14 +1,23 @@
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 
+use reviewq_core::providers::Registries;
 use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim};
+use reviewq_core::providers::agents::registry::AgentRegistry;
+use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
+use reviewq_core::providers::git_hosting::services::GitHostingServices;
+use reviewq_core::providers::http::HttpClient;
+use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
+use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::reports::save_finding;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error, Options};
 use reviewq_protocol::tools::reviewing::SaveFinding;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 
 use super::CodexSessions;
+use crate::providers::codex;
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 /// A Codex call is bound by its thread alone, with no credential of its own: the thread that
 /// leads a run of a configured project files in that run. A thread two profiles registered
@@ -27,6 +36,24 @@ async fn a_codex_call_binds_by_its_thread() {
     })
     .await
     .unwrap();
+    // The refusal is worded from the calling agent's registered descriptor.
+    let http = Arc::new(HttpClient::new().unwrap());
+    let hosting = GitHostingServices {
+        http: http.clone(),
+        scratch_dir: temp.path().to_owned(),
+        validation: false,
+        is_key: Arc::new(|_| false),
+    };
+    let trackers = IssueTrackerServices {
+        http,
+        validation: false,
+    };
+    let registries = Registries::new(
+        AgentRegistry::new(vec![Arc::new(codex::provider::ABSENT)]).unwrap(),
+        GitHostingRegistry::new(&[], &hosting).unwrap(),
+        IssueTrackerRegistry::new(&[], &trackers).unwrap(),
+    );
+    core.install_providers(registries.unwrap()).unwrap();
     let lead = |run: &str, profile: &str| {
         format!(
             "INSERT INTO runs VALUES('{run}','review','codex:{run}',0);
@@ -49,7 +76,7 @@ async fn a_codex_call_binds_by_its_thread() {
         };
         let caller = CodexSessions.read_caller(CallerClaim::Mcp(meta)).unwrap();
         let reports = core.reports();
-        async move { save_finding(&reports, HostProvider::Codex, caller, finding()).await }
+        async move { save_finding(&reports, &DESCRIPTOR.provider_id()?, caller, finding()).await }
     };
     register(
         "INSERT INTO settings_projects VALUES('https://git.example',1);

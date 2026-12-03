@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
+use reviewq_protocol::ids::ProviderId;
+
 use crate::providers::agents::capabilities::{AgentCapabilities, Delivery};
 use crate::providers::agents::commands::{AgentCommand, TerminalClaim};
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::installer::AgentInstaller;
 use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::services::{AgentRuntime, AgentServices};
-use crate::sessions::identity::HostProvider;
 use crate::{Error, Result};
 
 /// Why an agent could not be built from what start-up found; printed as it is, and the
@@ -35,31 +36,32 @@ pub struct AgentRegistration {
     pub build: fn(AgentServices) -> std::result::Result<Arc<dyn AgentProvider>, BuildFailure>,
 }
 
-/// The built agents, in list order.
+/// The built agents, in list order. The one place that says which provider IDs are agents.
 pub struct AgentRegistry {
     agents: Vec<RegisteredAgent>,
 }
 
 impl AgentRegistry {
-    /// Registers `providers` in list order. `Internal` when an ID is not an agent's or is
+    /// Registers `providers` in list order. `Internal` when an ID is not a provider ID or is
     /// given twice, so the service does not start.
     pub fn new(providers: Vec<Arc<dyn AgentProvider>>) -> Result<Self> {
         let mut agents: Vec<RegisteredAgent> = Vec::with_capacity(providers.len());
         for provider in providers {
-            let id = provider.descriptor().id;
-            if id.parse::<HostProvider>().is_err() || agents.iter().any(|agent| agent.id() == id) {
+            let id = ProviderId::new(provider.descriptor().id).map_err(|_| Error::Internal)?;
+            if agents.iter().any(|agent| agent.id == id) {
                 return Err(Error::Internal);
             }
-            agents.push(RegisteredAgent::new(provider));
+            agents.push(RegisteredAgent::new(id, provider));
         }
         Ok(Self { agents })
     }
 
-    /// The agent with this ID; `InvalidRequest` when none is registered.
-    pub fn get(&self, id: HostProvider) -> Result<&RegisteredAgent> {
+    /// The agent with this ID; `InvalidRequest` when none is registered, as for the ID of a
+    /// Git hosting provider or an issue tracker.
+    pub fn get(&self, id: &ProviderId) -> Result<&RegisteredAgent> {
         self.agents
             .iter()
-            .find(|agent| agent.id() == id.as_str())
+            .find(|agent| agent.id == *id)
             .ok_or(Error::InvalidRequest)
     }
 
@@ -78,9 +80,11 @@ impl AgentRegistry {
     }
 }
 
-/// One agent as the registry holds it. The two values are set when it registers, from the
-/// parts the provider supplies; no provider declares them.
+/// One agent as the registry holds it. `delivery` and `recovers_lost_session` are set when it
+/// registers, from the parts the provider supplies; no provider declares them.
 pub struct RegisteredAgent {
+    /// The declared ID, checked once when the agent registers.
+    pub id: ProviderId,
     pub provider: Arc<dyn AgentProvider>,
     /// `Direct` when the agent fills `direct_send`, else `Polling`.
     pub delivery: Delivery,
@@ -89,7 +93,12 @@ pub struct RegisteredAgent {
 }
 
 impl RegisteredAgent {
-    fn new(provider: Arc<dyn AgentProvider>) -> Self {
+    /// The agent's declared data.
+    pub fn descriptor(&self) -> &'static AgentDescriptor {
+        self.provider.descriptor()
+    }
+
+    fn new(id: ProviderId, provider: Arc<dyn AgentProvider>) -> Self {
         let delivery = if provider.direct_send().is_some() {
             Delivery::Direct
         } else {
@@ -97,13 +106,10 @@ impl RegisteredAgent {
         };
         let recovers_lost_session = provider.recovery().is_some();
         Self {
+            id,
             provider,
             delivery,
             recovers_lost_session,
         }
-    }
-
-    fn id(&self) -> &'static str {
-        self.provider.descriptor().id
     }
 }

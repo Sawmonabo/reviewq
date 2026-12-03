@@ -9,7 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-import type { HostProviderDto, MessageHistoryItem } from "../../../api/generated/sessions";
+import type { ProviderId } from "../../../api/generated/ids";
+import type { MessageHistoryItem } from "../../../api/generated/sessions";
 import type { SessionAddress } from "../../../api/transcripts";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
@@ -57,7 +58,7 @@ import type { Questions } from "./questions/useQuestions";
 
 type Props = {
   readonly target: SessionAddress;
-  readonly provider: HostProviderDto;
+  readonly provider: ProviderId;
   readonly child: boolean;
   readonly messages: readonly MessageHistoryItem[];
   readonly working: boolean;

@@ -182,6 +182,17 @@ impl Tool {
                     field.insert("pattern".into(), names.reply_to_note_pattern().into());
                 }
             }
+            Self::StartReview => {
+                // The agent: one of the installed agents' IDs, listed in their order.
+                for definitions in ["$defs", "definitions"] {
+                    if let Some(form) = schema
+                        .get_mut(definitions)
+                        .and_then(|found| found.get_mut("ProviderId"))
+                    {
+                        *form = serde_json::json!({ "type": "string", "enum": names.agents });
+                    }
+                }
+            }
             Self::SetThreadFollowups => {
                 // The original note IDs of a thread: the definition keeps its place and keys.
                 for definitions in ["$defs", "definitions"] {
@@ -282,6 +293,8 @@ pub struct ToolNames {
     pub answers_elsewhere: String,
     /// The Git hosting provider's note ID form.
     pub note_id: IdForm,
+    /// The agents' IDs in list order: the values a tool input that names an agent takes.
+    pub agents: Vec<String>,
 }
 
 impl ToolNames {

@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::sessions::DispatchGuard;
-use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadinessHold, ReadyWorkflow};
 use reviewq_protocol::ids::{InputId, TurnId};
 use tokio::time::Instant;

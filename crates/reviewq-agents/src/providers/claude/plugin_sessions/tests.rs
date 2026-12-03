@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::Registries;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::TranscriptAnchor;
 use reviewq_core::providers::agents::registry::AgentRegistry;
 use reviewq_core::providers::agents::services::{AgentStore, Polling, Presence};
@@ -16,7 +17,6 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
-use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::{
     MessageBody, SessionActivity, SessionState, TurnResult, lead_for_run,
 };

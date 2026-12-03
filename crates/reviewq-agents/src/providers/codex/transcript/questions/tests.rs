@@ -6,6 +6,7 @@ use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, Ses
 use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::transcripts::file::{FileTranscripts, locate};
 use reviewq_core::transcripts::{TranscriptSession, VisiblePartKind};
+use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
@@ -60,7 +61,11 @@ fn fixture(path: &std::path::Path, prose: &str) -> (TranscriptSession, String) {
                 "session".parse().unwrap(),
             ),
             binding: AgentBinding::new(
-                AgentIdentity::new(HostProvider::Codex, path.clone(), "thread".parse().unwrap()),
+                AgentIdentity::new(
+                    DESCRIPTOR.provider_id().unwrap(),
+                    path.clone(),
+                    "thread".parse().unwrap(),
+                ),
                 path,
             ),
             source: Some(AbsolutePath::from_canonical(rollout).unwrap()),
@@ -240,6 +245,6 @@ async fn question_opening_is_located_without_showing_tool_payloads() {
     assert!(questions.is_empty());
 }
 
-fn codex_format(_: HostProvider) -> &'static dyn TranscriptFormat {
+fn codex_format(_: &ProviderId) -> &'static dyn TranscriptFormat {
     &CODEX
 }

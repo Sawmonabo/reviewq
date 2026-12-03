@@ -5,6 +5,7 @@ use std::sync::Weak;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
     Attention, AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
@@ -13,7 +14,6 @@ use reviewq_core::providers::agents::provider::{
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
-use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
@@ -152,7 +152,7 @@ impl AgentSessions for Codex {
                 Ok(program) => program,
                 Err(refusal) => return Ok(refusal),
             };
-            let thread = session.binding.identity().native_id().as_str();
+            let thread = session.binding.identity().agent_session_id().as_str();
             program
                 .hand_off(DESCRIPTOR.home.variable, "resume", thread, open)
                 .await

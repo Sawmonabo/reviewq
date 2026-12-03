@@ -5,6 +5,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::api::sessions::TerminalHandoff;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, SessionKey, TurnId};
 use reviewq_protocol::tools::calls::CallerBinding;
 use reviewq_utils::fs::AbsolutePath;
@@ -15,11 +16,11 @@ use crate::Result;
 use crate::launch::{LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress};
 use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
 use crate::providers::agents::routes::{HeaderMap, Route};
 use crate::providers::agents::services::{AgentStore, Presence};
 use crate::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
@@ -374,7 +375,7 @@ impl ToolCaller {
         }
     }
 
-    pub fn provider(&self) -> HostProvider {
+    pub fn provider(&self) -> &ProviderId {
         self.lead.binding().identity().provider()
     }
 
@@ -382,7 +383,7 @@ impl ToolCaller {
     pub fn agent_session(&self) -> &AgentSessionId {
         self.child
             .as_ref()
-            .unwrap_or_else(|| self.lead.binding().identity().native_id())
+            .unwrap_or_else(|| self.lead.binding().identity().agent_session_id())
     }
 }
 

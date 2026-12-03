@@ -3,8 +3,8 @@
 
 use reviewq_core::providers::agents::provider::CallerLookup;
 use reviewq_core::reports;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error};
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::reviewing::ReviewingInput;
 use reviewq_protocol::tools::reviewing::results::{
@@ -40,7 +40,7 @@ pub enum ReviewingResult {
 /// fails with core's error for it, and core's other errors pass through.
 pub async fn call(
     core: &Core,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     tool: Tool,
     input: &Value,

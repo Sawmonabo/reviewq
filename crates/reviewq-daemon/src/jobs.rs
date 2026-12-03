@@ -11,8 +11,8 @@ use reviewq_core::Core;
 use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::sessions::DELIVERY;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_platform::desktop::windows::WindowsDesktop;
+use reviewq_protocol::ids::ProviderId;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
@@ -36,7 +36,7 @@ pub(crate) struct JobContext {
     pub(crate) refresh_wakeup: Arc<Notify>,
     pub(crate) shutdown: watch::Receiver<bool>,
     /// The agents ReviewQ delivers messages to itself, each with its own loop.
-    pub(crate) senders: Vec<HostProvider>,
+    pub(crate) senders: Vec<ProviderId>,
     /// Desktop notifications, when they are on.
     pub(crate) desktop: Option<DesktopSenders>,
     /// The installed service's repairs after its start.

@@ -18,6 +18,7 @@ use reviewq_protocol::tools::reviewing::results::SubmitReceipt as SubmitReply;
 use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
+use super::agent;
 use super::{SHA, activity, call, fields, file_notes, lead, lead_idle, open, presence, run, short};
 use crate::Core;
 use crate::Error;
@@ -33,7 +34,6 @@ use crate::reports::{
     RevisionEvidence,
 };
 use crate::reports::{settle_due, submit_review};
-use crate::sessions::identity::HostProvider::Claude;
 use reviewq_protocol::api::followups::{NextAction, ResultKind};
 
 #[test]
@@ -46,8 +46,11 @@ fn publish_is_conditional() {
         let actor = Actor::local_operator();
         let run_id: RunId = "run".parse().unwrap();
         file(&store, "file", &fields().title, true).await;
-        let page = store.reports().draft_page(Claude, lead(), short(), None);
-        let pass = page.await.unwrap().pass.unwrap();
+        let page = store
+            .reports()
+            .draft_page(&agent(), lead(), short(), None)
+            .await;
+        let pass = page.unwrap().pass.unwrap();
         store
             .reports()
             .record_failure(FailureRecord {
@@ -97,8 +100,11 @@ fn publish_is_conditional() {
             receipt.as_str()
         );
         assert_eq!(view.delivery.unwrap().state, ReportDeliveryState::Saved);
-        let page = store.reports().draft_page(Claude, lead(), short(), None);
-        assert!(page.await.unwrap().pass.is_none());
+        let page = store
+            .reports()
+            .draft_page(&agent(), lead(), short(), None)
+            .await;
+        assert!(page.unwrap().pass.is_none());
         let history = history_page(&store, &run_id).await;
         assert_eq!(history.items.len(), 1);
         assert_eq!(history.items[0].0.verdict, Verdict::RequestChanges);
@@ -314,7 +320,7 @@ fn publish_is_conditional() {
 async fn closing(store: &Core, id: &str) -> ClosingSnapshot {
     match store
         .reports()
-        .closing_snapshot(Claude, call(id))
+        .closing_snapshot(&agent(), call(id))
         .await
         .unwrap()
     {
@@ -486,7 +492,11 @@ async fn assess(store: &Core, id: &str, revision: i64) {
     };
     store
         .reports()
-        .write_record(Claude, call(id), RecordWrite::SetFindingOutcome(assessment))
+        .write_record(
+            &agent(),
+            call(id),
+            RecordWrite::SetFindingOutcome(assessment),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -501,7 +511,7 @@ async fn file(store: &Core, id: &str, title: &str, commented: bool) {
     let create = RecordWrite::CreateFinding(Box::new(fields));
     store
         .reports()
-        .write_record(Claude, call(id), create)
+        .write_record(&agent(), call(id), create)
         .await
         .unwrap()
         .unwrap();
@@ -518,7 +528,7 @@ async fn finish_full_review(store: &Core, id: &str) -> Result<SubmitReply, Error
         full_review: true,
         assessments: Vec::new(),
     };
-    submit_review(&store.reports(), Claude, call(id), input).await
+    submit_review(&store.reports(), &agent(), call(id), input).await
 }
 
 /// The lead's `submit_review` with no input, which restates the current version.
@@ -529,7 +539,7 @@ async fn restate(store: &Core, id: &str) -> Result<SubmitReply, Error> {
         full_review: false,
         assessments: Vec::new(),
     };
-    submit_review(&store.reports(), Claude, call(id), input).await
+    submit_review(&store.reports(), &agent(), call(id), input).await
 }
 
 /// The lead sets F-02's severity, expecting `revision`.
@@ -550,7 +560,7 @@ async fn change(store: &Core, id: &str, revision: i64, patch: FindingPatch) {
     };
     store
         .reports()
-        .write_record(Claude, call(id), change)
+        .write_record(&agent(), call(id), change)
         .await
         .unwrap()
         .unwrap();

@@ -5,7 +5,7 @@
 use reviewq_protocol::api::notifications::{NotificationKind, NotificationSource};
 use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::{NotificationId, ReportHash, SessionKey};
+use reviewq_protocol::ids::{NotificationId, ProviderId, ReportHash, SessionKey};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use reviewq_utils::hash::update_framed;
@@ -19,7 +19,6 @@ use crate::providers::agents::capabilities::Metadata;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::Attention;
 use crate::sessions::SessionMetadata;
-use crate::sessions::identity::HostProvider;
 use crate::sessions::questions::remember_async;
 use crate::sessions::recovery::observe_failure;
 use crate::sessions::session_state::{activity_columns, record_metadata, record_session_state};
@@ -49,8 +48,18 @@ impl Notifications<'_> {
         &self,
         after: Option<SessionKey>,
     ) -> Result<Option<SessionKey>, Error> {
-        let rows = self.core.store().read(move |db| tracked(db, after)).await?;
         let agents = self.core.providers()?.agents();
+        let watched: Vec<&str> = agents
+            .iter()
+            .filter(|agent| agent.provider.attention().is_some())
+            .map(|agent| agent.id.as_str())
+            .collect();
+        let watched = serde_json::to_string(&watched).map_err(|_| Error::Internal)?;
+        let rows = self
+            .core
+            .store()
+            .read(move |db| tracked(db, &watched, after))
+            .await?;
         let next = rows
             .last()
             .map(|row| row.session.target.session_key().clone());
@@ -82,7 +91,7 @@ impl Notifications<'_> {
 /// occurrence. `None` when it was already recorded.
 pub(crate) fn record_agent_attention(
     db: &Connection,
-    provider: HostProvider,
+    provider: &ProviderId,
     target: &SessionTarget,
     event: NativeOccurrence,
 ) -> Result<Option<NotificationId>, Error> {
@@ -96,10 +105,7 @@ pub(crate) fn record_agent_attention(
         (NotificationKind::Quota, Some(label)) => label,
         _ => return Err(Error::InvalidRequest),
     };
-    let source = match provider {
-        HostProvider::Claude => NotificationSource::Claude,
-        HostProvider::Codex => NotificationSource::Codex,
-    };
+    let source: NotificationSource = provider.as_str().parse().map_err(|_| Error::Internal)?;
     let mut identity = Sha256::new();
     let kind = event.kind.to_string();
     let (scope, occurrence) = match (event.kind, event.desktop_episode.as_deref()) {
@@ -142,7 +148,7 @@ fn record(
         target.run_id().clone(),
         target.session_key().clone(),
     )?;
-    if session != current || session.binding.identity().provider() != HostProvider::Codex {
+    if session != current {
         return Err(Error::StaleRevision);
     }
     let configured: bool = db.query_row(
@@ -195,7 +201,7 @@ fn record(
             && evidence.state == QuestionState::Pending
             && let Some(id) = record_agent_attention(
                 db,
-                HostProvider::Codex,
+                session.binding.identity().provider(),
                 target,
                 NativeOccurrence {
                     kind: NotificationKind::AgentQuestion,
@@ -217,7 +223,9 @@ fn record(
         {
             continue;
         }
-        if let Some(id) = record_agent_attention(db, HostProvider::Codex, target, event)? {
+        if let Some(id) =
+            record_agent_attention(db, session.binding.identity().provider(), target, event)?
+        {
             ids.push(id);
         }
     }

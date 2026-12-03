@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::task::Poll;
 
+use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::text::with_full_stop;
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::Instant;
@@ -22,13 +23,12 @@ use crate::launch::attempts::LaunchClaim;
 use crate::launch::circuit_breaker::{CircuitBreaker, Probe, own_pause};
 use crate::launch::progress::{LaunchStart, run_launch};
 use crate::providers::agents::provider::AgentProvider;
-use crate::sessions::identity::HostProvider;
 
 /// What a launch runs with.
 pub(super) struct Launch {
     pub(super) store: Arc<dyn LaunchStore>,
     pub(super) agent: Arc<dyn AgentProvider>,
-    pub(super) provider: HostProvider,
+    pub(super) provider: ProviderId,
     pub(super) actor: Actor,
     pub(super) request: LaunchRequest,
 }
@@ -176,7 +176,7 @@ async fn drive<F>(
 where
     F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
 {
-    let breaker = line.breakers.breaker(launch.provider).clone();
+    let breaker = line.breakers.breaker(&launch.provider, None);
     let (mut probe, mut cause, mut waited): (Option<Probe>, Option<WaitCause>, bool) =
         (None, None, false);
     // How often it failed in a row, and when its own pause after the last failure ends.
@@ -270,7 +270,7 @@ where
         };
         // A passing failure before the host saved nothing, so the launch gives its slot back
         // and waits at its host's breaker, still in line, until it gets going.
-        cause = Some(blocked.on);
+        cause = Some(blocked.on.clone());
         if *watch.stopping.borrow() {
             return (Outcome::Stopped(cause), waited);
         }
@@ -285,7 +285,7 @@ where
         breaker.failed(probe.take(), failures, blocked.on, &blocked.error);
         failures = failures.saturating_add(1);
         ready = Instant::now() + own_pause(failures);
-        end.queued(cause);
+        end.queued(cause.clone());
         slot = Slot::Breaker;
     }
 }
@@ -324,7 +324,7 @@ where
             })
         })?;
     // Claimed, it got past GitLab and ReviewQ, but not the host.
-    if !matches!(breaker.cause(), Some(WaitCause::Host(_))) {
+    if !matches!(breaker.cause(), Some(WaitCause::Provider(host)) if host == launch.provider) {
         breaker.passed(probe.take());
     }
     Ok(match claim {
@@ -339,7 +339,7 @@ where
                     .map_err(|error| match error {
                         Error::Busy => Failure::Unstarted(Blocked {
                             error,
-                            on: WaitCause::Host(launch.provider),
+                            on: WaitCause::Provider(launch.provider.clone()),
                         }),
                         error => Failure::Reached(error),
                     })?,

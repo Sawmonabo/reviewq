@@ -4,16 +4,17 @@ use std::io::Write;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::search::Literal;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::search::SearchQuery;
 use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePartKind};
 use reviewq_protocol::api::transcripts::TranscriptToolState;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
 use reviewq_core::transcripts::file::FileTranscripts;
 
 use super::super::CODEX;
+use crate::providers::codex::descriptor::DESCRIPTOR;
 
 fn invocation(id: &str, namespace: &str) -> Value {
     json!({"type":"response_item", "payload":{
@@ -55,7 +56,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         ),
         binding: AgentBinding::new(
             AgentIdentity::new(
-                HostProvider::Codex,
+                DESCRIPTOR.provider_id().unwrap(),
                 profile_root.clone(),
                 "thread".parse().unwrap(),
             ),
@@ -152,6 +153,6 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
     assert_eq!(chunk.next_offset, None);
 }
 
-fn codex_format(_: HostProvider) -> &'static dyn TranscriptFormat {
+fn codex_format(_: &ProviderId) -> &'static dyn TranscriptFormat {
     &CODEX
 }

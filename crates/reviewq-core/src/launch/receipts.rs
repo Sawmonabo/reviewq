@@ -5,6 +5,7 @@ use reviewq_protocol::api::launch as dto;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::sessions::ObservedInputDto;
 use reviewq_protocol::api::settings::Skill;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, GitSha, InputId, ResourceId, ReviewId, RunId, SubmissionId,
     TranscriptGeneration, TranscriptItemId, TurnId,
@@ -23,7 +24,6 @@ use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
 use crate::rows::{parse, parsed, path as stored_path, text};
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::HostProvider;
 use crate::settings::NativeSkill;
 
 const RECEIPT: &str = "review_id, submission_id, state, run_id,
@@ -323,7 +323,7 @@ pub(super) fn path(value: &AbsolutePath) -> Result<String, Error> {
 
 fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
     let optional = |column| row.get::<_, Option<String>>(column);
-    let provider: HostProvider = parsed(row, 9)?;
+    let provider: ProviderId = parsed(row, 9)?;
     let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
     let job = optional(10)?;
     // Only an attempt its job confirms carries a locator, and only its check reads the home
@@ -390,9 +390,7 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
 /// What a launch in line waits out, as the receipt names it.
 fn waiting(cause: WaitCause) -> dto::Waiting {
     match cause {
-        WaitCause::Host(HostProvider::Codex) => dto::Waiting::Codex,
-        WaitCause::Host(HostProvider::Claude) => dto::Waiting::Claude,
-        WaitCause::GitLab => dto::Waiting::Gitlab,
+        WaitCause::Provider(provider) => dto::Waiting::Provider { provider },
         WaitCause::ReviewQ => dto::Waiting::Reviewq,
     }
 }

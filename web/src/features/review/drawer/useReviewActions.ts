@@ -69,7 +69,7 @@ export function useReviewActions({
             message: {
               restore_checkout: "Restore the saved working directory to open this session.",
               configure_provider: `Set up ${providerLabel(session.provider)} to open this session.`,
-              foreground_claude: `Bring the existing ${agentShortLabel(session.provider)} session to the foreground.`,
+              foreground_agent: `Bring the existing ${agentShortLabel(session.provider)} session to the foreground.`,
               inspect_parent: "Open the parent session to inspect this child.",
             }[result.state],
           };

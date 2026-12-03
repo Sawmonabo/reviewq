@@ -4,6 +4,7 @@
 //! unfinished review gives. A note is the stored text of one section.
 
 use reviewq_protocol::api::reports::NoteSection;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::field_errors::FieldError;
@@ -22,7 +23,6 @@ use super::records::{
 use super::{RecordField, RecordWrite, Reports, WriteRefusal, capitalized};
 use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
-use crate::sessions::identity::HostProvider;
 
 /// `extra` notes one run may hold. The store refuses a write that would exceed it.
 pub const MAX_EXTRA_NOTES: u32 = 12;
@@ -136,7 +136,7 @@ pub(super) fn named(missing: &[NoteSection]) -> Option<String> {
 /// Other store errors pass through.
 pub async fn save_section(
     reports: &Reports<'_>,
-    provider: HostProvider,
+    provider: &ProviderId,
     caller: CallerLookup,
     input: SaveSection,
 ) -> Result<NoteReceipt, Error> {

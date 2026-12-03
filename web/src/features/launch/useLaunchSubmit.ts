@@ -6,7 +6,7 @@ import type {
   Receipt,
   RunPrepareRequest,
 } from "../../api/generated/launch";
-import type { HostProviderDto } from "../../api/generated/sessions";
+import type { ProviderId } from "../../api/generated/ids";
 import { prepareRun, registerRun } from "../../api/launch";
 import { providers } from "../../api/providers";
 import { readOverview } from "../../api/review";
@@ -46,7 +46,7 @@ type PreviewedStarts = { readonly revision: number; readonly items: readonly Pre
 
 /** The options a preview is prepared with. */
 type LaunchOptions = {
-  readonly provider: HostProviderDto;
+  readonly provider: ProviderId;
   readonly catalogs: readonly Catalog[] | undefined;
   readonly invocation: "skill" | "custom";
   readonly selectedSkill: { readonly sources: ReadonlyMap<string, AvailableSkill> } | undefined;
@@ -279,7 +279,7 @@ export function useLaunchSubmit({
     advanced: boolean,
     active: LaunchTarget | undefined,
     agentSessionId: string,
-    provider: HostProviderDto,
+    provider: ProviderId,
   ) {
     if (!advanced || !active || !agentSessionId.trim() || busy || registering.current) return;
     registering.current = true;

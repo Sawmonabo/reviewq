@@ -1,8 +1,8 @@
 //! A repository's default skills: the skills an agent offers in a checkout the settings page
 //! drafts, and the check that each saved skill exists in its checkout.
 
-use reviewq_protocol::api::sessions::HostProviderDto;
 use reviewq_protocol::api::settings as dto;
+use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::Settings;
@@ -15,7 +15,6 @@ use crate::events::Snapshot;
 use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::registry::AgentRegistry;
 use crate::providers::git_hosting::provider::GitHostingIdKind;
-use crate::sessions::identity::HostProvider;
 
 /// The most skills one agent may offer in a checkout the settings page drafts.
 const MAX_CHECKOUT_SKILLS: usize = 256;
@@ -39,11 +38,7 @@ impl Settings<'_> {
         provider_ids(self.core)?
             .exact_hosting(GitHostingIdKind::Project, request.project_id.as_str())?;
         let expected = request.expected_revision;
-        let provider = match request.provider {
-            HostProviderDto::Codex => HostProvider::Codex,
-            HostProviderDto::Claude => HostProvider::Claude,
-        };
-        let agent = with_program(self.core.providers()?.agents(), provider)?;
+        let agent = with_program(self.core.providers()?.agents(), &request.provider)?;
         let checkout = workspace::path(request.checkout)?;
         let project = request.project_id.clone();
         let saved = self.read_credentials(actor.clone()).await?;
@@ -79,25 +74,16 @@ impl Settings<'_> {
 /// Refuses a workspace whose default skill is not offered in its repository's checkout:
 /// `InvalidRequest` when the repository has no checkout, `PreconditionFailed` when its agent
 /// lacks its program, `NotFound` when the agent does not offer the skill there. Repositories
-/// are checked in order, Codex before Claude.
+/// are checked in order, and each repository's agents in the registry's order.
 pub(super) async fn verify_skills(
     agents: &AgentRegistry,
     scope: &WorkspaceScope,
 ) -> Result<(), Error> {
     for repository in &scope.repositories {
-        for (provider, skill) in [
-            (
-                HostProvider::Codex,
-                repository.default_skills.codex.as_ref(),
-            ),
-            (
-                HostProvider::Claude,
-                repository.default_skills.claude.as_ref(),
-            ),
-        ] {
-            if let Some(skill) = skill {
+        for agent in agents.iter() {
+            if let Some(skill) = repository.default_skills.get(&agent.id) {
                 let checkout = repository.checkout.as_ref().ok_or(Error::InvalidRequest)?;
-                let offered = with_program(agents, provider)?
+                let offered = with_program(agents, &agent.id)?
                     .launcher()
                     .skills(checkout.root.clone())
                     .await?;
@@ -112,10 +98,10 @@ pub(super) async fn verify_skills(
 
 /// The registered agent `provider`: `PreconditionFailed` when it lacks its program, so it
 /// offers no skills, which no retry changes.
-fn with_program(
-    agents: &AgentRegistry,
-    provider: HostProvider,
-) -> Result<&dyn AgentProvider, Error> {
+fn with_program<'a>(
+    agents: &'a AgentRegistry,
+    provider: &ProviderId,
+) -> Result<&'a dyn AgentProvider, Error> {
     let agent = agents.get(provider)?.provider.as_ref();
     if !agent.has_program() {
         return Err(Error::PreconditionFailed);

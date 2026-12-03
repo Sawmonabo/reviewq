@@ -9,7 +9,6 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{
     HeldQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionOption,
     request_id, visible,
@@ -23,6 +22,8 @@ use tokio::sync::oneshot;
 
 use super::Claude;
 use super::plugin_sessions::{ClaudeQuestionAnswers, claude_answer_digest};
+
+use crate::providers::claude::descriptor::DESCRIPTOR;
 
 /// The most bytes of a question call's input that are read.
 pub(crate) const MAX_INPUT_BYTES: usize = 42 * 1024;
@@ -77,7 +78,7 @@ impl Claude {
             return Err(Error::Unavailable);
         }
         let request = request_id(
-            session.binding.identity().native_id().as_str(),
+            session.binding.identity().agent_session_id().as_str(),
             address.assistant.as_str(),
             address.call.as_str(),
         );
@@ -159,7 +160,7 @@ impl Claude {
 
 impl AgentQuestions for Claude {
     fn supports_questions(&self, identity: &AgentIdentity) -> bool {
-        identity.provider() == HostProvider::Claude && identity.profile() == &self.home
+        DESCRIPTOR.owns(identity.provider()) && identity.agent_home() == &self.home
     }
 
     fn questions(

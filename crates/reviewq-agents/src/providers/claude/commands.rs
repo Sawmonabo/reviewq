@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use reviewq_core::providers::agents::commands::{
     AgentCommand, ArgKind, CommandArg, DaemonClient, DaemonRequest, RequestLimit, RequestProof,
 };
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::ids::AgentSessionId;
 use serde::Deserialize;
 
@@ -339,5 +338,5 @@ fn request_proof(proof: String) -> RequestProof {
 
 /// ReviewQ's key for a linked Claude session.
 fn session_key(native: &AgentSessionId) -> Result<String, Failure> {
-    Ok(HostProvider::Claude.session_key(native)?.to_string())
+    Ok(DESCRIPTOR.session_key(native)?.to_string())
 }

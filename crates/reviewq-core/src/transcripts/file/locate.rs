@@ -81,8 +81,8 @@ pub fn discover(
         return Ok(None);
     }
     let identity = binding.identity();
-    let profile = identity.profile().as_path();
-    let native = identity.native_id().as_str();
+    let profile = identity.agent_home().as_path();
+    let native = identity.agent_session_id().as_str();
     let layout = format.layout();
     let mut budget = MAX_DISCOVERY_ENTRIES;
     let mut match_source = None;
@@ -137,7 +137,7 @@ pub fn check(
     cancelled: &AtomicBool,
 ) -> Result<Check, Error> {
     let identity = binding.identity();
-    let root = identity.profile().as_path();
+    let root = identity.agent_home().as_path();
     let rel = candidate.strip_prefix(root).map_err(|_| Error::Forbidden)?;
     let mut components = rel.components();
     let first = components.next();
@@ -153,7 +153,7 @@ pub fn check(
         || !format.path_fits(
             candidate,
             components.count(),
-            identity.native_id().as_str(),
+            identity.agent_session_id().as_str(),
             parent,
         )
     {
@@ -188,7 +188,7 @@ pub fn check(
             return Ok(Check::Proven(FileSource {
                 file,
                 format,
-                session_id: identity.native_id().clone(),
+                session_id: identity.agent_session_id().clone(),
                 fingerprint: fingerprint.finalize().into(),
                 root_session: format.root_session(parent),
                 path: candidate.to_path_buf(),
@@ -199,7 +199,7 @@ pub fn check(
         // that cannot be read, unless it is the last and may still be being written.
         written |= match record {
             Ok(record) => {
-                let other = |session: String| session != identity.native_id().as_str();
+                let other = |session: String| session != identity.agent_session_id().as_str();
                 record.cwd.is_some() || record.session.is_some_and(other)
             }
             Err(_) => end < metadata.len(),

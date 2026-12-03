@@ -3,12 +3,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::AgentInterrupts;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_protocol::ids::TurnId;
 
 use super::Cli;
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::jobs::{Job, JobKind, JobState, claude_job};
 
 impl AgentInterrupts for Cli {
@@ -82,7 +83,7 @@ impl Cli {
     async fn managed_job(&self, claim: &InterruptClaim) -> Result<Option<Job>, Error> {
         let binding = claim.target.binding();
         let identity = binding.identity();
-        if identity.provider() != HostProvider::Claude || identity.profile() != &self.home {
+        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return Err(Error::Forbidden);
         }
         let expected = claim.job.as_deref().ok_or(Error::InvalidRequest)?;
@@ -93,7 +94,7 @@ impl Cli {
             return Err(Error::Forbidden);
         }
         let cwd = binding.cwd().as_path();
-        let job = claude_job(self.command(cwd), cwd, identity.native_id().as_str()).await?;
+        let job = claude_job(self.command(cwd), cwd, identity.agent_session_id().as_str()).await?;
         if job.as_ref().is_some_and(|job| {
             !matches!(job.kind, JobKind::Background) || job.id.as_deref() != Some(expected)
         }) {

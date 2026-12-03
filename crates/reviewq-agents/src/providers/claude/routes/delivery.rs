@@ -382,7 +382,7 @@ async fn reviewing_session(
     context: &ClaudeCommand,
 ) -> Result<Option<HookSession>> {
     match routes.registered_lead(context).await {
-        Ok((lead, ..)) => Ok(Some(HookSession::Claude(lead.session_key().clone()))),
+        Ok((lead, ..)) => Ok(Some(HookSession::Linked(lead.session_key().clone()))),
         Err(Error::NotFound) => Ok(None),
         Err(error) => Err(error),
     }

@@ -11,10 +11,10 @@ use super::queue::LaunchStore;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{AgentProvider, SessionProof};
 use crate::retry::until_recorded;
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::LeadTarget;
 
 /// One durable attempt. The provider checks it at each effect boundary.
 #[derive(Clone)]

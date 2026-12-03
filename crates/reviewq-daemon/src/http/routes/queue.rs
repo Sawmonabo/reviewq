@@ -19,7 +19,7 @@ use reviewq_core::providers::issue_trackers::provider::IssueTrackerIdKind;
 use reviewq_core::queue::{
     ArchiveFilter, Context, MAX_QUEUE_PAGE, QueueFilter, QueueOrder, QueueOwnership, QueuePhase,
     RunCardsFilter, RunPosition, SprintFilter, SprintPair, TicketQuery, TicketReply,
-    project_review, provider,
+    project_review,
 };
 use reviewq_core::settings::provider_ids;
 use reviewq_core::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
@@ -129,7 +129,7 @@ pub(crate) async fn overview(
             Ok(RunSummary {
                 run_id: row.run_id.clone(),
                 lead_session_key: row.lead_session_key.clone(),
-                provider: provider(row.provider),
+                provider: row.provider.clone(),
                 started_at: Timestamp::from_unix_milliseconds(row.started_at_ms),
                 lead_name: row.lead_name.clone(),
             })

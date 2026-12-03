@@ -15,9 +15,9 @@ use super::declaration::{active_call, verify_active_call};
 use super::{Action, Actions, CommentTarget, project};
 use crate::Error;
 use crate::events::Snapshot;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
-use crate::sessions::identity::LeadTarget;
 
 pub struct ActionWork {
     pub target: LeadTarget,

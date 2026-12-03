@@ -10,7 +10,6 @@ use reviewq_core::launch::{
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::settings::read_checkout;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
@@ -18,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
 use super::Cli;
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::jobs::claude_launch_job;
 use crate::providers::claude::transcript::locate::verified_claude_source;
 use crate::providers::claude::validate_id;
@@ -259,7 +259,7 @@ impl Cli {
         };
         let session = session.parse().map_err(|_| Error::Conflict)?;
         validate_id(&session)?;
-        let identity = AgentIdentity::new(HostProvider::Claude, self.home.clone(), session);
+        let identity = AgentIdentity::new(DESCRIPTOR.provider_id()?, self.home.clone(), session);
         let binding = AgentBinding::new(identity, locator.checkout.clone());
         let probe = binding.clone();
         let source = tokio::task::spawn_blocking(move || {
@@ -297,7 +297,7 @@ impl Cli {
         input: &LaunchInput,
         progress: &LaunchProgress,
     ) -> Result<(), Error> {
-        if input.provider != HostProvider::Claude {
+        if !DESCRIPTOR.owns(&input.provider) {
             return Err(Error::InvalidRequest);
         }
         let (checkout, _) = read_checkout(&input.checkout.root).await?;

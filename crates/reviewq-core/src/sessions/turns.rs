@@ -7,8 +7,8 @@ use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_store::WriteTransaction;
 use rusqlite::params;
 
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::services::QuestionCallbacks;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::ensure_lead;
 use crate::sessions::presence::{AgentWrite, set_permission_pending};
 use crate::{Core, Error};

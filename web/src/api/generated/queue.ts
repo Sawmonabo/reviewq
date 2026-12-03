@@ -12,6 +12,7 @@ import type {
   MergeRequestIid,
   PageCursor,
   ProjectId,
+  ProviderId,
   ResourceId,
   ReviewId,
   Revision,
@@ -24,7 +25,6 @@ import type {
 } from "./ids";
 import type {ErrorBody} from "./reply";
 import type {Coverage} from "./reports";
-import type {HostProviderDto} from "./sessions";
 import type {ConnectionsState} from "./settings";
 import type {Timestamp} from "./timestamp";
 
@@ -149,7 +149,7 @@ export interface ArchiveItem {
   focusedActivity: FocusedActivity | null;
   focusedLaunch: FocusedLaunch | null;
   focusedLeadName: string | null;
-  focusedProvider: HostProviderDto | null;
+  focusedProvider: ProviderId | null;
   focusedReportReviewedSha: GitSha | null;
   focusedRunId: RunId | null;
   fullMrReviewedSha: GitSha | null;
@@ -167,7 +167,7 @@ export interface ArchiveItem {
   queueState: QueueStatus;
   reasonKind: StageReason | null;
   registeredLeadCount: SafeCount;
-  registeredProviders: HostProviderDto[];
+  registeredProviders: ProviderId[];
   reviewId: ReviewId;
   runIds: RunId[];
   runStage: RunStage | null;
@@ -363,7 +363,7 @@ export interface MergeRequestRow {
   focusedActivity: FocusedActivity | null;
   focusedLaunch: FocusedLaunch | null;
   focusedLeadName: string | null;
-  focusedProvider: HostProviderDto | null;
+  focusedProvider: ProviderId | null;
   focusedReportReviewedSha: GitSha | null;
   focusedRunId: RunId | null;
   fullMrReviewedSha: GitSha | null;
@@ -379,7 +379,7 @@ export interface MergeRequestRow {
   queueState: QueueStatus;
   reasonKind: StageReason | null;
   registeredLeadCount: SafeCount;
-  registeredProviders: HostProviderDto[];
+  registeredProviders: ProviderId[];
   reviewId: ReviewId;
   runStage: RunStage | null;
   sourceSha: GitSha;
@@ -558,7 +558,7 @@ export interface RunSummaryPage {
 export interface RunSummary {
   leadName: string | null;
   leadSessionKey: SessionKey;
-  provider: HostProviderDto;
+  provider: ProviderId;
   runId: RunId;
   startedAt: Timestamp | null;
   [k: string]: unknown;
@@ -598,7 +598,7 @@ export interface RunCard {
   focusedActivity: FocusedActivity | null;
   focusedLaunch: FocusedLaunch | null;
   focusedLeadName: string | null;
-  focusedProvider: HostProviderDto | null;
+  focusedProvider: ProviderId | null;
   focusedReportReviewedSha: GitSha | null;
   focusedRunId: RunId | null;
   fullMrReviewedSha: GitSha | null;
@@ -614,7 +614,7 @@ export interface RunCard {
   queueState: QueueStatus;
   reasonKind: StageReason | null;
   registeredLeadCount: SafeCount;
-  registeredProviders: HostProviderDto[];
+  registeredProviders: ProviderId[];
   reviewId: ReviewId;
   runIds: RunId[];
   runStage: RunStage | null;

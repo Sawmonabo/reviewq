@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::api::sessions::InterruptOutcome;
 use crate::api::sessions::Kind;
 use crate::api::sessions::RecoveryState;
+use crate::ids::ProviderId;
 use crate::ids::RunId;
 use crate::ids::SessionKey;
 use crate::ids::numbers::Revision;
@@ -15,7 +18,9 @@ use crate::timestamp::Timestamp;
 #[derive(schemars::JsonSchema)]
 pub struct RecoveryPreferences {
     pub revision: Revision,
-    pub auto_resume_codex_reviews: bool,
+    /// Whether ReviewQ resumes an interrupted review by itself, for each agent that can
+    /// recover a lost session.
+    pub auto_resume: BTreeMap<ProviderId, bool>,
 }
 
 #[derive(Deserialize)]
@@ -23,7 +28,8 @@ pub struct RecoveryPreferences {
 #[derive(schemars::JsonSchema)]
 pub struct SavePreferences {
     pub expected_revision: Revision,
-    pub auto_resume_codex_reviews: bool,
+    /// One entry for each agent that can recover a lost session.
+    pub auto_resume: BTreeMap<ProviderId, bool>,
 }
 
 #[derive(Deserialize)]

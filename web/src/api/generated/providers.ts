@@ -3,7 +3,7 @@
  * Do not edit it by hand.
  */
 
-import type {EventCursor} from "./ids";
+import type {EventCursor, ProviderId} from "./ids";
 
 /**
  * Which copy of a delivered message the browser shows first.
@@ -12,14 +12,6 @@ import type {EventCursor} from "./ids";
  * via the `definition` "DeliveredMessages".
  */
 export type DeliveredMessages = "receipt_first" | "transcript_first";
-/**
- * The ID a provider declares, unique across agents, Git hosts and issue trackers, such as
- * `gitlab`: 1 to 32 bytes of lowercase letters, digits and `-`.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "ProviderId".
- */
-export type ProviderId = string;
 /**
  * A form that can select an agent at first.
  *

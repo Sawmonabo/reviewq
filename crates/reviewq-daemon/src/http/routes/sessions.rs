@@ -8,7 +8,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::messages::project;
 use reviewq_core::sessions::{MessageBody, Registration, Submission};
 use reviewq_protocol::api::sessions::messages::MessageHistoryPage;
@@ -19,8 +18,8 @@ use reviewq_protocol::api::sessions::recovery::{
     SavePreferences,
 };
 use reviewq_protocol::api::sessions::{
-    DeliveryReceiptResponse, HostProviderDto, RegisterSessionRequest, RegisteredSession,
-    RegisteredSessionResponse, SendMessageRequest, TerminalResponse,
+    DeliveryReceiptResponse, RegisterSessionRequest, RegisteredSession, RegisteredSessionResponse,
+    SendMessageRequest, TerminalResponse,
 };
 use reviewq_protocol::ids::{AgentSessionId, RunId, SessionKey};
 use reviewq_protocol::reply::Success;
@@ -83,11 +82,7 @@ async fn save_recovery_preferences(
         entry
             .core
             .sessions()
-            .save_recovery_preferences(
-                actor,
-                input.expected_revision,
-                input.auto_resume_codex_reviews,
-            )
+            .save_recovery_preferences(actor, input.expected_revision, input.auto_resume)
             .await?,
     ))
 }
@@ -193,16 +188,13 @@ pub(crate) async fn register(
     }
     let input: RegisterSessionRequest =
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
+    entry.core.providers()?.agents().get(&input.provider)?;
     let review_id = parse(input.review_id.as_str())?;
     let native: AgentSessionId = parse(input.agent_session_id.as_str())?;
-    let provider = match input.provider {
-        HostProviderDto::Codex => HostProvider::Codex,
-        HostProviderDto::Claude => HostProvider::Claude,
-    };
     let registered = entry
         .core
         .sessions()
-        .register(actor, review_id, provider, native)
+        .register(actor, review_id, input.provider.clone(), native)
         .await?;
     let Registration { lead, checkout } = registered.value;
     Ok(Json(success(

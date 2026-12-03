@@ -58,9 +58,9 @@ impl Actor {
                 update_framed(&mut digest, native.provider().as_str().as_bytes());
                 update_framed(
                     &mut digest,
-                    native.profile().as_path().as_os_str().as_bytes(),
+                    native.agent_home().as_path().as_os_str().as_bytes(),
                 );
-                update_framed(&mut digest, native.native_id().as_str().as_bytes());
+                update_framed(&mut digest, native.agent_session_id().as_str().as_bytes());
             }
         }
         digest.finalize().into()

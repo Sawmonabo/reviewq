@@ -7,6 +7,7 @@ import type {
   EventCursor,
   GitSha,
   PageCursor,
+  ProviderId,
   ReportHash,
   ResourceId,
   ReviewId,
@@ -24,11 +25,6 @@ import type {Invocation, LaunchState} from "./launch";
 import type {MessageText} from "./message-text";
 import type {Timestamp} from "./timestamp";
 
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "HostProviderDto".
- */
-export type HostProviderDto = "codex" | "claude";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "Kind".
@@ -116,7 +112,7 @@ export type RequestInputSlot = "review_request" | "skill_arguments";
  */
 export type TerminalResult = {
   agentSessionId: ResourceId;
-  provider: HostProviderDto;
+  provider: ProviderId;
   runId: RunId;
   sessionKey: SessionKey;
   [k: string]: unknown;
@@ -137,7 +133,7 @@ export type TerminalResult1 =
       [k: string]: unknown;
     }
   | {
-      state: "foreground_claude";
+      state: "foreground_agent";
       [k: string]: unknown;
     }
   | {
@@ -414,7 +410,17 @@ export interface QuestionFormsResponse {
  * via the `definition` "RecoveryPreferences".
  */
 export interface RecoveryPreferences {
-  autoResumeCodexReviews: boolean;
+  /**
+   * Whether ReviewQ resumes an interrupted review by itself, for each agent that can
+   * recover a lost session.
+   */
+  autoResume: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[a-z0-9-]{1,32}$".
+     */
+    [k: string]: boolean;
+  };
   revision: Revision;
   [k: string]: unknown;
 }
@@ -446,7 +452,7 @@ export interface RecoveryStateResponse {
  */
 export interface RegisterSessionRequest {
   agentSessionId: ResourceId;
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewId: ReviewId;
 }
 /**
@@ -457,7 +463,7 @@ export interface RegisteredSession {
   agentSessionId: ResourceId;
   cwd: string;
   leadSessionKey: SessionKey;
-  provider: HostProviderDto;
+  provider: ProviderId;
   reviewCheckout: string | null;
   reviewId: ReviewId;
   runId: RunId;
@@ -564,7 +570,7 @@ export interface SessionSummary {
   cwd: string;
   metadata: SessionMetadata;
   parentSessionKey: SessionKey | null;
-  provider: HostProviderDto;
+  provider: ProviderId;
   sessionKey: SessionKey;
   [k: string]: unknown;
 }
@@ -584,7 +590,16 @@ export interface RunDetailResponse {
  * via the `definition` "SaveRecoveryPreferencesRequest".
  */
 export interface SaveRecoveryPreferencesRequest {
-  autoResumeCodexReviews: boolean;
+  /**
+   * One entry for each agent that can recover a lost session.
+   */
+  autoResume: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[a-z0-9-]{1,32}$".
+     */
+    [k: string]: boolean;
+  };
   expectedRevision: Revision;
 }
 /**

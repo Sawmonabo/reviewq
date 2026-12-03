@@ -1,9 +1,9 @@
 //! Whether a Claude Code lead is ready for a message, from the turn its plugin reports.
 
 use reviewq_core::Error;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::providers::agents::services::AgentStore;
-use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessHold};
 use reviewq_protocol::ids::TurnId;
 

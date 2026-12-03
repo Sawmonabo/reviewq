@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::launch::RequestEvidence;
 use crate::api::launch::RunLaunchDetails;
+use crate::ids::ProviderId;
 use crate::ids::ReportHash;
 use crate::ids::ResourceId;
 use crate::ids::{ReviewId, RunId, SessionKey, SubmissionId, TranscriptItemId, TurnId};
@@ -179,7 +180,7 @@ pub type RunDetailResponse = Success<RunDetail>;
 pub struct SessionSummary {
     pub session_key: SessionKey,
     pub parent_session_key: Option<SessionKey>,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub agent_session_id: ResourceId,
     pub cwd: String,
     pub metadata: SessionMetadata,
@@ -196,21 +197,13 @@ pub struct SessionMetadata {
     pub effort: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[derive(schemars::JsonSchema)]
-pub enum HostProviderDto {
-    Codex,
-    Claude,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct TerminalResult {
     pub run_id: RunId,
     pub session_key: SessionKey,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub agent_session_id: ResourceId,
     #[serde(flatten)]
     pub handoff: TerminalHandoff,
@@ -223,7 +216,7 @@ pub enum TerminalHandoff {
     Command { command: String, opened: bool },
     RestoreCheckout,
     ConfigureProvider,
-    ForegroundClaude,
+    ForegroundAgent,
     InspectParent,
 }
 
@@ -234,7 +227,7 @@ pub type TerminalResponse = Success<TerminalResult>;
 #[derive(schemars::JsonSchema)]
 pub struct RegisterSessionRequest {
     pub review_id: ReviewId,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub agent_session_id: ResourceId,
 }
 
@@ -245,7 +238,7 @@ pub struct RegisteredSession {
     pub review_id: ReviewId,
     pub run_id: RunId,
     pub lead_session_key: SessionKey,
-    pub provider: HostProviderDto,
+    pub provider: ProviderId,
     pub agent_session_id: ResourceId,
     pub cwd: String,
     pub review_checkout: Option<String>,

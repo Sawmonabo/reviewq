@@ -21,7 +21,6 @@ use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::providers::agents::identity::AgentIdentity;
 use crate::rows::{parse, text};
-use crate::sessions::identity::HostProvider;
 use crate::sessions::{MessageBody, Sessions};
 use crate::transcripts::{TranscriptSession, session};
 
@@ -88,13 +87,24 @@ impl QuestionAnswer {
         answer_digest(&self.answers)
     }
 
-    pub fn async_body(&self, form: &QuestionForm) -> Result<MessageBody, Error> {
+    /// The message that answers `form`, a question its agent keeps for a later answer.
+    pub fn message_body(&self, form: &QuestionForm) -> Result<MessageBody, Error> {
         use std::fmt::Write as _;
 
         if form.mode != QuestionMode::Async || self.validate(form)? {
             return Err(Error::InvalidRequest);
         }
-        let mut text = format!("Answer to Codex question ({}:{}):", form.turn, form.item);
+        let agent = self
+            .access
+            .core
+            .providers()?
+            .agents()
+            .get(self.identity().provider())?
+            .descriptor();
+        let mut text = format!(
+            "Answer to {} question ({}:{}):",
+            agent.short_name, form.turn, form.item
+        );
         for question in &form.questions {
             write!(
                 text,
@@ -305,7 +315,7 @@ impl Sessions<'_> {
         if form.state != QuestionState::Pending {
             return Err(Error::PreconditionFailed);
         }
-        let body = answer.async_body(&form)?;
+        let body = answer.message_body(&form)?;
         form.state = self
             .admit_agent_answer(actor, session, answer.submission, evidence, body, digest)
             .await?;
@@ -339,10 +349,13 @@ pub fn answer_digest(answers: &BTreeMap<String, Vec<String>>) -> Result<[u8; 32]
     Ok(digest.finalize().into())
 }
 
+/// Refuses a session that changed since `session` was read, or whose agent does not keep its
+/// questions for ReviewQ to answer later, as `answers_later` says.
 pub(super) fn check(
     db: &Connection,
     actor: &Actor,
     session: &TranscriptSession,
+    answers_later: bool,
 ) -> Result<(), Error> {
     let current = session::load(
         db,
@@ -350,7 +363,7 @@ pub(super) fn check(
         session.target.run_id().clone(),
         session.target.session_key().clone(),
     )?;
-    if current != *session || current.binding.identity().provider() != HostProvider::Codex {
+    if current != *session || !answers_later {
         return Err(Error::Conflict);
     }
     Ok(())
@@ -362,8 +375,9 @@ pub(super) fn reserve(
     session: TranscriptSession,
     submission: SubmissionId,
     receipt: QuestionReceipt,
+    answers_later: bool,
 ) -> Result<QuestionAdmission, Error> {
-    check(tx, &actor, &session)?;
+    check(tx, &actor, &session, answers_later)?;
     if let Some(existing) = replay(
         tx,
         &actor,

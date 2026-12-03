@@ -13,11 +13,11 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::receipts::record_receipt;
 use crate::reports::authorize_feedback;
 use crate::rows::parse;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
 use crate::sessions::{
     DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,

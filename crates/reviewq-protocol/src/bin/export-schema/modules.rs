@@ -60,7 +60,7 @@ const HOMES: &[fn() -> (String, String)] = &[
     home::<reports::TableColumn>,
     home::<reports::table::PreparedTable>,
     home::<reports::table::TablePage>,
-    home::<sessions::HostProviderDto>,
+    home::<ids::ProviderId>,
     home::<sessions::ObservedInputDto>,
     home::<sessions::questions::Question>,
     home::<settings::ConnectionsState>,

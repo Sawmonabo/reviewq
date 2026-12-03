@@ -7,7 +7,6 @@ use reviewq_core::providers::agents::capabilities::{
 use reviewq_core::providers::agents::descriptor::{
     AgentDescriptor, AgentHome, AgentMark, AgentTexts, Preselect,
 };
-use reviewq_core::reports::refusals::CODEX_NOT_LINKED;
 
 pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "codex",
@@ -34,7 +33,7 @@ pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
         unusable: "Codex answered with an error or a reply ReviewQ cannot read. Check that Codex and ReviewQ are up to date.",
         install_unavailable: "Codex unavailable. Set codexCommand in runtime.json and retry install to enable its skill.",
         outdated_tool_reply: "This ReviewQ tool is not available; ask the user to restart this Codex session to load the current ReviewQ tools.",
-        not_linked: CODEX_NOT_LINKED,
+        not_linked: "ReviewQ cannot tie this conversation to a review: it is not linked to one, and it is not a subagent of a linked lead that ReviewQ knows, so ReviewQ did nothing with this call. If this is the lead's conversation, ask the user to link it by running $reviewq <merge request or ticket> in it, then call {tool} again. If you are a subagent, report what you found to the lead agent instead.",
     },
     capabilities: AgentCapabilities {
         delivered_messages: DeliveredMessages::ReceiptFirst,

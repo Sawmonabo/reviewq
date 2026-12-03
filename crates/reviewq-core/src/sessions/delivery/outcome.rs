@@ -14,11 +14,12 @@ use super::{
 use crate::Error;
 use crate::actions::apply_retry_delivery;
 use crate::followups::apply_batch_delivery;
+use crate::providers::agents::identity::LeadTarget;
 use crate::queue;
-use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness::{self, MessageReadiness, ReadinessBinding};
 use crate::sessions::recovery;
+use crate::sessions::session_state::sends_directly;
 
 /// Who may settle a claim: its own attempt, or a polling lease that dropped the message
 /// after it became uncertain.
@@ -35,12 +36,13 @@ pub(in crate::sessions) fn finish(
     record_delivery_outcome(tx, claim, observation, Authority::Claim)
 }
 
-/// Called only after the Claude bridge identifies a definite drop on the original offer.
-pub(in crate::sessions) fn finish_claude_drop(
+/// Called only after the bridge of an agent that fetches its messages identifies a definite
+/// drop on the original offer.
+pub(in crate::sessions) fn finish_dropped(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
 ) -> Result<DeliveryReceipt, Error> {
-    if claim.target.binding().identity().provider() != HostProvider::Claude
+    if sends_directly(tx, claim.target.session_key().as_str())?
         || ClaimKind::from_work(&claim.work) != ClaimKind::Reconcile
     {
         return Err(Error::Conflict);
@@ -117,7 +119,7 @@ fn record_delivery_outcome(
                     }
                 )
                 && !claim.purpose.requires_new_turn()
-                && claim.target.binding().identity().provider() == HostProvider::Codex =>
+                && sends_directly(tx, claim.target.session_key().as_str())? =>
         {
             DeliveryOutcome::Dispatching
         }
@@ -240,7 +242,7 @@ fn record_delivery_outcome(
         }
     }
     if let Some(guard) = readiness::read_guard(tx, &claim.delivery_id)? {
-        advance(
+        advance_owner(
             tx,
             &claim.target,
             &stored.receipt.submission_id,
@@ -264,7 +266,9 @@ fn record_delivery_outcome(
     Ok(stored.receipt)
 }
 
-pub(super) fn advance(
+/// Moves what the message's owner waits on, a recovery, a follow-up batch or a retry, after
+/// its delivery ended as `outcome`.
+pub(super) fn advance_owner(
     tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     submission: &SubmissionId,

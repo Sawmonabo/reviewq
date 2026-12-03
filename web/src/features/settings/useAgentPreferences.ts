@@ -26,9 +26,10 @@ export function useAgentPreferences() {
   const [savedFollowups, setSavedFollowups] = useState<FollowupPreferences>();
   const [draft, setDraft] = useState<AutomationDraft>({});
   const resume = latest(recovery.data, savedRecovery);
+  // The service keeps one choice for every agent that can recover a lost session.
+  const resumes = resume ? Object.values(resume.autoResume)[0] : undefined;
   const followup = latest(followups.data, savedFollowups);
-  const recoveryChanged =
-    draft.recovery !== undefined && draft.recovery !== resume?.autoResumeCodexReviews;
+  const recoveryChanged = draft.recovery !== undefined && draft.recovery !== resumes;
   const followupChanged =
     (draft.automatic !== undefined && draft.automatic !== followup?.automatic) ||
     (draft.autoReviewConcurrency !== undefined &&
@@ -36,10 +37,13 @@ export function useAgentPreferences() {
 
   async function save() {
     try {
-      if (resume && draft.recovery !== undefined && recoveryChanged) {
+      const chosen = draft.recovery;
+      if (resume && chosen !== undefined && recoveryChanged) {
         const { data } = await saveRecoveryPreference({
           expectedRevision: resume.revision,
-          autoResumeCodexReviews: draft.recovery,
+          autoResume: Object.fromEntries(
+            Object.keys(resume.autoResume).map((agent) => [agent, chosen]),
+          ),
         });
         setSavedRecovery(data);
         setDraft((current) => {
@@ -71,7 +75,7 @@ export function useAgentPreferences() {
     followups,
     automatic: draft.automatic ?? followup?.automatic,
     autoReviewConcurrency: draft.autoReviewConcurrency ?? followup?.autoReviewConcurrency,
-    resume: draft.recovery ?? resume?.autoResumeCodexReviews,
+    resume: draft.recovery ?? resumes,
     dirty: recoveryChanged || followupChanged,
     update: (change: AutomationDraft) => setDraft((current) => ({ ...current, ...change })),
     save,

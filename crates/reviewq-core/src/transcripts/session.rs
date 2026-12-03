@@ -11,7 +11,6 @@ use crate::actor::{Actor, ActorScope};
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::queue;
 use crate::rows::{parse, parsed, path, text};
-use crate::sessions::identity::HostProvider;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TranscriptSession {
@@ -25,6 +24,7 @@ pub struct TranscriptSession {
 pub struct TranscriptParent {
     pub session_key: SessionKey,
     pub session_id: AgentSessionId,
+    /// The run's lead session, for an agent that files a subagent's transcript under it.
     pub root_session_id: Option<AgentSessionId>,
     pub source: Option<AbsolutePath>,
 }
@@ -60,14 +60,11 @@ pub fn load(
         Some(key) => Some(TranscriptParent {
             session_key: parse(&key)?,
             session_id: parse(text(row, 7)?)?,
-            root_session_id: if identity.provider() == HostProvider::Claude {
-                row.get::<_, Option<String>>(9)?
-                    .as_deref()
-                    .map(parse)
-                    .transpose()?
-            } else {
-                None
-            },
+            root_session_id: row
+                .get::<_, Option<String>>(9)?
+                .as_deref()
+                .map(parse)
+                .transpose()?,
             source: row.get::<_, Option<Vec<u8>>>(8)?.map(path).transpose()?,
         }),
     };

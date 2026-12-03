@@ -5,7 +5,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::params;
 
 use crate::Error;
-use crate::sessions::identity::LeadTarget;
+use crate::providers::agents::identity::LeadTarget;
 use crate::sessions::recovery::emit;
 
 pub(crate) fn complete_turn(

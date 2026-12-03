@@ -2,15 +2,14 @@
 //! and finds its caller inside it. A caller tied to no review, or a subagent calling a
 //! lead-only tool, is refused there with the sentence for the calling agent.
 
-use reviewq_protocol::ids::{ReceiptId, RunId};
+use reviewq_protocol::ids::{ProviderId, ReceiptId, RunId};
 
 use crate::Error;
 use crate::providers::agents::provider::CallerLookup;
 use crate::reports::{
     ClosingRead, DraftSnapshot, HoldReceipt, PublishCommit, PublishOutcome, Reports, publishing,
-    snapshot,
+    refusals, snapshot,
 };
-use crate::sessions::identity::HostProvider;
 
 impl Reports<'_> {
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
@@ -18,13 +17,14 @@ impl Reports<'_> {
     /// stored result. Completes no assessment.
     pub(crate) async fn hold_pass(
         self,
-        provider: HostProvider,
+        provider: &ProviderId,
         caller: CallerLookup,
         question: String,
     ) -> Result<Option<HoldReceipt>, Error> {
+        let agent = refusals::CallingAgent::new(self.core, provider);
         self.core
             .store()
-            .write(move |tx| crate::reports::passes::hold_pass(tx, provider, &caller, &question))
+            .write(move |tx| crate::reports::passes::hold_pass(tx, &agent, &caller, &question))
             .await
     }
 
@@ -35,12 +35,13 @@ impl Reports<'_> {
     /// lead or child, is refused with its sentence; neither records a failure.
     pub(crate) async fn closing_snapshot(
         self,
-        provider: HostProvider,
+        provider: &ProviderId,
         caller: CallerLookup,
     ) -> Result<ClosingRead, Error> {
+        let agent = refusals::CallingAgent::new(self.core, provider);
         self.core
             .store()
-            .read(move |db| snapshot::closing(db, provider, &caller))
+            .read(move |db| snapshot::closing(db, &agent, &caller))
             .await
     }
 

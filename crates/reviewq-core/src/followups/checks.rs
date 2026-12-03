@@ -22,12 +22,12 @@ use super::{
     settle_idle_batch,
 };
 use crate::Error;
+use crate::providers::agents::identity::LeadTarget;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
 use crate::reports::reminder::Rules;
 use crate::rows::{parse, stored, text};
 use crate::sessions::MessageBody;
-use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::{
     self, Readiness, ReadinessCheck, ReadinessHold, ReadyWorkflow, SelectedNote,
 };
@@ -52,11 +52,12 @@ pub(crate) const ELIGIBLE: &str = "
   AND NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id=b.run_id AND p.kind='full_review'
      AND p.state<>'closed')";
 /// The lead's own context is free for the check, over the batch `b`. The lead's activity is
-/// proved by the provider; cached working states only hold work for verified children of this
-/// run and agent home.
+/// proved by the provider; cached working states only hold work for a lead whose agent holds
+/// messages while another session of the run works, and only for verified children of this run
+/// and agent home.
 pub(crate) const LEAD_CONTEXT_READY: &str = "NOT EXISTS (
   SELECT 1 FROM sessions lead WHERE lead.run_id=b.run_id
-    AND lead.session_key=b.lead_session_key AND lead.provider='codex' AND (
+    AND lead.session_key=b.lead_session_key AND lead.run_activity_holds_messages=1 AND (
       EXISTS(SELECT 1 FROM sessions child WHERE child.run_id=lead.run_id
          AND child.provider=lead.provider AND child.agent_home=lead.agent_home AND child.parent_session_key IS NOT NULL
          AND child.state='working' AND child.agent_status IS NOT 'not_loaded')

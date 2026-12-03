@@ -81,8 +81,8 @@ export function refusalState(error: unknown): LaunchRowState {
 /** What a queued row says it waits out, if anything holds it: a provider by its name, or ReviewQ. */
 export function waitingReason(waiting: Waiting | undefined) {
   if (!waiting) return undefined;
-  if (waiting === "reviewq") return "ReviewQ busy";
-  return `Waiting for ${providers().nameOf(waiting) ?? readable(waiting)}`;
+  if (waiting.kind === "reviewq") return "ReviewQ busy";
+  return `Waiting for ${providers().nameOf(waiting.provider) ?? readable(waiting.provider)}`;
 }
 
 /** What a launch's row says about the final refusal `error`, if anything. */

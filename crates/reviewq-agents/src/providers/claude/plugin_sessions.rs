@@ -9,10 +9,10 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::identity::AgentBinding;
+use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{HostExpiry, RequestProof};
 use reviewq_core::providers::agents::routes::HeaderMap;
 use reviewq_core::providers::agents::services::{AgentStore, Presence};
-use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::readiness::ReadyWorkflow;
 use reviewq_core::sessions::{
     AgentPresence, AgentWrite, PermissionChange, PermissionPresence, PresenceCheck,
@@ -25,6 +25,7 @@ use reviewq_protocol::ids::{InputId, ReportHash, SessionKey, TurnId};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::routes::session_proof;
 
 pub(crate) use host::ClaudeHost;
@@ -271,9 +272,8 @@ impl PluginProof {
         binding: &AgentBinding,
     ) -> Result<(), Error> {
         let identity = binding.identity();
-        let session = identity
-            .provider()
-            .session_key(identity.native_id())
+        let session = DESCRIPTOR
+            .session_key(identity.agent_session_id())
             .map_err(|_| Error::InvalidRequest)?;
         let proof = session_proof(headers)?;
         prove(&self.0, session, proof, true).await

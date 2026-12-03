@@ -13,6 +13,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub use locate::{FileSource, open, verify};
 
+use reviewq_protocol::ids::ProviderId;
+
 use super::content::{Content, FileContentRef};
 use super::document;
 use super::navigation::{Navigation, NavigationQuery};
@@ -24,7 +26,6 @@ use super::search::{SearchPage, SearchQuery, SourceObservation, index, large, sc
 use super::session::TranscriptSession;
 use super::source::{FilePosition, Head, Position, SourceAnchor};
 use crate::providers::agents::transcript::TranscriptFormat;
-use crate::sessions::identity::HostProvider;
 use crate::sessions::{ObservedAgentQuestion, QuestionForm};
 use crate::{Error, WeakCore};
 
@@ -41,7 +42,7 @@ pub mod records;
 pub mod watch;
 
 /// The transcript format of each agent, found by the agent's ID.
-pub type Formats = fn(HostProvider) -> &'static dyn TranscriptFormat;
+pub type Formats = fn(&ProviderId) -> &'static dyn TranscriptFormat;
 
 /// The file side of transcript reads: at most four reads and one search at a time, each on a
 /// blocking thread that stops when its caller leaves.
@@ -88,7 +89,7 @@ impl FileTranscripts {
     /// installed the providers.
     pub(crate) fn format(
         &self,
-        agent: HostProvider,
+        agent: &ProviderId,
     ) -> Result<&'static dyn TranscriptFormat, Error> {
         match &self.formats {
             FormatSource::Fixed(formats) => Ok(formats(agent)),
