@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
-use reviewq_core::hosts::HostPhase;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::providers::agents::provider::TrackedSession;
+use reviewq_core::sessions::HostPhase;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    Codex, Error, LeadTarget, NativeWorkflowProof, ThreadStatus, WorkflowHold, WorkflowReadiness,
+    Codex, Error, LeadTarget, NativeWorkflowProof, Readiness, ReadinessHold, ThreadStatus,
     verify_resumed_followup,
 };
 
@@ -179,11 +179,9 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
 
     assert!(matches!(
         readers.dispatch_readiness(lead.clone()).await.unwrap(),
-        WorkflowReadiness::Held(WorkflowHold::SessionNotLoaded)
+        Readiness::Held(ReadinessHold::SessionNotLoaded)
     ));
-    let WorkflowReadiness::Ready(expected) =
-        readers.followup_readiness(lead.clone()).await.unwrap()
-    else {
+    let Readiness::Ready(expected) = readers.followup_readiness(lead.clone()).await.unwrap() else {
         panic!("saved followup is ready without a resume");
     };
     assert_eq!(expected.model, "gpt-test");
@@ -226,7 +224,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     verify_resumed_followup(&saved, &loaded).unwrap();
     assert!(matches!(loaded.status, ThreadStatus::Idle));
     assert!(
-        matches!(codex.idle_readiness(&lead, &loaded).await.unwrap(), WorkflowReadiness::Ready(ready) if ready == expected)
+        matches!(codex.idle_readiness(&lead, &loaded).await.unwrap(), Readiness::Ready(ready) if ready == expected)
     );
     assert_eq!(resumed.load(Ordering::Relaxed), 3);
     server.abort();

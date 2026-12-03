@@ -17,8 +17,8 @@ use crate::followups::{
 use crate::queue;
 use crate::reports::ReportReference;
 use crate::rows::{parse, stored, text};
+use crate::sessions::readiness::SelectedNote;
 use crate::settings;
-use crate::workflow::SelectedNote;
 
 pub(crate) mod idle;
 

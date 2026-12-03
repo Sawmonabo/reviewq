@@ -7,13 +7,13 @@ use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{
-    ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAddress, ClaudeQuestionAnswers,
-    MessageBody, ProvenClaudeChild, QuestionStatus,
-};
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{PolledSend, SessionProof, TranscriptAnchor};
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{
+    ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAnswers, HeldQuestion, MessageBody,
+    ProvenSubagent, QuestionStatus,
+};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash};
 use reviewq_protocol::tools::deadlines::LONG;
@@ -136,7 +136,7 @@ impl ClaudeCompanion for Claude {
         &self,
         root: TranscriptSession,
         child: ClaudeChild,
-    ) -> BoxFuture<'_, Result<ProvenClaudeChild, Error>> {
+    ) -> BoxFuture<'_, Result<ProvenSubagent, Error>> {
         self.read_native(root, move |root, cancelled| {
             let cwd = child
                 .cwd
@@ -154,7 +154,7 @@ impl ClaudeCompanion for Claude {
                 cwd,
             );
             let source = verified_claude_child(&root, &binding, cancelled)?;
-            Ok(ProvenClaudeChild {
+            Ok(ProvenSubagent {
                 generation: child.generation,
                 sequence: child.sequence,
                 binding,
@@ -169,7 +169,7 @@ impl ClaudeCompanion for Claude {
     fn open_question(
         &self,
         session: TranscriptSession,
-        address: ClaudeQuestionAddress,
+        address: HeldQuestion,
         input: &[u8],
     ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
         self.watch_question(session, address, input)
@@ -178,7 +178,7 @@ impl ClaudeCompanion for Claude {
     fn finish_question(
         &self,
         session: &TranscriptSession,
-        address: &ClaudeQuestionAddress,
+        address: &HeldQuestion,
         status: QuestionStatus,
         answer_digest: Option<ReportHash>,
     ) -> bool {

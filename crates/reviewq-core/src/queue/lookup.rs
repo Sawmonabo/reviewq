@@ -13,12 +13,12 @@ use super::{Queue, check_limit, identity, source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::MergeRequestAddress;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, text};
+use crate::sessions::identity::LeadTarget;
 use crate::settings;
 
 /// One scoped review and its requested or default registered lead.

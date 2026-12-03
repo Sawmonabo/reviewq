@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::Question;
+use reviewq_core::sessions::Question;
 use reviewq_core::transcripts::{QuestionOutcome, VisibleKind, VisiblePartKind};
 use reviewq_protocol::ids::{AgentSessionId, InputId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use crate::question_wire::{claude, request_id, visible};
+use crate::question_wire::claude;
+use reviewq_core::sessions::{request_id, visible};
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::json::NameBudget;
 use reviewq_core::transcripts::file::json::{ID_BYTES, date, invalid, object, string};

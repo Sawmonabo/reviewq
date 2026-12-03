@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use reviewq_agents::commands::{Answer, INPUT_LIMIT, read_input, read_within};
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey, TurnId};
 use reviewq_protocol::reply::ErrorCode;
 use reviewq_protocol::tools::calls::{CallerBinding, ToolCallRequest};

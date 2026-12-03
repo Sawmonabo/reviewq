@@ -3,7 +3,7 @@
 use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::hosts::identity::HostProvider;
+use crate::sessions::identity::HostProvider;
 
 /// The agent, the agent's home folder and the agent's own ID of one session.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

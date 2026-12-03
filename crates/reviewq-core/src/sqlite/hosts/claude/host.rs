@@ -5,7 +5,7 @@
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::Error;
-use crate::hosts::ClaudeHost;
+use crate::sessions::ClaudeHost;
 
 /// How far apart two reports of one generation must be before the host they both name is
 /// trusted. A helper started through a process of its own for each call would name a new
@@ -20,7 +20,7 @@ const SAME: &str = "(generation=excluded.generation AND excluded.host_pid IS NOT
 
 /// The heartbeat upsert's host assignments. `excluded` is the report, which names its host as
 /// `?12` to `?15` and its time as `seen_at_ms`; every other name is the stored row as it was.
-pub(super) fn upsert() -> String {
+pub(crate) fn upsert() -> String {
     format!(
         "host_trusted=CASE WHEN {SAME}
            THEN max(host_trusted, excluded.seen_at_ms-host_since_ms>={TRUST_AFTER_MS}) ELSE 0 END,
@@ -31,11 +31,11 @@ pub(super) fn upsert() -> String {
 }
 
 /// The stored companion's host columns, in the order `trusted` reads them.
-pub(super) const COLUMNS: &str =
+pub(crate) const COLUMNS: &str =
     "c.host_trusted, c.host_pid, c.host_start, c.host_boot, c.host_namespace";
 
 /// The trusted host in the five `COLUMNS` starting at `first`, or `None`.
-pub(super) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<ClaudeHost>> {
+pub(crate) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<ClaudeHost>> {
     if !row.get::<_, bool>(first)? {
         return Ok(None);
     }
@@ -54,7 +54,7 @@ pub(super) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Cl
 /// The generation of `session`'s stored companion when its trusted host is proven dead, which
 /// every report checks first: a report of that generation is refused, since a generation lives
 /// in one process, and a report of another takes the session over at once.
-pub(super) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, Error> {
+pub(crate) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, Error> {
     let found = db
         .prepare_cached(&format!(
             "SELECT c.generation, {COLUMNS} FROM claude_companions c
@@ -72,9 +72,9 @@ pub(super) fn dead_generation(db: &Connection, session: &str) -> Result<Option<S
 
 /// The report's host as the upsert's `?12` to `?15`, or all `NULL` without one or when it is
 /// not on this service's own boot and pid namespace now, so a stored host can be proven dead.
-pub(super) type HostParams<'a> = (Option<i64>, Option<i64>, Option<&'a str>, Option<&'a str>);
+pub(crate) type HostParams<'a> = (Option<i64>, Option<i64>, Option<&'a str>, Option<&'a str>);
 
-pub(super) fn params(host: Option<&ClaudeHost>) -> HostParams<'_> {
+pub(crate) fn params(host: Option<&ClaudeHost>) -> HostParams<'_> {
     let Some((host, start)) = host
         .filter(|host| host.is_local())
         .and_then(|host| Some((host, i64::try_from(host.start_time).ok()?)))

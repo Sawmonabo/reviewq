@@ -1,28 +1,52 @@
-//! Native presentation facts keyed by an already verified session.
+//! What a session is doing, as its agent reports it, and the facts it shows about itself:
+//! name, status, start time, model and effort.
 
 use rusqlite::{Connection, Row, params};
 
 use crate::Error;
-use crate::hosts::NativeSessionMetadata;
+
+/// Bounded presentation facts observed from the exact native session.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SessionMetadata {
+    pub name: Option<String>,
+    pub status: Option<String>,
+    pub started_at_ms: Option<i64>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostActivity {
+    pub phase: HostPhase,
+    pub has_questions: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostPhase {
+    Idle,
+    Working,
+    Blocked,
+    Failed,
+}
 
 pub(crate) enum MetadataUpdate {
     Full,
     Partial,
 }
 
-pub(crate) fn read(db: &Connection, session: &str) -> Result<NativeSessionMetadata, Error> {
+pub(crate) fn read_metadata(db: &Connection, session: &str) -> Result<SessionMetadata, Error> {
     Ok(db.query_row(
         "SELECT s.native_name, coalesce(s.native_status, s.host_activity), s.native_started_at_ms,
                 coalesce(s.native_model, c.model), coalesce(s.native_effort, c.effort)
          FROM sessions s LEFT JOIN claude_companions c USING(session_key)
          WHERE s.session_key=?1",
         [session],
-        |row| from_row(row, 0),
+        |row| metadata_from_row(row, 0),
     )?)
 }
 
-pub(crate) fn from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<NativeSessionMetadata> {
-    Ok(NativeSessionMetadata {
+pub(crate) fn metadata_from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<SessionMetadata> {
+    Ok(SessionMetadata {
         name: row.get(index)?,
         status: row.get(index + 1)?,
         started_at_ms: row.get(index + 2)?,
@@ -31,13 +55,13 @@ pub(crate) fn from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<NativeSe
     })
 }
 
-/// Stores the observed facts. A full update replaces name, status and start time, clearing
+/// Stores the observed metadata facts. A full update replaces name, status and start time, clearing
 /// any the session no longer reports; an update that carries no fact at all came without
 /// thread data and keeps every stored one. Model and effort keep their stored values.
-pub(crate) fn record(
+pub(crate) fn record_metadata(
     db: &Connection,
     session: &str,
-    value: &NativeSessionMetadata,
+    value: &SessionMetadata,
     update: MetadataUpdate,
 ) -> Result<bool, Error> {
     let observed = (
@@ -70,7 +94,7 @@ pub(crate) fn record(
             observed.2,
             observed.3,
             observed.4,
-            matches!(update, MetadataUpdate::Full) && *value != NativeSessionMetadata::default()
+            matches!(update, MetadataUpdate::Full) && *value != SessionMetadata::default()
         ],
     )?;
     Ok(changed != 0)

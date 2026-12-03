@@ -17,20 +17,20 @@ use uuid::Uuid;
 use super::observations::transfer;
 use super::{ExecutingCheck, PendingCheck, PreparedCheck};
 use crate::Error;
-use crate::hosts::DeliveryOutcome;
-use crate::hosts::identity::LeadTarget;
 use crate::queue;
 use crate::reports::Assessment;
 use crate::rows::{parse, stored};
+use crate::sessions::DeliveryOutcome;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::readiness::admit_automatic_message;
+use crate::sessions::readiness::{MessageAdmission, ReadinessBinding};
 use crate::settings;
 use crate::sqlite::followups::work::idle::AWAITING_IDLE;
 use crate::sqlite::followups::work::{
     CODEX_CONTEXT_READY, ELIGIBLE, FrozenManifest, FrozenMember, FrozenOriginal, baseline, emit,
     free_slots, members,
 };
-use crate::sqlite::hosts::admit_workflow;
 use crate::sqlite::report_drafts::passes::open_for_batch;
-use crate::workflow::{WorkflowAdmission, WorkflowBinding};
 
 /// How long an automatic batch waits for more replies after its first one.
 const DEBOUNCE_MS: i64 = 60_000;
@@ -444,13 +444,13 @@ pub(crate) fn reserve_batch(
         ],
     )?;
     open_successor_batch(db, pending, &manifest, when)?;
-    admit_workflow(
+    admit_automatic_message(
         tx,
-        WorkflowAdmission {
+        MessageAdmission {
             target: pending.lead.clone(),
             submission,
             body: check.prompt,
-            binding: WorkflowBinding::Followup(pending.batch_id.clone()),
+            binding: ReadinessBinding::Followup(pending.batch_id.clone()),
             settings: target.settings,
             head: check.checked_head,
             ready: check.ready,

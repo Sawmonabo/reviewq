@@ -1,25 +1,124 @@
+//! Polling leases: an agent that fetches its messages takes one due message on a lease,
+//! proves it is about to send it, and reports how the send ended.
+
+use futures_util::future::BoxFuture;
+use reviewq_protocol::ids::DeliveryId;
+use reviewq_protocol::ids::numbers::DeliveryFence;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::LeadTarget;
-use crate::hosts::{
-    ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeOffer, ClaudeSend, DeliveryClaim,
-    DeliveryObservation, DeliveryWork, RecoverableDeliveryState,
-};
 use crate::providers::agents::provider::TranscriptAnchor;
+use crate::providers::agents::services::Polling;
 use crate::rows::parse;
-use crate::sqlite::hosts::{allow_target, delivery};
+use crate::sessions::delivery;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::linking::allow_target;
+use crate::sessions::readiness::ReadyWorkflow;
+use crate::sessions::{
+    DeliveryClaim, DeliveryObservation, DeliveryWork, ObservedInput, RecoverableDeliveryState,
+};
 use crate::transcripts::FilePosition;
-use crate::workflow::ReadyWorkflow;
+use crate::{Core, Error};
 
-pub(super) fn offer(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeaseOffer {
+    pub id: DeliveryId,
+    pub fence: DeliveryFence,
+    pub generation: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct LeaseSend {
+    pub claim: DeliveryClaim,
+    pub anchor: Option<TranscriptAnchor>,
+    pub ready: Option<ReadyWorkflow>,
+}
+
+pub enum LeaseAck {
+    Deferred,
+    Dropped,
+    Started(ObservedInput),
+}
+
+pub enum LeaseOutcome {
+    Deferred,
+    Dropped,
+    Started {
+        anchor: TranscriptAnchor,
+        input: ObservedInput,
+    },
+    Uncertain,
+}
+
+impl Polling for Core {
+    fn offer_claude_delivery(
+        &self,
+        lead: LeadTarget,
+        generation: String,
+    ) -> BoxFuture<'_, Result<Option<crate::sessions::LeaseOffer>, Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| offer(tx, lead, generation))
+                .await
+        })
+    }
+
+    fn claude_delivery(
+        &self,
+        lead: LeadTarget,
+        offer: crate::sessions::LeaseOffer,
+    ) -> BoxFuture<'_, Result<crate::sessions::LeaseSend, Error>> {
+        Box::pin(async move { self.store().read(move |db| read(db, lead, &offer)).await })
+    }
+
+    fn authorize_claude_delivery(
+        &self,
+        lead: LeadTarget,
+        offer: crate::sessions::LeaseOffer,
+        anchor: crate::providers::agents::provider::TranscriptAnchor,
+        checked_workflow: Option<crate::sessions::readiness::ReadyWorkflow>,
+    ) -> BoxFuture<'_, Result<crate::sessions::DeliveryClaim, Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| authorize(tx, lead, offer, anchor, checked_workflow))
+                .await
+        })
+    }
+
+    fn replay_claude_delivery(
+        &self,
+        lead: LeadTarget,
+        offer: crate::sessions::LeaseOffer,
+        outcome: crate::sessions::LeaseAck,
+    ) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async move {
+            self.store()
+                .read(move |db| replay(db, lead, offer, outcome))
+                .await
+        })
+    }
+
+    fn finish_claude_delivery(
+        &self,
+        lead: LeadTarget,
+        offer: crate::sessions::LeaseOffer,
+        result: crate::sessions::LeaseOutcome,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| finish(tx, lead, offer, result))
+                .await
+        })
+    }
+}
+
+pub(in crate::sessions) fn offer(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     generation: String,
-) -> Result<Option<ClaudeOffer>, Error> {
+) -> Result<Option<LeaseOffer>, Error> {
     let now = unix_millis().ok_or(Error::Internal)?;
     let key = lead.session_key().as_str();
     if let Some((id, fence, prior, authorized, expired, state)) = tx
@@ -43,16 +142,16 @@ pub(super) fn offer(
         )
         .optional()?
     {
-        let offer = ClaudeOffer {
+        let offer = LeaseOffer {
             id: parse(&id)?,
             fence: fence.try_into().map_err(|_| Error::Internal)?,
             generation: prior,
         };
         if expired && state == "dispatching" {
             let result = if authorized {
-                ClaudeDeliveryResult::Uncertain
+                LeaseOutcome::Uncertain
             } else {
-                ClaudeDeliveryResult::Deferred
+                LeaseOutcome::Deferred
             };
             finish(tx, lead, offer, result)?;
             return Ok(None);
@@ -92,18 +191,18 @@ pub(super) fn offer(
          VALUES(?1,?2,?3,?4)",
         params![id, key, claim.fence.as_sqlite_integer(), generation],
     )?;
-    Ok(Some(ClaudeOffer {
+    Ok(Some(LeaseOffer {
         id: claim.delivery_id,
         fence: claim.fence,
         generation,
     }))
 }
 
-pub(super) fn read(
+pub(in crate::sessions) fn read(
     db: &Connection,
     lead: LeadTarget,
-    offer: &ClaudeOffer,
-) -> Result<ClaudeSend, Error> {
+    offer: &LeaseOffer,
+) -> Result<LeaseSend, Error> {
     allow_target(
         db,
         &Actor::agent_session(lead.binding().identity().clone()),
@@ -143,17 +242,17 @@ pub(super) fn read(
     };
     let ready = fresh(db, &lead, &offer.generation)?.1;
     let claim = delivery::existing_dispatch(db, offer.id.clone(), offer.fence, lead)?;
-    Ok(ClaudeSend {
+    Ok(LeaseSend {
         claim,
         anchor,
         ready,
     })
 }
 
-pub(super) fn authorize(
+pub(in crate::sessions) fn authorize(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
-    offer: ClaudeOffer,
+    offer: LeaseOffer,
     anchor: TranscriptAnchor,
     checked: Option<ReadyWorkflow>,
 ) -> Result<DeliveryClaim, Error> {
@@ -193,34 +292,28 @@ pub(super) fn authorize(
     Ok(send.claim)
 }
 
-pub(super) fn finish(
+pub(in crate::sessions) fn finish(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
-    offer: ClaudeOffer,
-    result: ClaudeDeliveryResult,
+    offer: LeaseOffer,
+    result: LeaseOutcome,
 ) -> Result<(), Error> {
     let send = read(tx, lead, &offer)?;
     let (observation, finished) = match result {
-        ClaudeDeliveryResult::Deferred if send.anchor.is_none() => {
+        LeaseOutcome::Deferred if send.anchor.is_none() => {
             (DeliveryObservation::NotSubmitted, Some("deferred"))
         }
-        ClaudeDeliveryResult::Dropped if send.anchor.is_some() => {
+        LeaseOutcome::Dropped if send.anchor.is_some() => {
             (DeliveryObservation::NotSubmitted, Some("dropped"))
         }
-        ClaudeDeliveryResult::Started { anchor, input }
-            if send.anchor.as_ref() == Some(&anchor) =>
-        {
-            (
-                DeliveryObservation::Started {
-                    delivery_id: offer.id.clone(),
-                    input,
-                },
-                Some("started"),
-            )
-        }
-        ClaudeDeliveryResult::Uncertain if send.anchor.is_some() => {
-            (DeliveryObservation::Uncertain, None)
-        }
+        LeaseOutcome::Started { anchor, input } if send.anchor.as_ref() == Some(&anchor) => (
+            DeliveryObservation::Started {
+                delivery_id: offer.id.clone(),
+                input,
+            },
+            Some("started"),
+        ),
+        LeaseOutcome::Uncertain if send.anchor.is_some() => (DeliveryObservation::Uncertain, None),
         _ => return Err(Error::Conflict),
     };
     let state: String = tx.query_row(
@@ -263,11 +356,11 @@ pub(super) fn finish(
     Ok(())
 }
 
-pub(super) fn replay(
+pub(in crate::sessions) fn replay(
     db: &Connection,
     lead: LeadTarget,
-    offer: ClaudeOffer,
-    outcome: ClaudeDeliveryAck,
+    offer: LeaseOffer,
+    outcome: LeaseAck,
 ) -> Result<bool, Error> {
     allow_target(
         db,
@@ -285,9 +378,9 @@ pub(super) fn replay(
         return Ok(false);
     };
     let same = match outcome {
-        ClaudeDeliveryAck::Deferred => kind == "deferred",
-        ClaudeDeliveryAck::Dropped => kind == "dropped",
-        ClaudeDeliveryAck::Started(value) => {
+        LeaseAck::Deferred => kind == "deferred",
+        LeaseAck::Dropped => kind == "dropped",
+        LeaseAck::Started(value) => {
             kind == "started"
                 && turn.as_deref() == Some(value.turn_id.as_str())
                 && input.as_deref() == Some(value.entry_id.as_str())
@@ -299,7 +392,7 @@ pub(super) fn replay(
     Ok(true)
 }
 
-pub(super) fn fresh(
+pub(crate) fn fresh(
     db: &Connection,
     lead: &LeadTarget,
     generation: &str,

@@ -11,22 +11,21 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::Result;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::recovery::{
-    Candidate, InterruptClaim, InterruptGuard, InterruptState, NativeFailure, RecoveryAuthorization,
-};
-use crate::hosts::{
-    DeliveryObservation, DispatchGuard, HostActivity, MessageBody, NativeSessionMetadata,
-    ObservedAsyncQuestion, QuestionAccess, QuestionAnswer, QuestionForm, ReportRef,
-};
 use crate::launch::{LaunchInput, LaunchProgress, NativeLaunchResult};
 use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
 use crate::providers::agents::transcript::LiveTranscript;
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
+use crate::sessions::readiness::ReadyWorkflow;
+use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
+use crate::sessions::{
+    DeliveryObservation, DispatchGuard, HostActivity, MessageBody, ObservedAsyncQuestion,
+    QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionMetadata,
+};
 use crate::settings::NativeSkill;
 use crate::transcripts::{FilePosition, TranscriptSession};
-use crate::workflow::ReadyWorkflow;
 
 /// One agent, built once and shared by every caller. An ability only some agents have is an
 /// optional part, and `None` is the answer core acts on.
@@ -193,7 +192,7 @@ pub struct SessionProof {
     pub binding: AgentBinding,
     pub source: Option<AbsolutePath>,
     pub activity: Option<HostActivity>,
-    pub metadata: NativeSessionMetadata,
+    pub metadata: SessionMetadata,
 }
 
 /// A tool call the agent shows still running in the lead's session.
@@ -339,7 +338,7 @@ pub struct DiscoveredChildren {
 /// What one attention poll found in a session.
 pub struct Attention {
     pub activity: Option<HostActivity>,
-    pub metadata: NativeSessionMetadata,
+    pub metadata: SessionMetadata,
     pub children: Option<DiscoveredChildren>,
     pub terminal_failure: Option<TurnId>,
     pub recoverable: Option<NativeFailure>,

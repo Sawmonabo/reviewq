@@ -1,9 +1,7 @@
 use std::collections::HashSet;
 
-use reviewq_core::hosts::{Question, QuestionOption};
-use reviewq_protocol::ids::ReportHash;
+use reviewq_core::sessions::{Question, QuestionOption, visible};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 pub(crate) mod claude;
 
@@ -142,21 +140,4 @@ pub(crate) fn project_questions(input: Vec<NativeQuestion>) -> Option<Vec<Questi
         });
     }
     Some(questions)
-}
-
-pub(crate) fn request_id(thread: &str, turn: &str, item: &str) -> String {
-    let mut digest = Sha256::new();
-    for field in [thread, turn, item] {
-        digest.update((field.len() as u64).to_be_bytes());
-        digest.update(field.as_bytes());
-    }
-    ReportHash::from_sha256(digest.finalize().into()).to_string()
-}
-
-pub(crate) fn visible(text: &str, limit: usize, multiline: bool) -> bool {
-    !text.is_empty()
-        && text.len() <= limit
-        && !text
-            .chars()
-            .any(|ch| ch.is_control() && !(multiline && matches!(ch, '\n' | '\r' | '\t')))
 }

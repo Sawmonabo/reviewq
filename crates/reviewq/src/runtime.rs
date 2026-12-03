@@ -9,8 +9,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
 use reviewq_core::actor::Actor;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, recover_delivery};
 use reviewq_core::launch::{LaunchStore, NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
@@ -18,6 +16,8 @@ use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, LeadStore, NativeHost, deliver_one};
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
@@ -230,7 +230,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(Arc::new);
     let claude_workflow = claude.as_ref().map(|native| {
         Arc::new(ClaudeWorkflow::new(native.clone(), store.clone()))
-            as Arc<dyn reviewq_core::workflow::NativeWorkflowProof>
+            as Arc<dyn reviewq_core::sessions::readiness::NativeWorkflowProof>
     });
     let workflow = Arc::new(Workflows::new(codex.clone()).with_claude(claude_workflow));
     let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
@@ -386,7 +386,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .queue()
             .recover_refresh(Actor::local_operator())
             .await?;
-        store.recover_delivery_claims().await?;
+        store.recover_on_start().await?;
         store.recover_launches().await?;
         if browser_desktop.is_some() {
             store.notifications().recover_desktop().await?;
@@ -524,8 +524,8 @@ async fn dispatch_deliveries(
                         let task = running.spawn(async move {
                             if !matches!(
                                 tokio::time::timeout(
-                                    reviewq_core::hosts::DELIVERY_LIMIT,
-                                    recover_delivery(store, host.as_ref(), candidate, sources)
+                                    reviewq_core::sessions::DELIVERY_LIMIT,
+                                    deliver_one(store, host.as_ref(), candidate, sources)
                                 )
                                 .await,
                                 Ok(Ok(()))

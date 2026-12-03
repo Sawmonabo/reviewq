@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 
 use super::identity::AgentBinding;
 use crate::Result;
-use crate::hosts::identity::HostProvider;
+use crate::sessions::identity::HostProvider;
 use crate::transcripts::file::locate::{FileSource, IdentityRecord};
 use crate::transcripts::file::records::{
     BodyField, BodySink, Part, Projection, Record, RowReader, Window,

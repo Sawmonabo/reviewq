@@ -1,8 +1,8 @@
 use std::fs;
 use std::sync::atomic::AtomicBool;
 
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 

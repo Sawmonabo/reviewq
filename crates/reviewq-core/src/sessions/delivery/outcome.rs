@@ -1,30 +1,42 @@
-//! Recording how a claimed delivery attempt ended.
+//! Recording how a claimed delivery attempt ended, and what that moves for the message's
+//! owner: a recovery, a retry or a follow-up batch.
 
 use reviewq_protocol::events::ResourceKey;
+use reviewq_protocol::ids::SubmissionId;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{ErrorCode, params};
 
 use super::{
-    AWAITING_NATIVE_INPUT, ClaimKind, async_answers, emit_delivery, matching_claim, outcome_label,
-    workflow,
+    AWAITING_NATIVE_INPUT, ClaimKind, DeliveryClaim, DeliveryObservation, DeliveryOutcome,
+    DeliveryReceipt, DeliveryWork, emit_delivery, matching_claim, outcome_label,
 };
 use crate::Error;
-use crate::hosts::identity::HostProvider;
-use crate::hosts::{
-    DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt, DeliveryWork,
-};
+use crate::actions::apply_retry_delivery;
+use crate::followups::apply_batch_delivery;
+use crate::queue;
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::questions::agent_questions;
+use crate::sessions::readiness::{self, MessageReadiness, ReadinessBinding};
+use crate::sessions::recovery;
 
-pub(in crate::sqlite::hosts) fn finish(
+/// Who may settle a claim: its own attempt, or a polling lease that dropped the message
+/// after it became uncertain.
+enum Authority {
+    Claim,
+    LeaseDrop,
+}
+
+pub(in crate::sessions) fn finish(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
     observation: DeliveryObservation,
 ) -> Result<DeliveryReceipt, Error> {
-    finish_with(tx, claim, observation, CompletionAuthority::Claim)
+    record_delivery_outcome(tx, claim, observation, Authority::Claim)
 }
 
 /// Called only after the Claude bridge identifies a definite drop on the original offer.
-pub(in crate::sqlite::hosts) fn finish_claude_drop(
+pub(in crate::sessions) fn finish_claude_drop(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
 ) -> Result<DeliveryReceipt, Error> {
@@ -33,24 +45,19 @@ pub(in crate::sqlite::hosts) fn finish_claude_drop(
     {
         return Err(Error::Conflict);
     }
-    finish_with(
+    record_delivery_outcome(
         tx,
         claim,
         DeliveryObservation::NotSubmitted,
-        CompletionAuthority::ClaudeDrop,
+        Authority::LeaseDrop,
     )
 }
 
-enum CompletionAuthority {
-    Claim,
-    ClaudeDrop,
-}
-
-fn finish_with(
+fn record_delivery_outcome(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
     observation: DeliveryObservation,
-    authority: CompletionAuthority,
+    authority: Authority,
 ) -> Result<DeliveryReceipt, Error> {
     let mut stored = matching_claim(tx, &claim)?;
     let now = unix_millis().ok_or(Error::Internal)?;
@@ -85,13 +92,11 @@ fn finish_with(
         _ => None,
     };
     if let DeliveryObservation::RecoveryAllowanceChanged(ref allowance) = observation {
-        crate::sqlite::hosts::recovery::refresh_allowance(tx, &claim, allowance)?;
+        recovery::refresh_allowance(tx, &claim, allowance)?;
     }
     let terminal_answer = matches!(observation, DeliveryObservation::QuestionAlreadyAnswered);
     let outcome = match observation {
-        DeliveryObservation::NotSubmitted
-            if matches!(authority, CompletionAuthority::ClaudeDrop) =>
-        {
+        DeliveryObservation::NotSubmitted if matches!(authority, Authority::LeaseDrop) => {
             DeliveryOutcome::Queued
         }
         DeliveryObservation::NotSubmitted | DeliveryObservation::RecoveryAllowanceChanged(_)
@@ -130,7 +135,7 @@ fn finish_with(
         }
         DeliveryObservation::Rejected => DeliveryOutcome::Rejected,
         DeliveryObservation::QuestionAlreadyAnswered
-            if stored.operation == async_answers::OPERATION
+            if stored.operation == agent_questions::OPERATION
                 && ClaimKind::from_work(&claim.work) == ClaimKind::Dispatch =>
         {
             DeliveryOutcome::Rejected
@@ -234,8 +239,8 @@ fn finish_with(
             )?;
         }
     }
-    if let Some(guard) = workflow::read_guard(tx, &claim.delivery_id)? {
-        workflow::advance(
+    if let Some(guard) = readiness::read_guard(tx, &claim.delivery_id)? {
+        advance(
             tx,
             &claim.target,
             &stored.receipt.submission_id,
@@ -244,8 +249,8 @@ fn finish_with(
             now,
         )?;
     }
-    if stored.operation == async_answers::OPERATION {
-        async_answers::advance(
+    if stored.operation == agent_questions::OPERATION {
+        agent_questions::advance(
             tx,
             claim.target.target(),
             &claim.delivery_id,
@@ -253,8 +258,91 @@ fn finish_with(
             terminal_answer,
         )?;
     }
-    tx.touch(crate::hosts::DELIVERY);
+    tx.touch(crate::sessions::DELIVERY);
     stored.receipt.outcome = outcome;
     stored.receipt.updated_at_ms = timestamp;
     Ok(stored.receipt)
+}
+
+pub(super) fn advance(
+    tx: &mut WriteTransaction<'_>,
+    target: &LeadTarget,
+    submission: &SubmissionId,
+    guard: &MessageReadiness,
+    outcome: &DeliveryOutcome,
+    timestamp: i64,
+) -> Result<(), Error> {
+    if matches!(outcome, DeliveryOutcome::Uncertain) {
+        return uncertain(tx, target, submission, guard, timestamp);
+    }
+    if !matches!(
+        outcome,
+        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected
+    ) {
+        return Ok(());
+    }
+    let resource = match &guard.binding {
+        ReadinessBinding::Recovery(auth) => {
+            return recovery::advance(tx, target, submission, auth, outcome, timestamp);
+        }
+        ReadinessBinding::Followup(batch) => {
+            apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
+                .then_some(ResourceKey::Followup(Some(target.review_id().clone())))
+        }
+        ReadinessBinding::Action(action) => {
+            apply_retry_delivery(tx, action, submission, outcome, timestamp)?
+                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
+        }
+    };
+    if let Some(resource) = resource {
+        queue::advance(tx)?;
+        crate::events::record(
+            tx,
+            &[
+                resource,
+                ResourceKey::Queue,
+                ResourceKey::Review(Some(target.review_id().clone())),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn uncertain(
+    tx: &mut WriteTransaction<'_>,
+    target: &LeadTarget,
+    submission: &SubmissionId,
+    guard: &MessageReadiness,
+    time: i64,
+) -> Result<(), Error> {
+    let resource = match &guard.binding {
+        ReadinessBinding::Recovery(auth) => {
+            return recovery::advance(
+                tx,
+                target,
+                submission,
+                auth,
+                &DeliveryOutcome::Uncertain,
+                time,
+            );
+        }
+        ReadinessBinding::Action(action) => {
+            apply_retry_delivery(tx, action, submission, &DeliveryOutcome::Uncertain, time)?
+                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
+        }
+        ReadinessBinding::Followup(batch) => apply_batch_delivery(
+            tx,
+            target,
+            batch,
+            submission,
+            &DeliveryOutcome::Uncertain,
+            time,
+        )?
+        .then_some(ResourceKey::Followup(Some(target.review_id().clone()))),
+    };
+    if let Some(resource) = resource {
+        queue::advance(tx)?;
+        crate::events::record(tx, &[resource, ResourceKey::Queue])?;
+    }
+    Ok(())
 }

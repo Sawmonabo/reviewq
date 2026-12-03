@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::recovery::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::providers::agents::provider::AgentInterrupts;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 
 use super::ClaudeCli;
 use crate::claude::jobs::{Job, JobKind, claude_job};
@@ -15,7 +15,7 @@ impl AgentInterrupts for ClaudeCli {
         Box::pin(async move {
             use InterruptState::{Deferred, Interrupted, Rejected, Uncertain};
             let claim = guard.claim();
-            let Some(job_id) = claim.claude_job.as_deref() else {
+            let Some(job_id) = claim.job.as_deref() else {
                 return Ok(Rejected);
             };
             let Ok(Some(job)) = self.managed_job(claim).await else {
@@ -75,7 +75,7 @@ impl ClaudeCli {
         if native.provider() != HostProvider::Claude || native.profile() != &self.profile {
             return Err(Error::Forbidden);
         }
-        let expected = claim.claude_job.as_deref().ok_or(Error::InvalidRequest)?;
+        let expected = claim.job.as_deref().ok_or(Error::InvalidRequest)?;
         if expected.is_empty()
             || expected.len() > 64
             || !expected.bytes().all(|byte| byte.is_ascii_alphanumeric())

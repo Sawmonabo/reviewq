@@ -1,19 +1,56 @@
+//! Interrupting a lead's running turn: the claim that one interrupt owns that turn, the
+//! check right before the agent is asked to stop, and the recorded result.
+
+use std::sync::Arc;
+
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::ids::{RunId, SessionKey, TurnId};
+use reviewq_protocol::labelled;
 use reviewq_store::WriteTransaction;
 use reviewq_store::events::head;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{cancel_interrupted, emit};
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::recovery::{InterruptClaim, InterruptState, ManagedInterruptTarget};
 use crate::queue;
 use crate::rows::parse;
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::linking::allow_target;
+use crate::sessions::recovery::{ManagedInterruptTarget, RecoveryStore, cancel_interrupted, emit};
 
-pub(super) fn target(
+labelled!(InterruptState { Reserved=>"reserved", Interrupted=>"interrupted", Deferred=>"deferred", Rejected=>"rejected", Uncertain=>"uncertain" });
+
+#[derive(Clone)]
+pub struct InterruptClaim {
+    pub target: LeadTarget,
+    pub job: Option<String>,
+    pub turn: TurnId,
+    pub state: InterruptState,
+    pub acquired: bool,
+    pub cursor: EventCursor,
+}
+
+pub struct InterruptGuard {
+    store: Arc<dyn RecoveryStore>,
+    claim: InterruptClaim,
+}
+
+impl InterruptGuard {
+    pub fn new(store: Arc<dyn RecoveryStore>, claim: InterruptClaim) -> Self {
+        Self { store, claim }
+    }
+
+    pub fn claim(&self) -> &InterruptClaim {
+        &self.claim
+    }
+
+    pub async fn check(&self) -> Result<(), crate::Error> {
+        self.store.check_interrupt(self.claim.clone()).await
+    }
+}
+
+pub(in crate::sessions) fn target(
     db: &Connection,
     actor: &Actor,
     run: &RunId,
@@ -28,7 +65,7 @@ pub(super) fn target(
     }
 }
 
-pub(super) fn claim(
+pub(in crate::sessions) fn claim(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     run: RunId,
@@ -77,7 +114,7 @@ pub(super) fn claim(
     }
     Ok(InterruptClaim {
         target,
-        claude_job: job,
+        job,
         turn,
         state,
         acquired,
@@ -85,15 +122,14 @@ pub(super) fn claim(
     })
 }
 
-pub(super) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error> {
+pub(in crate::sessions) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error> {
     let current = scoped(
         db,
         &Actor::local_operator(),
         claim.target.run_id(),
         claim.target.session_key(),
     )?;
-    if current != claim.target || managed_job(db, &current)? != claim.claude_job || !claim.acquired
-    {
+    if current != claim.target || managed_job(db, &current)? != claim.job || !claim.acquired {
         return Err(Error::Conflict);
     }
     let reserved: bool = db.query_row(
@@ -103,14 +139,14 @@ pub(super) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error
             current.run_id().as_str(),
             current.session_key().as_str(),
             claim.turn.as_str(),
-            claim.claude_job
+            claim.job
         ],
         |row| row.get(0),
     )?;
     if !reserved {
         return Err(Error::Conflict);
     }
-    if claim.claude_job.is_some() {
+    if claim.job.is_some() {
         active_claude_turn(db, &current, &claim.turn)?;
     }
     Ok(())
@@ -126,7 +162,7 @@ fn scoped(
     if target.session_key() != session {
         return Err(Error::NotFound);
     }
-    super::super::allow_target(db, actor, &target)?;
+    allow_target(db, actor, &target)?;
     Ok(target)
 }
 

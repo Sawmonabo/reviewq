@@ -218,7 +218,7 @@ pub(super) async fn read_run(
     success(data, cursor)
 }
 
-fn session_metadata(value: &reviewq_core::hosts::NativeSessionMetadata) -> SessionMetadata {
+fn session_metadata(value: &reviewq_core::sessions::SessionMetadata) -> SessionMetadata {
     SessionMetadata {
         name: value.name.clone(),
         status: value.status.clone(),

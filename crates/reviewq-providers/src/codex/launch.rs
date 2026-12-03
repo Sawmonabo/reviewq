@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::ObservedInput;
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
 use reviewq_core::launch::{
     Invocation, LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult, NativeLauncher,
     ObservedLaunchSettings,
 };
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SkillOption};
+use reviewq_core::sessions::ObservedInput;
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;

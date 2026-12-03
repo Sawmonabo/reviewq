@@ -15,10 +15,10 @@ use super::PageContext;
 use super::reviews::row_identity;
 use crate::Error;
 use crate::decisions::{self, Decision};
-use crate::hosts::HostPhase;
-use crate::hosts::identity::HostProvider;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, parsed, parsed_optional, text};
+use crate::sessions::HostPhase;
+use crate::sessions::identity::HostProvider;
 
 pub(super) const ITEM_COLUMNS: &str =
     "r.review_id, r.origin, r.project_id, r.iid, r.project_path, r.title, r.head_sha, r.state, r.updated_at_ms,

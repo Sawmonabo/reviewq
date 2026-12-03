@@ -9,8 +9,8 @@ use tokio::time::Instant;
 
 use super::{LaunchReadback, NativeLauncher};
 use crate::Error;
-use crate::hosts::ObservedInput;
-use crate::hosts::identity::LeadTarget;
+use crate::sessions::ObservedInput;
+use crate::sessions::identity::LeadTarget;
 
 /// When each uncertain attempt's conversation was first read as never started, on the
 /// process's monotonic clock. A first turn written just before the attempt became uncertain
@@ -72,11 +72,11 @@ mod tests {
 
     use super::NeverStartedReads;
     use crate::Error;
-    use crate::hosts::ObservedInput;
-    use crate::hosts::identity::{HostProvider, LeadTarget};
     use crate::launch::{LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult};
     use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
     use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
+    use crate::sessions::ObservedInput;
+    use crate::sessions::identity::{HostProvider, LeadTarget};
 
     /// A conversation that shows no turn, or, once `started`, the review's turn.
     struct Host {

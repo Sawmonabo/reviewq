@@ -4,19 +4,19 @@ use std::time::Duration;
 use reviewq_protocol::ids::{AgentSessionId, GitSha, RunId, SessionKey, SubmissionId};
 use tokio::time::Instant;
 
-use super::{
-    DeliveryClaim, DeliveryReceipt, DeliveryWork, LeadStore, MessageBody, NativeHost,
-    RecoverableDelivery, SubmitMessage,
-};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::retry::until_recorded;
+use crate::sessions::readiness::{ReadinessBinding, Requirement};
+use crate::sessions::{
+    DeliveryClaim, DeliveryReceipt, DeliveryWork, LeadStore, MessageBody, NativeHost,
+    RecoverableDelivery, SubmitMessage,
+};
 use crate::settings;
-use crate::workflow::{WorkflowBinding, WorkflowRequirement};
 
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
-/// service cuts `recover_delivery` at this time. Within it the host must return its
+/// service cuts `deliver_one` at this time. Within it the host must return its
 /// observation by `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for recording it;
 /// the host chooses how much of that it needs after the native submit. The record itself is
 /// made by `until_recorded`, which the cut does not stop, so the claim's lease (`CLAIM_MS` in
@@ -58,14 +58,14 @@ impl DispatchGuard {
         self.deadline
     }
 
-    pub fn async_question(&self) -> Option<&super::AsyncQuestionDispatch> {
+    pub fn async_question(&self) -> Option<&crate::sessions::AsyncQuestionDispatch> {
         match &self.claim.work {
             DeliveryWork::Dispatch { async_question, .. } => async_question.as_deref(),
             DeliveryWork::Reconcile { .. } => None,
         }
     }
 
-    pub fn workflow(&self) -> Option<&crate::workflow::WorkflowGuard> {
+    pub fn workflow(&self) -> Option<&crate::sessions::readiness::MessageReadiness> {
         match &self.claim.work {
             DeliveryWork::Dispatch { workflow, .. } => workflow.as_deref(),
             DeliveryWork::Reconcile { .. } => None,
@@ -74,7 +74,7 @@ impl DispatchGuard {
 
     pub fn is_followup(&self) -> bool {
         self.workflow()
-            .is_some_and(|workflow| matches!(workflow.binding, WorkflowBinding::Followup(_)))
+            .is_some_and(|workflow| matches!(workflow.binding, ReadinessBinding::Followup(_)))
     }
 
     pub fn followup_resume(&self) -> Result<FollowupResume, Error> {
@@ -89,7 +89,7 @@ impl DispatchGuard {
 
     pub async fn workflow_requirements(
         &self,
-    ) -> Result<crate::workflow::WorkflowRequirements, Error> {
+    ) -> Result<crate::sessions::readiness::ReadinessRequirements, Error> {
         self.store.workflow_requirements(&self.claim).await
     }
 
@@ -102,7 +102,7 @@ impl DispatchGuard {
         }
         let reader = views.reader.ok_or(Error::Unavailable)?.reviews;
         let requirements = self.workflow_requirements().await?;
-        if matches!(requirements.requirement, WorkflowRequirement::Recovery) {
+        if matches!(requirements.requirement, Requirement::Recovery) {
             let live = reader
                 .authenticated_review_head(requirements.identity.clone())
                 .await?;
@@ -125,7 +125,7 @@ impl DispatchGuard {
     /// Records successful revalidation by the adapter immediately before automatic delivery.
     pub fn confirm_workflow(
         mut self,
-        settings: &crate::workflow::ReadyWorkflow,
+        settings: &crate::sessions::readiness::ReadyWorkflow,
         head: &reviewq_protocol::ids::GitSha,
     ) -> Result<Self, Error> {
         let guard = self.workflow().ok_or(Error::InvalidRequest)?;
@@ -167,7 +167,7 @@ pub async fn send_message(
         .await
 }
 
-pub async fn recover_delivery(
+pub async fn deliver_one(
     store: Arc<dyn LeadStore>,
     host: &dyn NativeHost,
     candidate: RecoverableDelivery,

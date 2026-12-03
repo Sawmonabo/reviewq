@@ -9,15 +9,15 @@ use reviewq_protocol::ids::{SessionKey, TurnId};
 use crate::Result;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::hosts::identity::LeadTarget;
-use crate::hosts::{
-    ClaudeClassicEvent, ClaudeContext, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeHeartbeat,
-    ClaudeHeartbeatResult, ClaudeOffer, ClaudeQuestionAddress, ClaudeSend, ClaudeTurnResult,
-    ClaudeWorkflowContext, DeliveryClaim, ProvenClaudeChild,
-};
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::TranscriptAnchor;
-use crate::workflow::ReadyWorkflow;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::readiness::ReadyWorkflow;
+use crate::sessions::{
+    ClaudeClassicEvent, ClaudeContext, ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeTurnResult,
+    ClaudeWorkflowContext, DeliveryClaim, HeldQuestion, LeaseAck, LeaseOffer, LeaseOutcome,
+    LeaseSend, ProvenSubagent,
+};
 
 /// The handles an agent may call back.
 #[derive(Clone)]
@@ -37,7 +37,7 @@ pub trait SessionCallbacks: Send + Sync {
     fn record_claude_child(
         &self,
         lead: LeadTarget,
-        child: ProvenClaudeChild,
+        child: ProvenSubagent,
     ) -> BoxFuture<'_, Result<()>>;
 }
 
@@ -93,18 +93,18 @@ pub trait Polling: Send + Sync {
         &self,
         lead: LeadTarget,
         generation: String,
-    ) -> BoxFuture<'_, Result<Option<ClaudeOffer>>>;
+    ) -> BoxFuture<'_, Result<Option<LeaseOffer>>>;
 
     fn claude_delivery(
         &self,
         lead: LeadTarget,
-        offer: ClaudeOffer,
-    ) -> BoxFuture<'_, Result<ClaudeSend>>;
+        offer: LeaseOffer,
+    ) -> BoxFuture<'_, Result<LeaseSend>>;
 
     fn authorize_claude_delivery(
         &self,
         lead: LeadTarget,
-        offer: ClaudeOffer,
+        offer: LeaseOffer,
         anchor: TranscriptAnchor,
         checked_workflow: Option<ReadyWorkflow>,
     ) -> BoxFuture<'_, Result<DeliveryClaim>>;
@@ -112,15 +112,15 @@ pub trait Polling: Send + Sync {
     fn replay_claude_delivery(
         &self,
         lead: LeadTarget,
-        offer: ClaudeOffer,
-        outcome: ClaudeDeliveryAck,
+        offer: LeaseOffer,
+        outcome: LeaseAck,
     ) -> BoxFuture<'_, Result<bool>>;
 
     fn finish_claude_delivery(
         &self,
         lead: LeadTarget,
-        offer: ClaudeOffer,
-        result: ClaudeDeliveryResult,
+        offer: LeaseOffer,
+        result: LeaseOutcome,
     ) -> BoxFuture<'_, Result<()>>;
 }
 
@@ -129,7 +129,7 @@ pub trait QuestionCallbacks: Send + Sync {
     fn fence_claude_question(
         &self,
         lead: LeadTarget,
-        address: ClaudeQuestionAddress,
+        address: HeldQuestion,
         invalidate: bool,
     ) -> BoxFuture<'_, Result<()>>;
 }

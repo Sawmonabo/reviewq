@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::capabilities::AgentCapabilities;
 use crate::providers::agents::provider::AgentProvider;
+use crate::sessions::identity::HostProvider;
 use crate::{Error, Result};
 
 /// The built agents, in list order.

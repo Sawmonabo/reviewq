@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_core::hosts::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_core::providers::agents::provider::{
     ActiveCall, Attention, AttentionPoll, LostSessionRecovery, TrackedSession,
 };
-use reviewq_core::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::readiness::{
+    NativeWorkflowProof, Readiness, ReadinessHold, ReadyWorkflow,
+};
+use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_protocol::ids::TurnId;
 
 use crate::Codex;
@@ -47,15 +49,15 @@ impl Workflows {
         &self,
         lead: LeadTarget,
         followup: bool,
-    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
+    ) -> BoxFuture<'_, Result<Readiness, Error>> {
         Box::pin(async move {
             match self.reader(&lead) {
                 Ok(reader) if followup => reader.followup_readiness(lead).await,
                 Ok(reader) => reader.dispatch_readiness(lead).await,
                 Err(_) if lead.binding().identity().provider() == HostProvider::Claude => {
-                    Ok(WorkflowReadiness::Held(WorkflowHold::MissingCompanion))
+                    Ok(Readiness::Held(ReadinessHold::PresenceUnavailable))
                 }
-                Err(_) => Ok(WorkflowReadiness::Held(WorkflowHold::ProviderUnavailable)),
+                Err(_) => Ok(Readiness::Held(ReadinessHold::ProviderUnavailable)),
             }
         })
     }
@@ -103,17 +105,11 @@ impl AttentionPoll for Workflows {
 }
 
 impl NativeWorkflowProof for Workflows {
-    fn dispatch_readiness(
-        &self,
-        lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
+    fn dispatch_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
         self.readiness(lead, false)
     }
 
-    fn followup_readiness(
-        &self,
-        lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
+    fn followup_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
         self.readiness(lead, true)
     }
 

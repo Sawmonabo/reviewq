@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::FollowupResume;
 use reviewq_core::launch::LaunchProgress;
+use reviewq_core::sessions::FollowupResume;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;

@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::recovery::{NativeFailure, RecoveryKind};
-use reviewq_core::hosts::{HostActivity, HostPhase, NativeSessionMetadata, QuestionStatus};
 use reviewq_core::notifications::NativeOccurrence;
 use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
+use reviewq_core::sessions::recovery::{NativeFailure, RecoveryKind};
+use reviewq_core::sessions::{HostActivity, HostPhase, QuestionStatus, SessionMetadata};
 use reviewq_platform::process;
 use reviewq_protocol::api::notifications::NotificationKind;
 use serde::Deserialize;
@@ -210,7 +210,7 @@ impl Codex {
                 phase: HostPhase::Idle,
                 has_questions: false,
             }),
-            metadata: NativeSessionMetadata::default(),
+            metadata: SessionMetadata::default(),
             children: None,
             terminal_failure: None,
             recoverable: None,

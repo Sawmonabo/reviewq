@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use reviewq_core::Error;
-use reviewq_core::hosts::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
 use reviewq_core::launch::LaunchProgress;
+use reviewq_core::sessions::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;

@@ -6,8 +6,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::hosts::MessageBody;
 use reviewq_core::reports::ReportReference;
+use reviewq_core::sessions::MessageBody;
 use reviewq_protocol::api::reports::{QuoteResolveRequest, ResolvedQuote};
 use reviewq_protocol::reply::Success;
 

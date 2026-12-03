@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{
+use reviewq_core::providers::agents::provider::AgentQuestions;
+use reviewq_core::retry::until_recorded;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
     QuestionReceipt, QuestionStatus,
 };
-use reviewq_core::providers::agents::provider::AgentQuestions;
-use reviewq_core::retry::until_recorded;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 use super::Codex;
 use super::connection::AnswerError;
 use super::session::{Thread, ThreadStatus, canonical_cwd};
-use crate::question_wire::{NativeQuestion, project_questions, request_id, visible};
+use crate::question_wire::{NativeQuestion, project_questions};
+use reviewq_core::sessions::{request_id, visible};
 
 const MAX_FORMS: usize = 64;
 const MAX_RESULT_SECONDS: u64 = 8;

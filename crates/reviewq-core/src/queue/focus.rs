@@ -4,8 +4,8 @@ use rusqlite::Connection;
 
 use super::item::{FocusedLaunch, QueueItem};
 use crate::Error;
-use crate::hosts::HostPhase;
 use crate::rows::{parse, parsed_optional, text};
+use crate::sessions::HostPhase;
 
 pub(super) fn hydrate<'a>(
     db: &Connection,

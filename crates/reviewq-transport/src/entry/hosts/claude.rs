@@ -6,11 +6,11 @@ use axum::routing::post;
 use axum::{Json, Router};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_core::hosts::{
-    ClaudeContext, ClaudeHeartbeat, ClaudeHost, ClaudeOffer, HostActivity, HostPhase,
-};
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::{
+    ClaudeContext, ClaudeHeartbeat, ClaudeHost, HostActivity, HostPhase, LeaseOffer,
+};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::reply::Success;

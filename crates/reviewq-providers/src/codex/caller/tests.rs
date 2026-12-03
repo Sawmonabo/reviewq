@@ -1,8 +1,8 @@
 use std::os::unix::fs::PermissionsExt;
 
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim};
 use reviewq_core::reports::save_finding;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error, Options};
 use reviewq_protocol::tools::reviewing::SaveFinding;
 use reviewq_utils::fs::AbsolutePath;

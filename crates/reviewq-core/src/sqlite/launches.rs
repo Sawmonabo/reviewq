@@ -18,8 +18,6 @@ use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{ObservedInput, RegisterLead};
 use crate::launch::{
     ClaudeLaunchLocator, Invocation, LaunchClaim, LaunchDetails, LaunchInput, LaunchReceipt,
     LaunchRecord, LaunchRequest, LaunchStore, NativeLaunchResult, ObservedLaunchSettings,
@@ -27,6 +25,8 @@ use crate::launch::{
 };
 use crate::providers::agents::provider::SessionProof;
 use crate::rows::{parse, parsed, path, text};
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::{ObservedInput, RegisterLead};
 use crate::settings;
 
 mod queue;
@@ -532,7 +532,7 @@ fn register_bound(
         .provider()
         .session_key(native.native_id())
         .map_err(|_| Error::Internal)?;
-    let registered = crate::sqlite::hosts::register(
+    let registered = crate::sessions::linking::register(
         tx,
         actor,
         RegisterLead {

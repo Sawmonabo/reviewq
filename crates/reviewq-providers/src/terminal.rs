@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::NativeTerminal;
-use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::sessions::NativeTerminal;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_platform::terminal::open_in_windows_terminal;
 use reviewq_protocol::api::sessions::TerminalHandoff;

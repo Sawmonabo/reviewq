@@ -8,7 +8,7 @@ use super::Action;
 use crate::events::Snapshot;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::provider::ReviewListing;
-use crate::workflow::NativeWorkflowProof;
+use crate::sessions::readiness::NativeWorkflowProof;
 use crate::{Core, Error};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

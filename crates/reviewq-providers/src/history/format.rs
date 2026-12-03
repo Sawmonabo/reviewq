@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::locate::{IdentityRecord, same_cwd};
 use reviewq_core::transcripts::file::reader::Lines;

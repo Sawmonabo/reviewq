@@ -8,7 +8,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::params;
 
 use crate::Error;
-use crate::hosts::DeliveryOutcome;
+use crate::sessions::DeliveryOutcome;
 
 /// A started or rejected retry: the action no longer waits on the submission. An action already
 /// final keeps its state and reason and loses its due time; an open one is checked again in 10 s.

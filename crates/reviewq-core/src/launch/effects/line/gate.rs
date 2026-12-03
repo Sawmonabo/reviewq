@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use super::{Cause, Place, Slot};
 use crate::Error;
-use crate::hosts::identity::HostProvider;
+use crate::sessions::identity::HostProvider;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);

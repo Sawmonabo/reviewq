@@ -19,12 +19,12 @@ use super::{
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::hosts::ObservedInput;
-use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::launch::{Blocked, Cause, Invocation, LaunchInput};
 use crate::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
+use crate::sessions::ObservedInput;
+use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::settings::workspace::CheckoutBinding;
 
 /// A store that admits every launch, records how each ended, and keeps its saved line.

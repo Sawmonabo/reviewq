@@ -6,12 +6,12 @@ pub(crate) mod caller;
 pub(crate) mod passes;
 
 use crate::Error;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::CallerLookup;
 use crate::reports::{
     ClosingRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt, HookSession, PublishCommit,
     PublishOutcome, ReadBack, Reports,
 };
+use crate::sessions::identity::HostProvider;
 use reviewq_protocol::ids::{ReceiptId, RunId};
 
 use crate::reports::{publishing, snapshot};

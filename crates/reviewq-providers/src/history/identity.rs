@@ -2,7 +2,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::locate::IdentityRecord;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 

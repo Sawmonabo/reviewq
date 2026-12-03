@@ -1,3 +1,6 @@
+//! Answers sent to an agent's asynchronous questions as messages, and the questions it holds
+//! open.
+
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{DeliveryId, SubmissionId};
 use reviewq_store::WriteTransaction;
@@ -5,27 +8,27 @@ use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
 
-use super::{check, offset, question_state};
+use super::answers::{check, offset, question_state};
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{
-    AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
-    QuestionKey, QuestionStatus, SubmitMessage,
-};
 use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::rows::{parse, text};
-use crate::sqlite::hosts::delivery::{find_receipt, insert_intent};
+use crate::sessions::delivery::{find_receipt, insert_intent};
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::{
+    AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAsyncQuestion, QuestionAnchor,
+    QuestionKey, QuestionStatus, SubmitMessage,
+};
 use crate::transcripts::TranscriptSession;
 use crate::transcripts::session;
 
-pub(in crate::sqlite::hosts) const OPERATION: &str = "async_question_answer";
+pub(in crate::sessions) const OPERATION: &str = "async_question_answer";
 const FIELDS: &str =
     "q.request_id,q.native_turn_id,q.native_item_id,q.source_generation,q.source_position,
                        q.source_line_sha256,q.occurred_at_ms,q.state";
 
-pub(crate) fn list(
+pub(in crate::sessions) fn list(
     db: &Connection,
     session: &TranscriptSession,
     request: Option<&str>,
@@ -115,7 +118,7 @@ pub(super) fn admit(
         return Err(Error::StaleRevision);
     }
     let address = LeadTarget::new(target.clone(), session.binding.clone());
-    crate::sqlite::hosts::recovery::cancel(tx, &address, "recovery_superseded_by_user_message")?;
+    crate::sessions::recovery::cancel(tx, &address, "recovery_superseded_by_user_message")?;
     let input = SubmitMessage::user_input(address, submission, body, None);
     let (delivery, _) = insert_intent(tx, &actor, &input, OPERATION, &digest, None, None)?;
     // New answers store the service delivery ID. Historical imports hold their original submission ID
@@ -178,7 +181,7 @@ pub(super) fn request_digest(target: &SessionTarget, request: &str, answer: [u8;
     digest.finalize().into()
 }
 
-pub(in crate::sqlite::hosts) fn binding(
+pub(in crate::sessions) fn binding(
     db: &Connection,
     target: &SessionTarget,
 ) -> Result<TranscriptSession, Error> {
@@ -194,7 +197,7 @@ pub(in crate::sqlite::hosts) fn binding(
     Ok(session)
 }
 
-pub(in crate::sqlite::hosts) fn for_delivery(
+pub(in crate::sessions) fn for_delivery(
     db: &Connection,
     target: &SessionTarget,
     delivery: &DeliveryId,
@@ -221,7 +224,7 @@ pub(in crate::sqlite::hosts) fn for_delivery(
     }))
 }
 
-pub(in crate::sqlite::hosts) fn review_open(
+pub(in crate::sessions) fn review_open(
     db: &Connection,
     target: &SessionTarget,
 ) -> Result<bool, Error> {
@@ -233,7 +236,7 @@ pub(in crate::sqlite::hosts) fn review_open(
     )?)
 }
 
-pub(in crate::sqlite::hosts) fn advance(
+pub(in crate::sessions) fn advance(
     tx: &mut WriteTransaction<'_>,
     target: &SessionTarget,
     delivery: &DeliveryId,

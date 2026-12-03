@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use reqwest::Client;
 use reviewq_agents::commands::read_input;
-use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_platform::browser;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};

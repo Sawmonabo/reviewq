@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reviewq_core::followups::run_due_followups;
-use reviewq_core::hosts::recovery::run_due_recoveries;
 use reviewq_core::notifications::poll_native_attention;
 use reviewq_core::reports::settle_due;
+use reviewq_core::sessions::recovery::run_due_recoveries;
 use reviewq_core::{Core, WATCH_TICK};
 use reviewq_providers::Workflows;
 use tokio::sync::watch;

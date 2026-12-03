@@ -11,20 +11,20 @@ use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
-use reviewq_core::hosts::{
-    ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
-};
 use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
+use reviewq_core::sessions::readiness::NativeWorkflowProof;
+use reviewq_core::sessions::{
+    ClaudeCompanion, LeadStore, MessageHistoryStore, NativeHost, NativeTerminal,
+};
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::AsyncQuestionReads;
 use reviewq_core::transcripts::file::FileTranscripts;
-use reviewq_core::workflow::NativeWorkflowProof;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -75,10 +75,10 @@ pub trait Store:
     + Presence
     + Polling
     + QuestionCallbacks
-    + reviewq_core::hosts::QuestionStore
+    + reviewq_core::sessions::QuestionStore
     + MessageHistoryStore
     + LaunchStore
-    + reviewq_core::hosts::recovery::RecoveryStore
+    + reviewq_core::sessions::recovery::RecoveryStore
 {
 }
 impl<
@@ -88,10 +88,10 @@ impl<
         + Presence
         + Polling
         + QuestionCallbacks
-        + reviewq_core::hosts::QuestionStore
+        + reviewq_core::sessions::QuestionStore
         + MessageHistoryStore
         + LaunchStore
-        + reviewq_core::hosts::recovery::RecoveryStore,
+        + reviewq_core::sessions::recovery::RecoveryStore,
 > Store for S
 {
 }

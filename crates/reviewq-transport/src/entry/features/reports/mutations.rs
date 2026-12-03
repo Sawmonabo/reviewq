@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use reviewq_core::Error;
-use reviewq_core::hosts::{MessageBody, ReportQuote, ReportRef};
+use reviewq_core::sessions::{MessageBody, ReportQuote, ReportRef};
 use reviewq_protocol::api::reports as dto;
 use reviewq_protocol::api::sessions::DeliveryReceiptResponse;
 use reviewq_protocol::ids::{ReportHash, ResourceId};

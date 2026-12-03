@@ -9,6 +9,9 @@ use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
 use reviewq_utils::fs::AbsolutePath;
 
 pub use error::{Error, Result};
+/// The old path of `sessions`, for the files that still name it; it goes when the last reader
+/// is updated.
+pub use sessions as hosts;
 pub use sqlite::WATCH_TICK;
 
 use crate::reports::DISPLAY_CACHE;
@@ -23,7 +26,6 @@ pub mod decisions;
 pub mod error;
 pub mod events;
 pub mod followups;
-pub mod hosts;
 pub mod launch;
 pub mod markdown;
 pub mod notifications;
@@ -35,11 +37,11 @@ pub mod reports;
 pub mod retry;
 mod rows;
 pub mod search;
+pub mod sessions;
 pub mod settings;
 mod sqlite;
 pub mod system;
 pub mod transcripts;
-pub mod workflow;
 
 /// The one step of the owner `sqlite`: the tables of every feature without an owner of its
 /// own, in today's order. The store runs its own tables before it.

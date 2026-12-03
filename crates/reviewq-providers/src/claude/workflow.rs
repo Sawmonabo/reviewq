@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::providers::agents::services::Presence;
-use reviewq_core::workflow::{NativeWorkflowProof, WorkflowHold, WorkflowReadiness};
+use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::sessions::readiness::{NativeWorkflowProof, Readiness, ReadinessHold};
 use reviewq_protocol::ids::TurnId;
 
 use super::Claude;
@@ -23,19 +23,16 @@ impl ClaudeWorkflow {
 }
 
 impl NativeWorkflowProof for ClaudeWorkflow {
-    fn dispatch_readiness(
-        &self,
-        lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
+    fn dispatch_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
         Box::pin(async move {
             let context = self.state.claude_workflow_context(lead, None).await?;
             if let Some(ready) = context.ready {
-                return Ok(WorkflowReadiness::Ready(ready));
+                return Ok(Readiness::Ready(ready));
             }
-            Ok(WorkflowReadiness::Held(if context.active_turn.is_some() {
-                WorkflowHold::ActiveWork
+            Ok(Readiness::Held(if context.active_turn.is_some() {
+                ReadinessHold::ActiveWork
             } else {
-                WorkflowHold::UnknownSettings
+                ReadinessHold::UnknownSettings
             }))
         })
     }

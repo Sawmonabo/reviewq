@@ -2,11 +2,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_core::hosts::{
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::readiness::{Readiness, ReadinessBinding};
+use reviewq_core::sessions::{
     DeliveryObservation, DispatchGuard, MessageBody, ObservedInput, ReportRef,
 };
-use reviewq_core::workflow::{WorkflowBinding, WorkflowReadiness};
 use reviewq_protocol::ids::DeliveryId;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
@@ -225,7 +225,7 @@ impl Codex {
             let recovery = guard
                 .workflow()
                 .and_then(|workflow| match &workflow.binding {
-                    WorkflowBinding::Recovery(recovery) => Some(recovery),
+                    ReadinessBinding::Recovery(recovery) => Some(recovery),
                     _ => None,
                 });
             let ready = if let Some(recovery) = recovery {
@@ -263,8 +263,8 @@ impl Codex {
                 }
             } else {
                 match self.idle_readiness(lead, &thread).await {
-                    Ok(WorkflowReadiness::Ready(ready)) => ready,
-                    Ok(WorkflowReadiness::Held(_)) if followup => {
+                    Ok(Readiness::Ready(ready)) => ready,
+                    Ok(Readiness::Held(_)) if followup => {
                         return Err(DeliveryObservation::Rejected);
                     }
                     _ => return Err(DeliveryObservation::NotSubmitted),

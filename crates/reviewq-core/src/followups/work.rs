@@ -8,12 +8,12 @@ use reviewq_protocol::tools::Tool;
 
 use super::MonitoredReview;
 use crate::Error;
-use crate::hosts::MessageBody;
-use crate::hosts::identity::LeadTarget;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::reports::ReportReference;
 use crate::reports::reminder::{PRIVATE_WORK, append_rule};
-use crate::workflow::{NativeWorkflowProof, ReadyWorkflow, SelectedNote, WorkflowReadiness};
+use crate::sessions::MessageBody;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::readiness::{NativeWorkflowProof, Readiness, ReadyWorkflow, SelectedNote};
 
 pub const MAX_FROZEN_OBSERVATIONS: u16 = 10;
 
@@ -145,8 +145,8 @@ async fn prepare(
         }
     }
     let ready = match native.followup_readiness(check.lead.clone()).await {
-        Ok(WorkflowReadiness::Ready(ready)) => ready,
-        Ok(WorkflowReadiness::Held(reason)) => return Err(reason.reason()),
+        Ok(Readiness::Ready(ready)) => ready,
+        Ok(Readiness::Held(reason)) => return Err(reason.reason()),
         Err(_) => return Err("native_provider_unavailable"),
     };
     if ready.model.is_empty()

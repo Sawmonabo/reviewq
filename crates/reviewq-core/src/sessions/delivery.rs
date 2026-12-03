@@ -1,35 +1,34 @@
-//! Durable admission, claim fencing, reconciliation and exact receipt lookup.
+//! Message delivery: the durable states and claims of one message to a lead, the outbox's
+//! order, the claim fences, reconciliation and exact receipt lookup.
 
-mod admission;
-mod finish;
-mod labels;
-pub(super) use admission::{admit, find_receipt, insert_intent, read_receipt, replay};
-use admission::{request_digest, validate_target};
-pub(super) use finish::{finish, finish_claude_drop};
-use labels::{outcome_label, recoverable_label};
-mod workflow;
-
-pub(crate) use workflow::admit_workflow;
-pub(super) use workflow::authorize_followup_dispatch;
-
-use crate::Error;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{
-    DeliveryClaim, DeliveryOutcome, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryReport,
-    DeliveryWork, MessageBody, MessagePurpose, ObservedInput, RecoverableDelivery,
-    RecoverableDeliveryState, ReportQuote, ReportRef,
-};
-use crate::providers::agents::identity::SessionTarget;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::numbers::DeliveryFence;
-use reviewq_protocol::ids::{DeliveryId, TurnId};
+use reviewq_protocol::ids::{DeliveryId, InputId, ReceiptId, ReportHash, SubmissionId, TurnId};
+use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::questions::async_answers;
+use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::rows::{parse, text};
-use reviewq_store::WriteTransaction;
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::questions::agent_questions;
+use crate::sessions::readiness;
+use crate::sessions::{AsyncQuestionDispatch, MessageBody, MessagePurpose, ReportQuote, ReportRef};
+use crate::{Core, Error};
+
+pub(super) use admission::{admit, find_receipt, insert_intent, read_receipt, replay};
+pub(super) use admission::{request_digest, validate_target};
+pub(super) use claims::{authorize_dispatch, claim};
+pub(super) use outcome::{finish, finish_claude_drop};
+pub use send_loop::{
+    DELIVERY_LIMIT, DispatchGuard, FollowupResume, deliver_one, receipt, send_message,
+};
+
+mod admission;
+mod claims;
+mod outcome;
+mod send_loop;
 
 /// How long a claim holds its delivery. Its owner records the outcome even after the service
 /// cut the attempt at `DELIVERY_LIMIT`, and that write may wait `LONG` for room, so
@@ -37,7 +36,7 @@ use reviewq_store::WriteTransaction;
 const CLAIM_MS: i64 = 120_000;
 const _: () = assert!(
     CLAIM_MS as u128
-        > crate::hosts::DELIVERY_LIMIT.as_millis()
+        > crate::sessions::DELIVERY_LIMIT.as_millis()
             + reviewq_protocol::tools::deadlines::LONG.as_millis()
 );
 const INPUT_OBSERVATION_MS: i64 = 8_000;
@@ -69,11 +68,134 @@ pub(super) const SCHEDULE_FROM: &str = "FROM outbox o JOIN messages m ON m.messa
               AND (prior.created_at_ms, prior.rowid) < (m.created_at_ms, m.rowid)))
     )";
 
-struct Delivery {
-    receipt: DeliveryReceipt,
+/// The durable state used by the send and lookup operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryState {
+    Queued,
+    Dispatching,
+    Started,
+    Rejected,
+    Uncertain,
+}
+
+/// Distinguishes safe dispatch from states requiring native reconciliation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecoverableDeliveryState {
+    Queued,
+    Dispatching,
+    Uncertain,
+}
+
+/// Exclusive position within one bounded pass over currently due intents.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DeliveryRecoveryCursor {
+    pub due_at_ms: i64,
+    pub delivery_id: DeliveryId,
+}
+
+/// One candidate discovered without loading its private message.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecoverableDelivery {
+    pub cursor: DeliveryRecoveryCursor,
+    pub state: RecoverableDeliveryState,
+}
+
+/// Exact immutable report identity pinned by one feedback admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeliveryReport {
+    pub receipt_id: ReceiptId,
+    pub report_hash: ReportHash,
+    pub current_receipt_id: Option<ReceiptId>,
+}
+
+/// The stored receipt. The internal delivery ID is never the client retry key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeliveryReceipt {
+    pub delivery_id: DeliveryId,
+    pub submission_id: SubmissionId,
+    pub target: SessionTarget,
+    pub outcome: DeliveryOutcome,
+    pub report_ref: Option<DeliveryReport>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// An exact native input address within the receipt's run/session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedInput {
+    pub turn_id: TurnId,
+    pub entry_id: InputId,
+}
+
+/// The recorded result. Started always includes the input that proves it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeliveryOutcome {
+    Queued,
+    Dispatching,
+    Started(ObservedInput),
+    Rejected,
+    Uncertain,
+}
+
+/// Exact accepted delivery, attempt fence and native binding checked before dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeliveryClaim {
+    pub delivery_id: DeliveryId,
+    pub fence: DeliveryFence,
+    pub target: LeadTarget,
+    pub purpose: MessagePurpose,
+    pub work: DeliveryWork,
+}
+
+/// Only an exact queued claim carries input authorized for native dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeliveryWork {
+    Dispatch {
+        text: MessageBody,
+        report_ref: Option<ReportRef>,
+        workflow: Option<Box<crate::sessions::readiness::MessageReadiness>>,
+        async_question: Option<Box<AsyncQuestionDispatch>>,
+    },
+    Reconcile {
+        cursor: Option<String>,
+        latest_only: bool,
+    },
+}
+
+/// An outcome established by the host adapter for this exact claim.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeliveryObservation {
+    /// The host proved no native input occurred and the same delivery can retry.
+    NotSubmitted,
+    /// The native call succeeded. Exact input readback is still pending.
+    Acknowledged,
+    /// New capacity evidence was acquired before a recovery was sent.
+    RecoveryAllowanceChanged(ReportHash),
+    /// The input is observable, but starting an independent turn is unproved.
+    UncertainInput {
+        delivery_id: DeliveryId,
+        input: ObservedInput,
+    },
+    /// A native input provably correlated with this delivery ID.
+    Started {
+        delivery_id: DeliveryId,
+        input: ObservedInput,
+    },
+    /// The host rejected the input definitively.
+    Rejected,
+    /// A separately observed native answer made the unsent reply obsolete.
+    QuestionAlreadyAnswered,
+    /// The call might have taken effect, requiring reconciliation before retry.
+    Uncertain,
+    /// Exact readback can continue at an older native page. No dispatch is authorized.
+    ReconcileFrom(String),
+}
+
+pub(in crate::sessions) struct Delivery {
+    pub(in crate::sessions) receipt: DeliveryReceipt,
     fence: DeliveryFence,
-    purpose: MessagePurpose,
-    operation: String,
+    pub(in crate::sessions) purpose: MessagePurpose,
+    pub(in crate::sessions) operation: String,
     claim: Option<ClaimKind>,
     due_at_ms: Option<i64>,
     retry_count: u8,
@@ -101,6 +223,34 @@ impl ClaimKind {
             Self::Dispatch => "dispatch",
             Self::Reconcile => "reconcile",
         }
+    }
+}
+
+impl Core {
+    /// Reopens claims left by the previous exclusive profile owner: read-only reconciliation
+    /// for an attempt that may have reached the host, and a new dispatch for one that provably
+    /// did not. Answers it left reserved become uncertain.
+    pub async fn recover_on_start(&self) -> Result<(), Error> {
+        self.store().write(|tx| {
+            tx.execute("UPDATE managed_interrupts SET state='uncertain' WHERE state='reserved'",[])?;
+            // No answer is still being sent after a restart. One left reserved may have been
+            // sent, and a question the host still shows waiting takes a new answer in its place.
+            tx.execute(
+                "UPDATE question_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
+                 WHERE state='submitting'",
+                [unix_millis().ok_or(Error::Internal)?],
+            )?;
+            let recovered = tx.execute(
+                "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
+                 WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM claude_deliveries WHERE finished_kind IS NULL)",
+                [unix_millis().ok_or(Error::Internal)?],
+            )?;
+            if recovered > 0 {
+                tx.touch(crate::sessions::DELIVERY);
+            }
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -156,133 +306,6 @@ pub(super) fn next_due(
         .optional()?)
 }
 
-pub(super) fn claim(
-    tx: &mut WriteTransaction<'_>,
-    delivery_id: DeliveryId,
-    expected: RecoverableDeliveryState,
-) -> Result<Option<DeliveryClaim>, Error> {
-    let Some(delivery) = by_id(tx, &delivery_id)? else {
-        return Ok(None);
-    };
-    let prior = recoverable_label(expected);
-    let time = unix_millis().ok_or(Error::Internal)?;
-    if outcome_label(&delivery.receipt.outcome) != prior
-        || delivery.due_at_ms.is_none_or(|due| due > time)
-    {
-        return Ok(None);
-    }
-    let target = registered_lead(tx, &delivery)?;
-    let address = format!("SELECT 1 {SCHEDULE_FROM} AND o.delivery_id=?2");
-    if tx
-        .prepare_cached(&address)?
-        .query_row(
-            params![
-                target.binding().identity().provider().as_str(),
-                delivery_id.as_str()
-            ],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_none()
-    {
-        return Ok(None);
-    }
-    let (kind, state, work) = match expected {
-        RecoverableDeliveryState::Queued => {
-            let guard = workflow::read_guard(tx, &delivery_id)?;
-            let authorized = workflow_authorized(tx, &target, &delivery, guard.as_ref())?;
-            if !authorized {
-                tx.execute(
-                    "UPDATE messages SET state='rejected', updated_at_ms=max(updated_at_ms, ?2)
-                     WHERE message_id=?1 AND state='queued'",
-                    params![delivery_id.as_str(), time],
-                )?;
-                tx.touch(crate::hosts::DELIVERY);
-                tx.execute(
-                    "DELETE FROM outbox WHERE delivery_id=?1",
-                    [delivery_id.as_str()],
-                )?;
-                if let Some(guard) = &guard {
-                    workflow::advance(
-                        tx,
-                        &target,
-                        &delivery.receipt.submission_id,
-                        guard,
-                        &DeliveryOutcome::Rejected,
-                        time,
-                    )?;
-                }
-                if delivery.operation == async_answers::OPERATION {
-                    async_answers::advance(
-                        tx,
-                        target.target(),
-                        &delivery_id,
-                        &DeliveryOutcome::Rejected,
-                        false,
-                    )?;
-                }
-                emit_delivery(tx, target.target())?;
-                return Ok(None);
-            }
-            (
-                ClaimKind::Dispatch,
-                "dispatching",
-                dispatch_work(tx, &delivery, target.target())?,
-            )
-        }
-        // A Codex attempt cut off before its send was authorized sent nothing, as after a
-        // restart, so it is dispatched again rather than read back.
-        RecoverableDeliveryState::Dispatching
-            if target.binding().identity().provider() == HostProvider::Codex
-                && !send_authorized(tx, &delivery_id)? =>
-        {
-            (
-                ClaimKind::Dispatch,
-                prior,
-                dispatch_work(tx, &delivery, target.target())?,
-            )
-        }
-        RecoverableDeliveryState::Dispatching | RecoverableDeliveryState::Uncertain => (
-            ClaimKind::Reconcile,
-            prior,
-            DeliveryWork::Reconcile {
-                cursor: delivery.reconcile_cursor,
-                latest_only: delivery.input_deadline_ms.is_some_and(|end| time < end),
-            },
-        ),
-    };
-    let fence = delivery.fence.checked_add(1).ok_or(Error::Internal)?;
-    let changed = tx.execute(
-        "UPDATE outbox SET fence=?3, claim_kind=?4, due_at_ms=?5,
-           sent_fence=CASE WHEN ?4='dispatch' THEN NULL ELSE sent_fence END
-         WHERE delivery_id=?1 AND fence=?2",
-        params![
-            delivery_id.as_str(),
-            delivery.fence.as_sqlite_integer(),
-            fence.as_sqlite_integer(),
-            kind.label(),
-            time.saturating_add(CLAIM_MS),
-        ],
-    )?;
-    if changed != 1 {
-        return Err(Error::Conflict);
-    }
-    if state != prior {
-        tx.execute(
-            "UPDATE messages SET state=?2, updated_at_ms=max(updated_at_ms, ?3) WHERE message_id=?1",
-            params![delivery_id.as_str(), state, time],
-        )?;
-        emit_delivery(tx, target.target())?;
-    }
-    Ok(Some(DeliveryClaim {
-        delivery_id,
-        fence,
-        target,
-        purpose: delivery.purpose,
-        work,
-    }))
-}
-
 pub(super) fn existing_dispatch(
     connection: &Connection,
     id: DeliveryId,
@@ -307,8 +330,8 @@ pub(super) fn existing_dispatch(
 }
 
 fn registered_lead(connection: &Connection, delivery: &Delivery) -> Result<LeadTarget, Error> {
-    if delivery.operation == async_answers::OPERATION {
-        let session = async_answers::binding(connection, &delivery.receipt.target)?;
+    if delivery.operation == agent_questions::OPERATION {
+        let session = agent_questions::binding(connection, &delivery.receipt.target)?;
         return Ok(LeadTarget::new(session.target, session.binding));
     }
     let target = queue::lead_for_run(connection, delivery.receipt.target.run_id())?
@@ -335,94 +358,6 @@ pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Resul
         params![claim.delivery_id.as_str(), claim.fence.as_sqlite_integer()],
     )?;
     Ok(())
-}
-
-pub(super) fn authorize_dispatch(
-    connection: &Connection,
-    claim: DeliveryClaim,
-) -> Result<(), Error> {
-    let DeliveryWork::Dispatch { workflow, .. } = &claim.work else {
-        return Err(Error::Forbidden);
-    };
-    let stored = matching_claim(connection, &claim)?;
-    let now = unix_millis().ok_or(Error::Internal)?;
-    if stored.due_at_ms.is_none_or(|deadline| deadline <= now) {
-        return Err(Error::Conflict);
-    }
-    if !workflow_authorized(connection, &claim.target, &stored, workflow.as_deref())? {
-        return Err(Error::Forbidden);
-    }
-    if claim.work != dispatch_work(connection, &stored, claim.target.target())? {
-        return Err(Error::Conflict);
-    }
-    Ok(())
-}
-
-fn workflow_authorized(
-    db: &Connection,
-    target: &LeadTarget,
-    delivery: &Delivery,
-    guard: Option<&crate::workflow::WorkflowGuard>,
-) -> Result<bool, Error> {
-    if delivery.operation == async_answers::OPERATION {
-        return Ok(guard.is_none()
-            && async_answers::review_open(db, target.target())?
-            && async_answers::for_delivery(db, target.target(), &delivery.receipt.delivery_id)?
-                .is_some());
-    }
-    match guard {
-        Some(guard) if guard.binding.message_purpose() == delivery.purpose => {
-            workflow::current(db, target, &delivery.receipt.submission_id, guard)
-        }
-        Some(_) => Ok(false),
-        None => Ok(!delivery.purpose.requires_new_turn()),
-    }
-}
-
-pub(super) fn workflow_requirements(
-    db: &Connection,
-    claim: DeliveryClaim,
-) -> Result<crate::workflow::WorkflowRequirements, Error> {
-    let DeliveryWork::Dispatch {
-        workflow: Some(guard),
-        ..
-    } = &claim.work
-    else {
-        return Err(Error::Forbidden);
-    };
-    let target = claim.target.clone();
-    let guard = guard.clone();
-    authorize_dispatch(db, claim)?;
-    workflow::requirements(db, &target, &guard)
-}
-
-pub(crate) fn unresolved_workflow_input(
-    db: &Connection,
-    lead: &LeadTarget,
-    turn: &TurnId,
-) -> Result<Option<Error>, Error> {
-    let ambiguous = db
-        .query_row(
-            "SELECT o.uncertain_turn_id FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
-         JOIN workflow_dispatch w USING(delivery_id)
-         WHERE m.run_id=?1 AND m.session_key=?2 AND m.state IN ('dispatching','uncertain')
-           AND (o.uncertain_turn_id=?3 OR o.uncertain_turn_id IS NULL)
-         ORDER BY o.uncertain_turn_id DESC LIMIT 1",
-            params![
-                lead.run_id().as_str(),
-                lead.session_key().as_str(),
-                turn.as_str()
-            ],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?;
-    Ok(ambiguous.map(|known_turn| {
-        if known_turn.is_some() {
-            Error::Conflict
-        } else {
-            Error::Busy
-        }
-    }))
 }
 
 fn matching_claim(connection: &Connection, claim: &DeliveryClaim) -> Result<Delivery, Error> {
@@ -568,10 +503,11 @@ fn dispatch_work(
     Ok(DeliveryWork::Dispatch {
         text: text_value,
         report_ref,
-        workflow: workflow::read_guard(connection, id)?.map(Box::new),
-        async_question: if delivery.operation == async_answers::OPERATION {
+        workflow: readiness::read_guard(connection, id)?.map(Box::new),
+        async_question: if delivery.operation == agent_questions::OPERATION {
             Some(Box::new(
-                async_answers::for_delivery(connection, target, id)?.ok_or(Error::StaleRevision)?,
+                agent_questions::for_delivery(connection, target, id)?
+                    .ok_or(Error::StaleRevision)?,
             ))
         } else {
             None
@@ -579,7 +515,10 @@ fn dispatch_work(
     })
 }
 
-fn emit_delivery(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Result<(), Error> {
+pub(in crate::sessions) fn emit_delivery(
+    tx: &mut WriteTransaction<'_>,
+    target: &SessionTarget,
+) -> Result<(), Error> {
     crate::events::record(
         tx,
         &[
@@ -589,4 +528,32 @@ fn emit_delivery(tx: &mut WriteTransaction<'_>, target: &SessionTarget) -> Resul
         ],
     )?;
     Ok(())
+}
+
+pub(super) fn purpose_label(purpose: MessagePurpose) -> &'static str {
+    match purpose {
+        MessagePurpose::User => "user",
+        MessagePurpose::ReportFeedback => "report_feedback",
+        MessagePurpose::Publication => "publication",
+        MessagePurpose::ThreadFollowup => "thread_followup",
+        MessagePurpose::CodexRecovery => "codex_recovery",
+    }
+}
+
+pub(super) fn outcome_label(outcome: &DeliveryOutcome) -> &'static str {
+    match outcome {
+        DeliveryOutcome::Queued => "queued",
+        DeliveryOutcome::Dispatching => "dispatching",
+        DeliveryOutcome::Started(_) => "started",
+        DeliveryOutcome::Rejected => "rejected",
+        DeliveryOutcome::Uncertain => "uncertain",
+    }
+}
+
+pub(super) fn recoverable_label(state: RecoverableDeliveryState) -> &'static str {
+    match state {
+        RecoverableDeliveryState::Queued => "queued",
+        RecoverableDeliveryState::Dispatching => "dispatching",
+        RecoverableDeliveryState::Uncertain => "uncertain",
+    }
 }

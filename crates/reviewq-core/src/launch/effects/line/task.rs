@@ -15,10 +15,10 @@ use super::gate::{Gate, Probe, own_pause};
 use super::{Blocked, Cause, End, LaunchLine, Place, Slot, Stage, left_to_wait};
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::HostProvider;
 use crate::launch::effects::{
     LaunchClaim, LaunchInput, LaunchRequest, LaunchStart, LaunchStore, NativeLauncher, run_launch,
 };
+use crate::sessions::identity::HostProvider;
 
 /// What a launch runs with.
 pub(in crate::launch::effects) struct Launch {

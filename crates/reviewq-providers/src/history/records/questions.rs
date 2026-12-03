@@ -2,7 +2,7 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::Question;
+use reviewq_core::sessions::Question;
 use reviewq_core::transcripts::{VisibleKind, VisiblePartKind};
 use reviewq_protocol::ids::{AgentSessionId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
@@ -16,7 +16,8 @@ use reviewq_core::transcripts::file::records::{
 use reviewq_core::transcripts::tools;
 
 use super::Event;
-use crate::question_wire::{AsyncQuestions, NATIVE_QUESTION_TOOL, request_id};
+use crate::question_wire::{AsyncQuestions, NATIVE_QUESTION_TOOL};
+use reviewq_core::sessions::request_id;
 
 pub(in crate::history) const NATIVE_QUESTION_TURN_BYTES: u64 = 16 * 1024 * 1024;
 const INLINE_QUESTION_BYTES: u64 = 42 * 1024;

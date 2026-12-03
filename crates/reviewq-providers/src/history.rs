@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::{ObservedAsyncQuestion, QuestionForm};
+use reviewq_core::sessions::{ObservedAsyncQuestion, QuestionForm};
 use reviewq_core::transcripts::file::{Cancel, FileTranscripts, locate};
 use reviewq_core::transcripts::{AsyncQuestionReads, TranscriptSession};
 
@@ -141,7 +141,7 @@ pub(crate) async fn verify_pending_async_question(
     path: std::path::PathBuf,
     mut evidence: ObservedAsyncQuestion,
 ) -> Result<bool, Error> {
-    if evidence.state != reviewq_core::hosts::QuestionStatus::Submitting {
+    if evidence.state != reviewq_core::sessions::QuestionStatus::Submitting {
         return Err(Error::PreconditionFailed);
     }
     let stopped = Cancel::new();
@@ -152,17 +152,17 @@ pub(crate) async fn verify_pending_async_question(
         return Err(Error::Conflict);
     }
     session.source = Some(source);
-    evidence.state = reviewq_core::hosts::QuestionStatus::Pending;
+    evidence.state = reviewq_core::sessions::QuestionStatus::Pending;
     tokio::task::spawn_blocking(move || {
         let source = locate::open(&CODEX, &session, &cancel)?.ok_or(Error::Unavailable)?;
         let form = questions::prove(&source, &evidence, &cancel)?;
         match form.state {
-            reviewq_core::hosts::QuestionStatus::Pending
+            reviewq_core::sessions::QuestionStatus::Pending
                 if !form.questions.iter().any(|q| q.secret) =>
             {
                 Ok(true)
             }
-            reviewq_core::hosts::QuestionStatus::Answered => Ok(false),
+            reviewq_core::sessions::QuestionStatus::Answered => Ok(false),
             _ => Err(Error::Forbidden),
         }
     })

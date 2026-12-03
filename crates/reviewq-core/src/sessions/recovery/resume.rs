@@ -1,3 +1,6 @@
+//! Resuming a lead after a failed turn: reserving the recovery message, the checks that it
+//! still holds, and what its delivery outcome moves.
+
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use reviewq_protocol::tools::Tool;
 use reviewq_store::WriteTransaction;
@@ -8,18 +11,23 @@ use uuid::Uuid;
 use super::{IN_SCOPE, emit, preferences};
 use crate::Error;
 use crate::followups::adopt_resumed_turn;
-use crate::hosts::identity::LeadTarget;
-use crate::hosts::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
-use crate::hosts::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
+use crate::providers::agents::provider::LostSessionRecovery;
 use crate::providers::git_hosting::MrIdentity;
+use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
 use crate::reports::reminder::{PRIVATE_WORK, append_rule};
 use crate::rows::parse;
-use crate::settings;
-use crate::sqlite::hosts::admit_workflow;
-use crate::workflow::{
-    WorkflowAdmission, WorkflowBinding, WorkflowRequirement, WorkflowRequirements,
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::readiness::admit_automatic_message;
+use crate::sessions::readiness::{
+    MessageAdmission, ReadinessBinding, ReadinessRequirements, Requirement,
 };
+use crate::sessions::recovery::RecoveryStore;
+use crate::sessions::recovery::{PreparedRecovery, RecoveryAuthorization, RecoveryKind};
+use crate::sessions::{DeliveryClaim, DeliveryOutcome, DeliveryWork, MessageBody, MessagePurpose};
+use crate::settings;
+use reviewq_protocol::api::queue::MergeRequestState;
+use reviewq_protocol::ids::numbers::Revision;
 
 const READY: &str = "
    NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
@@ -103,13 +111,13 @@ pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) ->
             authorization.root_turn.as_str(),ready.model,ready.effort,reviewer.to_string(),
             ready.latest_user_entry_id.as_ref().map(|item|item.as_str())],
     )?;
-    let delivery = admit_workflow(
+    let delivery = admit_automatic_message(
         tx,
-        WorkflowAdmission {
+        MessageAdmission {
             target: lead.clone(),
             submission,
             body: MessageBody::new(&prompt)?,
-            binding: WorkflowBinding::Recovery(authorization),
+            binding: ReadinessBinding::Recovery(authorization),
             settings: candidate.settings,
             head: candidate.head,
             ready,
@@ -122,7 +130,7 @@ pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) ->
     emit(tx, lead)
 }
 
-pub(crate) fn current(
+pub(in crate::sessions) fn current(
     db: &Connection,
     lead: &LeadTarget,
     submission: &SubmissionId,
@@ -150,7 +158,7 @@ pub(crate) fn current(
     )?)
 }
 
-pub(crate) fn read_authorization(
+pub(in crate::sessions) fn read_authorization(
     db: &Connection,
     id: &str,
 ) -> Result<RecoveryAuthorization, Error> {
@@ -170,24 +178,24 @@ pub(crate) fn read_authorization(
     })
 }
 
-pub(crate) fn requirements(
+pub(in crate::sessions) fn requirements(
     db: &Connection,
     identity: MrIdentity,
     auth: &RecoveryAuthorization,
-) -> Result<WorkflowRequirements, Error> {
+) -> Result<ReadinessRequirements, Error> {
     let reviewer: String = db.query_row(
         "SELECT reviewer_id FROM recovery_episodes WHERE episode_id=?1",
         [&auth.episode],
         |row| row.get(0),
     )?;
-    Ok(WorkflowRequirements {
+    Ok(ReadinessRequirements {
         identity,
         reviewer_id: reviewer.parse().map_err(|_| Error::Internal)?,
-        requirement: WorkflowRequirement::Recovery,
+        requirement: Requirement::Recovery,
     })
 }
 
-pub(crate) fn refresh_allowance(
+pub(in crate::sessions) fn refresh_allowance(
     db: &Connection,
     claim: &DeliveryClaim,
     hash: &ReportHash,
@@ -199,7 +207,7 @@ pub(crate) fn refresh_allowance(
     else {
         return Err(Error::Conflict);
     };
-    let WorkflowBinding::Recovery(auth) = &guard.binding else {
+    let ReadinessBinding::Recovery(auth) = &guard.binding else {
         return Err(Error::Conflict);
     };
     if claim.purpose != MessagePurpose::CodexRecovery {
@@ -215,7 +223,7 @@ pub(crate) fn refresh_allowance(
     Ok(())
 }
 
-pub(crate) fn advance(
+pub(in crate::sessions) fn advance(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     submission: &SubmissionId,
@@ -251,6 +259,78 @@ pub(crate) fn advance(
     }
     if changed != 0 {
         emit(tx, lead)?;
+    }
+    Ok(())
+}
+
+pub async fn run_due_recoveries(
+    store: &dyn RecoveryStore,
+    source: &dyn ReviewListing,
+    native: &dyn LostSessionRecovery,
+    active_settings: Revision,
+) -> Result<(), crate::Error> {
+    for candidate in store.due_recovery().await? {
+        if candidate.settings != active_settings {
+            continue;
+        }
+        let live = source
+            .authenticated_review_head(candidate.identity.clone())
+            .await;
+        let result = match live {
+            Ok(live)
+                if live.identity != candidate.identity
+                    || live.head_sha != candidate.head
+                    || live.state != MergeRequestState::Open =>
+            {
+                store
+                    .defer_recovery(candidate, "recovery_source_changed", true)
+                    .await
+            }
+            Ok(live) => match native.prepare_recovery(&candidate).await {
+                Ok((authorization, ready)) => {
+                    let reserved = store
+                        .reserve_recovery(PreparedRecovery {
+                            candidate: candidate.clone(),
+                            authorization,
+                            ready,
+                            reviewer: live.authenticated_actor,
+                        })
+                        .await;
+                    match reserved {
+                        Err(Error::StaleRevision | Error::Conflict | Error::Busy) => {
+                            store
+                                .defer_recovery(
+                                    candidate,
+                                    "recovery_waiting_for_local_eligibility",
+                                    false,
+                                )
+                                .await
+                        }
+                        result => result,
+                    }
+                }
+                Err(Error::StaleRevision | Error::Conflict) => {
+                    store
+                        .defer_recovery(candidate, "recovery_native_turn_changed", true)
+                        .await
+                }
+                Err(_) => {
+                    store
+                        .defer_recovery(candidate, "recovery_native_capacity_unproved", false)
+                        .await
+                }
+            },
+            Err(_) => {
+                store
+                    .defer_recovery(candidate, "recovery_source_unavailable", false)
+                    .await
+            }
+        };
+        if let Err(error) = result
+            && !matches!(error, Error::StaleRevision | Error::Busy | Error::Conflict)
+        {
+            return Err(error);
+        }
     }
     Ok(())
 }

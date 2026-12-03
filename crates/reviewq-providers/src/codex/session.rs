@@ -2,17 +2,17 @@ use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
-use reviewq_core::hosts::recovery::{InterruptClaim, InterruptGuard, InterruptState};
-use reviewq_core::hosts::{
-    DeliveryObservation, DispatchGuard, FollowupResume, HostActivity, HostPhase, LiveHooks,
-    MessageBody, NativeHost, NativeSessionMetadata, ReportRef,
-};
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, DirectSend, HookApproval, HookTrust, SessionProof,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
+use reviewq_core::sessions::{
+    DeliveryObservation, DispatchGuard, FollowupResume, HostActivity, HostPhase, LiveHooks,
+    MessageBody, NativeHost, ReportRef, SessionMetadata,
+};
 use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePage};
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
@@ -388,9 +388,9 @@ impl Thread {
                 .is_none()
     }
 
-    pub(super) fn metadata(&self) -> NativeSessionMetadata {
+    pub(super) fn metadata(&self) -> SessionMetadata {
         use reviewq_core::providers::safe_label;
-        NativeSessionMetadata {
+        SessionMetadata {
             name: [&self.name, &self.agent_nickname, &self.agent_role]
                 .into_iter()
                 .find_map(|value| safe_label(value.as_deref()?, 512).ok()),

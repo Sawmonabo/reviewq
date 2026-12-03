@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::SessionProof;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::locate::{
     self, IDENTITY_SCAN_BYTES, MAX_DISCOVERY_ENTRIES, fs_error,
 };

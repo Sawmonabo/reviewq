@@ -21,11 +21,11 @@ use super::scope::Provider;
 use super::skills::NativeSkill;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::hosts::identity::HostProvider;
 use crate::providers::connections::{DraftConnection, SavedConnection};
 use crate::providers::git_hosting::GitHostingOrigin;
 use crate::providers::git_hosting::reviews::ConfiguredProject;
 use crate::providers::issue_trackers::provider::BoardScope;
+use crate::sessions::identity::HostProvider;
 use crate::{Error, queue, rows, settings};
 
 pub const MAX_CONFIGURED_BOARDS: usize = 128;

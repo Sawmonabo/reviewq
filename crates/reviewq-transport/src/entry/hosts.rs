@@ -6,12 +6,12 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::LeadTarget;
-use reviewq_core::hosts::{
-    ClaudeContext, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
-};
 use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_core::reports::reminder::RULE;
+use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::sessions::{
+    ClaudeContext, LiveHooks, NativeHost, NativeLink, link_codex, link_proven,
+};
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::{Failure, Success};

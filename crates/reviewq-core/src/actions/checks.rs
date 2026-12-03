@@ -15,20 +15,21 @@ use uuid::Uuid;
 use super::evidence::publication_observation;
 use super::{Action, ActionWork, Actions, PublicationEvidence, TargetObservation, by_id, current};
 use crate::events::{Snapshot, snapshot};
-use crate::hosts::MessageBody;
-use crate::hosts::identity::LeadTarget;
 use crate::notifications::{Observation, record_notification};
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
 use crate::rows::{parse, text};
-use crate::settings;
-use crate::sqlite::actions::commands::{at_open_head, companion_unknown};
-use crate::sqlite::hosts::admit_workflow;
-use crate::workflow::{
-    NativeWorkflowProof, ReadyWorkflow, WorkflowAdmission, WorkflowBinding, WorkflowHold,
-    WorkflowReadiness,
+use crate::sessions::MessageBody;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::presence::presence_unknown;
+use crate::sessions::readiness::admit_automatic_message;
+use crate::sessions::readiness::{
+    MessageAdmission, NativeWorkflowProof, Readiness, ReadinessBinding, ReadinessHold,
+    ReadyWorkflow,
 };
+use crate::settings;
+use crate::sqlite::actions::commands::at_open_head;
 use crate::{Core, Error};
 
 /// How many due actions one round checks.
@@ -165,7 +166,7 @@ async fn check(
         && incomplete
     {
         match native.dispatch_readiness(work.target.clone()).await {
-            Ok(WorkflowReadiness::Ready(ready)) => {
+            Ok(Readiness::Ready(ready)) => {
                 if ready.latest_user_entry_id != work.action.request_entry
                     || ready.latest_user_turn_id != work.action.turn
                 {
@@ -185,7 +186,7 @@ async fn check(
                         .await;
                 }
             }
-            Ok(WorkflowReadiness::Held(WorkflowHold::ActiveWork)) => {
+            Ok(Readiness::Held(ReadinessHold::ActiveWork)) => {
                 return defer(core, work, ActionReason::PublicationWorkActive).await;
             }
             _ => {}
@@ -408,7 +409,7 @@ fn record_action_check(
     );
     // Asking the reviewer acts on the lead being absent, so it waits while the lead's Claude
     // companion is neither live nor gone; the publication stays due and is checked again.
-    if state == ActionState::NeedsInput && companion_unknown(db, &work.target)? {
+    if state == ActionState::NeedsInput && presence_unknown(db, &work.target)? {
         return Err(Error::Busy);
     }
     let unknown = evidence.approval == Approval::Unknown
@@ -449,13 +450,13 @@ fn record_action_check(
             submission.as_ref().map(|id|id.as_str()),action.state.as_str(),action.revision.as_sqlite_integer()],
     )?;
     if let (Some(submission), Some(retry)) = (submission, retry) {
-        admit_workflow(
+        admit_automatic_message(
             tx,
-            WorkflowAdmission {
+            MessageAdmission {
                 target: work.target.clone(),
                 submission,
                 body: retry.prompt,
-                binding: WorkflowBinding::Action(action.id.clone()),
+                binding: ReadinessBinding::Action(action.id.clone()),
                 settings: work.settings,
                 head: evidence.auth_head,
                 ready: retry.ready,

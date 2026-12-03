@@ -2,7 +2,7 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::{TranscriptSession, VisibleKind};
 use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::Tool;

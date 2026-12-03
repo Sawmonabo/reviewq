@@ -5,17 +5,17 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::hosts::{
-    ClaudeChild, ClaudeClassicEvent, ClaudeDeliveryAck, ClaudeDeliveryResult, ClaudeTurnResult,
-    DeliveryWork, ObservedInput,
-};
 use reviewq_core::reports::{GateRequest, HookSession};
+use reviewq_core::sessions::{
+    ClaudeChild, ClaudeClassicEvent, ClaudeTurnResult, DeliveryWork, LeaseAck, LeaseOutcome,
+    ObservedInput,
+};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::StopCheckReply;
 use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
 
-use super::{ClaudeCommand, ClaudeOffer, registered_lead, require_companion, verified_context};
+use super::{ClaudeCommand, LeaseOffer, registered_lead, require_companion, verified_context};
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::features::ledger::{answer_gate, read_back};
@@ -31,7 +31,7 @@ pub(super) struct Offer {
 }
 
 impl Offer {
-    pub(super) fn from_offer(value: ClaudeOffer) -> Result<Self, Error> {
+    pub(super) fn from_offer(value: LeaseOffer) -> Result<Self, Error> {
         if value.fence.get() > 9_007_199_254_740_991 {
             return Err(Error::Internal);
         }
@@ -42,8 +42,8 @@ impl Offer {
         })
     }
 
-    fn checked(self) -> Result<ClaudeOffer, Error> {
-        Ok(ClaudeOffer {
+    fn checked(self) -> Result<LeaseOffer, Error> {
+        Ok(LeaseOffer {
             id: parse(&self.delivery_id)?,
             fence: self.fence.try_into().map_err(|_| Error::InvalidRequest)?,
             generation: self.generation,
@@ -200,8 +200,8 @@ enum ChildStatus {
 }
 
 impl ChildStatus {
-    fn facts(self) -> (&'static str, reviewq_core::hosts::HostPhase) {
-        use reviewq_core::hosts::HostPhase;
+    fn facts(self) -> (&'static str, reviewq_core::sessions::HostPhase) {
+        use reviewq_core::sessions::HostPhase;
         match self {
             Self::Pending => ("pending", HostPhase::Working),
             Self::Running => ("running", HostPhase::Working),
@@ -330,11 +330,11 @@ pub(super) async fn hook(
                         parent: child.parent_id.as_deref().map(parse).transpose()?,
                         cwd: AbsolutePath::from_canonical(child.child_cwd)
                             .map_err(|_| Error::InvalidRequest)?,
-                        activity: reviewq_core::hosts::HostActivity {
+                        activity: reviewq_core::sessions::HostActivity {
                             phase,
                             has_questions: false,
                         },
-                        metadata: reviewq_core::hosts::NativeSessionMetadata {
+                        metadata: reviewq_core::sessions::SessionMetadata {
                             name: child_label(child.name, 512),
                             status: Some(status.to_owned()),
                             started_at_ms: child.started_at_ms.filter(|time| *time > 0),
@@ -368,14 +368,14 @@ pub(super) async fn hook(
     require_companion(&entry, &headers, lead.session_key()).await?;
     let offer = command.offer.checked()?;
     let replay = match &command.outcome {
-        Outcome::Deferred => Some(ClaudeDeliveryAck::Deferred),
-        Outcome::Dropped => Some(ClaudeDeliveryAck::Dropped),
+        Outcome::Deferred => Some(LeaseAck::Deferred),
+        Outcome::Dropped => Some(LeaseAck::Dropped),
         Outcome::Uncertain => None,
         Outcome::Started {
             origin,
             entry_id,
             turn_id,
-        } if origin == "reviewq" => Some(ClaudeDeliveryAck::Started(ObservedInput {
+        } if origin == "reviewq" => Some(LeaseAck::Started(ObservedInput {
             entry_id: parse(entry_id)?,
             turn_id: parse(turn_id)?,
         })),
@@ -390,9 +390,9 @@ pub(super) async fn hook(
         return answered(&entry, ());
     }
     let result = match command.outcome {
-        Outcome::Deferred => ClaudeDeliveryResult::Deferred,
-        Outcome::Dropped => ClaudeDeliveryResult::Dropped,
-        Outcome::Uncertain => ClaudeDeliveryResult::Uncertain,
+        Outcome::Deferred => LeaseOutcome::Deferred,
+        Outcome::Dropped => LeaseOutcome::Dropped,
+        Outcome::Uncertain => LeaseOutcome::Uncertain,
         Outcome::Started {
             origin,
             entry_id,
@@ -417,7 +417,7 @@ pub(super) async fn hook(
             companion
                 .confirm_prompt(session, anchor.clone(), input.entry_id.clone(), text)
                 .await?;
-            ClaudeDeliveryResult::Started { anchor, input }
+            LeaseOutcome::Started { anchor, input }
         }
     };
     entry

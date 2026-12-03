@@ -11,13 +11,13 @@ use reviewq_protocol::ids::numbers::Revision;
 use super::{Action, Actions, CommentTarget, project};
 use crate::Error;
 use crate::events::Snapshot;
-use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::{
     ReviewListing, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot,
 };
-use crate::workflow::NativeWorkflowProof;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::readiness::NativeWorkflowProof;
 
 pub struct ActionWork {
     pub target: LeadTarget,

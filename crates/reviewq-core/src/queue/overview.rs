@@ -10,9 +10,9 @@ use super::{PageContext, focus, page_context};
 use crate::Error;
 use crate::actor::Actor;
 use crate::decisions::{self, Frontier};
-use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::rows::{parse, parsed, path, text};
+use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::settings;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -55,7 +55,7 @@ pub struct SessionSummary {
     pub provider: HostProvider,
     pub native_id: AgentSessionId,
     pub cwd: reviewq_utils::fs::AbsolutePath,
-    pub metadata: crate::hosts::NativeSessionMetadata,
+    pub metadata: crate::sessions::SessionMetadata,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,7 +68,7 @@ pub struct SessionPosition {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunDetail {
     pub lead: LeadTarget,
-    pub lead_metadata: crate::hosts::NativeSessionMetadata,
+    pub lead_metadata: crate::sessions::SessionMetadata,
     pub sessions: Vec<SessionSummary>,
     pub next_session: Option<SessionPosition>,
     pub launch: Option<crate::launch::LaunchDetails>,
@@ -201,7 +201,7 @@ pub(super) fn run_detail(
         return Err(Error::CursorExpired);
     }
     let lead_metadata =
-        crate::sqlite::hosts::metadata::read(connection, lead.session_key().as_str())?;
+        crate::sessions::session_state::read_metadata(connection, lead.session_key().as_str())?;
     let mut statement = connection.prepare_cached(
         "SELECT s.session_key, s.parent_session_key, s.provider, s.native_id, s.cwd,
                 s.native_name, coalesce(s.native_status, s.host_activity), s.native_started_at_ms,
@@ -226,7 +226,7 @@ pub(super) fn run_detail(
             provider: parsed(row, 2)?,
             native_id: parse(text(row, 3)?)?,
             cwd: path(row.get(4)?)?,
-            metadata: crate::sqlite::hosts::metadata::from_row(row, 5)?,
+            metadata: crate::sessions::session_state::metadata_from_row(row, 5)?,
         });
     }
     let next_session = if sessions.len() > usize::from(limit) {

@@ -1,9 +1,9 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::search::Literal;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::search::SearchQuery;
 use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePartKind};
 use reviewq_protocol::api::transcripts::TranscriptToolState;

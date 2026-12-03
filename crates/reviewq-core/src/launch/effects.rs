@@ -11,10 +11,10 @@ use super::LaunchInput;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::hosts::ObservedInput;
-use crate::hosts::identity::{HostProvider, LeadTarget};
 use crate::providers::agents::provider::{AgentLauncher, SessionProof};
 use crate::retry::until_recorded;
+use crate::sessions::ObservedInput;
+use crate::sessions::identity::{HostProvider, LeadTarget};
 
 mod line;
 pub use line::{Blocked, Cause, Entered, InLine, LaunchLine, Stage};

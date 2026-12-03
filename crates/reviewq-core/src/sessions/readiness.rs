@@ -1,34 +1,242 @@
-use reviewq_protocol::events::ResourceKey;
+//! Whether a lead is ready for an automatic message, and the durable admission of one: the
+//! evidence an automatic message carries, its guard, and the checks that it still holds.
+
+use futures_util::future::BoxFuture;
+use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{AgentSessionId, DeliveryId, SubmissionId};
+use reviewq_protocol::ids::{
+    ActionId, AgentSessionId, DeliveryId, GitSha, InputId, SubmissionId, TurnId,
+};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::hash::update_framed;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use super::{emit_delivery, find_receipt, insert_intent, request_digest, validate_target};
 use crate::Error;
-use crate::actions::apply_retry_delivery;
 use crate::actor::Actor;
-use crate::followups::apply_batch_delivery;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{DeliveryClaim, DeliveryOutcome, MessagePurpose, SubmitMessage};
+use crate::providers::agents::provider::ActiveCall;
+use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, text};
+use crate::sessions::delivery::{
+    self, Delivery, emit_delivery, find_receipt, insert_intent, request_digest, validate_target,
+};
+use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::linking::bytes;
+use crate::sessions::questions::agent_questions;
+use crate::sessions::{DeliveryClaim, DeliveryWork, MessageBody, MessagePurpose, SubmitMessage};
 use crate::settings;
 use crate::sqlite::followups::work::CODEX_CONTEXT_READY;
-use crate::sqlite::hosts::bytes;
-use crate::workflow::{
-    ReadyWorkflow, SelectedDiscussion, WorkflowAdmission, WorkflowBinding, WorkflowGuard,
-    WorkflowRequirement, WorkflowRequirements,
-};
 
-pub(crate) fn admit_workflow(
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReadyWorkflow {
+    pub model: String,
+    pub effort: String,
+    pub latest_user_entry_id: Option<InputId>,
+    pub latest_user_turn_id: Option<TurnId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadinessHold {
+    ProviderUnavailable,
+    SessionNotLoaded,
+    ActiveWork,
+    PendingInput,
+    UnknownSettings,
+    PresenceUnavailable,
+    IdleSendUnavailable,
+}
+
+impl ReadinessHold {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::ProviderUnavailable => "native_provider_unavailable",
+            Self::SessionNotLoaded => "native_session_not_loaded",
+            Self::ActiveWork => "native_work_active",
+            Self::PendingInput => "native_input_required",
+            Self::UnknownSettings => "native_settings_unproved",
+            Self::PresenceUnavailable => "native_companion_unavailable",
+            Self::IdleSendUnavailable => "native_idle_only_delivery_unavailable",
+        }
+    }
+}
+
+pub enum Readiness {
+    Ready(ReadyWorkflow),
+    Held(ReadinessHold),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReadinessBinding {
+    Action(ActionId),
+    Followup(String),
+    Recovery(crate::sessions::recovery::RecoveryAuthorization),
+}
+
+impl ReadinessBinding {
+    pub fn message_purpose(&self) -> MessagePurpose {
+        match self {
+            Self::Action(_) => MessagePurpose::Publication,
+            Self::Followup(_) => MessagePurpose::ThreadFollowup,
+            Self::Recovery(_) => MessagePurpose::CodexRecovery,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MessageReadiness {
+    pub binding: ReadinessBinding,
+    pub authority_revision: Revision,
+    pub settings: Revision,
+    pub head: GitSha,
+    pub ready: ReadyWorkflow,
+}
+
+pub struct MessageAdmission {
+    pub target: LeadTarget,
+    pub submission: SubmissionId,
+    pub body: MessageBody,
+    pub binding: ReadinessBinding,
+    pub settings: Revision,
+    pub head: GitSha,
+    pub ready: ReadyWorkflow,
+}
+
+pub struct ReadinessRequirements {
+    pub identity: MrIdentity,
+    pub reviewer_id: u64,
+    pub requirement: Requirement,
+}
+
+pub enum Requirement {
+    Publication {
+        remaining_targets: Vec<crate::actions::CommentTarget>,
+        approval_pending: bool,
+    },
+    Recovery,
+    Followup {
+        discussions: Vec<SelectedDiscussion>,
+        configured_reviewers: std::collections::BTreeSet<u64>,
+    },
+}
+
+pub struct SelectedDiscussion {
+    pub discussion_id: String,
+    pub originals: Vec<SelectedNote>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct SelectedNote {
+    pub note_id: u64,
+    pub reviewer_id: u64,
+}
+
+impl ReadinessRequirements {
+    pub(crate) fn check_review(
+        &self,
+        identity: &MrIdentity,
+        head: &GitSha,
+        state: MergeRequestState,
+        actor: u64,
+        pinned_head: &GitSha,
+    ) -> Result<(), Error> {
+        if identity != &self.identity
+            || head != pinned_head
+            || state != MergeRequestState::Open
+            || actor != self.reviewer_id
+        {
+            return Err(Error::StaleRevision);
+        }
+        Ok(())
+    }
+
+    /// Verifies fresh provider evidence immediately before a workflow input may be sent.
+    pub fn check(
+        &self,
+        source: &crate::providers::git_hosting::provider::WorkflowSnapshot,
+        pinned_head: &GitSha,
+    ) -> Result<(), Error> {
+        self.check_review(
+            &source.review.identity,
+            &source.review.head_sha,
+            source.review.state,
+            source.authenticated_actor,
+            pinned_head,
+        )?;
+        match &self.requirement {
+            Requirement::Recovery => {}
+            Requirement::Publication {
+                remaining_targets,
+                approval_pending,
+            } => {
+                if (*approval_pending && source.personal_approval != Some(false))
+                    || remaining_targets.iter().any(|target| {
+                        !crate::actions::proves_target_absence(source, target, pinned_head)
+                    })
+                {
+                    return Err(Error::Conflict);
+                }
+            }
+            Requirement::Followup {
+                discussions,
+                configured_reviewers,
+            } => {
+                if source.reviewer_approval(configured_reviewers) != Some(false)
+                    || discussions.iter().any(|expected| {
+                        !source.discussions.iter().any(|actual| {
+                            actual.id == expected.discussion_id
+                                && expected.originals.iter().all(|original| {
+                                    configured_reviewers.contains(&original.reviewer_id)
+                                        && actual.notes.iter().any(|note| {
+                                            note.id == original.note_id
+                                                && note.author == original.reviewer_id
+                                        })
+                                })
+                        })
+                    })
+                {
+                    return Err(Error::Conflict);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub trait NativeWorkflowProof: Send + Sync {
+    /// Proves current idle eligibility and exact effective settings without starting or resuming a turn.
+    fn dispatch_readiness(&self, _lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
+        Box::pin(async { Ok(Readiness::Held(ReadinessHold::ProviderUnavailable)) })
+    }
+
+    fn followup_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
+        self.dispatch_readiness(lead)
+    }
+
+    /// Reads current idle state and proves this exact turn has ended.
+    fn ended_and_idle(
+        &self,
+        _lead: LeadTarget,
+        _turn: TurnId,
+    ) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Resolve and verify an actual active lead action call from the selected native source.
+    fn verify_active_call(
+        &self,
+        lead: LeadTarget,
+        turn: Option<TurnId>,
+        call_id: String,
+    ) -> BoxFuture<'_, Result<ActiveCall, Error>>;
+}
+
+pub(crate) fn admit_automatic_message(
     tx: &mut WriteTransaction<'_>,
-    command: WorkflowAdmission,
+    command: MessageAdmission,
 ) -> Result<DeliveryId, Error> {
     let authority_revision = authority_revision(tx, &command.binding)?;
-    let guard = WorkflowGuard {
+    let guard = MessageReadiness {
         authority_revision,
         binding: command.binding,
         settings: command.settings,
@@ -36,9 +244,9 @@ pub(crate) fn admit_workflow(
         ready: command.ready,
     };
     let (operation, batch, action, recovery) = match &guard.binding {
-        WorkflowBinding::Action(id) => ("publication_retry", None, Some(id.as_str()), None),
-        WorkflowBinding::Followup(id) => ("followup_dispatch", Some(id.as_str()), None, None),
-        WorkflowBinding::Recovery(auth) => {
+        ReadinessBinding::Action(id) => ("publication_retry", None, Some(id.as_str()), None),
+        ReadinessBinding::Followup(id) => ("followup_dispatch", Some(id.as_str()), None, None),
+        ReadinessBinding::Recovery(auth) => {
             ("codex_recovery", None, None, Some(auth.episode.as_str()))
         }
     };
@@ -85,7 +293,7 @@ pub(crate) fn admit_workflow(
     Ok(id)
 }
 
-pub(in crate::sqlite::hosts) fn authorize_followup_dispatch(
+pub(in crate::sessions) fn authorize_followup_dispatch(
     db: &Connection,
     claim: DeliveryClaim,
     pending_threads: Vec<AgentSessionId>,
@@ -107,16 +315,16 @@ pub(in crate::sqlite::hosts) fn authorize_followup_dispatch(
             return Err(Error::PreconditionFailed);
         }
     }
-    super::authorize_dispatch(db, claim)
+    delivery::authorize_dispatch(db, claim)
 }
 
-fn workflow_digest(guard: &WorkflowGuard, input: &SubmitMessage) -> [u8; 32] {
+fn workflow_digest(guard: &MessageReadiness, input: &SubmitMessage) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(request_digest(input));
     let binding = match &guard.binding {
-        WorkflowBinding::Action(action) => action.as_str(),
-        WorkflowBinding::Followup(batch) => batch,
-        WorkflowBinding::Recovery(auth) => auth.episode.as_str(),
+        ReadinessBinding::Action(action) => action.as_str(),
+        ReadinessBinding::Followup(batch) => batch,
+        ReadinessBinding::Recovery(auth) => auth.episode.as_str(),
     };
     for field in [
         binding,
@@ -140,7 +348,10 @@ fn workflow_digest(guard: &WorkflowGuard, input: &SubmitMessage) -> [u8; 32] {
     digest.finalize().into()
 }
 
-pub(super) fn read_guard(db: &Connection, id: &DeliveryId) -> Result<Option<WorkflowGuard>, Error> {
+pub(in crate::sessions) fn read_guard(
+    db: &Connection,
+    id: &DeliveryId,
+) -> Result<Option<MessageReadiness>, Error> {
     let mut statement = db.prepare_cached(
         "SELECT action_id,batch_id,settings_revision,head_sha,model,effort,latest_user_entry_id,latest_user_turn_id,authority_revision,recovery_id
          FROM workflow_dispatch WHERE delivery_id=?1",
@@ -154,14 +365,14 @@ pub(super) fn read_guard(db: &Connection, id: &DeliveryId) -> Result<Option<Work
         row.get::<_, Option<String>>(1)?,
         row.get::<_, Option<String>>(9)?,
     ) {
-        (Some(action), None, None) => WorkflowBinding::Action(parse(&action)?),
-        (None, Some(batch), None) => WorkflowBinding::Followup(batch),
+        (Some(action), None, None) => ReadinessBinding::Action(parse(&action)?),
+        (None, Some(batch), None) => ReadinessBinding::Followup(batch),
         (None, None, Some(id)) => {
-            WorkflowBinding::Recovery(crate::sqlite::hosts::recovery::read_authorization(db, &id)?)
+            ReadinessBinding::Recovery(crate::sessions::recovery::read_authorization(db, &id)?)
         }
         _ => return Err(Error::Internal),
     };
-    Ok(Some(WorkflowGuard {
+    Ok(Some(MessageReadiness {
         binding,
         authority_revision: Revision::try_from(row.get::<_, i64>(8)?)
             .map_err(|_| Error::Internal)?,
@@ -184,11 +395,11 @@ pub(super) fn read_guard(db: &Connection, id: &DeliveryId) -> Result<Option<Work
     }))
 }
 
-pub(super) fn current(
+pub(in crate::sessions) fn current(
     db: &Connection,
     target: &LeadTarget,
     submission: &SubmissionId,
-    guard: &WorkflowGuard,
+    guard: &MessageReadiness,
 ) -> Result<bool, Error> {
     if settings::revision(db)? != guard.settings
         || authority_revision(db, &guard.binding)? != guard.authority_revision
@@ -209,8 +420,8 @@ pub(super) fn current(
         return Ok(false);
     }
     match &guard.binding {
-        WorkflowBinding::Recovery(auth)=>crate::sqlite::hosts::recovery::current(db,target,submission,auth),
-        WorkflowBinding::Action(action) => Ok(db.query_row(
+        ReadinessBinding::Recovery(auth)=>crate::sessions::recovery::current(db,target,submission,auth),
+        ReadinessBinding::Action(action) => Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM action_heads h JOIN actions a USING(run_id,action_id)
              WHERE h.run_id=?1 AND a.action_id=?2 AND a.lead_session_key=?3
                AND a.pending_submission_id=?4 AND a.reviewed_sha=?5 AND a.request_entry_id=?6
@@ -222,7 +433,7 @@ pub(super) fn current(
                 guard.ready.latest_user_turn_id.as_ref().map(|id|id.as_str()),guard.settings.as_sqlite_integer()],
             |row|row.get(0),
         )?),
-        WorkflowBinding::Followup(batch) => Ok(db.query_row(
+        ReadinessBinding::Followup(batch) => Ok(db.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM followup_batches b JOIN followup_monitors m USING(review_id)
              LEFT JOIN report_heads h ON h.run_id=b.run_id
              WHERE b.batch_id=?1 AND b.review_id=?2 AND b.run_id=?3 AND b.lead_session_key=?4
@@ -241,17 +452,17 @@ pub(super) fn current(
     }
 }
 
-fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revision, Error> {
+fn authority_revision(db: &Connection, binding: &ReadinessBinding) -> Result<Revision, Error> {
     let (query, id) = match binding {
-        WorkflowBinding::Recovery(auth) => (
+        ReadinessBinding::Recovery(auth) => (
             "SELECT revision FROM recovery_episodes WHERE episode_id=?1",
             auth.episode.as_str(),
         ),
-        WorkflowBinding::Action(id) => (
+        ReadinessBinding::Action(id) => (
             "SELECT revision FROM actions WHERE action_id=?1",
             id.as_str(),
         ),
-        WorkflowBinding::Followup(id) => (
+        ReadinessBinding::Followup(id) => (
             "SELECT CASE WHEN submission_id IS NOT NULL THEN 1 ELSE 0 END FROM followup_batches
              WHERE batch_id=?1 AND authority_verified=1",
             id.as_str(),
@@ -268,17 +479,17 @@ fn authority_revision(db: &Connection, binding: &WorkflowBinding) -> Result<Revi
     Revision::try_from(revision).map_err(|_| Error::Internal)
 }
 
-pub(super) fn requirements(
+pub(in crate::sessions) fn requirements(
     db: &Connection,
     lead: &LeadTarget,
-    guard: &WorkflowGuard,
-) -> Result<WorkflowRequirements, Error> {
+    guard: &MessageReadiness,
+) -> Result<ReadinessRequirements, Error> {
     let identity = queue::identity(db, lead.review_id())?;
     match &guard.binding {
-        WorkflowBinding::Recovery(auth) => {
-            crate::sqlite::hosts::recovery::requirements(db, identity, auth)
+        ReadinessBinding::Recovery(auth) => {
+            crate::sessions::recovery::requirements(db, identity, auth)
         }
-        WorkflowBinding::Action(id) => {
+        ReadinessBinding::Action(id) => {
             let (reviewer, approval): (String, String) = db.query_row(
                 "SELECT authenticated_actor_id,approval_state FROM actions WHERE action_id=?1",
                 [id.as_str()],
@@ -300,16 +511,16 @@ pub(super) fn requirements(
             if remaining.is_empty() && !approval_pending {
                 return Err(Error::Conflict);
             }
-            Ok(WorkflowRequirements {
+            Ok(ReadinessRequirements {
                 identity,
                 reviewer_id: reviewer.parse().map_err(|_| Error::Internal)?,
-                requirement: WorkflowRequirement::Publication {
+                requirement: Requirement::Publication {
                     remaining_targets: remaining,
                     approval_pending,
                 },
             })
         }
-        WorkflowBinding::Followup(batch) => {
+        ReadinessBinding::Followup(batch) => {
             use std::collections::{BTreeMap, BTreeSet};
 
             use crate::sqlite::followups::work::FrozenManifest;
@@ -321,12 +532,12 @@ pub(super) fn requirements(
             )?;
             let manifest: FrozenManifest =
                 serde_json::from_str(&manifest).map_err(|_| Error::Internal)?;
-            let mut matched: BTreeMap<String, BTreeSet<crate::workflow::SelectedNote>> =
+            let mut matched: BTreeMap<String, BTreeSet<crate::sessions::readiness::SelectedNote>> =
                 BTreeMap::new();
             for observation in manifest.observations {
                 let values = matched.entry(observation.discussion_id).or_default();
                 values.extend(observation.originals.into_iter().map(|note| {
-                    crate::workflow::SelectedNote {
+                    crate::sessions::readiness::SelectedNote {
                         note_id: note.note_id,
                         reviewer_id: note.reviewer_id,
                     }
@@ -344,10 +555,10 @@ pub(super) fn requirements(
             }
             let reviewer_id = reviewer.parse().map_err(|_| Error::Internal)?;
             let configured_reviewers = crate::followups::monitored_reviewers(db, reviewer_id)?;
-            Ok(WorkflowRequirements {
+            Ok(ReadinessRequirements {
                 identity,
                 reviewer_id,
-                requirement: WorkflowRequirement::Followup {
+                requirement: Requirement::Followup {
                     discussions,
                     configured_reviewers,
                 },
@@ -356,87 +567,69 @@ pub(super) fn requirements(
     }
 }
 
-pub(super) fn advance(
-    tx: &mut WriteTransaction<'_>,
+pub(in crate::sessions) fn workflow_authorized(
+    db: &Connection,
     target: &LeadTarget,
-    submission: &SubmissionId,
-    guard: &WorkflowGuard,
-    outcome: &DeliveryOutcome,
-    timestamp: i64,
-) -> Result<(), Error> {
-    if matches!(outcome, DeliveryOutcome::Uncertain) {
-        return uncertain(tx, target, submission, guard, timestamp);
+    delivery: &Delivery,
+    guard: Option<&MessageReadiness>,
+) -> Result<bool, Error> {
+    if delivery.operation == agent_questions::OPERATION {
+        return Ok(guard.is_none()
+            && agent_questions::review_open(db, target.target())?
+            && agent_questions::for_delivery(db, target.target(), &delivery.receipt.delivery_id)?
+                .is_some());
     }
-    if !matches!(
-        outcome,
-        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected
-    ) {
-        return Ok(());
+    match guard {
+        Some(guard) if guard.binding.message_purpose() == delivery.purpose => {
+            current(db, target, &delivery.receipt.submission_id, guard)
+        }
+        Some(_) => Ok(false),
+        None => Ok(!delivery.purpose.requires_new_turn()),
     }
-    let resource = match &guard.binding {
-        WorkflowBinding::Recovery(auth) => {
-            return crate::sqlite::hosts::recovery::advance(
-                tx, target, submission, auth, outcome, timestamp,
-            );
-        }
-        WorkflowBinding::Followup(batch) => {
-            apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
-                .then_some(ResourceKey::Followup(Some(target.review_id().clone())))
-        }
-        WorkflowBinding::Action(action) => {
-            apply_retry_delivery(tx, action, submission, outcome, timestamp)?
-                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
-        }
-    };
-    if let Some(resource) = resource {
-        queue::advance(tx)?;
-        crate::events::record(
-            tx,
-            &[
-                resource,
-                ResourceKey::Queue,
-                ResourceKey::Review(Some(target.review_id().clone())),
-            ],
-        )?;
-    }
-    Ok(())
 }
 
-fn uncertain(
-    tx: &mut WriteTransaction<'_>,
-    target: &LeadTarget,
-    submission: &SubmissionId,
-    guard: &WorkflowGuard,
-    time: i64,
-) -> Result<(), Error> {
-    let resource = match &guard.binding {
-        WorkflowBinding::Recovery(auth) => {
-            return crate::sqlite::hosts::recovery::advance(
-                tx,
-                target,
-                submission,
-                auth,
-                &DeliveryOutcome::Uncertain,
-                time,
-            );
-        }
-        WorkflowBinding::Action(action) => {
-            apply_retry_delivery(tx, action, submission, &DeliveryOutcome::Uncertain, time)?
-                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
-        }
-        WorkflowBinding::Followup(batch) => apply_batch_delivery(
-            tx,
-            target,
-            batch,
-            submission,
-            &DeliveryOutcome::Uncertain,
-            time,
-        )?
-        .then_some(ResourceKey::Followup(Some(target.review_id().clone()))),
+pub(in crate::sessions) fn workflow_requirements(
+    db: &Connection,
+    claim: DeliveryClaim,
+) -> Result<ReadinessRequirements, Error> {
+    let DeliveryWork::Dispatch {
+        workflow: Some(guard),
+        ..
+    } = &claim.work
+    else {
+        return Err(Error::Forbidden);
     };
-    if let Some(resource) = resource {
-        queue::advance(tx)?;
-        crate::events::record(tx, &[resource, ResourceKey::Queue])?;
-    }
-    Ok(())
+    let target = claim.target.clone();
+    let guard = guard.clone();
+    delivery::authorize_dispatch(db, claim)?;
+    requirements(db, &target, &guard)
+}
+
+pub(crate) fn pending_agent_input(
+    db: &Connection,
+    lead: &LeadTarget,
+    turn: &TurnId,
+) -> Result<Option<Error>, Error> {
+    let ambiguous = db
+        .query_row(
+            "SELECT o.uncertain_turn_id FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
+         JOIN workflow_dispatch w USING(delivery_id)
+         WHERE m.run_id=?1 AND m.session_key=?2 AND m.state IN ('dispatching','uncertain')
+           AND (o.uncertain_turn_id=?3 OR o.uncertain_turn_id IS NULL)
+         ORDER BY o.uncertain_turn_id DESC LIMIT 1",
+            params![
+                lead.run_id().as_str(),
+                lead.session_key().as_str(),
+                turn.as_str()
+            ],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?;
+    Ok(ambiguous.map(|known_turn| {
+        if known_turn.is_some() {
+            Error::Conflict
+        } else {
+            Error::Busy
+        }
+    }))
 }

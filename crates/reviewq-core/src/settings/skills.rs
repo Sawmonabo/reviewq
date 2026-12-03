@@ -14,8 +14,8 @@ use super::workspace::{self, WorkspaceScope};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::hosts::identity::HostProvider;
 use crate::providers::agents::provider::AgentLauncher;
+use crate::sessions::identity::HostProvider;
 
 /// The most skills one agent may offer in a checkout the settings page drafts.
 const MAX_CHECKOUT_SKILLS: usize = 256;

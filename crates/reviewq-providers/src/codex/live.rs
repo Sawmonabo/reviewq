@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::{LiveSignal, SourceAnchor, TranscriptSession};
 use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;

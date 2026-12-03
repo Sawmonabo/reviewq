@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
-use reviewq_core::hosts::{
+use reviewq_core::sessions::{
     DeliveryOutcome, DeliveryReceipt, MessageBody, display_message_id, receipt, send_message,
 };
 use reviewq_protocol::api::sessions::{
@@ -128,7 +128,7 @@ pub(super) async fn list(
     super::error::ApiQuery(query): super::error::ApiQuery<MessageQuery>,
 ) -> Result<Json<Success<reviewq_protocol::api::sessions::messages::MessageHistoryPage>>, ApiError>
 {
-    use reviewq_core::hosts::{MAX_MESSAGE_HISTORY_PAGE, MessagePosition};
+    use reviewq_core::sessions::{MAX_MESSAGE_HISTORY_PAGE, MessagePosition};
     use reviewq_protocol::ids::PageCursor;
     use reviewq_protocol::reply::Page;
 
@@ -197,9 +197,9 @@ pub(super) async fn list(
 fn project_message(
     run: &RunId,
     session: &SessionKey,
-    value: reviewq_core::hosts::RecordedMessage,
+    value: reviewq_core::sessions::RecordedMessage,
 ) -> Result<reviewq_protocol::api::sessions::messages::MessageHistoryItem, Error> {
-    use reviewq_core::hosts::RecordedPurpose as Purpose;
+    use reviewq_core::sessions::RecordedPurpose as Purpose;
     use reviewq_protocol::api::sessions::RecordedPurpose;
     use reviewq_protocol::api::sessions::messages::{MessageAttachment, MessageHistoryItem};
 
@@ -250,9 +250,9 @@ fn project_message(
 }
 
 pub(in crate::entry) fn recorded_state(
-    value: reviewq_core::hosts::DeliveryState,
+    value: reviewq_core::sessions::DeliveryState,
 ) -> reviewq_protocol::api::sessions::DeliveryState {
-    use reviewq_core::hosts::DeliveryState as State;
+    use reviewq_core::sessions::DeliveryState as State;
     use reviewq_protocol::api::sessions::DeliveryState;
     match value {
         State::Queued => DeliveryState::Queued,

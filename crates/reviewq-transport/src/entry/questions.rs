@@ -7,13 +7,13 @@ use axum::http::HeaderMap;
 use reviewq_core::Core;
 use reviewq_core::Error;
 use reviewq_core::actor::{Actor, ActorScope};
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{
+use reviewq_core::providers::agents::identity::AgentIdentity;
+use reviewq_core::providers::agents::provider::AgentQuestions;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{
     ObservedAsyncQuestion, QuestionAccess, QuestionAnswer, QuestionForm, QuestionMode,
     QuestionStatus,
 };
-use reviewq_core::providers::agents::identity::AgentIdentity;
-use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::transcripts::Bookmark;
 use reviewq_core::transcripts::navigation::item_reference;
 use reviewq_protocol::api::sessions::{QuestionState, questions as dto};

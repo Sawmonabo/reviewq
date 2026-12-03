@@ -1,18 +1,16 @@
 use reviewq_protocol::ids::TurnId;
-use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::delivery::fresh;
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::identity::{HostProvider, LeadTarget};
-use crate::hosts::{ClaudeTurnResult, ClaudeWorkflowContext};
-use crate::queue;
 use crate::rows::parse;
-use crate::sqlite::hosts::allow_target;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::linking::ensure_lead;
+use crate::sessions::polling::fresh;
+use crate::sessions::{ClaudeTurnResult, ClaudeWorkflowContext};
 use crate::transcripts::session;
 
-pub(super) fn context(
+pub(crate) fn context(
     db: &Connection,
     lead: LeadTarget,
     turn: Option<TurnId>,
@@ -88,57 +86,4 @@ pub(super) fn context(
         ready,
         terminal,
     })
-}
-
-pub(super) fn finish_turn(
-    tx: &mut WriteTransaction<'_>,
-    lead: &LeadTarget,
-    result: ClaudeTurnResult,
-) -> Result<(), Error> {
-    let db = &**tx;
-    ensure_lead(db, lead)?;
-    let key = lead.session_key().as_str();
-    let id = result.turn.as_str();
-    let live: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND turn_id=?2 AND generation=?3)",
-        params![key,id,result.generation], |row| row.get(0),
-    )?;
-    if !live {
-        return Err(Error::Conflict);
-    }
-    let written = db.execute(
-        "INSERT INTO claude_turns(session_key,turn_id,companion_generation,normal)
-         VALUES(?1,?2,?3,?4)
-         ON CONFLICT(session_key,turn_id) DO NOTHING",
-        params![key, id, result.generation, result.normal],
-    )?;
-    if written == 0 {
-        let same: bool = db.query_row(
-            "SELECT companion_generation=?3 AND normal=?4
-             FROM claude_turns WHERE session_key=?1 AND turn_id=?2",
-            params![key, id, result.generation, result.normal],
-            |row| row.get(0),
-        )?;
-        if !same {
-            return Err(Error::Conflict);
-        }
-    }
-    // The turn's permission prompt ends with it, bound or not: a prompt stored unbound while
-    // the companion was unknown and the turn ended belonged to this turn or an earlier one.
-    db.execute(
-        "UPDATE claude_companions SET permission_turn_id=NULL, permission_unbound=0
-         WHERE session_key=?1 AND turn_id=?2 AND generation=?3",
-        params![key, id, result.generation],
-    )?;
-    Ok(())
-}
-
-pub(super) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
-    let native = lead.binding().identity();
-    if native.provider() != HostProvider::Claude
-        || queue::lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)
-    {
-        return Err(Error::NotFound);
-    }
-    allow_target(db, &Actor::agent_session(native.clone()), lead)
 }

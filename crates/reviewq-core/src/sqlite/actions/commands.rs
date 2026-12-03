@@ -16,12 +16,11 @@ use crate::actions::{
 };
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::hosts::identity::LeadTarget;
 use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::WorkflowSnapshot;
+use crate::sessions::identity::LeadTarget;
 use crate::settings;
-use crate::sqlite::hosts::claude::watch;
 
 impl Actions<'_> {
     /// The lead of the run whose registered lead is `session`, or `NotFound`.
@@ -135,7 +134,7 @@ fn declare(
     let run = call.lead.run_id().as_str();
     let session = call.lead.session_key().as_str();
     if let Some(hold) =
-        crate::sqlite::hosts::unresolved_workflow_input(db, &call.lead, &call.turn_id)?
+        crate::sessions::readiness::pending_agent_input(db, &call.lead, &call.turn_id)?
     {
         return Err(hold);
     }
@@ -248,15 +247,4 @@ pub(crate) fn at_open_head(
         params![target.review_id().as_str(), head],
         |row| row.get(0),
     )?)
-}
-
-/// Whether `lead`'s Claude companion is neither live nor gone.
-pub(crate) fn companion_unknown(db: &Connection, lead: &LeadTarget) -> Result<bool, Error> {
-    let sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND {})",
-        watch::unknown("seen_at_ms")
-    );
-    Ok(db
-        .prepare_cached(&sql)?
-        .query_row([lead.session_key().as_str()], |row| row.get(0))?)
 }

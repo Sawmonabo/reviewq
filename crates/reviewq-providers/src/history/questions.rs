@@ -3,8 +3,8 @@ use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{
     ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
 };
 use reviewq_core::transcripts::SourceAnchor;
@@ -12,7 +12,8 @@ use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::question_wire::{ASYNC_FORM_BYTES, AsyncQuestions, request_id};
+use crate::question_wire::{ASYNC_FORM_BYTES, AsyncQuestions};
+use reviewq_core::sessions::request_id;
 use reviewq_core::transcripts::file::records::{ReadMode, Window};
 use reviewq_core::transcripts::file::{FileSource, position, reader, records};
 

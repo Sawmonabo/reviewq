@@ -1,8 +1,8 @@
-use reviewq_core::hosts::Question;
+use reviewq_core::sessions::Question;
 use reviewq_core::transcripts::{QuestionOutcome, VisiblePartKind};
 use reviewq_protocol::ids::InputId;
 
-use crate::question_wire::request_id;
+use reviewq_core::sessions::request_id;
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records;

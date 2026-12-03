@@ -23,7 +23,7 @@ use super::{
 };
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
-use crate::hosts::identity::HostProvider;
+use crate::sessions::identity::HostProvider;
 
 mod gate;
 mod task;

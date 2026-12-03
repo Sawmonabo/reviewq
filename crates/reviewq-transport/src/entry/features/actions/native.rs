@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
 use reviewq_core::actions::{ActionDeclaration, CommentTarget, declare_publication, project};
-use reviewq_core::hosts::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_protocol::api::actions as dto;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;

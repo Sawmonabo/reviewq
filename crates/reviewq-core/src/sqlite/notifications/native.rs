@@ -11,8 +11,6 @@ use sha2::{Digest, Sha256};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
-use crate::hosts::NativeSessionMetadata;
-use crate::hosts::identity::HostProvider;
 use crate::notifications::{
     NativeAttentionStore, NativeOccurrence, Observation, publish, record_notification,
 };
@@ -20,6 +18,8 @@ use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::{Attention, NativeChildCursor, TrackedSession};
 use crate::queue;
 use crate::rows::parse;
+use crate::sessions::SessionMetadata;
+use crate::sessions::identity::HostProvider;
 use crate::transcripts::TranscriptSession;
 use crate::transcripts::session;
 
@@ -73,7 +73,7 @@ fn tracked(db: &Connection, after: Option<SessionKey>) -> Result<Vec<TrackedSess
     for row in rows {
         let (run, key, failure, cursor, archived, started_at_ms, idle_decides) = row?;
         let session = session::load(db, &Actor::local_operator(), parse(&run)?, parse(&key)?)?;
-        let questions = crate::sqlite::hosts::questions::active_async(db, &session)?;
+        let questions = crate::sessions::questions::active_async(db, &session)?;
         output.push(TrackedSession {
             session,
             questions,
@@ -119,7 +119,7 @@ fn record(
     // reports its status. Such an observation finds the session idle because no process can
     // be running it, which says nothing of how its last turn ended, so a stored failure stays.
     // An idle read from the thread itself, as after a later turn completed, replaces it.
-    if phase == Some("idle") && observed.metadata == NativeSessionMetadata::default() {
+    if phase == Some("idle") && observed.metadata == SessionMetadata::default() {
         let stored: Option<String> = db.query_row(
             "SELECT host_activity FROM sessions WHERE session_key=?1",
             [target.session_key().as_str()],
@@ -131,14 +131,14 @@ fn record(
     }
     let changed =
         crate::sqlite::hosts::record_activity(db, target.session_key().as_str(), phase, questions)?;
-    let metadata = crate::sqlite::hosts::metadata::record(
+    let metadata = crate::sessions::session_state::record_metadata(
         db,
         target.session_key().as_str(),
         &observed.metadata,
-        crate::sqlite::hosts::metadata::MetadataUpdate::Full,
+        crate::sessions::session_state::MetadataUpdate::Full,
     )?;
     let children = match observed.children {
-        Some(page) => crate::sqlite::hosts::children::record(db, &session, page)?,
+        Some(page) => crate::sessions::subagents::record_discovered_subagents(db, &session, page)?,
         None => Vec::new(),
     };
     if let Some(failure) = observed.terminal_failure {
@@ -157,10 +157,10 @@ fn record(
     let mut ids = Vec::new();
     let mut questions_changed = false;
     for evidence in observed.async_questions {
-        let inserted = crate::sqlite::hosts::questions::remember_async(db, &session, &evidence)?;
+        let inserted = crate::sessions::questions::remember_async(db, &session, &evidence)?;
         questions_changed |= inserted;
         if inserted
-            && evidence.state == crate::hosts::QuestionStatus::Pending
+            && evidence.state == crate::sessions::QuestionStatus::Pending
             && let Some(id) = insert(
                 db,
                 HostProvider::Codex,
@@ -206,7 +206,7 @@ fn record(
         crate::events::record(tx, &keys)?;
     }
     if let Some(failure) = observed.recoverable {
-        crate::sqlite::hosts::recovery::observe_failure(tx, &session, failure)?;
+        crate::sessions::recovery::observe_failure(tx, &session, failure)?;
     }
     publish(tx, &ids)
 }

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::hosts::{ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionStatus};
+use reviewq_core::sessions::{ClaudeQuestionAnswers, HeldQuestion, QuestionStatus};
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;
 use serde::Deserialize;
@@ -25,7 +25,7 @@ struct Address {
 }
 
 impl Address {
-    fn checked(self) -> Result<ClaudeQuestionAddress, Error> {
+    fn checked(self) -> Result<HeldQuestion, Error> {
         if self.generation.len() != 32
             || !self
                 .generation
@@ -34,7 +34,7 @@ impl Address {
         {
             return Err(Error::InvalidRequest);
         }
-        Ok(ClaudeQuestionAddress {
+        Ok(HeldQuestion {
             generation: self.generation,
             turn: parse(&self.turn_id)?,
             assistant: parse(&self.assistant_id)?,

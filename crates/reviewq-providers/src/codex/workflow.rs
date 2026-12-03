@@ -2,10 +2,12 @@ use std::path::Path;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::DispatchGuard;
-use reviewq_core::hosts::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::ActiveCall;
-use reviewq_core::workflow::{NativeWorkflowProof, ReadyWorkflow, WorkflowHold, WorkflowReadiness};
+use reviewq_core::sessions::DispatchGuard;
+use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::sessions::readiness::{
+    NativeWorkflowProof, Readiness, ReadinessHold, ReadyWorkflow,
+};
 use reviewq_protocol::ids::{InputId, TurnId};
 use tokio::time::Instant;
 
@@ -17,17 +19,11 @@ use super::session::{Thread, ThreadStatus};
 mod tests;
 
 impl NativeWorkflowProof for Codex {
-    fn dispatch_readiness(
-        &self,
-        lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
+    fn dispatch_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
         Box::pin(async move { self.dispatch_thread_readiness(&lead, false).await })
     }
 
-    fn followup_readiness(
-        &self,
-        lead: LeadTarget,
-    ) -> BoxFuture<'_, Result<WorkflowReadiness, Error>> {
+    fn followup_readiness(&self, lead: LeadTarget) -> BoxFuture<'_, Result<Readiness, Error>> {
         Box::pin(async move { self.dispatch_thread_readiness(&lead, true).await })
     }
 
@@ -87,9 +83,9 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         followup: bool,
-    ) -> Result<WorkflowReadiness, Error> {
+    ) -> Result<Readiness, Error> {
         let Ok(thread) = self.verified_thread(lead).await else {
-            return Ok(WorkflowReadiness::Held(WorkflowHold::ProviderUnavailable));
+            return Ok(Readiness::Held(ReadinessHold::ProviderUnavailable));
         };
         if followup {
             self.followup_thread_readiness(lead, &thread).await
@@ -102,10 +98,10 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         thread: &Thread,
-    ) -> Result<WorkflowReadiness, Error> {
-        use WorkflowReadiness::{Held, Ready};
+    ) -> Result<Readiness, Error> {
+        use Readiness::{Held, Ready};
         if !thread.is_lead() {
-            return Ok(Held(WorkflowHold::ProviderUnavailable));
+            return Ok(Held(ReadinessHold::ProviderUnavailable));
         }
         if !matches!(thread.status, ThreadStatus::NotLoaded) {
             return self.idle_readiness(lead, thread).await;
@@ -113,7 +109,7 @@ impl Codex {
         // The daemon can attest to the saved turn without loading the session.
         let readiness = self.workflow_context(lead, thread, None).await?;
         if matches!(&readiness, Ready(ready) if ready.latest_user_turn_id.is_none()) {
-            return Ok(Held(WorkflowHold::UnknownSettings));
+            return Ok(Held(ReadinessHold::UnknownSettings));
         }
         Ok(readiness)
     }
@@ -149,7 +145,7 @@ impl Codex {
     ) -> Result<(), Error> {
         if !matches!(thread.status, ThreadStatus::NotLoaded)
             || !matches!(self.followup_thread_readiness(lead, thread).await?,
-                WorkflowReadiness::Ready(ready) if ready == *expected)
+                Readiness::Ready(ready) if ready == *expected)
         {
             return Err(Error::StaleRevision);
         }
@@ -181,7 +177,7 @@ impl Codex {
         &self,
         lead: &LeadTarget,
         thread: &Thread,
-    ) -> Result<WorkflowReadiness, Error> {
+    ) -> Result<Readiness, Error> {
         self.workflow_readiness(lead, thread, None).await
     }
     pub(super) async fn workflow_readiness(
@@ -189,16 +185,16 @@ impl Codex {
         lead: &LeadTarget,
         thread: &Thread,
         failed: Option<&TurnId>,
-    ) -> Result<WorkflowReadiness, Error> {
-        use WorkflowReadiness::Held;
+    ) -> Result<Readiness, Error> {
+        use Readiness::Held;
         match &thread.status {
             ThreadStatus::Idle => {}
-            ThreadStatus::NotLoaded => return Ok(Held(WorkflowHold::SessionNotLoaded)),
+            ThreadStatus::NotLoaded => return Ok(Held(ReadinessHold::SessionNotLoaded)),
             ThreadStatus::Active { active_flags } if active_flags.is_empty() => {
-                return Ok(Held(WorkflowHold::ActiveWork));
+                return Ok(Held(ReadinessHold::ActiveWork));
             }
-            ThreadStatus::Active { .. } => return Ok(Held(WorkflowHold::PendingNativeInput)),
-            ThreadStatus::SystemError => return Ok(Held(WorkflowHold::ProviderUnavailable)),
+            ThreadStatus::Active { .. } => return Ok(Held(ReadinessHold::PendingInput)),
+            ThreadStatus::SystemError => return Ok(Held(ReadinessHold::ProviderUnavailable)),
         }
         self.workflow_context(lead, thread, failed).await
     }
@@ -208,17 +204,17 @@ impl Codex {
         lead: &LeadTarget,
         thread: &Thread,
         failed: Option<&TurnId>,
-    ) -> Result<WorkflowReadiness, Error> {
-        use WorkflowReadiness::{Held, Ready};
+    ) -> Result<Readiness, Error> {
+        use Readiness::{Held, Ready};
         let mut page = self.turns(&thread.id, None, false, 1, true).await?;
         let Some(turn) = page.data.pop() else {
-            return Ok(Held(WorkflowHold::UnknownSettings));
+            return Ok(Held(ReadinessHold::UnknownSettings));
         };
         match failed {
             Some(id) if turn.id != id.as_str() || turn.status != "failed" => {
                 return Err(Error::StaleRevision);
             }
-            None if turn.status != "completed" => return Ok(Held(WorkflowHold::ActiveWork)),
+            None if turn.status != "completed" => return Ok(Held(ReadinessHold::ActiveWork)),
             _ => {}
         }
         let mut latest: Option<InputId> = None;
@@ -227,7 +223,7 @@ impl Codex {
                 Item::AgentMessage {
                     questions: Some(questions),
                     ..
-                } if !questions.is_empty() => return Ok(Held(WorkflowHold::PendingNativeInput)),
+                } if !questions.is_empty() => return Ok(Held(ReadinessHold::PendingInput)),
                 Item::UserMessage { id, .. } => {
                     latest = Some(id.parse().map_err(|_| Error::Unavailable)?);
                     break;
@@ -236,7 +232,7 @@ impl Codex {
             }
         }
         let Some(path) = &thread.path else {
-            return Ok(Held(WorkflowHold::UnknownSettings));
+            return Ok(Held(ReadinessHold::UnknownSettings));
         };
         let binding = lead.binding().clone();
         let settings = if failed.is_some() {
@@ -246,7 +242,7 @@ impl Codex {
         };
         let (model, effort) = match settings {
             Ok(Some(settings)) => settings,
-            _ => return Ok(Held(WorkflowHold::UnknownSettings)),
+            _ => return Ok(Held(ReadinessHold::UnknownSettings)),
         };
         if model.is_empty()
             || !model
@@ -257,7 +253,7 @@ impl Codex {
                 "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
             )
         {
-            return Ok(Held(WorkflowHold::UnknownSettings));
+            return Ok(Held(ReadinessHold::UnknownSettings));
         }
         Ok(Ready(ReadyWorkflow {
             model,

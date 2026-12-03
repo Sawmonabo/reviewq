@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::providers::agents::identity::AgentBinding;
+use reviewq_core::sessions::identity::HostProvider;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 use reviewq_core::transcripts::file::json::NameBudget;

@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{authorize_registration, register_proven};
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{authorize_registration, register_proven};
 use reviewq_protocol::api::sessions::{
     HostProviderDto, RegisterSessionRequest, RegisteredSession, RegisteredSessionResponse,
 };

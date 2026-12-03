@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
 use reviewq_core::launch::{
     ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
     NativeLauncher,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
+use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::settings::read_checkout;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::io::AsyncReadExt;
@@ -209,7 +209,7 @@ impl ClaudeCli {
                 binding,
                 source,
                 activity: None,
-                metadata: reviewq_core::hosts::NativeSessionMetadata {
+                metadata: reviewq_core::sessions::SessionMetadata {
                     name,
                     started_at_ms: job_started_at_ms,
                     ..Default::default()

@@ -4,20 +4,21 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{
-    ClaudeQuestionAddress, ClaudeQuestionAnswers, QuestionAccess, QuestionAnswer, QuestionForm,
-    QuestionMode, QuestionStatus, claude_answer_digest,
-};
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{
+    ClaudeQuestionAnswers, HeldQuestion, QuestionAccess, QuestionAnswer, QuestionForm,
+    QuestionMode, QuestionStatus, claude_answer_digest,
+};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::{ReportHash, SubmissionId};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use super::Claude;
-use crate::question_wire::{claude, request_id};
+use crate::question_wire::claude;
+use reviewq_core::sessions::request_id;
 
 const MAX_FORMS: usize = 64;
 const MAX_SESSION_FORMS: usize = 8;
@@ -28,7 +29,7 @@ pub(super) struct Questions(Mutex<Vec<LiveQuestion>>);
 
 struct LiveQuestion {
     session: TranscriptSession,
-    address: ClaudeQuestionAddress,
+    address: HeldQuestion,
     form: QuestionForm,
     expires: Option<Instant>,
     callback: Option<oneshot::Sender<ClaudeQuestionAnswers>>,
@@ -45,7 +46,7 @@ impl Claude {
     pub(super) fn watch_question(
         &self,
         session: TranscriptSession,
-        address: ClaudeQuestionAddress,
+        address: HeldQuestion,
         input: &[u8],
     ) -> Result<oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
         if session.parent.is_some() || !self.supports_questions(session.binding.identity()) {
@@ -106,7 +107,7 @@ impl Claude {
     pub(super) fn settle_question(
         &self,
         session: &TranscriptSession,
-        address: &ClaudeQuestionAddress,
+        address: &HeldQuestion,
         status: QuestionStatus,
         answer_digest: Option<ReportHash>,
     ) -> bool {

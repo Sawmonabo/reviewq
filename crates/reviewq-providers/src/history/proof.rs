@@ -3,9 +3,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use reviewq_core::Error;
-use reviewq_core::hosts::identity::HostProvider;
-use reviewq_core::hosts::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
 use reviewq_core::providers::agents::identity::AgentBinding;
+use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
 use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
 use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;

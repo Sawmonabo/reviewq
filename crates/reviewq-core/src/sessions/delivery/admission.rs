@@ -8,26 +8,25 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::labels::purpose_label;
-use super::{by_id, emit_delivery};
+use super::{by_id, emit_delivery, purpose_label};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::events::snapshot;
-use crate::hosts::identity::LeadTarget;
-use crate::hosts::{
-    DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
-};
 use crate::providers::agents::identity::SessionTarget;
 use crate::queue;
 use crate::receipts::record_receipt;
 use crate::reports::authorize_feedback;
 use crate::rows::parse;
-use crate::sqlite::hosts::allow_target;
+use crate::sessions::identity::LeadTarget;
+use crate::sessions::linking::allow_target;
+use crate::sessions::{
+    DeliveryOutcome, DeliveryReceipt, DeliveryReport, MessagePurpose, MessageReplay, SubmitMessage,
+};
 
 const OPERATION: &str = "message";
 
-pub(in crate::sqlite::hosts) fn admit(
+pub(in crate::sessions) fn admit(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     input: SubmitMessage,
@@ -49,11 +48,7 @@ pub(in crate::sqlite::hosts) fn admit(
         }
         return snapshot(tx, by_id(tx, &delivery)?.ok_or(Error::Internal)?.receipt);
     }
-    crate::sqlite::hosts::recovery::cancel(
-        tx,
-        &input.target,
-        "recovery_superseded_by_user_message",
-    )?;
+    crate::sessions::recovery::cancel(tx, &input.target, "recovery_superseded_by_user_message")?;
     let current_report = input
         .report_ref
         .as_ref()
@@ -88,7 +83,7 @@ pub(in crate::sqlite::hosts) fn admit(
     )
 }
 
-pub(in crate::sqlite::hosts) fn insert_intent(
+pub(in crate::sessions) fn insert_intent(
     tx: &mut WriteTransaction<'_>,
     actor: &Actor,
     input: &SubmitMessage,
@@ -125,11 +120,11 @@ pub(in crate::sqlite::hosts) fn insert_intent(
         "INSERT INTO outbox(delivery_id, due_at_ms) VALUES(?1, ?2)",
         params![delivery_id.as_str(), time],
     )?;
-    tx.touch(crate::hosts::DELIVERY);
+    tx.touch(crate::sessions::DELIVERY);
     Ok((delivery_id, time))
 }
 
-pub(in crate::sqlite::hosts) fn replay(
+pub(in crate::sessions) fn replay(
     db: &Connection,
     actor: Actor,
     input: MessageReplay,
@@ -159,7 +154,7 @@ pub(in crate::sqlite::hosts) fn replay(
     snapshot(db, receipt).map(Some)
 }
 
-pub(in crate::sqlite::hosts) fn read_receipt(
+pub(in crate::sessions) fn read_receipt(
     connection: &Connection,
     actor: Actor,
     target: SessionTarget,
@@ -175,7 +170,7 @@ pub(in crate::sqlite::hosts) fn read_receipt(
     snapshot(connection, receipt)
 }
 
-pub(super) fn validate_target(
+pub(in crate::sessions) fn validate_target(
     connection: &Connection,
     actor: &Actor,
     target: &SessionTarget,
@@ -188,7 +183,7 @@ pub(super) fn validate_target(
     Ok(lead)
 }
 
-pub(in crate::sqlite::hosts) fn find_receipt(
+pub(in crate::sessions) fn find_receipt(
     connection: &Connection,
     key: &[u8; 32],
     operation: &str,
@@ -205,7 +200,7 @@ pub(in crate::sqlite::hosts) fn find_receipt(
         .transpose()
 }
 
-pub(super) fn request_digest(input: &SubmitMessage) -> [u8; 32] {
+pub(in crate::sessions) fn request_digest(input: &SubmitMessage) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"reviewq.message.v1");
     let mut field = |value: &str| update_framed(&mut digest, value.as_bytes());
