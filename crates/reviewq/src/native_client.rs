@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use reqwest::Client;
 use reviewq_agents::commands::read_input;
 use reviewq_agents::link::{HooksNotice, Linked, link_result, link_text};
@@ -8,7 +9,7 @@ use reviewq_agents::providers::claude::commands::home as claude_home;
 use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
 use reviewq_agents::providers::codex;
 use reviewq_agents::providers::codex::commands::{HOOKS_PENDING, HOOKS_RESTART};
-use reviewq_agents::providers::codex::routes::HookReports;
+use reviewq_core::providers::agents::commands::DaemonClient;
 use reviewq_platform::browser;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -87,27 +88,6 @@ pub(crate) async fn link(profile: &Path, target: String) -> Result<(), Failure> 
         None => {}
     }
     Ok(())
-}
-
-/// Whether the service behind `endpoint` has never had a Codex `Stop` hook report. A service
-/// that cannot say counts as never.
-pub(crate) async fn codex_stop_hook_unreported(endpoint: &ServiceEndpoint) -> bool {
-    let reported = async {
-        let body = signed(
-            &client()?,
-            endpoint,
-            "GET",
-            &format!("/api/v1{}", codex::routes::HOOKS),
-            b"",
-        )
-        .await?;
-        Ok::<_, Failure>(
-            serde_json::from_slice::<Envelope<HookReports>>(&body)?
-                .data
-                .stop_hook_reported,
-        )
-    };
-    !reported.await.unwrap_or(false)
 }
 
 /// `path` under the Claude profile's real folder. Claude Code names its files under the
@@ -346,6 +326,17 @@ pub(crate) async fn open(profile: &Path, options: Open) -> Result<(), Failure> {
         println!("Open ReviewQ at {url}");
     }
     Ok(())
+}
+
+/// The running service behind an endpoint, as an agent's install steps reach it.
+pub(crate) struct Daemon(pub(crate) ServiceEndpoint);
+
+impl DaemonClient for Daemon {
+    fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
+        Box::pin(
+            async move { signed(&client()?, &self.0, "GET", &format!("/api/v1{path}"), b"").await },
+        )
+    }
 }
 
 pub(crate) async fn signed(

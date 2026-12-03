@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
+use reviewq_core::providers::agents::installer::files::Refusal;
 use reviewq_core::system::{SystemControl, SystemFacts, SystemRefusal};
 use reviewq_platform::systemd;
 use reviewq_protocol::api::system::SystemMode;
@@ -142,7 +143,7 @@ impl SystemControl for System {
             match started {
                 Ok(()) => Ok(Ok(())),
                 // Only a refusal's sentence reaches the page; anything else is logged.
-                Err(error) => match error.downcast::<install::Refusal>() {
+                Err(error) => match error.downcast::<Refusal>() {
                     Ok(refusal) => Ok(Err(SystemRefusal::Blocked(refusal.0))),
                     Err(error) => Err(failed(error)),
                 },

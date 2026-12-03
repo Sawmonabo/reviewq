@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_core::providers::agents::installer::UnitSetting;
+use reviewq_core::providers::agents::installer::files::refused;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::{process::run_command, systemd};
@@ -20,12 +22,12 @@ const START_DOOR_INSTANCE: &str = "reviewq-start@check.service";
 pub(crate) const START_DOOR_INSTANCES: &str = "reviewq-start@*.service";
 /// The transient service the dashboard's uninstall runs in, outside `reviewq.service`.
 pub(crate) const UNINSTALL_JOB: &str = "reviewq-uninstall";
-const CLAUDE_DEFAULT: &str = "UnsetEnvironment=CLAUDE_CONFIG_DIR";
-
+/// The service unit from `template`, with each agent's setting in place of its
+/// `Environment=@<agent>@` line, given in the list's order as the agent's ID and setting.
 pub(crate) fn unit(
     paths: &Paths,
     template: &Path,
-    claude_config_dir: Option<&Path>,
+    agents: &[(&str, UnitSetting)],
 ) -> Result<Vec<u8>, Failure> {
     let mut text = std::fs::read_to_string(template)?;
     replace_once(&mut text, "@executable@", &executable(paths)?)?;
@@ -42,23 +44,28 @@ pub(crate) fn unit(
         ),
         ("@config@", "XDG_CONFIG_HOME=", paths.config_home.clone()),
         ("@state@", "XDG_STATE_HOME=", paths.state_home.clone()),
-        ("@codex@", "CODEX_HOME=", paths.codex_home.clone()),
     ] {
         replace_once(&mut text, placeholder, &unit_arg(key, &value)?)?;
     }
-    // Claude stores default project MCP settings directly under HOME.
-    let claude = match claude_config_dir {
-        Some(path) => format!("Environment={}", unit_arg("CLAUDE_CONFIG_DIR=", path)?),
-        None => CLAUDE_DEFAULT.to_owned(),
-    };
-    replace_once(&mut text, "Environment=@claude@", &claude)?;
+    for (id, setting) in agents {
+        let line = match &setting.value {
+            Some(path) => format!(
+                "Environment={}",
+                unit_arg(&format!("{}=", setting.key), path)?
+            ),
+            None => format!("UnsetEnvironment={}", setting.key),
+        };
+        replace_once(&mut text, &format!("Environment=@{id}@"), &line)?;
+    }
     Ok(text.into_bytes())
 }
 
-pub(crate) fn unit_has_claude_override(unit: &[u8]) -> bool {
+/// Whether `unit` names a home in the agent's variable `key`: no line unsets it.
+pub(crate) fn unit_names(unit: &[u8], key: &str) -> bool {
+    let unset = format!("UnsetEnvironment={key}");
     !unit
         .split(|byte| *byte == b'\n')
-        .any(|line| line == CLAUDE_DEFAULT.as_bytes())
+        .any(|line| line == unset.as_bytes())
 }
 
 /// The installed launcher's executable as a quoted unit argument, for every `ExecStart`.
@@ -121,7 +128,7 @@ pub(crate) async fn unit_location(paths: &Paths) -> Result<(), Failure> {
         if let Some(location) = systemd::fragment_path(unit).await?
             && location != *path
         {
-            return Err(install::refused(format!(
+            return Err(refused(format!(
                 "Preserved the unrelated unit at {}",
                 location.display()
             )));

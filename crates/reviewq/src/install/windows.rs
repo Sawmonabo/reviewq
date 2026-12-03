@@ -2,15 +2,13 @@ use std::io::Read;
 use std::path::Path;
 
 use data_encoding::HEXLOWER;
+use reviewq_core::providers::agents::installer::files::{REGULAR, refused_file};
 use reviewq_platform::desktop::windows::{WindowsDesktop, WindowsRegistration};
 use reviewq_utils::fs::open_regular;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{
-    Failure,
-    bundle::{self, Bundle},
-};
+use super::{Failure, bundle::Bundle};
 
 const ICON: &str = "packaging/notification.png";
 
@@ -69,8 +67,8 @@ impl Registration {
     pub(super) async fn set(&self, release: &Path, previous: Option<&Self>) -> Result<(), Failure> {
         let mut icon = Vec::new();
         let file = release.join(ICON);
-        open_regular(&file, &bundle::REGULAR)
-            .map_err(bundle::refused_file(&file))?
+        open_regular(&file, &REGULAR)
+            .map_err(refused_file(&file))?
             .0
             .take(32 * 1024 + 1)
             .read_to_end(&mut icon)?;

@@ -134,6 +134,15 @@ impl Settings {
         }
         Ok(port)
     }
+
+    /// The program an agent's command setting names, by the setting's key in `runtime.json`.
+    pub(crate) fn command(&self, key: &str) -> Option<&str> {
+        match key {
+            "codexCommand" => self.codex_command.as_deref(),
+            "claudeCommand" => self.claude_command.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// The installed service's start door: the loopback port a Start click connects to while

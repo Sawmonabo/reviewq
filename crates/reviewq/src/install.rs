@@ -1,12 +1,11 @@
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
-use reviewq_agents::providers::codex::approve_hooks;
-use reviewq_agents::providers::codex::commands::HOOKS_PENDING;
-use reviewq_agents::providers::codex::descriptor::DESCRIPTOR as CODEX;
 use reviewq_core::Core;
-use reviewq_core::providers::agents::provider::HookApproval;
+use reviewq_core::providers::agents::commands::DaemonClient;
+use reviewq_core::providers::agents::installer::AgentRecord;
 use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;
@@ -14,11 +13,9 @@ use reviewq_store::Store;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+pub(crate) mod agents;
 pub(crate) mod bridge;
 mod bundle;
-mod claude;
-mod codex_hook;
-pub(crate) mod codex_plugin;
 pub(crate) mod data;
 mod files;
 mod managed;
@@ -33,44 +30,12 @@ use data_encoding::HEXLOWER;
 pub(crate) use managed::{Managed, StartupPermission};
 use paths::Paths;
 pub(crate) use retention::PREVIOUS_ASSETS;
+use reviewq_core::providers::agents::installer::files::{conflict, exists, read_json, write_json};
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::text::with_full_stop;
 use service::StartupCheck;
 
 pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
-
-/// A failure the person can act on, whose text says what to do, such as a conflicting entry
-/// or an interrupted activation. Every other `Failure` is internal.
-#[derive(Debug)]
-pub(crate) struct Refusal(pub(crate) String);
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Refusal {}
-
-pub(crate) fn refused(message: impl Into<String>) -> Failure {
-    Box::new(Refusal(message.into()))
-}
-
-/// ReviewQ's entry in one of an agent host's lists, found by the `key` that names it. A host
-/// lists every marketplace and plugin, its built-in and remote ones too, in shapes that change
-/// between its versions; only ReviewQ's own entry has to have the shape read here.
-fn own<T: serde::de::DeserializeOwned>(
-    listed: Vec<serde_json::Value>,
-    key: &str,
-    name: &str,
-) -> Result<Option<T>, Failure> {
-    let mut entries = listed.into_iter().filter(|item| item[key] == name);
-    let entry = entries.next();
-    if entries.next().is_some() {
-        return Err(format!("Preserved ambiguous registrations of {name}.").into());
-    }
-    Ok(entry.map(serde_json::from_value).transpose()?)
-}
 
 pub(crate) fn verify_bundle(path: &Path) -> Result<(), Failure> {
     let bundle = Bundle::read(path)?;
@@ -85,9 +50,9 @@ pub(crate) struct Release {
     pub binary: String,
     pub store: i64,
     unit: String,
-    skill: Option<PathBuf>,
-    #[serde(default)]
-    claude: Option<claude::Registration>,
+    /// Each agent's record, by the agent's ID, for the agents this release set up.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    agents: BTreeMap<String, AgentRecord>,
     #[serde(default)]
     windows: Option<windows::Registration>,
 }
@@ -160,7 +125,7 @@ fn journal(paths: &Paths) -> PathBuf {
 }
 
 fn load(paths: &Paths) -> Result<Inventory, Failure> {
-    Ok(paths::read_json(&journal(paths))?.unwrap_or_default())
+    Ok(read_json(&journal(paths))?.unwrap_or_default())
 }
 
 pub(crate) fn installed(paths: &Paths) -> Result<Option<Release>, Failure> {
@@ -175,7 +140,7 @@ pub(crate) fn active(paths: &Paths) -> Result<Release, Failure> {
     let active = installed(paths)?.ok_or("ReviewQ is not installed for this profile.")?;
     files::verify_current(paths, &active)?;
     if files::unit_digest(&paths.unit)?.as_deref() != Some(&active.unit) {
-        return Err(paths::conflict(&paths.unit));
+        return Err(conflict(&paths.unit));
     }
     Ok(active)
 }
@@ -191,7 +156,7 @@ pub(crate) fn verify_unit(paths: &Paths) -> Result<(), Failure> {
     {
         return Ok(());
     }
-    Err(paths::conflict(&paths.unit))
+    Err(conflict(&paths.unit))
 }
 
 pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
@@ -220,20 +185,18 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         .or_else(|| inventory.windows_left.clone());
     service::loads_unit().await?;
     service::unit_location(&paths).await?;
+    let mut contexts = agents::contexts(&paths, None, Some(&settings), Some(bundle.root.clone()));
     let unit = service::unit(
         &paths,
         &bundle.root.join("packaging/reviewq.service.in"),
-        paths
-            .claude_home_is_explicit
-            .then_some(paths.claude_home.as_path()),
+        &agents::unit_settings(&contexts),
     )?;
-    let codex = native_command(&paths, "codex", settings.codex_command.as_deref());
-    let skill = codex
-        .as_ref()
-        .map(|_| paths.codex_home.join("skills/reviewq"));
-    let claude = native_command(&paths, "claude", settings.claude_command.as_deref())
-        .map(|executable| claude::plan(&paths, &bundle, executable))
-        .transpose()?;
+    let mut records = BTreeMap::new();
+    for (agent, cx) in &contexts {
+        if let Some(record) = agent.installer.plan(cx).await.map_err(agents::failed)? {
+            records.insert(agent.descriptor.id.to_owned(), record);
+        }
+    }
     let next = Release {
         id: bundle.id.clone(),
         binary: bundle
@@ -246,8 +209,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             .clone(),
         store: bundle.manifest.store,
         unit: HEXLOWER.encode(&sha2::Sha256::digest(&unit)),
-        skill,
-        claude,
+        agents: records,
         windows: windows::Registration::plan(
             &bundle,
             inventory
@@ -266,8 +228,14 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                     .filter(|_| WindowsDesktop::available())),
         )?,
     };
-    if let Some(host) = &next.claude {
-        claude::validate(&paths, &bundle, host).await?;
+    for (agent, cx) in &contexts {
+        if let Some(record) = next.agents.get(agent.descriptor.id) {
+            agent
+                .installer
+                .check(cx, record)
+                .await
+                .map_err(agents::failed)?;
+        }
     }
     let old = inventory.active.as_ref();
     let staging = match inventory.pending.as_ref() {
@@ -287,8 +255,8 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             if let Some(windows) = &next.windows {
                 windows.preflight(previous_windows.as_ref()).await?;
             }
-            files::check_new_skill(old, &next)?;
-            claude::preflight(&paths, old, &next, false).await?;
+            files::check_new_links(&paths, old, &next)?;
+            preflight(&contexts, old, &next, false).await?;
             let (was_enabled, was_running) = service::state().await?;
             let store_id = if was_running {
                 let previous = old.ok_or("Preserved an unrelated running user service.")?;
@@ -337,7 +305,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                 store_id,
                 recovery: None,
             });
-            paths::write_json(&journal(&paths), &inventory)?;
+            write_json(&journal(&paths), &inventory)?;
             inventory
                 .pending
                 .as_ref()
@@ -355,12 +323,13 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         None
     };
     bridge::check(&paths, true)?;
-    claude::preflight(&paths, old, &next, true).await?;
+    preflight(&contexts, old, &next, true).await?;
     retention.record(&paths)?;
     files::stage(&paths, &bundle, &pending.staging, &retention)?;
     let result = async {
         let identity = activate(
             &paths,
+            &contexts,
             old,
             previous_windows.as_ref(),
             &next,
@@ -377,8 +346,15 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             if let Some(previous) = old {
                 // The activation stays recorded when the previous release cannot be put
                 // back, so running the same install again retries both steps.
-                if let Err(restore) =
-                    rollback(&paths, previous, previous_unit, &pending, &mut inventory).await
+                if let Err(restore) = rollback(
+                    &paths,
+                    &contexts,
+                    previous,
+                    previous_unit,
+                    &pending,
+                    &mut inventory,
+                )
+                .await
                 {
                     return Err(format!(
                         "{error} Restoring the previous release also failed: {restore} Run the same install again to retry."
@@ -386,7 +362,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                     .into());
                 }
                 inventory.pending = None;
-                paths::write_json(&journal(&paths), &inventory)?;
+                write_json(&journal(&paths), &inventory)?;
                 if pending.was_running {
                     service::ready(
                         &paths,
@@ -398,7 +374,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
                 }
                 let preserved = retention.restore(&paths, previous, &next, &mut inventory.known)
                     .map_err(|cleanup| format!("{error} ReviewQ restored the previous release, but candidate cleanup was interrupted: {cleanup}"))?;
-                paths::write_json(&journal(&paths), &inventory)?;
+                write_json(&journal(&paths), &inventory)?;
                 report_preserved(preserved);
                 let running = if pending.was_running {
                     ", and it is running again"
@@ -418,7 +394,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
     if next.windows.is_some() {
         inventory.windows_left = None;
     }
-    paths::write_json(&journal(&paths), &inventory)?;
+    write_json(&journal(&paths), &inventory)?;
     let active =
         service::ready(&paths, &next.binary, next.store, StartupCheck::Operational).await?;
     if active.store_id != identity.store_id {
@@ -431,17 +407,13 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         .map_err(|error| {
             format!("ReviewQ is active, but release cleanup was interrupted: {error}")
         })?;
-    paths::write_json(&journal(&paths), &inventory)?;
+    write_json(&journal(&paths), &inventory)?;
     for path in preserved {
         eprintln!(
             "Preserved a modified installation entry at {}.",
             path.display()
         );
     }
-    // The hooks are optional and are installed only after the new release has passed
-    // rollback and operational readiness. Their ownership survives an interrupted write,
-    // independently of the active release.
-    let codex_hooks = codex_hook::reconcile(&paths, next.skill.is_some());
     println!(
         "ReviewQ {}\nBundle {}\nDashboard http://{}/\nRuntime configuration {}",
         bundle.manifest.version,
@@ -449,93 +421,46 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         endpoint.browser(),
         runtime_settings::config_path(&paths.profile, false).display(),
     );
-    if next.skill.is_none() {
-        println!("{}", CODEX.texts.install_unavailable);
-    }
-    let hooks_installed = match (next.skill.is_some(), codex_hooks) {
-        (has_codex, Ok(codex_hook::Reconciled::Done)) => has_codex,
-        (has_codex, Ok(codex_hook::Reconciled::Kept { files, reason })) => {
-            for file in files {
-                eprintln!(
-                    "ReviewQ could not remove a Codex hook of its own from {}: {reason} Remove the hook there that runs ReviewQ's launcher and leave the others.",
-                    file.display()
-                );
-            }
-            has_codex
-        }
-        (true, Err(error)) => {
-            eprintln!(
-                "ReviewQ could not configure its Codex hooks: {error} Reviews still file and close without them."
-            );
-            false
-        }
-        (false, Err(error)) => {
-            eprintln!("ReviewQ preserved its previous Codex hooks: {error}");
-            false
-        }
-    };
-    if let Some(executable) = &codex {
-        match codex_plugin::install(&paths, executable, &endpoint.mcp_url()).await {
-            Ok(codex_plugin::Installed::Done) => {
-                println!("Start a new Codex session to load ReviewQ's tools.");
-            }
-            Ok(codex_plugin::Installed::Unsupported) => println!(
-                "This Codex has no plugin commands, so ReviewQ's tools are not in Codex. Update Codex and retry install."
-            ),
-            Err(error) => eprintln!("ReviewQ could not install its Codex plugin: {error}"),
-        }
-    }
-    if hooks_installed {
-        let approval = match &codex {
-            Some(executable) => approve_codex_hooks(&paths, executable).await,
-            None => Err("Codex is unavailable.".into()),
-        };
-        match approval {
-            Ok(HookApproval::Approved(count)) => println!(
-                "ReviewQ approved {count} of its Codex hooks in {}. Review or turn them off on Codex's /hooks screen.",
-                paths.codex_home.join("config.toml").display()
-            ),
-            Ok(HookApproval::AlreadyTrusted) => {}
-            // Codex lists none of the entries just written when it will not run them.
-            Ok(HookApproval::NotListed | HookApproval::Unsupported) | Err(_) => {
-                if native_client::codex_stop_hook_unreported(&endpoint).await {
-                    println!("{HOOKS_PENDING}");
-                }
-            }
-        }
+    let mcp_url = endpoint.mcp_url();
+    let daemon: Arc<dyn DaemonClient> = Arc::new(native_client::Daemon(endpoint));
+    let mut closing = Vec::new();
+    for (agent, cx) in &mut contexts {
+        cx.mcp_url = Some(mcp_url.clone());
+        cx.daemon = Some(daemon.clone());
+        let report = agent
+            .installer
+            .after_start(cx, next.agents.get(agent.descriptor.id))
+            .await;
+        agents::print(&report.lines);
+        closing.extend(report.closing);
     }
     if next.windows.is_none() && WindowsDesktop::unreachable() {
         println!(
             "Windows unreachable from WSL, so ReviewQ set up no Windows desktop notifications. Retry install once /mnt/c is available."
         );
     }
-    if next.claude.is_none() {
-        println!("{}", CLAUDE.texts.install_unavailable);
-    } else {
-        println!("Use /reload-plugins in open Claude Code sessions to load this release.");
-    }
+    agents::print(&closing);
     Ok(())
 }
 
-/// Asks the Codex at `executable` to trust the hooks this installation wrote, and records
-/// when a real approval wrote that trust.
-async fn approve_codex_hooks(paths: &Paths, executable: &Path) -> Result<HookApproval, Failure> {
-    let command = codex_hook::command(paths)?;
-    let asked = std::time::SystemTime::now();
-    let approval = approve_hooks(executable, &paths.codex_home, &command).await?;
-    if let HookApproval::Approved(_) = approval {
-        // A time that could not be written stays as it was, which can only keep a notice away.
-        let _ = codex_hook::note_trusted(paths, asked);
+/// Each agent's check that refuses an entry neither release owns: before the first pass
+/// changes anything, and again in the second with `retry` set.
+async fn preflight(
+    contexts: &agents::Agents,
+    old: Option<&Release>,
+    next: &Release,
+    retry: bool,
+) -> Result<(), Failure> {
+    for (agent, cx) in contexts {
+        let old = old.map(|release| agents::entry(release, agent));
+        agent
+            .installer
+            .preflight(cx, old, agents::entry(next, agent), retry)
+            .await
+            .map_err(agents::failed)?;
     }
-    Ok(approval)
+    Ok(())
 }
-
-/// The command of the Codex hooks this installation writes.
-pub(crate) fn codex_hook_command(paths: &Paths) -> Option<String> {
-    codex_hook::command(paths).ok()
-}
-
-pub(crate) use codex_hook::trust_record as codex_trust_record;
 
 fn report_preserved(entries: Vec<PathBuf>) {
     for path in entries {
@@ -560,7 +485,7 @@ async fn authorize_recovery(
         release_id: release.id.clone(),
         store_id: identity.store_id.clone(),
     });
-    paths::write_json(&journal(paths), inventory)?;
+    write_json(&journal(paths), inventory)?;
     let recovered = service::ready(
         paths,
         &release.binary,
@@ -576,6 +501,7 @@ async fn authorize_recovery(
 
 async fn activate(
     paths: &Paths,
+    contexts: &agents::Agents,
     old: Option<&Release>,
     previous_windows: Option<&windows::Registration>,
     next: &Release,
@@ -592,7 +518,14 @@ async fn activate(
     }
     files::set(paths, old, next, unit)?;
     start_door::write(paths)?;
-    claude::activate(paths, old, next).await?;
+    for (agent, cx) in contexts {
+        let old = old.map(|release| agents::entry(release, agent));
+        agent
+            .installer
+            .activate(cx, old, agents::entry(next, agent))
+            .await
+            .map_err(agents::failed)?;
+    }
     if let Some(windows) = &next.windows {
         let release = paths.profile.join("releases").join(&next.id);
         windows.set(&release, previous_windows).await?;
@@ -614,6 +547,7 @@ async fn activate(
 
 async fn rollback(
     paths: &Paths,
+    contexts: &agents::Agents,
     previous: &Release,
     previous_unit: Option<Vec<u8>>,
     pending: &Activation,
@@ -627,7 +561,7 @@ async fn rollback(
     }
     let unit = match previous_unit {
         Some(unit) => unit,
-        None => verified_unit(paths, previous, &bundle)?,
+        None => verified_unit(paths, contexts, previous, &bundle)?,
     };
     // The previous release's own program says whether it has the door. One that has it gets
     // it back now, running or not, so Start works however the rollback ends; nothing may
@@ -669,14 +603,22 @@ async fn rollback(
     if !door {
         start_door::remove(paths)?;
     }
-    if previous.claude.is_some() {
-        let previous_paths = Paths {
-            claude_home_is_explicit: service::unit_has_claude_override(&unit),
-            ..paths.clone()
-        };
-        claude::activate(&previous_paths, Some(&pending.next), previous).await?;
-    } else {
-        claude::remove(paths, &pending.next).await?;
+    // Back to the previous release, with the failed one as `old`. An agent the previous
+    // release set up gets the home its unit named.
+    for (agent, cx) in contexts {
+        let mut cx = cx.clone();
+        if previous.agents.contains_key(agent.descriptor.id) {
+            cx.agent_home_is_explicit = service::unit_names(&unit, agent.descriptor.home.variable);
+        }
+        agent
+            .installer
+            .activate(
+                &cx,
+                Some(agents::entry(&pending.next, agent)),
+                agents::entry(previous, agent),
+            )
+            .await
+            .map_err(agents::failed)?;
     }
     if let Some(windows) = &previous.windows {
         windows
@@ -712,15 +654,34 @@ async fn rollback(
     Ok(())
 }
 
-fn verified_unit(paths: &Paths, release: &Release, bundle: &Bundle) -> Result<Vec<u8>, Failure> {
+/// The unit `release` installed, rendered again from its own template. Each agent gives the
+/// settings an earlier release may have rendered; every combination is tried in order, the
+/// first agent's choice outermost.
+fn verified_unit(
+    paths: &Paths,
+    contexts: &agents::Agents,
+    release: &Release,
+    bundle: &Bundle,
+) -> Result<Vec<u8>, Failure> {
     let template = bundle.root.join("packaging/reviewq.service.in");
-    let claude_home = release
-        .claude
-        .as_ref()
-        .map_or(paths.claude_home.as_path(), |host| host.home.as_path());
-    // Earlier releases rendered the default Claude directory as an override.
-    for config_dir in [Some(claude_home), None] {
-        let unit = service::unit(paths, &template, config_dir)?;
+    let mut combinations = vec![Vec::new()];
+    for (agent, cx) in contexts {
+        let choices = agent
+            .installer
+            .earlier_unit_settings(cx, release.agents.get(agent.descriptor.id));
+        combinations = combinations
+            .into_iter()
+            .flat_map(|chosen: Vec<(&str, _)>| {
+                choices.iter().map(move |setting| {
+                    let mut chosen = chosen.clone();
+                    chosen.push((agent.descriptor.id, setting.clone()));
+                    chosen
+                })
+            })
+            .collect();
+    }
+    for settings in combinations {
+        let unit = service::unit(paths, &template, &settings)?;
         if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) == release.unit {
             return Ok(unit);
         }
@@ -765,8 +726,8 @@ async fn stored(paths: &Paths, supported: bool) -> Result<Option<String>, Failur
                 "reviewq.sqlite3-journal",
             ] {
                 let sidecar = paths.profile.join(name);
-                if paths::exists(&sidecar)? {
-                    return Err(paths::conflict(&sidecar));
+                if exists(&sidecar)? {
+                    return Err(conflict(&sidecar));
                 }
             }
             Ok(None)

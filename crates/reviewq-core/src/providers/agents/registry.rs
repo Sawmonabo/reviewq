@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::providers::agents::capabilities::{AgentCapabilities, Delivery};
 use crate::providers::agents::commands::TerminalClaim;
 use crate::providers::agents::descriptor::AgentDescriptor;
+use crate::providers::agents::installer::AgentInstaller;
 use crate::providers::agents::provider::AgentProvider;
 use crate::sessions::identity::HostProvider;
 use crate::{Error, Result};
@@ -12,6 +13,8 @@ use crate::{Error, Result};
 /// What an agent's folder hands ReviewQ, fixed when ReviewQ is built: one list line per agent.
 pub struct AgentRegistration {
     pub descriptor: &'static AgentDescriptor,
+    /// The agent's steps when ReviewQ is installed, started and uninstalled.
+    pub installer: &'static dyn AgentInstaller,
     /// The session this process runs in, read from the agent's own environment. `Err` carries
     /// the agent's sentence, printed as is. `None`: the agent has no such command.
     pub current_session: Option<fn() -> std::result::Result<TerminalClaim, &'static str>>,

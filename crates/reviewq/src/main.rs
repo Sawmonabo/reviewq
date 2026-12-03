@@ -2,7 +2,6 @@ use std::process::ExitCode;
 
 mod cli;
 mod install;
-mod json_edit;
 mod native_client;
 mod runtime;
 mod runtime_settings;

@@ -7,13 +7,13 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_core::providers::agents::installer::files::{
+    conflict, ensure_dir, exists, parent, sync,
+};
 use reviewq_platform::systemd;
 use reviewq_utils::fs::write_atomic;
 
-use super::{
-    Failure, files,
-    paths::{self, Paths},
-};
+use super::{Failure, files, paths::Paths};
 use crate::{runtime_settings, service};
 
 /// The first line of both door files, which marks them as ReviewQ's. Its text must never
@@ -52,7 +52,7 @@ fn owned(unit: &[u8]) -> bool {
 pub(super) fn check(paths: &Paths) -> Result<(), Failure> {
     for path in [&paths.start_socket, &paths.start_door] {
         if files::read_unit(path)?.is_some_and(|unit| !owned(&unit)) {
-            return Err(paths::conflict(path));
+            return Err(conflict(path));
         }
     }
     Ok(())
@@ -78,7 +78,7 @@ pub(super) fn write(paths: &Paths) -> Result<bool, Failure> {
         if existing.as_ref() == Some(&wanted) {
             continue;
         }
-        paths::ensure_dir(paths::parent(path)?, false)?;
+        ensure_dir(parent(path)?, false)?;
         write_atomic(path, &wanted, existing.is_some())?;
         written = true;
     }
@@ -156,9 +156,9 @@ pub(super) async fn supported(binary: &Path) -> bool {
 pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
     check(paths)?;
     for path in [&paths.start_socket, &paths.start_door] {
-        if paths::exists(path)? {
+        if exists(path)? {
             fs::remove_file(path)?;
-            paths::sync(paths::parent(path)?)?;
+            sync(parent(path)?)?;
         }
     }
     Ok(())

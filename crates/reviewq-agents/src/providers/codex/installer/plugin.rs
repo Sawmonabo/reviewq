@@ -9,7 +9,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
-use reviewq_agents::providers::codex::MCP_SERVER;
+use reviewq_core::providers::agents::installer::files::{
+    REGULAR, ensure_dir, exists, parent, read_json, refused_file, sync, write_json,
+};
+use reviewq_core::providers::agents::installer::{
+    InstallContext, InstallFailure, InstallLock, Stream,
+};
 use reviewq_platform::process::run_command;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use reviewq_utils::process::TextOutput;
@@ -18,7 +23,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
-use super::{Failure, bundle, codex_hook, own, paths, paths::Paths};
+use super::hooks;
+use crate::providers::codex::MCP_SERVER;
+use crate::providers::own;
 
 /// The assembled marketplace's folder in the profile.
 pub(super) const FOLDER: &str = "codex-marketplace";
@@ -66,11 +73,11 @@ impl Stamp {
     /// The record in `folder`. One that cannot be read records nothing: the next install
     /// writes it again.
     fn read(folder: &Path) -> Option<Self> {
-        paths::read_json(&folder.join(STAMP)).ok().flatten()
+        read_json(&folder.join(STAMP)).ok().flatten()
     }
 
-    fn write(&self, folder: &Path) -> Result<(), Failure> {
-        paths::write_json(&folder.join(STAMP), self)
+    fn write(&self, folder: &Path) -> Result<(), InstallFailure> {
+        write_json(&folder.join(STAMP), self)
     }
 }
 
@@ -92,11 +99,10 @@ fn earlier_homes(folder: &Path, current: &Path) -> Vec<PathBuf> {
 /// The marketplace's folder by its real path, which is how Codex names a marketplace's root
 /// and its plugins' sources. A profile that cannot be resolved, as when it is gone, keeps the
 /// name it has.
-fn real_folder(paths: &Paths) -> PathBuf {
-    paths
-        .profile
+fn real_folder(cx: &InstallContext) -> PathBuf {
+    cx.data_dir
         .canonicalize()
-        .unwrap_or_else(|_| paths.profile.clone())
+        .unwrap_or_else(|_| cx.data_dir.clone())
         .join(FOLDER)
 }
 
@@ -109,14 +115,14 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn read(paths: &Paths, mcp_url: &str) -> Result<Self, Failure> {
-        let source = paths.profile.join(SOURCE);
+    fn read(cx: &InstallContext, mcp_url: &str) -> Result<Self, InstallFailure> {
+        let source = cx.data_dir.join(SOURCE);
         let mut files = Vec::with_capacity(STATIC.len() + 1);
         for path in STATIC {
             let mut bytes = Vec::new();
             let file = source.join(path);
-            open_regular(&file, &bundle::REGULAR)
-                .map_err(bundle::refused_file(&file))?
+            open_regular(&file, &REGULAR)
+                .map_err(refused_file(&file))?
                 .0
                 .take(FILE_LIMIT + 1)
                 .read_to_end(&mut bytes)?;
@@ -132,7 +138,7 @@ impl Wanted {
         let version = version(&manifest.1)?;
         // Codex runs the helper through a shell once per connection, so the command is one
         // string, quoted as the hook commands are.
-        let helper = format!("{}mcp-headers", codex_hook::own_prefix(paths)?);
+        let helper = format!("{}mcp-headers", hooks::own_prefix(cx)?);
         let mut servers = serde_json::Map::new();
         servers.insert(
             MCP_SERVER.to_owned(),
@@ -143,7 +149,7 @@ impl Wanted {
         mcp.push(b'\n');
         files.push(("plugins/reviewq/.mcp.json", mcp));
         let mut digest = Sha256::new();
-        digest.update(paths.codex_home.as_os_str().as_encoded_bytes());
+        digest.update(cx.agent_home.as_os_str().as_encoded_bytes());
         for (path, bytes) in &files {
             for part in [path.as_bytes(), bytes] {
                 digest.update((part.len() as u64).to_be_bytes());
@@ -170,19 +176,19 @@ impl Wanted {
     /// Replaces `folder` with this marketplace and `stamp`. It is assembled beside it first and
     /// swapped in whole, so no file of an earlier one stays behind, and the stamp goes in with
     /// it, so no crash leaves the folder without the record of the homes to clear.
-    fn write(&self, folder: &Path, stamp: &Stamp) -> Result<(), Failure> {
-        let parent = paths::parent(folder)?;
+    fn write(&self, folder: &Path, stamp: &Stamp) -> Result<(), InstallFailure> {
+        let directory = parent(folder)?;
         let stage = tempfile::Builder::new()
             .prefix(".reviewq-stage-codex-")
-            .tempdir_in(parent)?;
+            .tempdir_in(directory)?;
         for (path, bytes) in &self.files {
             let file = stage.path().join(path);
-            paths::ensure_dir(paths::parent(&file)?, false)?;
+            ensure_dir(parent(&file)?, false)?;
             write_atomic(&file, bytes, false)?;
         }
         stamp.write(stage.path())?;
         let assembled = stage.path();
-        if paths::exists(folder)? {
+        if exists(folder)? {
             rustix::fs::renameat_with(
                 rustix::fs::CWD,
                 assembled,
@@ -195,12 +201,12 @@ impl Wanted {
         }
         // The stage now holds the earlier marketplace, which goes with it.
         drop(stage);
-        paths::sync(parent)
+        sync(directory)
     }
 }
 
 /// The plugin's version, which packaging stamps into its manifest.
-fn version(manifest: &[u8]) -> Result<String, Failure> {
+fn version(manifest: &[u8]) -> Result<String, InstallFailure> {
     #[derive(Deserialize)]
     struct Manifest {
         name: String,
@@ -238,7 +244,7 @@ enum Listing {
 /// The Codex executable and the Codex home its plugin commands work in.
 struct Codex<'a> {
     executable: &'a Path,
-    paths: &'a Paths,
+    cx: &'a InstallContext,
     home: &'a Path,
 }
 
@@ -259,7 +265,7 @@ fn entry<T: serde::de::DeserializeOwned>(
     entries: Vec<Value>,
     key: &str,
     name: &str,
-) -> Result<Option<T>, Failure> {
+) -> Result<Option<T>, InstallFailure> {
     own(entries, key, name)
         .map_err(|error| format!("Codex lists {name} in a way ReviewQ cannot read: {error}").into())
 }
@@ -292,31 +298,31 @@ impl Plugin {
 }
 
 /// ReviewQ's plugin among the installed ones of Codex's JSON plugin list `listed`.
-fn listed_plugin(listed: &str) -> Result<Option<Plugin>, Failure> {
+fn listed_plugin(listed: &str) -> Result<Option<Plugin>, InstallFailure> {
     let installed =
         entries(listed, "installed").ok_or("Codex's plugin list is not the JSON ReviewQ reads.")?;
     entry(installed, "pluginId", PLUGIN)
 }
 
 impl Codex<'_> {
-    async fn call(&self, args: &[&str]) -> Result<TextOutput, Failure> {
+    async fn call(&self, args: &[&str]) -> Result<TextOutput, InstallFailure> {
         let mut command = Command::new(self.executable);
         command
             .args(args)
-            .current_dir(&self.paths.state)
+            .current_dir(&self.cx.state)
             .env("CODEX_HOME", self.home);
         Ok(run_command(command, true).await?)
     }
 
     /// Runs `args` and returns its output, or fails with Codex's own reason.
-    async fn must(&self, args: &[&str]) -> Result<String, Failure> {
+    async fn must(&self, args: &[&str]) -> Result<String, InstallFailure> {
         Ok(self.call(args).await?.checked(false)?.1)
     }
 
     /// What Codex says of its marketplace named `reviewq`, compared with ReviewQ's `folder`.
     /// When one of its marketplaces does not load, Codex lists none and names the failing ones
     /// on its error output.
-    async fn marketplace(&self, folder: &Path) -> Result<Listing, Failure> {
+    async fn marketplace(&self, folder: &Path) -> Result<Listing, InstallFailure> {
         let listed = self
             .call(&["plugin", "marketplace", "list", "--json"])
             .await?;
@@ -353,7 +359,7 @@ impl Codex<'_> {
     /// Removes ReviewQ's plugin and the marketplace named `reviewq` from Codex. Both are tried
     /// and every failure is named: when the marketplace does not load, Codex lists no plugin,
     /// and a plugin removal that fails must not keep the marketplace there.
-    async fn forget(&self) -> Result<(), Failure> {
+    async fn forget(&self) -> Result<(), InstallFailure> {
         let plugin = self.must(&["plugin", "remove", PLUGIN]).await;
         let marketplace = self
             .must(&["plugin", "marketplace", "remove", MARKETPLACE])
@@ -376,7 +382,7 @@ impl Codex<'_> {
     /// full list also reads its remote marketplace catalog and can wait on it past ReviewQ's
     /// limit, which naming a local marketplace skips. Every Codex that lists plugins as JSON
     /// also takes `--marketplace`, so there is no full list to fall back to.
-    async fn plugin(&self) -> Result<Option<Plugin>, Failure> {
+    async fn plugin(&self) -> Result<Option<Plugin>, InstallFailure> {
         let listed = self
             .must(&["plugin", "list", "--json", "--marketplace", MARKETPLACE])
             .await?;
@@ -392,15 +398,16 @@ impl Codex<'_> {
 /// before, when that home changed. Fails, changing nothing in Codex, when Codex already has
 /// another marketplace by ReviewQ's name.
 pub(super) async fn install(
-    paths: &Paths,
+    cx: &InstallContext,
     executable: &Path,
     mcp_url: &str,
-) -> Result<Installed, Failure> {
-    let folder = real_folder(paths);
-    let home = &paths.codex_home;
+    printed: &mut Vec<(Stream, String)>,
+) -> Result<Installed, InstallFailure> {
+    let folder = real_folder(cx);
+    let home = &cx.agent_home;
     let codex = Codex {
         executable,
-        paths,
+        cx,
         home,
     };
     // A record that does not load, such as one an earlier profile or an uninstall that could
@@ -427,11 +434,11 @@ pub(super) async fn install(
     // from this home.
     let mut uncleared = Vec::new();
     for earlier in earlier_homes(&folder, home) {
-        if !retired(paths, Some(executable), &earlier, &folder).await {
+        if !retired(cx, Some(executable), &earlier, &folder, printed).await {
             uncleared.push(earlier);
         }
     }
-    let wanted = Wanted::read(paths, mcp_url)?;
+    let wanted = Wanted::read(cx, mcp_url)?;
     let mut stamp = Stamp {
         home: home.clone(),
         uncleared,
@@ -463,15 +470,21 @@ pub(super) async fn install(
 /// Codex no longer has it, as after a reset of the Codex home or a `codex plugin remove`. Run
 /// by the installed service after it started; it looks first without the installation lock.
 /// It only logs what fails.
-pub(crate) async fn repair_after_start(paths: Paths, executable: PathBuf, mcp_url: String) {
-    let folder = real_folder(&paths);
+pub(super) async fn repair_after_start(
+    cx: InstallContext,
+    executable: PathBuf,
+    mcp_url: String,
+    lock: &dyn InstallLock,
+) {
+    let folder = real_folder(&cx);
     let codex = Codex {
         executable: &executable,
-        paths: &paths,
-        home: &paths.codex_home,
+        cx: &cx,
+        home: &cx.agent_home,
     };
+    let mut printed = Vec::new();
     let repaired = async {
-        let wanted = Wanted::read(&paths, &mcp_url)?;
+        let wanted = Wanted::read(&cx, &mcp_url)?;
         let recorded = wanted.installed(&folder);
         // Codex is asked once, since its home can lose the plugin without ReviewQ's record
         // knowing. A list that fails leaves the answer to the install, which names it.
@@ -481,21 +494,27 @@ pub(crate) async fn repair_after_start(paths: Paths, executable: PathBuf, mcp_ur
         {
             return Ok(());
         }
-        let Some(_lock) = paths.lock_after_start().await? else {
+        let Some(_lock) = lock.lock_after_start().await? else {
             return Ok(());
         };
         // An install that held the lock may have finished what this start found undone.
-        if !recorded && Wanted::read(&paths, &mcp_url)?.installed(&folder) {
+        if !recorded && Wanted::read(&cx, &mcp_url)?.installed(&folder) {
             return Ok(());
         }
-        if let Installed::Unsupported = install(&paths, &executable, &mcp_url).await? {
-            eprintln!(
-                "This Codex has no plugin commands, so ReviewQ's tools are not in Codex. Update Codex and restart ReviewQ."
-            );
+        let installed = install(&cx, &executable, &mcp_url, &mut printed).await;
+        if let Installed::Unsupported = installed? {
+            printed.push((
+                Stream::Err,
+                "This Codex has no plugin commands, so ReviewQ's tools are not in Codex. Update Codex and restart ReviewQ.".to_owned(),
+            ));
         }
-        Ok::<_, Failure>(())
+        Ok::<_, InstallFailure>(())
     };
-    if let Err(error) = repaired.await {
+    let repaired = repaired.await;
+    for (_, line) in printed {
+        eprintln!("{line}");
+    }
+    if let Err(error) = repaired {
         eprintln!("ReviewQ could not repair its Codex plugin: {error}");
     }
 }
@@ -505,29 +524,42 @@ pub(crate) async fn repair_after_start(paths: Paths, executable: PathBuf, mcp_ur
 /// found. When Codex cannot be asked, or refuses, the uninstall goes on: the folder still goes,
 /// and one line says what failed or gives the commands that remove what may remain in Codex;
 /// the next install replaces a record left that way.
-pub(super) async fn remove(paths: &Paths, executable: Option<&Path>) -> Result<(), Failure> {
-    let folder = real_folder(paths);
-    let earlier = earlier_homes(&folder, &paths.codex_home);
-    for home in std::iter::once(&paths.codex_home).chain(&earlier) {
-        retired(paths, executable, home, &folder).await;
+pub(super) async fn remove(
+    cx: &InstallContext,
+    executable: Option<&Path>,
+    printed: &mut Vec<(Stream, String)>,
+) -> Result<(), InstallFailure> {
+    let folder = real_folder(cx);
+    let earlier = earlier_homes(&folder, &cx.agent_home);
+    for home in std::iter::once(&cx.agent_home).chain(&earlier) {
+        retired(cx, executable, home, &folder, printed).await;
     }
-    if paths::exists(&folder)? {
+    if exists(&folder)? {
         fs::remove_dir_all(&folder)?;
-        paths::sync(&paths.profile)?;
+        sync(&cx.data_dir)?;
     }
     Ok(())
 }
 
 /// Runs `retire` for a caller that goes on without it, saying what failed. Returns whether
 /// Codex was asked and did it.
-async fn retired(paths: &Paths, executable: Option<&Path>, home: &Path, folder: &Path) -> bool {
-    retire(paths, executable, home, folder)
+async fn retired(
+    cx: &InstallContext,
+    executable: Option<&Path>,
+    home: &Path,
+    folder: &Path,
+    printed: &mut Vec<(Stream, String)>,
+) -> bool {
+    retire(cx, executable, home, folder, printed)
         .await
         .unwrap_or_else(|error| {
-            eprintln!(
-                "ReviewQ could not remove its Codex plugin from {}: {error}",
-                home.display()
-            );
+            printed.push((
+                Stream::Err,
+                format!(
+                    "ReviewQ could not remove its Codex plugin from {}: {error}",
+                    home.display()
+                ),
+            ));
             false
         })
 }
@@ -537,14 +569,15 @@ async fn retired(paths: &Paths, executable: Option<&Path>, home: &Path, folder: 
 /// stay. Returns whether Codex could be asked; when it cannot while the folder is there, one
 /// line says what to remove.
 async fn retire(
-    paths: &Paths,
+    cx: &InstallContext,
     executable: Option<&Path>,
     home: &Path,
     folder: &Path,
-) -> Result<bool, Failure> {
+    printed: &mut Vec<(Stream, String)>,
+) -> Result<bool, InstallFailure> {
     let codex = executable.map(|executable| Codex {
         executable,
-        paths,
+        cx,
         home,
     });
     let listing = match &codex {
@@ -562,16 +595,19 @@ async fn retire(
             codex.must(&["plugin", "remove", PLUGIN]).await?;
         }
         (_, Ok(Listing::Other(_))) => {}
-        (_, listing) if paths::exists(folder)? => {
+        (_, listing) if exists(folder)? => {
             asked = false;
             let reason = listing
                 .err()
                 .map(|error| format!(" ({error})"))
                 .unwrap_or_default();
-            eprintln!(
-                "ReviewQ could not ask Codex to remove its {PLUGIN} plugin from {}{reason}. Remove it and the {MARKETPLACE} marketplace there with `codex plugin remove {PLUGIN}` and `codex plugin marketplace remove {MARKETPLACE}`.",
-                home.display()
-            );
+            printed.push((
+                Stream::Err,
+                format!(
+                    "ReviewQ could not ask Codex to remove its {PLUGIN} plugin from {}{reason}. Remove it and the {MARKETPLACE} marketplace there with `codex plugin remove {PLUGIN}` and `codex plugin marketplace remove {MARKETPLACE}`.",
+                    home.display()
+                ),
+            ));
         }
         _ => {}
     }

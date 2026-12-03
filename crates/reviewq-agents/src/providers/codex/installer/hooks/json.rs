@@ -3,12 +3,13 @@
 
 use std::ops::Range;
 
+use reviewq_core::providers::agents::installer::InstallFailure;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::json_edit::{self, Field};
+use crate::providers::codex::installer::json_edit::{self, Field};
 
-use super::{Event, Failure, TIMEOUT_SECONDS};
+use super::{Event, TIMEOUT_SECONDS};
 
 const CHANGED: &str = "The Codex hook has changed. ReviewQ preserved the current hooks.";
 const INVALID: &str = "Expected a Codex hooks object whose Stop and SessionStart are arrays.";
@@ -92,7 +93,7 @@ pub(super) fn plan(
     bytes: Option<&[u8]>,
     event: Event,
     command: &str,
-) -> Result<Option<Added>, Failure> {
+) -> Result<Option<Added>, InstallFailure> {
     let Some(bytes) = bytes else {
         return Ok(Some(Added::Document));
     };
@@ -113,7 +114,7 @@ pub(super) fn install(
     command: &str,
     added: Added,
     applied: bool,
-) -> Result<Change, Failure> {
+) -> Result<Change, InstallFailure> {
     let group = serde_json::to_vec(&group(event, command))?;
     let Some(bytes) = bytes else {
         return if added == Added::Document && !applied {
@@ -156,7 +157,7 @@ pub(super) fn remove(
     event: Event,
     command: &str,
     added: Added,
-) -> Result<Change, Failure> {
+) -> Result<Change, InstallFailure> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
@@ -220,7 +221,7 @@ pub(super) fn sweep(
     bytes: Option<&[u8]>,
     prefix: &str,
     keep: Option<&str>,
-) -> Result<(Change, bool), Failure> {
+) -> Result<(Change, bool), InstallFailure> {
     let Some(bytes) = bytes else {
         return Ok((None, false));
     };
@@ -270,7 +271,7 @@ pub(super) fn sweep(
     Ok((Some(Some(next)), mixed))
 }
 
-fn position(source: &str, event: Event) -> Result<Position, Failure> {
+fn position(source: &str, event: Event) -> Result<Position, InstallFailure> {
     match json_edit::locate(source, event.path())? {
         Some((Field::Present { value, remove }, _)) if source.as_bytes()[value.start] == b'[' => {
             Ok(Position::Present {
@@ -287,7 +288,7 @@ fn position(source: &str, event: Event) -> Result<Position, Failure> {
     }
 }
 
-fn items(source: &str, array: usize) -> Result<Vec<Range<usize>>, Failure> {
+fn items(source: &str, array: usize) -> Result<Vec<Range<usize>>, InstallFailure> {
     let mut entries = Vec::new();
     let mut start = json_edit::skip_whitespace(source, array + 1);
     while source.as_bytes()[start] != b']' {
@@ -308,7 +309,7 @@ fn owned(
     items: &[Range<usize>],
     event: Event,
     command: &str,
-) -> Result<Option<usize>, Failure> {
+) -> Result<Option<usize>, InstallFailure> {
     let mut owned = None;
     let expected = group_value(event, command);
     for (index, range) in items.iter().enumerate() {

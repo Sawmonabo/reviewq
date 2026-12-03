@@ -1,22 +1,22 @@
 use std::fs;
 use std::path::Path;
 
+use reviewq_core::providers::agents::installer::files::{
+    conflict, exists, read_json, sync, write_json,
+};
 use reviewq_transport::{BridgeDescriptor, ServiceEndpoint};
 
-use super::{
-    Failure,
-    paths::{self, Paths},
-};
+use super::{Failure, paths::Paths};
 
 const LOCATOR: &str = "bridge.json";
 
 pub(super) fn check(paths: &Paths, owned_installation: bool) -> Result<(), Failure> {
     let path = paths.config.join(LOCATOR);
-    if let Some(saved) = paths::read_json::<BridgeDescriptor>(&path)?
+    if let Some(saved) = read_json::<BridgeDescriptor>(&path)?
         && (!owned_installation
             || saved.installation_id != crate::runtime::profile_id(&paths.profile))
     {
-        return Err(paths::conflict(&path));
+        return Err(conflict(&path));
     }
     Ok(())
 }
@@ -24,9 +24,9 @@ pub(super) fn check(paths: &Paths, owned_installation: bool) -> Result<(), Failu
 pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
     check(paths, true)?;
     let path = paths.config.join(LOCATOR);
-    if paths::exists(&path)? {
+    if exists(&path)? {
         fs::remove_file(path)?;
-        paths::sync(&paths.config)?;
+        sync(&paths.config)?;
     }
     Ok(())
 }
@@ -34,18 +34,18 @@ pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
 pub(crate) fn publish(endpoint: &ServiceEndpoint) -> Result<(), Failure> {
     let paths = Paths::resolve()?;
     check(&paths, true)?;
-    paths::write_json(&paths.config.join(LOCATOR), &endpoint.bridge_descriptor())
+    write_json(&paths.config.join(LOCATOR), &endpoint.bridge_descriptor())
 }
 
 pub(crate) fn clear(endpoint: &ServiceEndpoint) -> Result<(), Failure> {
     let paths = Paths::resolve()?;
     let path = paths.config.join(LOCATOR);
-    if let Some(saved) = paths::read_json::<BridgeDescriptor>(&path)? {
+    if let Some(saved) = read_json::<BridgeDescriptor>(&path)? {
         if saved != endpoint.bridge_descriptor() {
-            return Err(paths::conflict(&path));
+            return Err(conflict(&path));
         }
         fs::remove_file(path)?;
-        paths::sync(&paths.config)?;
+        sync(&paths.config)?;
     }
     Ok(())
 }
@@ -56,8 +56,7 @@ pub(crate) fn verify(profile: &Path, endpoint: &ServiceEndpoint) -> Result<(), F
         return Ok(());
     }
     let path = paths.config.join(LOCATOR);
-    if paths::read_json::<BridgeDescriptor>(&path)?.as_ref() != Some(&endpoint.bridge_descriptor())
-    {
+    if read_json::<BridgeDescriptor>(&path)?.as_ref() != Some(&endpoint.bridge_descriptor()) {
         return Err(format!(
             "The native bridge does not match the active service at {}.",
             path.display()

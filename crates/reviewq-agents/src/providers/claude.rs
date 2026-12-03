@@ -18,6 +18,7 @@ use tokio::sync::Semaphore;
 pub mod cli;
 pub mod commands;
 pub mod descriptor;
+mod installer;
 pub mod jobs;
 pub mod provider;
 pub mod questions;
@@ -26,6 +27,7 @@ pub mod transcript;
 
 pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {
     descriptor: &descriptor::DESCRIPTOR,
+    installer: &installer::INSTALLER,
     // No Claude Code command asks for the session it runs in.
     current_session: None,
 };

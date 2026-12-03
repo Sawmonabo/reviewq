@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use reviewq_core::providers::agents::installer::files::{conflict, read_json, sync, write_json};
+use reviewq_core::providers::agents::installer::{InstallContext, InstallFailure};
 use serde::{Deserialize, Serialize};
 
-use super::{Failure, Paths, paths};
+use super::config_file::{self, Existing, Replacement, read};
 
 mod json;
-mod profile_config;
-use profile_config::{Existing, Replacement, read};
 
 const TIMEOUT_SECONDS: u32 = 5;
 pub(super) const OWNERSHIP: &str = "codex-hooks.json";
@@ -82,7 +82,7 @@ pub(super) enum Reconciled {
     /// refusal, and every other entry was reconciled.
     Kept {
         files: Vec<PathBuf>,
-        reason: Failure,
+        reason: InstallFailure,
     },
 }
 
@@ -104,22 +104,25 @@ pub(super) enum Reconciled {
 /// cleared without a record, which leaves the record for the next run. Fails when the
 /// ownership file cannot be written or a wanted entry cannot be installed; installation stops
 /// at the first entry it cannot write.
-pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Failure> {
-    let sidecar = paths.state.join(OWNERSHIP);
-    let hooks = paths.codex_home.join("hooks.json");
+pub(super) fn reconcile(
+    cx: &InstallContext,
+    has_codex: bool,
+) -> Result<Reconciled, InstallFailure> {
+    let sidecar = cx.state.join(OWNERSHIP);
+    let hooks = cx.agent_home.join("hooks.json");
     let wanted = if has_codex {
-        Some((hooks.clone(), command(paths)?))
+        Some((hooks.clone(), command(cx)?))
     } else {
         None
     };
     let mut kept = Vec::new();
     let mut retire_error = None;
-    let record = paths::read_json::<Vec<Registration>>(&sidecar);
+    let record = read_json::<Vec<Registration>>(&sidecar);
     let mut owned = if let Ok(Some(owned)) = record {
         owned
     } else {
         let keep = wanted.as_ref().map(|(_, command)| command.as_str());
-        match own_prefix(paths).and_then(|prefix| sweep(&hooks, &prefix, keep)) {
+        match own_prefix(cx).and_then(|prefix| sweep(&hooks, &prefix, keep)) {
             Ok(false) => {}
             Ok(true) => {
                 kept.push(hooks.clone());
@@ -134,7 +137,7 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
         }
         if record.is_err() {
             fs::remove_file(&sidecar)?;
-            paths::sync(&paths.state)?;
+            sync(&cx.state)?;
         }
         Vec::new()
     };
@@ -164,10 +167,10 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
     if owned.len() != original_count {
         if owned.is_empty() {
             fs::remove_file(&sidecar)?;
-            remove_service_note(paths)?;
-            paths::sync(&paths.state)?;
+            remove_service_note(&cx.state)?;
+            sync(&cx.state)?;
         } else {
-            paths::write_json(&sidecar, &owned)?;
+            write_json(&sidecar, &owned)?;
         }
     }
     if let Some((path, command)) = &wanted {
@@ -181,7 +184,7 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
                 (Some(index), None) => index,
                 (Some(index), Some(hook)) => {
                     owned[index] = hook;
-                    paths::write_json(&sidecar, &owned)?;
+                    write_json(&sidecar, &owned)?;
                     index
                 }
                 (None, missing) => {
@@ -193,7 +196,7 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
                         applied: true,
                         trusted_at: None,
                     }));
-                    paths::write_json(&sidecar, &owned)?;
+                    write_json(&sidecar, &owned)?;
                     owned.len() - 1
                 }
             };
@@ -201,7 +204,7 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
             hook.install()?;
             if !hook.applied {
                 hook.applied = true;
-                paths::write_json(&sidecar, &owned)?;
+                write_json(&sidecar, &owned)?;
             }
         }
     }
@@ -218,9 +221,9 @@ pub(super) fn reconcile(paths: &Paths, has_codex: bool) -> Result<Reconciled, Fa
 /// entry it owns. An entry keeps a later time it already holds, so a note that arrives late
 /// never moves the time back, unless that time is later than now. The caller holds the
 /// installation lock.
-pub(super) fn note_trusted(paths: &Paths, at: SystemTime) -> Result<(), Failure> {
-    let sidecar = paths.state.join(OWNERSHIP);
-    let Some(mut owned) = paths::read_json::<Vec<Registration>>(&sidecar)? else {
+pub(super) fn note_trusted(state: &Path, at: SystemTime) -> Result<(), InstallFailure> {
+    let sidecar = state.join(OWNERSHIP);
+    let Some(mut owned) = read_json::<Vec<Registration>>(&sidecar)? else {
         return Ok(());
     };
     let millis = u64::try_from(at.duration_since(UNIX_EPOCH)?.as_millis())?;
@@ -229,20 +232,20 @@ pub(super) fn note_trusted(paths: &Paths, at: SystemTime) -> Result<(), Failure>
             hook.trusted_at = Some(millis);
         }
     }
-    paths::write_json(&sidecar, &owned)
+    write_json(&sidecar, &owned)
 }
 
 /// When ReviewQ last wrote Codex's trust in its hooks: the latest time the record, the
 /// service's note or `noted`, the note this service is still writing, holds. `None` when none
 /// holds one or the record cannot be read. A time later than now was taken while the clock ran
 /// ahead and is left out, so it never stands for every later write.
-fn trusted_at(paths: &Paths, noted: Option<u64>) -> Option<SystemTime> {
-    let owned = paths::read_json::<Vec<Registration>>(&paths.state.join(OWNERSHIP)).ok()??;
+fn trusted_at(state: &Path, noted: Option<u64>) -> Option<SystemTime> {
+    let owned = read_json::<Vec<Registration>>(&state.join(OWNERSHIP)).ok()??;
     let now = now_millis()?;
     let millis = owned
         .iter()
         .filter_map(|hook| hook.trusted_at)
-        .chain(service_note(paths))
+        .chain(service_note(state))
         .chain(noted)
         .filter(|&millis| millis <= now)
         .max()?;
@@ -263,13 +266,13 @@ fn replaces(stored: Option<u64>, millis: u64) -> bool {
 }
 
 /// The latest trust time the service noted, in milliseconds since the Unix epoch.
-fn service_note(paths: &Paths) -> Option<u64> {
-    paths::read_json::<u64>(&paths.state.join(SERVICE_NOTE)).ok()?
+fn service_note(state: &Path) -> Option<u64> {
+    read_json::<u64>(&state.join(SERVICE_NOTE)).ok()?
 }
 
 /// Removes the service's note with the last hook ReviewQ owned.
-fn remove_service_note(paths: &Paths) -> Result<(), Failure> {
-    match fs::remove_file(paths.state.join(SERVICE_NOTE)) {
+fn remove_service_note(state: &Path) -> Result<(), InstallFailure> {
+    match fs::remove_file(state.join(SERVICE_NOTE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         removed => Ok(removed?),
     }
@@ -282,14 +285,15 @@ fn remove_service_note(paths: &Paths) -> Result<(), Failure> {
 /// while ReviewQ owns hooks: removing the last of them removes it too. Called on the
 /// service's async threads, the writer hands the file's write and sync to a blocking thread,
 /// and the reader counts the latest time noted at once, before that write lands.
-pub(crate) fn trust_record(
-    paths: Paths,
+pub fn trust_record(
+    cx: &InstallContext,
 ) -> (
     impl Fn() -> Option<SystemTime> + Send + Sync + 'static,
     impl Fn(SystemTime) + Send + Sync + 'static,
 ) {
+    let state = cx.state.clone();
     let latest = Arc::new(AtomicU64::new(0));
-    let (reader, noted) = (paths.clone(), latest.clone());
+    let (reader, noted) = (state.clone(), latest.clone());
     let read = move || {
         let noted = noted.load(Ordering::Acquire);
         trusted_at(&reader, (noted != 0).then_some(noted))
@@ -308,13 +312,13 @@ pub(crate) fn trust_record(
         let _ = latest.try_update(Ordering::AcqRel, Ordering::Acquire, |noted| {
             replaces((noted != 0).then_some(noted), millis).then_some(millis)
         });
-        let (paths, writing) = (paths.clone(), writing.clone());
+        let (state, writing) = (state.clone(), writing.clone());
         let write = move || {
             let Ok(_writing) = writing.lock() else { return };
-            if !replaces(service_note(&paths), millis) {
+            if !replaces(service_note(&state), millis) {
                 return;
             }
-            let _ = paths::write_json(&paths.state.join(SERVICE_NOTE), &millis);
+            let _ = write_json(&state.join(SERVICE_NOTE), &millis);
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => drop(runtime.spawn_blocking(write)),
@@ -327,24 +331,24 @@ pub(crate) fn trust_record(
 /// The installed launcher running `internal codex-hook` for the installed profile. `|| :`
 /// keeps a missing or older launcher from exiting 2, which Codex reads as a block; stdout
 /// stays the hook's answer.
-pub(super) fn command(paths: &Paths) -> Result<String, Failure> {
-    Ok(format!("{}codex-hook || :", own_prefix(paths)?))
+pub(super) fn command(cx: &InstallContext) -> Result<String, InstallFailure> {
+    Ok(format!("{}codex-hook || :", own_prefix(cx)?))
 }
 
 /// How every hook command of this installation starts, in any release: the installed
 /// launcher running an internal command for the installed profile. The Codex plugin's header
 /// helper starts the same way.
-pub(super) fn own_prefix(paths: &Paths) -> Result<String, Failure> {
+pub(super) fn own_prefix(cx: &InstallContext) -> Result<String, InstallFailure> {
     Ok(format!(
         "{} --profile {} internal ",
-        shell_path(&paths.launcher)?,
-        shell_path(&paths.profile)?,
+        shell_path(&cx.launcher)?,
+        shell_path(&cx.data_dir)?,
     ))
 }
 
 /// Removes the groups of `hooks` that run only commands starting with `prefix`, except one
 /// that runs `keep`. Returns whether a group that runs one beside other hooks was left.
-fn sweep(hooks: &Path, prefix: &str, keep: Option<&str>) -> Result<bool, Failure> {
+fn sweep(hooks: &Path, prefix: &str, keep: Option<&str>) -> Result<bool, InstallFailure> {
     let mut mixed = false;
     rewrite(hooks, |bytes| {
         let (change, left) = json::sweep(bytes, prefix, keep)?;
@@ -358,9 +362,9 @@ fn sweep(hooks: &Path, prefix: &str, keep: Option<&str>) -> Result<bool, Failure
 /// the Codex home it belongs in is there.
 fn rewrite(
     hooks: &Path,
-    mut change: impl FnMut(Option<&[u8]>) -> Result<json::Change, Failure>,
-) -> Result<bool, Failure> {
-    let replaced = profile_config::replace(hooks, |before| {
+    mut change: impl FnMut(Option<&[u8]>) -> Result<json::Change, InstallFailure>,
+) -> Result<bool, InstallFailure> {
+    let replaced = config_file::replace(hooks, |before| {
         let change = change(before.map(|file| file.bytes.as_slice()))?;
         Ok(change.map(|change| {
             change.map(|bytes| Existing {
@@ -374,14 +378,14 @@ fn rewrite(
         Replacement::Missing => Ok(false),
         Replacement::Replaced { verified } => {
             verified?;
-            profile_config::sync_parent(hooks)?;
+            config_file::sync_parent(hooks)?;
             Ok(true)
         }
     }
 }
 
 impl Registration {
-    fn plan(path: &Path, event: Event, command: &str) -> Result<Option<Self>, Failure> {
+    fn plan(path: &Path, event: Event, command: &str) -> Result<Option<Self>, InstallFailure> {
         let file = read(path)?;
         let bytes = file.as_ref().map(|file| file.bytes.as_slice());
         let plan = json::plan(bytes, event, command)?;
@@ -395,15 +399,15 @@ impl Registration {
         }))
     }
 
-    fn install(&self) -> Result<(), Failure> {
+    fn install(&self) -> Result<(), InstallFailure> {
         self.edit(true)
     }
 
-    fn remove(&self) -> Result<(), Failure> {
+    fn remove(&self) -> Result<(), InstallFailure> {
         self.edit(false)
     }
 
-    fn edit(&self, installing: bool) -> Result<(), Failure> {
+    fn edit(&self, installing: bool) -> Result<(), InstallFailure> {
         let present = rewrite(&self.path, |bytes| {
             if installing {
                 json::install(bytes, self.event, &self.command, self.added, self.applied)
@@ -412,13 +416,13 @@ impl Registration {
             }
         })?;
         if installing && !present {
-            return Err(paths::conflict(&self.path));
+            return Err(conflict(&self.path));
         }
         Ok(())
     }
 }
 
-fn shell_path(path: &Path) -> Result<String, Failure> {
+fn shell_path(path: &Path) -> Result<String, InstallFailure> {
     let path = path
         .to_str()
         .filter(|value| !value.chars().any(char::is_control))
@@ -433,25 +437,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hook_lifecycle_keeps_other_entries_modes_and_trust_slots() -> Result<(), Failure> {
+    fn hook_lifecycle_keeps_other_entries_modes_and_trust_slots() -> Result<(), InstallFailure> {
         let temp = tempfile::tempdir()?;
         let home = temp.path().canonicalize()?;
         let codex_home = home.join("codex home's");
         fs::create_dir(&codex_home)?;
-        let paths = Paths {
-            home: home.clone(),
-            profile: home.join("profile"),
-            config_home: home.clone(),
-            state_home: home.clone(),
-            config: home.join("config"),
-            state: home.join("state"),
+        let paths = InstallContext {
+            data_dir: home.join("profile"),
             launcher: home.join("reviewq dir's/reviewq"),
-            unit: home.join("reviewq.service"),
-            start_socket: home.join("reviewq-start.socket"),
-            start_door: home.join("reviewq-start@.service"),
-            codex_home: codex_home.clone(),
-            claude_home: home.join("claude"),
-            claude_home_is_explicit: false,
+            state: home.join("state"),
+            config: home.join("config"),
+            user_home: home.clone(),
+            agent_home: codex_home.clone(),
+            agent_home_is_explicit: true,
+            agent_command: None,
+            bundle_root: None,
+            mcp_url: None,
+            daemon: None,
         };
         let file = codex_home.join("hooks.json");
         let config = codex_home.join("config.toml");
@@ -487,7 +489,7 @@ mod tests {
         assert!(!command.contains('>') && command.ends_with(" internal codex-hook || :"));
         assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(&sidecar)?.permissions().mode() & 0o777, 0o600);
-        let owned = paths::read_json::<Vec<Registration>>(&sidecar)?.expect("hook ownership");
+        let owned = read_json::<Vec<Registration>>(&sidecar)?.expect("hook ownership");
         assert_eq!(
             owned
                 .iter()
@@ -496,24 +498,26 @@ mod tests {
             [(Event::Stop, true), (Event::SessionStart, true)]
         );
         // The trust time an approval records survives a reconcile that changes nothing.
-        assert_eq!(trusted_at(&paths, None), None);
+        assert_eq!(trusted_at(&paths.state, None), None);
         let approved = UNIX_EPOCH + Duration::from_millis(1_795_852_133_147);
-        note_trusted(&paths, approved)?;
+        note_trusted(&paths.state, approved)?;
         reconcile(&paths, true)?;
         assert_eq!(fs::read(&file)?, created);
-        assert_eq!(trusted_at(&paths, None), Some(approved));
+        assert_eq!(trusted_at(&paths.state, None), Some(approved));
         // A late note of an earlier write never moves the time back. The service's note while
         // an install holds the lock, about to stop that service, counts at once, and goes
         // with the last hook.
-        note_trusted(&paths, approved - Duration::from_secs(60))?;
-        assert_eq!(trusted_at(&paths, None), Some(approved));
+        note_trusted(&paths.state, approved - Duration::from_secs(60))?;
+        assert_eq!(trusted_at(&paths.state, None), Some(approved));
         fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700))?;
         let later = approved + Duration::from_secs(60);
-        let (_, note) = trust_record(paths.clone());
-        let held = paths.lock()?;
+        let (_, note) = trust_record(&paths);
+        // The installation lock, as an install holds it.
+        let held = fs::File::create(paths.state.join("install.lock"))?;
+        held.lock()?;
         note(later);
         note(approved);
-        assert_eq!(trusted_at(&paths, None), Some(later));
+        assert_eq!(trusted_at(&paths.state, None), Some(later));
         drop(held);
         reconcile(&paths, false)?;
         assert!(!file.try_exists()? && !sidecar.try_exists()?);
@@ -528,7 +532,7 @@ mod tests {
         fs::write(&file, &original)?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640))?;
         reconcile(&paths, true)?;
-        let upgraded = Paths {
+        let upgraded = InstallContext {
             launcher: home.join("other/reviewq"),
             ..paths.clone()
         };
@@ -587,7 +591,7 @@ mod tests {
         let healed = fs::read_to_string(&file)?;
         assert!(healed.contains(&format!(r#""PreToolUse":[{{"hooks":[]}},{later}]"#)));
         assert!(healed.contains(&slots));
-        let installed = |text: &str| -> Result<bool, Failure> {
+        let installed = |text: &str| -> Result<bool, InstallFailure> {
             let doc: serde_json::Value = serde_json::from_str(text)?;
             Ok(
                 doc["hooks"]["Stop"][1]["hooks"][0]["command"] == upgraded_command
@@ -595,7 +599,7 @@ mod tests {
             )
         };
         assert!(installed(&healed)?);
-        let recorded = || paths::read_json::<Vec<Registration>>(&sidecar);
+        let recorded = || read_json::<Vec<Registration>>(&sidecar);
         assert_eq!(recorded()?.map(|owned| owned.len()), Some(2));
 
         // An entry removed behind ReviewQ's back comes back. Without a record, an entry that

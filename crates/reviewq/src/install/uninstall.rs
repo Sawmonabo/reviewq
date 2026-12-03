@@ -9,8 +9,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use data_encoding::HEXLOWER;
-use reviewq_agents::providers::codex::{HookRevocation, revoke_hooks};
 use reviewq_core::Core;
+use reviewq_core::providers::agents::installer::files::{
+    conflict, exists, parent, refused, sync, write_json,
+};
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;
@@ -19,10 +21,8 @@ use reviewq_utils::text::{clip, with_full_stop};
 use sha2::Digest;
 
 use super::{
-    Failure, Inventory, claude, codex_hook, codex_plugin, data, files, journal, load,
-    native_command,
-    paths::{self, Paths},
-    probe, refused, retention, start_door,
+    Failure, Inventory, Release, agents, data, files, journal, load, paths::Paths, probe,
+    retention, start_door,
 };
 use crate::runtime::agent_key;
 use crate::{runtime_settings, service};
@@ -38,27 +38,30 @@ pub(crate) struct Options {
 
 /// The checks an uninstall makes before it changes anything: no activation is pending, and
 /// while ReviewQ is installed its service unit on disk is the installed one and its start
-/// door files are ReviewQ's. Returns the install journal. Reads whether the unit overrides Claude's home into
-/// `paths`.
-async fn preflight(paths: &mut Paths) -> Result<Inventory, Failure> {
+/// door files are ReviewQ's. Returns the install journal, and each agent's context with the
+/// home the installed unit names.
+async fn preflight(paths: &Paths) -> Result<(Inventory, agents::Agents), Failure> {
     let inventory = load(paths)?;
     if inventory.pending.is_some() {
         return Err(refused(
             "Finish the interrupted activation before uninstalling.",
         ));
     }
+    let mut installed = None;
     if let Some(active) = &inventory.active {
         systemd::manager_version().await?;
         service::unit_location(paths).await?;
         if let Some(unit) = files::read_unit(&paths.unit)? {
             if HEXLOWER.encode(&sha2::Sha256::digest(&unit)) != active.unit {
-                return Err(paths::conflict(&paths.unit));
+                return Err(conflict(&paths.unit));
             }
-            paths.claude_home_is_explicit = service::unit_has_claude_override(&unit);
+            installed = Some(unit);
         }
         start_door::check(paths)?;
     }
-    Ok(inventory)
+    let settings = runtime_settings::Settings::load(&paths.profile, false).ok();
+    let contexts = agents::contexts(paths, installed.as_deref(), settings.as_ref(), None);
+    Ok((inventory, contexts))
 }
 
 /// The dashboard's uninstall. Makes the uninstall's checks, then starts `reviewq uninstall`
@@ -67,8 +70,7 @@ async fn preflight(paths: &mut Paths) -> Result<Inventory, Failure> {
 /// the job then waits for it. A `Refusal` is the sentence the page shows; any other failure
 /// is internal.
 pub(crate) async fn start_job(paths: &Paths, delete_data: bool) -> Result<(), Failure> {
-    let mut paths = paths.clone();
-    let inventory = preflight(&mut paths).await?;
+    let (inventory, contexts) = preflight(paths).await?;
     let store = inventory
         .store_id
         .filter(|_| inventory.active.is_some())
@@ -77,20 +79,21 @@ pub(crate) async fn start_job(paths: &Paths, delete_data: bool) -> Result<(), Fa
     if systemd::unit_state(&job).await?.1 {
         return Err(refused("An uninstall is already running."));
     }
-    let data_home = paths::parent(&paths.profile)?;
+    let data_home = parent(&paths.profile)?;
+    let settings = agents::unit_settings(&contexts);
     // Exactly the variables the installed unit sets.
     let mut environment = vec![
         ("HOME", paths.home.as_os_str()),
         ("XDG_DATA_HOME", data_home.as_os_str()),
         ("XDG_CONFIG_HOME", paths.config_home.as_os_str()),
         ("XDG_STATE_HOME", paths.state_home.as_os_str()),
-        ("CODEX_HOME", paths.codex_home.as_os_str()),
     ];
     let mut unset = Vec::new();
-    if paths.claude_home_is_explicit {
-        environment.push(("CLAUDE_CONFIG_DIR", paths.claude_home.as_os_str()));
-    } else {
-        unset.push("CLAUDE_CONFIG_DIR");
+    for (_, setting) in &settings {
+        match &setting.value {
+            Some(value) => environment.push((setting.key, value.as_os_str())),
+            None => unset.push(setting.key),
+        }
     }
     // The release's own binary: uninstall removes the `current` link, and Linux keeps a
     // running binary usable after its file is deleted.
@@ -127,12 +130,12 @@ struct Left {
 /// of it failed; entries kept by rule leave nothing to retry. The dashboard's job also says
 /// so in one desktop notification, as it does for a failure.
 pub(crate) async fn uninstall(options: Options) -> Result<(), Failure> {
-    let mut paths = Paths::resolve()?;
+    let paths = Paths::resolve()?;
     let lock = paths.lock()?;
     let job = options.expect_store.is_some();
     // A data deletion that stopped part way is finished even when not asked again.
     let delete_data = options.delete_data || load(&paths).is_ok_and(|record| record.deleting_data);
-    let mut left = match remove(&mut paths, &options).await {
+    let mut left = match remove(&paths, &options).await {
         Ok(left) => left,
         Err(error) => {
             let failure = failed(&paths, delete_data, error, job).await;
@@ -156,7 +159,7 @@ pub(crate) async fn uninstall(options: Options) -> Result<(), Failure> {
     }
     // Last of all, so nothing that waited for the lock runs while this uninstall still works.
     // `reviewq install` finishes an uninstall under a lock it keeps, so only this deletes it.
-    if delete_data && !paths::exists(&journal(&paths))? {
+    if delete_data && !exists(&journal(&paths))? {
         left.extend(report(data::Folders::installed(&paths).delete_lock(lock)));
     }
     if left.is_empty() {
@@ -175,22 +178,21 @@ pub(crate) async fn uninstall(options: Options) -> Result<(), Failure> {
 /// or the data deletion that was under way. What it leaves in place is reported and does not
 /// stop the install, which adopts a Windows identity left behind.
 pub(super) async fn finish(paths: &Paths) -> Result<(), Failure> {
-    let mut paths = paths.clone();
-    let deleting_data = load(&paths)?.deleting_data;
+    let deleting_data = load(paths)?.deleting_data;
     println!("Finishing the interrupted uninstall first.");
     let options = Options {
         delete_data: deleting_data,
         expect_store: None,
     };
-    remove(&mut paths, &options).await?;
+    remove(paths, &options).await?;
     Ok(())
 }
 
 /// Removes everything but the Windows identity, under the caller's installation lock, and
 /// returns what it left in place, each already reported with the reason. Resumes an
 /// interrupted removal or data deletion.
-async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failure> {
-    let mut inventory = preflight(paths).await?;
+async fn remove(paths: &Paths, options: &Options) -> Result<Vec<Left>, Failure> {
+    let (mut inventory, contexts) = preflight(paths).await?;
     if let Some(expected) = &options.expect_store
         && inventory.store_id.as_deref() != Some(expected)
     {
@@ -200,12 +202,11 @@ async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failu
         );
     }
     let Some(active) = inventory.active.clone() else {
-        let mut left = by_rule(&retire_codex_hooks(paths).await?);
-        retire_agent_tools(paths).await?;
+        let mut left = by_rule(&retire_agents(paths, &contexts, None).await?);
         if options.delete_data || inventory.deleting_data {
             left.extend(delete_data(paths, inventory.store_id.as_deref())?);
         } else if left.is_empty() {
-            if paths::exists(&paths.profile.join("reviewq.sqlite3"))? {
+            if exists(&paths.profile.join("reviewq.sqlite3"))? {
                 println!(
                     "ReviewQ is already removed. Retained data {}",
                     paths.profile.display()
@@ -224,7 +225,7 @@ async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failu
     if inventory.removal_stage.is_none() {
         inventory.removal_stage = Some(files::reserve_removal(paths)?);
         inventory.removing = true;
-        paths::write_json(&journal(paths), &inventory)?;
+        write_json(&journal(paths), &inventory)?;
     }
     if service::state().await?.1 {
         service::switch("stop").await?;
@@ -239,9 +240,7 @@ async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failu
     if probe(paths).await?.as_deref() != Some(expected.as_str()) {
         return Err("The installed profile's retained store is missing or changed.".into());
     }
-    let kept_hooks = retire_codex_hooks(paths).await?;
-    retire_agent_tools(paths).await?;
-    claude::remove(paths, &active).await?;
+    let kept_hooks = retire_agents(paths, &contexts, Some(&active)).await?;
     super::bridge::remove(paths)?;
     let removal = inventory
         .removal_stage
@@ -276,7 +275,7 @@ async fn remove(paths: &mut Paths, options: &Options) -> Result<Vec<Left>, Failu
         windows_left: active.windows.clone().or(inventory.windows_left.take()),
         ..Inventory::default()
     };
-    paths::write_json(&journal(paths), &inventory)?;
+    write_json(&journal(paths), &inventory)?;
     let mut left = by_rule(&kept_hooks);
     if options.delete_data {
         println!("ReviewQ removed.");
@@ -306,7 +305,7 @@ fn delete_data(paths: &Paths, expected: Option<&str>) -> Result<Vec<Left>, Failu
         "nothing was deleted"
     };
     for installed in [&paths.unit, &paths.launcher] {
-        if paths::exists(installed)? {
+        if exists(installed)? {
             return Err(refused(format!(
                 "ReviewQ still looks installed, since {} exists, but {} records no installation, so {nothing}. Run `reviewq uninstall --delete-data` with the XDG_STATE_HOME ReviewQ was installed with.",
                 installed.display(),
@@ -314,7 +313,7 @@ fn delete_data(paths: &Paths, expected: Option<&str>) -> Result<Vec<Left>, Failu
             )));
         }
     }
-    let held = if paths::exists(&paths.profile)? {
+    let held = if exists(&paths.profile)? {
         let database = AbsolutePath::from_canonical(paths.profile.join("reviewq.sqlite3"))?;
         // ReviewQ is already removed here, so no `reviewq` command is left to run again.
         let held = Core::hold_stopped(&database)?.ok_or_else(|| {
@@ -336,12 +335,12 @@ fn delete_data(paths: &Paths, expected: Option<&str>) -> Result<Vec<Left>, Failu
         None
     };
     record.deleting_data = true;
-    paths::write_json(&journal(paths), &record)?;
+    write_json(&journal(paths), &record)?;
     let windows_left = record.windows_left;
     let deletion = data::Folders::installed(paths).delete(windows_left.is_some())?;
     drop(held);
     if windows_left.is_some() {
-        paths::write_json(
+        write_json(
             &journal(paths),
             &Inventory {
                 windows_left,
@@ -397,14 +396,14 @@ async fn retire_windows(paths: &Paths, delete_data: bool) -> Result<Vec<Left>, F
         }]);
     }
     if !inventory.is_empty() {
-        paths::write_json(&journal(paths), &inventory)?;
+        write_json(&journal(paths), &inventory)?;
         return Ok(Vec::new());
     }
     if delete_data {
         return Ok(report(data::Folders::installed(paths).delete_record()));
     }
     std::fs::remove_file(journal(paths))?;
-    paths::sync(&paths.state)?;
+    sync(&paths.state)?;
     Ok(Vec::new())
 }
 
@@ -417,8 +416,8 @@ async fn retire_windows(paths: &Paths, delete_data: bool) -> Result<Vec<Left>, F
 /// identity, and one an interrupted first install still owns, stay. A failure here is
 /// reported and the caller's failure is returned unchanged.
 async fn retire_windows_if_removed(paths: &Paths) {
-    let removed = !paths::exists(&paths.unit).unwrap_or(true)
-        && !paths::exists(&paths.launcher).unwrap_or(true)
+    let removed = !exists(&paths.unit).unwrap_or(true)
+        && !exists(&paths.launcher).unwrap_or(true)
         && load(paths).is_ok_and(|record| {
             record.active.is_none() && record.pending.is_none() && !record.removing
         });
@@ -459,7 +458,7 @@ async fn failed(
     job: bool,
 ) -> Result<(), Failure> {
     if job {
-        let next = if !paths::exists(&paths.launcher).unwrap_or(false) {
+        let next = if !exists(&paths.launcher).unwrap_or(false) {
             "`journalctl --user -u reviewq-uninstall` has the details.".to_owned()
         } else {
             format!("Run {} to finish.", finishing(delete_data))
@@ -515,19 +514,25 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// The Codex the runtime settings name, when it can be found.
-fn codex_executable(paths: &Paths) -> Option<PathBuf> {
-    let configured = runtime_settings::Settings::load(&paths.profile, false)
-        .ok()
-        .and_then(|settings| settings.codex_command);
-    native_command(paths, "codex", configured.as_deref())
-}
-
-/// Removes what gives agent hosts the management tools: ReviewQ's Codex plugin and its
-/// marketplace, then the agent key, which the service creates again when it starts. What Codex
-/// refuses is reported and does not stop the uninstall.
-async fn retire_agent_tools(paths: &Paths) -> Result<(), Failure> {
-    codex_plugin::remove(paths, codex_executable(paths).as_deref()).await?;
+/// Takes away each agent's entries, then the agent key, which the service creates again when
+/// it starts. Returns the entries an agent kept by rule, such as a `hooks.json` the user
+/// changed, each already reported. What an agent refuses is reported and does not stop the
+/// uninstall.
+async fn retire_agents(
+    paths: &Paths,
+    contexts: &agents::Agents,
+    installed: Option<&Release>,
+) -> Result<Vec<PathBuf>, Failure> {
+    let mut kept = Vec::new();
+    for (agent, cx) in contexts {
+        let report = agent
+            .installer
+            .remove(cx, installed.map(|release| agents::entry(release, agent)))
+            .await
+            .map_err(agents::failed)?;
+        agents::print(&report.lines);
+        kept.extend(report.kept);
+    }
     let key = paths.profile.join(agent_key::FILE);
     let removed = agent_key::remove(&key).map_err(|error| {
         format!(
@@ -536,55 +541,9 @@ async fn retire_agent_tools(paths: &Paths) -> Result<(), Failure> {
         )
     })?;
     if removed {
-        paths::sync(&paths.profile)?;
+        sync(&paths.profile)?;
     }
-    Ok(())
-}
-
-/// Asks the Codex the runtime settings name to remove its trust in this installation's hooks.
-async fn revoke_codex_hooks(paths: &Paths) -> Result<HookRevocation, Failure> {
-    let executable = codex_executable(paths).ok_or("Codex is unavailable")?;
-    let command = codex_hook::command(paths)?;
-    Ok(revoke_hooks(&executable, &paths.codex_home, &command).await?)
-}
-
-/// Removes ReviewQ's Codex hooks while uninstalling and returns the `hooks.json` files that
-/// still hold an entry it could not remove, usually because the user changed it, after
-/// saying what to remove there. Codex's trust in them is removed first, while Codex still
-/// lists them; when that fails, one line says so. The uninstall continues. Fails when the
-/// ownership file cannot be written or removed.
-async fn retire_codex_hooks(paths: &Paths) -> Result<Vec<PathBuf>, Failure> {
-    if paths::exists(&paths.codex_home.join("hooks.json"))? {
-        let config = paths.codex_home.join("config.toml");
-        match revoke_codex_hooks(paths).await {
-            Ok(HookRevocation::Revoked(count)) => println!(
-                "ReviewQ removed Codex's approval of {count} of its hooks from {}.",
-                config.display()
-            ),
-            Ok(HookRevocation::NoneTrusted | HookRevocation::NotListed) => {}
-            Ok(HookRevocation::Unsupported) => eprintln!(
-                "This Codex cannot say which hooks it trusts, so any approval of ReviewQ's hooks stays in {}.",
-                config.display()
-            ),
-            Err(error) => eprintln!(
-                "ReviewQ could not remove Codex's approval of its hooks from {}. {}",
-                config.display(),
-                with_full_stop(&error.to_string())
-            ),
-        }
-    }
-    match codex_hook::reconcile(paths, false)? {
-        codex_hook::Reconciled::Done => Ok(Vec::new()),
-        codex_hook::Reconciled::Kept { files, reason } => {
-            for file in &files {
-                eprintln!(
-                    "ReviewQ could not remove a Codex hook of its own from {}: {reason} Remove the hook there that runs ReviewQ's launcher and leave the others.",
-                    file.display()
-                );
-            }
-            Ok(files)
-        }
-    }
+    Ok(kept)
 }
 
 /// The uninstall's failure when `entries` were left in place for the user to resolve.

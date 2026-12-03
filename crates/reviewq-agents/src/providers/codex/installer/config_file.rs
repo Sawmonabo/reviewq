@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 
-use super::Failure;
+use reviewq_core::providers::agents::installer::InstallFailure;
 
 /// The largest profile file ReviewQ reads.
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
@@ -30,12 +30,14 @@ pub(super) enum Replacement {
     Unchanged,
     /// The config was replaced. `verified` is whether it still read as the replacement
     /// afterwards; a failed check leaves the replacement in place.
-    Replaced { verified: Result<(), Failure> },
+    Replaced {
+        verified: Result<(), InstallFailure>,
+    },
 }
 
 /// The file at `path`: `None` when there is none. Fails for anything but a regular file the
 /// user owns, with one link, reached without a symbolic link and within `FILE_LIMIT`.
-pub(super) fn read(path: &Path) -> Result<Option<Existing>, Failure> {
+pub(super) fn read(path: &Path) -> Result<Option<Existing>, InstallFailure> {
     let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32;
     let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
         Ok(file) => file,
@@ -74,8 +76,8 @@ pub(super) fn read(path: &Path) -> Result<Option<Existing>, Failure> {
 /// staged again, up to `ATTEMPTS` times.
 pub(super) fn replace(
     config: &Path,
-    mut compute: impl FnMut(Option<&Existing>) -> Result<Option<Option<Existing>>, Failure>,
-) -> Result<Replacement, Failure> {
+    mut compute: impl FnMut(Option<&Existing>) -> Result<Option<Option<Existing>>, InstallFailure>,
+) -> Result<Replacement, InstallFailure> {
     for _ in 0..ATTEMPTS {
         let before = read(config)?;
         let Some(after) = compute(before.as_ref())? else {
@@ -105,7 +107,7 @@ pub(super) fn replace(
 
 /// The directory that holds `config`, after checking that the current user owns it and that
 /// it is reached without a symbolic link. `None` when it is missing.
-fn profile_directory(config: &Path) -> Result<Option<&Path>, Failure> {
+fn profile_directory(config: &Path) -> Result<Option<&Path>, InstallFailure> {
     let parent = parent(config)?;
     let metadata = match parent.symlink_metadata() {
         Ok(metadata) => metadata,
@@ -129,7 +131,7 @@ fn publish(
     mut stage: tempfile::TempDir,
     before: Option<&Existing>,
     after: Option<&Existing>,
-) -> Result<bool, Failure> {
+) -> Result<bool, InstallFailure> {
     let candidate = stage.path().join("config");
     let Some(before) = before else {
         return match rename(&candidate, config, RenameFlags::NOREPLACE) {
@@ -185,7 +187,7 @@ fn restore_displaced(
     candidate: &Path,
     displaced: &Existing,
     replacement: Option<(&Existing, &Metadata)>,
-) -> Result<(), Failure> {
+) -> Result<(), InstallFailure> {
     let original = candidate.symlink_metadata()?;
     // Keep the raced bytes even if another editor replaces the restored file before it can
     // be verified.
@@ -211,7 +213,7 @@ fn restore_displaced(
     Ok(())
 }
 
-fn changed() -> Failure {
+fn changed() -> InstallFailure {
     "Codex changed its profile config during setup.".into()
 }
 
@@ -223,11 +225,11 @@ fn same(left: Option<&Existing>, right: Option<&Existing>) -> bool {
     }
 }
 
-pub(super) fn sync_parent(config: &Path) -> Result<(), Failure> {
+pub(super) fn sync_parent(config: &Path) -> Result<(), InstallFailure> {
     Ok(File::open(parent(config)?)?.sync_all()?)
 }
 
-fn parent(path: &Path) -> Result<&Path, Failure> {
+fn parent(path: &Path) -> Result<&Path, InstallFailure> {
     path.parent()
         .ok_or("Missing Codex profile directory.".into())
 }
@@ -236,14 +238,14 @@ fn rename(from: &Path, to: &Path, flags: RenameFlags) -> Result<(), rustix::io::
     renameat_with(CWD, from, CWD, to, flags)
 }
 
-fn staging_directory(parent: &Path) -> Result<tempfile::TempDir, Failure> {
+fn staging_directory(parent: &Path) -> Result<tempfile::TempDir, InstallFailure> {
     Ok(tempfile::Builder::new()
         .prefix(".reviewq-profile-")
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?)
 }
 
-fn stage_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
+fn stage_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), InstallFailure> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -271,7 +273,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_editor_write_during_the_swap_is_restored() -> Result<(), Failure> {
+    fn an_editor_write_during_the_swap_is_restored() -> Result<(), InstallFailure> {
         let profile = tempfile::tempdir()?;
         let directory = profile.path().canonicalize()?;
         let config = directory.join("hooks.json");

@@ -13,6 +13,7 @@ use reviewq_agents::providers::{
 };
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::Registries;
+use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::providers::agents::registry::AgentRegistry;
 use reviewq_core::providers::agents::transcript::LiveTranscript;
@@ -183,7 +184,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     } else {
         options
             .wsl_distribution
-            .or(settings.wsl_distribution)
+            .or(settings.wsl_distribution.clone())
             .filter(|value| !value.is_empty())
             .or_else(wsl::distribution)
     };
@@ -208,18 +209,33 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             if metadata.uid() != rustix::process::getuid().as_raw() {
                 return Err("the selected Codex profile must belong to the service user".into());
             }
-            let hook_command = installed.as_ref().and_then(install::codex_hook_command);
+            let cx = installed.as_ref().map(|paths| {
+                install::agents::context(paths, &codex::descriptor::DESCRIPTOR, None, None, None)
+            });
+            let hook_command = cx.as_ref().and_then(codex::installer::hook_command);
             Some(Arc::new(
                 codex::Codex::new(executable.clone(), home.clone(), None)?
                     .with_hook_command(hook_command)
-                    .with_trust_record(installed.clone().map(install::codex_trust_record))
+                    .with_trust_record(cx.as_ref().map(codex::installer::trust_record))
                     .with_wsl_distribution(distribution.clone()),
             ))
         }
         _ => None,
     };
     let host = codex.clone().map(|host| host as Arc<dyn NativeHost>);
-    let plugin_codex = codex.as_ref().and(codex_executable.clone());
+    // Each agent's program for its repair after the start, when its home folder is there too.
+    let repair_commands = AGENT_PROVIDERS
+        .iter()
+        .map(|agent| {
+            let descriptor = agent.descriptor;
+            default_executable(
+                descriptor.id,
+                settings.command(descriptor.command_config_key),
+                options.validation,
+            )
+            .filter(|_| chosen_home(&descriptor.home).is_some_and(|home| home.is_dir()))
+        })
+        .collect::<Vec<_>>();
     let claude_home_is_explicit =
         std::env::var_os(claude::descriptor::DESCRIPTOR.home.variable).is_some();
     let claude_home = (!options.validation)
@@ -427,12 +443,16 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         if let Some(paths) = installed.clone() {
             workers.push(tokio::spawn(install::start_door::repair_after_start(paths)));
         }
-        if let Some((executable, paths)) = plugin_codex.zip(installed.clone()) {
-            workers.push(tokio::spawn(install::codex_plugin::repair_after_start(
-                paths,
-                executable,
-                endpoint.mcp_url(),
-            )));
+        if let Some(paths) = installed.clone() {
+            let lock: Arc<dyn InstallLock> = Arc::new(paths.clone());
+            for (agent, command) in AGENT_PROVIDERS.iter().zip(repair_commands) {
+                let mut cx =
+                    install::agents::context(&paths, agent.descriptor, None, command, None);
+                cx.mcp_url = Some(endpoint.mcp_url());
+                workers.push(tokio::spawn(
+                    agent.installer.repair_after_start(cx, lock.clone()),
+                ));
+            }
         }
         if let Some(paths) = installed.filter(|_| hooks_codex.has_program()) {
             workers.push(tokio::spawn(check_codex_hooks(hooks_codex, paths)));

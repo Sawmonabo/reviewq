@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use reviewq_core::providers::agents::descriptor::AgentHome;
+use reviewq_core::providers::agents::installer::InstallFailure;
 use reviewq_core::providers::agents::registry::AgentRegistration;
 use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::sessions::identity::HostProvider;
@@ -50,6 +51,22 @@ pub fn default_executable(
         .filter(|home| home.is_absolute())?;
     let executable = home.join(".local/bin").join(name);
     executable.is_file().then_some(executable)
+}
+
+/// ReviewQ's entry in one of an agent's lists, found by the `key` that names it. An agent
+/// lists every marketplace and plugin, its built-in and remote ones too, in shapes that change
+/// between its versions; only ReviewQ's own entry has to have the shape read here.
+pub(crate) fn own<T: serde::de::DeserializeOwned>(
+    listed: Vec<serde_json::Value>,
+    key: &str,
+    name: &str,
+) -> Result<Option<T>, InstallFailure> {
+    let mut entries = listed.into_iter().filter(|item| item[key] == name);
+    let entry = entries.next();
+    if entries.next().is_some() {
+        return Err(format!("Preserved ambiguous registrations of {name}.").into());
+    }
+    Ok(entry.map(serde_json::from_value).transpose()?)
 }
 
 #[cfg(test)]

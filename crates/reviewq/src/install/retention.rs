@@ -4,6 +4,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
+use reviewq_core::providers::agents::installer::files::{
+    REGULAR, conflict, ensure_dir, exists, parent, private, read_json_with_limit, refused_file,
+    sync, write_json,
+};
 use reviewq_utils::fs::open_regular;
 use reviewq_utils::hash::sha256_reader;
 use serde::{Deserialize, Serialize};
@@ -12,7 +16,7 @@ use super::{
     Failure, Release,
     bundle::{self, Bundle, Entry},
     files,
-    paths::{self, Paths},
+    paths::Paths,
 };
 
 pub(crate) const PREVIOUS_ASSETS: &str = "previous-assets";
@@ -80,7 +84,7 @@ impl Plan {
                     .filter(|record| record.release == previous.id);
                 if let Some(record) = preserved {
                     (record.entries.clone(), None)
-                } else if !paths::exists(&paths.profile.join("assets"))? {
+                } else if !exists(&paths.profile.join("assets"))? {
                     (Vec::new(), None)
                 } else {
                     // The historical journal records known bundles, including candidates
@@ -122,19 +126,19 @@ impl Plan {
             .as_ref()
             .ok_or("Missing retained web plan.")?;
         let root = paths.profile.join(PREVIOUS_ASSETS);
-        if !planned.assets.entries.is_empty() && paths::exists(&root)? {
-            paths::ensure_dir(&root, true)?;
+        if !planned.assets.entries.is_empty() && exists(&root)? {
+            ensure_dir(&root, true)?;
         }
         for entry in &planned.assets.entries {
             let path = root.join(asset_name(entry)?);
-            if paths::exists(&path)? {
+            if exists(&path)? {
                 if !matches_asset(&path, &[entry]) {
-                    return Err(paths::conflict(&path));
+                    return Err(conflict(&path));
                 }
             } else if let Some(source) = &planned.source {
                 let source = release_path(paths, source).join(&entry.path);
                 if !matches_asset(&source, &[entry]) {
-                    return Err(paths::conflict(&source));
+                    return Err(conflict(&source));
                 }
             }
         }
@@ -154,9 +158,9 @@ impl Plan {
             .ok_or("Missing retained web plan.")?;
         for entry in &planned.assets.entries {
             let path = root.join(asset_name(entry)?);
-            if paths::exists(&path)? {
+            if exists(&path)? {
                 if !matches_asset(&path, &[entry]) {
-                    return Err(paths::conflict(&path));
+                    return Err(conflict(&path));
                 }
                 continue;
             }
@@ -164,15 +168,15 @@ impl Plan {
                 // A pre-upgrade tab can reload if its retained file was removed.
                 continue;
             };
-            paths::ensure_dir(paths::parent(&path)?, true)?;
+            ensure_dir(parent(&path)?, true)?;
             let staged = stage.join("asset");
             let source = release_path(paths, source).join(&entry.path);
             if !matches_asset(&source, &[entry]) {
-                return Err(paths::conflict(&source));
+                return Err(conflict(&source));
             }
             files::copy(&source, &staged, entry.mode)?;
             if !matches_asset(&staged, &[entry]) {
-                return Err(paths::conflict(&source));
+                return Err(conflict(&source));
             }
             rustix::fs::renameat_with(
                 rustix::fs::CWD,
@@ -181,7 +185,7 @@ impl Plan {
                 &path,
                 rustix::fs::RenameFlags::NOREPLACE,
             )?;
-            paths::sync(paths::parent(&path)?)?;
+            sync(parent(&path)?)?;
         }
         Ok(())
     }
@@ -260,7 +264,7 @@ impl Plan {
         )?;
         if failed.id != active.id {
             let directory = release_path(paths, &failed.id);
-            if paths::exists(&directory)? {
+            if exists(&directory)? {
                 match installed_bundle(paths, &failed.id) {
                     Ok(bundle) => self.journal.quarantine(paths, [&bundle], &mut conflicts)?,
                     Err(_) => conflicts.push(directory.clone()),
@@ -305,15 +309,14 @@ pub(super) fn clear_assets_journal(paths: &Paths) -> Result<(), Failure> {
 impl Journal {
     fn load(paths: &Paths) -> Result<Self, Failure> {
         let path = paths.state.join(JOURNAL);
-        let journal =
-            paths::read_json_with_limit::<Self>(&path, JOURNAL_LIMIT)?.unwrap_or_default();
+        let journal = read_json_with_limit::<Self>(&path, JOURNAL_LIMIT)?.unwrap_or_default();
         if journal
             .planned
             .as_ref()
             .and_then(|plan| plan.source.as_ref())
             .is_some_and(|id| !bundle::hash_string(id, 64))
         {
-            return Err(paths::conflict(&path));
+            return Err(conflict(&path));
         }
         for record in journal
             .retained
@@ -321,7 +324,7 @@ impl Journal {
             .chain(journal.planned.iter().map(|plan| &plan.assets))
         {
             if !bundle::hash_string(&record.release, 64) {
-                return Err(paths::conflict(&path));
+                return Err(conflict(&path));
             }
             for entry in &record.entries {
                 asset_name(entry)?;
@@ -335,7 +338,7 @@ impl Journal {
         if self.retained.is_none() && self.planned.is_none() && self.retirement.is_none() {
             return remove_file(&path);
         }
-        paths::write_json(&path, self)
+        write_json(&path, self)
     }
 
     fn quarantine<'a>(
@@ -352,9 +355,9 @@ impl Journal {
         let stage = files::operation_path(paths, RETIRE_PREFIX, &operation)?;
         self.retirement = Some(operation);
         self.save(paths)?;
-        paths::ensure_dir(&stage, true)?;
+        ensure_dir(&stage, true)?;
         for bundle in bundles {
-            if paths::ensure_dir(&bundle.root, true).is_ok() && bundle.verify().is_ok() {
+            if ensure_dir(&bundle.root, true).is_ok() && bundle.verify().is_ok() {
                 files::quarantine(&stage, &bundle.id, &bundle.root)?;
             } else {
                 conflicts.push(bundle.root.clone());
@@ -366,10 +369,10 @@ impl Journal {
     fn finish_retirement(&mut self, paths: &Paths) -> Result<(), Failure> {
         if let Some(operation) = self.retirement.take() {
             let stage = files::operation_path(paths, RETIRE_PREFIX, &operation)?;
-            if paths::exists(&stage)? {
-                paths::ensure_dir(&stage, true)?;
+            if exists(&stage)? {
+                ensure_dir(&stage, true)?;
                 fs::remove_dir_all(&stage)?;
-                paths::sync(paths::parent(&stage)?)?;
+                sync(parent(&stage)?)?;
             }
         }
         Ok(())
@@ -440,7 +443,7 @@ fn installed_bundle(paths: &Paths, id: &str) -> Result<Bundle, Failure> {
     if bundle.id == id {
         Ok(bundle)
     } else {
-        Err(paths::conflict(&directory))
+        Err(conflict(&directory))
     }
 }
 
@@ -452,7 +455,7 @@ fn known_bundles(paths: &Paths, known: &[String]) -> Result<(Vec<Bundle>, Vec<Pa
             return Err("Invalid known release identity.".into());
         }
         let directory = release_path(paths, id);
-        if paths::exists(&directory)? {
+        if exists(&directory)? {
             match installed_bundle(paths, id) {
                 Ok(bundle) => bundles.push(bundle),
                 Err(_) => conflicts.push(directory),
@@ -469,10 +472,10 @@ fn prune_assets(
     keep: &BTreeSet<&str>,
     conflicts: &mut Vec<PathBuf>,
 ) -> Result<(), Failure> {
-    if !paths::exists(root)? {
+    if !exists(root)? {
         return Ok(());
     }
-    if paths::ensure_dir(root, true).is_err() {
+    if ensure_dir(root, true).is_err() {
         conflicts.push(root.to_path_buf());
         return Ok(());
     }
@@ -491,13 +494,13 @@ fn prune_assets(
             continue;
         }
         let path = root.join(name);
-        let directory = paths::parent(&path)?;
-        if paths::exists(directory)? {
-            if paths::ensure_dir(directory, true).is_err() {
+        let directory = parent(&path)?;
+        if exists(directory)? {
+            if ensure_dir(directory, true).is_err() {
                 conflicts.push(directory.to_path_buf());
                 continue;
             }
-            if paths::exists(&path)? {
+            if exists(&path)? {
                 if !matches_asset(&path, &entries) {
                     conflicts.push(path);
                     continue;
@@ -511,7 +514,7 @@ fn prune_assets(
     }
     for directory in directories.iter().rev().map(PathBuf::as_path).chain([root]) {
         match fs::remove_dir(directory) {
-            Ok(()) => paths::sync(paths::parent(directory)?)?,
+            Ok(()) => sync(parent(directory)?)?,
             Err(error)
                 if matches!(
                     error.kind(),
@@ -529,9 +532,8 @@ fn matches_asset(path: &Path, entries: &[&Entry]) -> bool {
         if path.canonicalize()? != path {
             return Ok(false);
         }
-        let (mut file, _) =
-            open_regular(path, &bundle::REGULAR).map_err(bundle::refused_file(path))?;
-        paths::private(&file, path)?;
+        let (mut file, _) = open_regular(path, &REGULAR).map_err(refused_file(path))?;
+        private(&file, path)?;
         let size = file.metadata()?.len();
         let digest = HEXLOWER.encode(&sha256_reader(&mut file)?);
         Ok(entries
@@ -542,9 +544,9 @@ fn matches_asset(path: &Path, entries: &[&Entry]) -> bool {
 }
 
 fn remove_file(path: &Path) -> Result<(), Failure> {
-    if paths::exists(path)? {
+    if exists(path)? {
         fs::remove_file(path)?;
-        paths::sync(paths::parent(path)?)?;
+        sync(parent(path)?)?;
     }
     Ok(())
 }
@@ -584,9 +586,9 @@ mod tests {
         let previous_release = release(&previous);
         let next_release = release(&next);
         let unknown = paths.profile.join("releases/notes");
-        paths::ensure_dir(&unknown, true)?;
+        ensure_dir(&unknown, true)?;
         let legacy = paths.profile.join("assets");
-        paths::ensure_dir(&legacy, true)?;
+        ensure_dir(&legacy, true)?;
         for (source, entry) in [(&archived, &archived_asset), (&previous, &previous_asset)] {
             files::copy(
                 &source.root.join(&entry.path),
@@ -602,7 +604,7 @@ mod tests {
             paths.profile.join("current"),
         )?;
         let stage = paths.profile.join("releases/test-stage");
-        paths::ensure_dir(&stage, true)?;
+        ensure_dir(&stage, true)?;
         let planned = Plan::prepare(&paths, Some(&previous_release), &next, &known, "test")?;
         planned.record(&paths)?;
 
@@ -654,7 +656,7 @@ mod tests {
         let id = HEXLOWER.encode(&Sha256::digest(manifest.as_bytes()));
         let root = release_path(paths, &id);
         let file = root.join(&entry.path);
-        paths::ensure_dir(paths::parent(&file)?, true)?;
+        ensure_dir(parent(&file)?, true)?;
         write_atomic(&file, chunk.as_bytes(), false)?;
         write_atomic(&root.join("manifest.json"), manifest.as_bytes(), false)?;
         Ok((installed_bundle(paths, &id)?, entry))
@@ -666,8 +668,7 @@ mod tests {
             binary: String::new(),
             unit: String::new(),
             store: bundle.manifest.store,
-            skill: None,
-            claude: None,
+            agents: BTreeMap::new(),
             windows: None,
         }
     }

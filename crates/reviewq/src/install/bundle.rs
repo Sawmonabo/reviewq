@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use data_encoding::HEXLOWER;
-use reviewq_utils::fs::{FileRefusal, FileRule, Mode, open_regular};
+use reviewq_core::providers::agents::installer::files::{REGULAR, refused_file};
+use reviewq_utils::fs::open_regular;
 use reviewq_utils::hash::sha256_reader;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -252,23 +253,5 @@ const fn target_env() -> &'static str {
         "musl"
     } else {
         "gnu"
-    }
-}
-
-/// What every file of a release must be: a regular file with one link.
-pub(super) const REGULAR: FileRule = FileRule {
-    owner: false,
-    private_mode: Mode::Any,
-    single_link: true,
-    limit: None,
-};
-
-/// The installer's answer for a file at `path` that `open_regular` refused under `REGULAR`:
-/// the system's own error when it could not be opened, else "Expected a regular file at …".
-pub(super) fn refused_file(path: &Path) -> impl FnOnce(FileRefusal) -> Failure + '_ {
-    move |refusal| match refusal {
-        FileRefusal::Missing => io::Error::from(rustix::io::Errno::NOENT).into(),
-        FileRefusal::Io(error) => error.into(),
-        _ => format!("Expected a regular file at {}", path.display()).into(),
     }
 }

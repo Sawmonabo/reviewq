@@ -23,6 +23,7 @@ mod connection;
 mod delivery;
 pub mod descriptor;
 mod hooks;
+pub mod installer;
 mod launch;
 mod live_transcript;
 pub mod provider;
@@ -35,6 +36,7 @@ pub mod transcript;
 
 pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {
     descriptor: &descriptor::DESCRIPTOR,
+    installer: &installer::INSTALLER,
     current_session: Some(commands::current_session),
 };
 

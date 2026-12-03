@@ -8,6 +8,9 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use reviewq_agents::providers::AGENT_PROVIDERS;
+use reviewq_core::providers::agents::installer::OwnedFile;
+
 use super::paths::Paths;
 
 /// How an owned name is matched in its folder.
@@ -22,8 +25,8 @@ enum Name {
 }
 
 /// `$XDG_DATA_HOME/reviewq`: the store and its sidecars, the service descriptor, store and
-/// diagram scratch, the agent key, the assembled Codex marketplace, and the empty `releases/`
-/// folder an uninstall leaves.
+/// diagram scratch, the agent key, and the empty `releases/` folder an uninstall leaves. Each
+/// agent adds the names it owns there and in the state folder.
 const DATA: &[Name] = &[
     Name::Exact("reviewq.sqlite3"),
     Name::Exact("reviewq.sqlite3-wal"),
@@ -37,7 +40,6 @@ const DATA: &[Name] = &[
     Name::Exact("diagram-cache"),
     Name::Exact("diagram-jobs"),
     Name::Exact(crate::runtime::agent_key::FILE),
-    Name::Exact(super::codex_plugin::FOLDER),
     Name::EmptyFolder("releases"),
 ];
 /// `$XDG_CONFIG_HOME/reviewq`.
@@ -47,11 +49,7 @@ const CONFIG: &[Name] = &[Name::Exact("runtime.json")];
 const RECORD: &str = "install.json";
 /// `$XDG_STATE_HOME/reviewq`. The installation lock's file is not listed: only the uninstall
 /// that holds it deletes it, after everything else.
-const STATE: &[Name] = &[
-    Name::Exact(RECORD),
-    Name::Exact(super::codex_hook::OWNERSHIP),
-    Name::Exact(super::codex_hook::SERVICE_NOTE),
-];
+const STATE: &[Name] = &[Name::Exact(RECORD)];
 /// Interrupted atomic writes and link swaps, in any of the three folders.
 const TEMPORARY: &[Name] = &[
     Name::Prefix(".reviewq-write."),
@@ -165,12 +163,22 @@ impl Folders {
         self.state.as_ref().map(|state| state.join(RECORD))
     }
 
-    /// The names ReviewQ owns directly in `root`.
+    /// The names ReviewQ owns directly in `root`, each agent's among them.
     fn names(&self, root: &Path) -> Vec<Name> {
+        let agents = AGENT_PROVIDERS
+            .iter()
+            .flat_map(|agent| agent.installer.owned_files())
+            .filter_map(|file| match *file {
+                OwnedFile::Data(name) => (self.data == root).then_some(Name::Exact(name)),
+                OwnedFile::State(name) => {
+                    (self.state.as_deref() == Some(root)).then_some(Name::Exact(name))
+                }
+            });
         self.lists()
             .into_iter()
             .filter(|(folder, _)| *folder == root)
             .flat_map(|(_, names)| names.iter().copied())
+            .chain(agents)
             .chain(TEMPORARY.iter().copied())
             .collect()
     }
@@ -424,6 +432,9 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    use reviewq_agents::providers::AGENT_PROVIDERS;
+    use reviewq_core::providers::agents::installer::OwnedFile;
+
     use super::Folders;
 
     #[test]
@@ -456,9 +467,18 @@ mod tests {
             data.join("codex-marketplace/plugins/reviewq/.mcp.json"),
             data.join(".reviewq-write.x1"),
             state.join("install.json"),
-            state.join(super::super::codex_hook::OWNERSHIP),
-            state.join(super::super::codex_hook::SERVICE_NOTE),
-        ];
+        ]
+        .into_iter()
+        .chain(
+            AGENT_PROVIDERS
+                .iter()
+                .flat_map(|agent| agent.installer.owned_files())
+                .filter_map(|file| match *file {
+                    OwnedFile::State(name) => Some(state.join(name)),
+                    OwnedFile::Data(_) => None,
+                }),
+        )
+        .collect::<Vec<_>>();
         for file in &owned {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, b"owned").unwrap();
