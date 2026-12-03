@@ -166,7 +166,6 @@ impl Changes<'_> {
     /// asks for it on the first page. The route checks `query` before sign-in.
     pub async fn discussions(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: DiscussionQuery,
@@ -174,7 +173,7 @@ impl Changes<'_> {
     ) -> Result<dto::PatchDiscussionsResponse, Error> {
         let core = self.core;
         let review_id = parse_review(review)?;
-        let source = read_source(core, sources, &actor, &review_id).await?;
+        let source = read_source(core, &actor, &review_id).await?;
         let include_text_projection = query.cursor.is_none() && with_text;
         let epoch = discussion_epoch(core, review_id.clone(), source.context.revision)
             .await?
@@ -251,7 +250,7 @@ impl Changes<'_> {
         let next = cursor(response.next_page.and_then(|_| position.next()))?;
         let previous_cursor = cursor(position.previous())?;
         let web_url = source.value.web_url()?;
-        let provider = sources.git_hosting()?;
+        let provider = settings::git_hosting(self.core)?;
         let items = anchor
             .iter()
             .chain(response.items.iter())
@@ -262,7 +261,7 @@ impl Changes<'_> {
         } else {
             None
         };
-        check_discussions(core, sources, &actor, &review_id, &source, epoch).await?;
+        check_discussions(core, &actor, &review_id, &source, epoch).await?;
         Ok(Success {
             cursor: source.cursor,
             data: dto::PatchDiscussions {
@@ -457,13 +456,12 @@ async fn read_discussion_page(
 
 pub(super) async fn check_discussions(
     core: &Core,
-    sources: &settings::State,
     actor: &Actor,
     review: &ReviewId,
     source: &SelectedSource,
     epoch: EventCursor,
 ) -> Result<(), Error> {
-    check_source(core, sources, actor, review, source).await?;
+    check_source(core, actor, review, source).await?;
     let current = discussion_epoch(core, review.clone(), source.context.revision).await?;
     if current.cursor != epoch {
         return Err(Error::CursorExpired);

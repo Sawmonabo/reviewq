@@ -17,7 +17,7 @@ use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::reports;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::{HookSession, link_proven};
-use reviewq_core::{Core, Error, Result, settings};
+use reviewq_core::{Core, Error, Result};
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::{AgentSessionId, ResourceId};
 use reviewq_protocol::tools::calls::{CompactionReply, CompactionRequest, StopCheckRequest};
@@ -42,11 +42,10 @@ pub const REMINDER: &str = "/agents/codex/reminder";
 /// Largest body of the link, registration, stop check and reminder.
 const MAX_HOOK_BODY_BYTES: usize = 4 * 1024;
 
-/// What Codex's routes share: core, the review sources a link resolves its target in, the
+/// What Codex's routes share: core, whose review sources a link resolves its target in, the
 /// conversations whose hooks reported, and Codex when this installation has it.
 struct CodexRoutes {
     core: Core,
-    sources: Arc<settings::State>,
     store: AgentStore,
     reported: ReportedThreads,
     /// Set once the stored report of the stop hook is known, so later stop requests read
@@ -65,7 +64,7 @@ impl CodexRoutes {
     async fn link(&self, request: RouteRequest) -> Result<Box<RawValue>> {
         let command: LinkCommand = request.decode()?;
         protocol(command.protocol_version)?;
-        let source = self.sources.reader().await?;
+        let source = self.core.settings().reader().await?;
         let codex = self.present()?;
         let thread: AgentSessionId = command
             .thread_id
@@ -275,14 +274,13 @@ enum CodexRoute {
     Reminder,
 }
 
-/// Codex's five routes over `core` and the review sources `sources`. `codex` is Codex when
+/// Codex's five routes over `core`. `codex` is Codex when
 /// this installation has it: without it the link and the registration answer `Unavailable`
 /// once the body passes its checks and the sources are read, and the other three answer as
 /// with it.
-pub(super) fn routes(core: &Core, sources: Arc<settings::State>, codex: Weak<Codex>) -> Vec<Route> {
+pub(super) fn routes(core: &Core, codex: Weak<Codex>) -> Vec<Route> {
     let routes = Arc::new(CodexRoutes {
         core: core.clone(),
-        sources,
         store: AgentStore::new(core),
         reported: ReportedThreads::default(),
         stop_hook_noted: AtomicBool::new(false),

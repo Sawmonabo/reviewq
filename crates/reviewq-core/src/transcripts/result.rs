@@ -7,9 +7,9 @@ use reviewq_protocol::ids::{RunId, SessionKey, TranscriptGeneration, TurnId};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::timestamp::Timestamp;
 
+use super::Transcripts;
 use super::output::{InlineDisplay, Projection, encode_item};
 use super::page::VisibleItem;
-use super::{State, Transcripts};
 use crate::Error;
 use crate::actor::Actor;
 
@@ -29,7 +29,6 @@ impl Transcripts<'_> {
     /// failed, whether the lead published a report after it.
     pub async fn result(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         display: Option<&dyn InlineDisplay>,
@@ -37,7 +36,7 @@ impl Transcripts<'_> {
         let source = self
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
-        let result = state.files.final_response(source.value.clone()).await?;
+        let result = self.files().final_response(source.value.clone()).await?;
         let failure = match result.as_ref().and_then(|native| native.failure.as_ref()) {
             Some(failure) if source.value.parent.is_some() => {
                 let report = self
@@ -68,9 +67,9 @@ impl Transcripts<'_> {
         }
         let projection = Projection {
             core: self.core,
-            format: state
-                .files
-                .format(source.value.binding.identity().provider()),
+            format: self
+                .files()
+                .format(source.value.binding.identity().provider())?,
             run: &run,
             session: &session,
             display,

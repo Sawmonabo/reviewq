@@ -9,7 +9,7 @@ use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_core::providers::agents::registry::AgentRegistration;
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::sessions::terminal::TerminalProgram;
-use reviewq_core::{Core, Error, settings};
+use reviewq_core::{Core, Error};
 use reviewq_utils::fs::AbsolutePath;
 
 pub use self::caller::CodexSessions;
@@ -151,10 +151,10 @@ impl Codex {
         self
     }
 
-    /// Codex, serving its routes over `core` and the review sources `sources`.
-    pub fn serving(self, core: &Core, sources: Arc<settings::State>) -> Arc<Self> {
+    /// Codex, serving its routes over `core`.
+    pub fn serving(self, core: &Core) -> Arc<Self> {
         Arc::new_cyclic(|codex| Self {
-            routes: routes::routes(core, sources, codex.clone()),
+            routes: routes::routes(core, codex.clone()),
             ..self
         })
     }

@@ -158,6 +158,9 @@ mod tests {
             let store = Core::open(crate::Options {
                 database: path,
                 cursor_key: [0; 32],
+                sends_allowed: false,
+                validation: false,
+                stopping: tokio::sync::watch::channel(false).1,
             }).await.unwrap();
             store
                 .store()

@@ -15,8 +15,7 @@ pub struct GitHostingRegistration {
     pub build: fn(GitHostingServices) -> Arc<dyn GitHostingProvider>,
 }
 
-/// The built Git hosting providers, in list order. A clone holds the same providers.
-#[derive(Clone)]
+/// The built Git hosting providers, in list order.
 pub struct GitHostingRegistry {
     providers: Vec<(ProviderId, Arc<dyn GitHostingProvider>)>,
 }

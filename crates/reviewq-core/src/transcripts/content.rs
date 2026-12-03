@@ -12,7 +12,7 @@ use reviewq_protocol::reply::Success;
 
 use super::cursors::{self, CONTENT_CURSOR, ContentPosition, Locator};
 use super::source::{FilePosition, Position};
-use super::{State, Transcripts, page};
+use super::{Transcripts, page};
 use crate::actor::Actor;
 use crate::{Core, Error};
 
@@ -66,7 +66,6 @@ impl Transcripts<'_> {
     /// At most `limit` bytes of the full text a sealed reference names.
     pub async fn content(
         &self,
-        state: &State,
         actor: Actor,
         run: RunId,
         session: SessionKey,
@@ -91,15 +90,12 @@ impl Transcripts<'_> {
             .await?;
         let result = match reference.source()? {
             ContentReference::File(verified) => {
-                state
-                    .files
+                self.files()
                     .content(source.value.clone(), verified, offset, limit)
                     .await
             }
             ContentReference::Live(verified) => {
-                state
-                    .live
-                    .as_ref()
+                self.live()?
                     .ok_or(Error::Unavailable)?
                     .content(source.value.clone(), verified, offset, limit)
                     .await
@@ -109,7 +105,7 @@ impl Transcripts<'_> {
             Ok(result) => (result.generation, result.text, result.next_offset, false),
             Err(Error::CursorExpired) => {
                 let current =
-                    page::page_at(state, source.value.clone(), Position::default(), 1).await?;
+                    page::page_at(self, source.value.clone(), Position::default(), 1).await?;
                 (current.generation, String::new(), None, true)
             }
             Err(error) => return Err(error),

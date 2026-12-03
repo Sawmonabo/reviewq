@@ -14,6 +14,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub use locate::{FileSource, open, verify};
 
 use super::content::{Content, FileContentRef};
+use super::document;
 use super::navigation::{Navigation, NavigationQuery};
 use super::overview::PromptOverviewCheckpoint;
 use super::page::{VisiblePage, VisibleParts};
@@ -22,11 +23,10 @@ use super::result::FinalResponse;
 use super::search::{SearchPage, SearchQuery, SourceObservation, index, large, scan};
 use super::session::TranscriptSession;
 use super::source::{FilePosition, Head, Position, SourceAnchor};
-use super::{Core, document};
-use crate::Error;
 use crate::providers::agents::transcript::TranscriptFormat;
 use crate::sessions::identity::HostProvider;
 use crate::sessions::{ObservedAgentQuestion, QuestionForm};
+use crate::{Error, WeakCore};
 
 pub mod content;
 pub mod documents;
@@ -46,7 +46,7 @@ pub type Formats = fn(HostProvider) -> &'static dyn TranscriptFormat;
 /// The file side of transcript reads: at most four reads and one search at a time, each on a
 /// blocking thread that stops when its caller leaves.
 pub struct FileTranscripts {
-    formats: Formats,
+    formats: FormatSource,
     reads: Arc<Semaphore>,
     searches: Semaphore,
     large_records: Arc<Mutex<large::LargeRecords>>,
@@ -57,46 +57,45 @@ pub struct FileTranscripts {
 
 impl FileTranscripts {
     pub fn new(formats: Formats) -> Self {
-        Self {
-            formats,
-            reads: Arc::new(Semaphore::new(4)),
-            searches: Semaphore::new(1),
-            large_records: Arc::default(),
-            search_index: None,
-            streams: content::Streams::default(),
-            documents: Arc::default(),
-        }
+        Self::with_formats(FormatSource::Fixed(formats))
     }
 
-    pub fn with_search_index(mut self, core: Core) -> Self {
-        self.search_index = Some(Arc::new(index::Acceleration::new(core)));
-        self
-    }
-
-    /// Keep an active large display body seekable in the private data directory.
-    pub fn with_search_profile(formats: Formats, directory: PathBuf) -> Self {
-        let large_records = Arc::new(Mutex::new(large::LargeRecords::new(directory)));
-        let owner = Arc::downgrade(&large_records);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                let Some(records) = owner.upgrade() else {
-                    break;
-                };
-                if let Ok(mut records) = records.try_lock() {
-                    records.expire();
+    /// Core's file reads: each agent's format read from the installed providers, the search index,
+    /// and an active large display body kept seekable in the private data `directory`.
+    pub(crate) fn registered(core: WeakCore, directory: Option<PathBuf>) -> Self {
+        let mut files = Self::with_formats(FormatSource::Registered(core.clone()));
+        files.search_index = Some(Arc::new(index::Acceleration::new(core)));
+        if let Some(directory) = directory {
+            let large_records = Arc::new(Mutex::new(large::LargeRecords::new(directory)));
+            let owner = Arc::downgrade(&large_records);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    let Some(records) = owner.upgrade() else {
+                        break;
+                    };
+                    if let Ok(mut records) = records.try_lock() {
+                        records.expire();
+                    }
                 }
-            }
-        });
-        Self {
-            large_records,
-            ..Self::new(formats)
+            });
+            files.large_records = large_records;
         }
+        files
     }
 
-    /// The transcript format of `agent`.
-    pub(crate) fn format(&self, agent: HostProvider) -> &'static dyn TranscriptFormat {
-        (self.formats)(agent)
+    /// The transcript format of `agent`. `Unavailable` for core's reads before start-up
+    /// installed the providers.
+    pub(crate) fn format(
+        &self,
+        agent: HostProvider,
+    ) -> Result<&'static dyn TranscriptFormat, Error> {
+        match &self.formats {
+            FormatSource::Fixed(formats) => Ok(formats(agent)),
+            FormatSource::Registered(core) => {
+                Ok(core.upgrade()?.providers()?.transcript_format(agent))
+            }
+        }
     }
 
     /// Runs `inspect` on the session's located file in one of the read slots, waiting for its
@@ -400,6 +399,18 @@ impl FileTranscripts {
         })
     }
 
+    fn with_formats(formats: FormatSource) -> Self {
+        Self {
+            formats,
+            reads: Arc::new(Semaphore::new(4)),
+            searches: Semaphore::new(1),
+            large_records: Arc::default(),
+            search_index: None,
+            streams: content::Streams::default(),
+            documents: Arc::default(),
+        }
+    }
+
     /// Runs `inspect` like `inspect`, in a read slot the caller already holds.
     fn inspect_in<T: Send + 'static>(
         &self,
@@ -407,8 +418,9 @@ impl FileTranscripts {
         session: TranscriptSession,
         inspect: impl FnOnce(FileSource, &AtomicBool) -> Result<T, Error> + Send + 'static,
     ) -> BoxFuture<'_, Result<Option<T>, Error>> {
-        let format = (self.formats)(session.binding.identity().provider());
+        let format = self.format(session.binding.identity().provider());
         Box::pin(async move {
+            let format = format?;
             let cancel = Cancel::new();
             let stopped = cancel.flag();
             tokio::task::spawn_blocking(move || {
@@ -421,6 +433,12 @@ impl FileTranscripts {
             .map_err(|_| Error::Unavailable)?
         })
     }
+}
+
+/// Where the file reads find each agent's format: a fixed list, or core's agent registry.
+enum FormatSource {
+    Fixed(Formats),
+    Registered(WeakCore),
 }
 
 /// Stops a blocking read when its caller leaves: the flag is set when this is dropped.

@@ -39,7 +39,6 @@ pub(super) async fn read(
         .core
         .transcripts()
         .search(
-            &entry.transcripts,
             actor,
             (parse(&run)?, parse(&session)?),
             &input.q,
@@ -62,7 +61,7 @@ pub(super) async fn locate(
     let destination = entry
         .core
         .transcripts()
-        .locate(&entry.transcripts, actor, (run, session), &input.hit)
+        .locate(actor, (run, session), &input.hit)
         .await?;
     Ok(Json(destination))
 }

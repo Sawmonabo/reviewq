@@ -41,7 +41,6 @@ pub(in crate::entry) async fn content(
         .core
         .transcripts()
         .content(
-            &entry.transcripts,
             actor.clone(),
             parse(&run)?,
             parse(&session)?,

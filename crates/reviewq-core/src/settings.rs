@@ -20,7 +20,8 @@ use crate::settings::workspace::{
 };
 use crate::{Core, Error, queue};
 
-pub use active::{ActiveConnections, ConnectionLease, State};
+pub use active::{ActiveConnections, ConnectionLease};
+pub(crate) use active::{State, git_hosting};
 pub use checkout::read_checkout;
 pub use connections::{ConnectionSummary, Connections, SavedConnections, TokenChange};
 pub use skills::NativeSkill;
@@ -77,12 +78,11 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::TestConnection,
-        sources: &State,
     ) -> Result<Snapshot<dto::VerifiedConnection>, Error> {
         let expected = request.expected_revision;
         let draft = draft(request.provider, request.connection, request.token)?;
         let saved = self.read_credentials(actor.clone()).await?;
-        let proof = verify_connection(sources, &saved.value, expected, draft).await?;
+        let proof = verify_connection(self.core, &saved.value, expected, draft).await?;
         let current = self.revision_snapshot(actor, expected).await?;
         Ok(Snapshot {
             value: dto::VerifiedConnection {
@@ -96,12 +96,7 @@ impl Settings<'_> {
     /// Saves the settings. A workspace that only narrows the saved one, with both connections
     /// and tokens unchanged, is saved at once; anything else is verified first: both
     /// connections, the projects and boards, then the default skills.
-    pub async fn save(
-        &self,
-        actor: Actor,
-        request: dto::SaveSettings,
-        sources: &State,
-    ) -> Result<Saved, Error> {
+    pub async fn save(&self, actor: Actor, request: dto::SaveSettings) -> Result<Saved, Error> {
         let expected = request.expected_revision;
         let workspace = workspace::draft(
             request.draft.boards,
@@ -120,7 +115,7 @@ impl Settings<'_> {
         )?;
         let saved = self.read_credentials(actor.clone()).await?;
         if let Some(reduced) = local_reduction(
-            sources,
+            self.core,
             &saved.value,
             expected,
             &gitlab_draft,
@@ -132,10 +127,10 @@ impl Settings<'_> {
             ));
         }
         let (gitlab, jira) = tokio::try_join!(
-            verify_connection(sources, &saved.value, expected, gitlab_draft),
-            verify_connection(sources, &saved.value, expected, jira_draft),
+            verify_connection(self.core, &saved.value, expected, gitlab_draft),
+            verify_connection(self.core, &saved.value, expected, jira_draft),
         )?;
-        let verified = verify_workspace(sources, &gitlab, &jira, workspace).await?;
+        let verified = verify_workspace(self.core, &gitlab, &jira, workspace).await?;
         verify_skills(self.core.providers()?.agents(), &verified).await?;
         Ok(Saved(
             self.activate_connections(actor, expected, gitlab, jira, verified)

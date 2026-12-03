@@ -85,10 +85,7 @@ pub(super) async fn check(
     let (lead, session) = verified_context(&entry, command.context).await?;
     require_companion(&entry, &headers, lead.session_key()).await?;
     let offer = command.offer.checked()?;
-    let message = entry
-        .store
-        .authorize(&entry.source, lead, session, offer)
-        .await?;
+    let message = entry.store.authorize(lead, session, offer).await?;
     Ok(Json(success(
         Effect {
             text: message.text.as_str().to_owned(),

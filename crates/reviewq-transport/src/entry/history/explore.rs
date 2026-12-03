@@ -35,7 +35,6 @@ pub(super) async fn navigation(
         .core
         .transcripts()
         .navigation(
-            &entry.transcripts,
             actor,
             (run, session),
             NavigationRequest {
@@ -57,10 +56,6 @@ pub(super) async fn plan(
     let actor = entry.auth.browser_actor(&headers, false)?;
     let run: RunId = parse(&run)?;
     let session: SessionKey = parse(&session)?;
-    let plan = entry
-        .core
-        .transcripts()
-        .plan(&entry.transcripts, actor, run, session)
-        .await?;
+    let plan = entry.core.transcripts().plan(actor, run, session).await?;
     Ok(Json(plan))
 }

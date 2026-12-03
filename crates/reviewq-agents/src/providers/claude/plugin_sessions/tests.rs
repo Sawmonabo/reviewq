@@ -148,6 +148,9 @@ async fn open(path: std::path::PathBuf) -> Core {
     let store = Core::open(Options {
         database: AbsolutePath::from_canonical(path).unwrap(),
         cursor_key: [0; 32],
+        sends_allowed: false,
+        validation: false,
+        stopping: tokio::sync::watch::channel(false).1,
     })
     .await
     .unwrap();
@@ -170,6 +173,7 @@ async fn open(path: std::path::PathBuf) -> Core {
         agents.unwrap(),
         GitHostingRegistry::new(&[], &hosting).unwrap(),
         IssueTrackerRegistry::new(&[], &trackers).unwrap(),
+        crate::providers::transcript_format,
     );
     store.install_providers(registries.unwrap()).unwrap();
     sql(

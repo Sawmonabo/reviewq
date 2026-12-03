@@ -17,7 +17,6 @@ use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::providers::agents::registry::AgentRegistry;
 use reviewq_core::providers::agents::services::AgentStore;
-use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
@@ -25,7 +24,6 @@ use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{DELIVERY, deliver_one};
-use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
@@ -127,10 +125,31 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .unwrap_or(browser);
     let mut cursor_key = [0_u8; 32];
     getrandom::fill(&mut cursor_key).map_err(|_| reviewq_core::Error::Internal)?;
+    let codex_executable = default_executable(
+        "codex",
+        settings.codex_command.as_deref(),
+        options.validation,
+    );
+    let codex_home = (!options.validation)
+        .then(|| chosen_home(&codex::descriptor::DESCRIPTOR.home))
+        .flatten()
+        .filter(|home| home.is_dir());
+    let claude_home = (!options.validation)
+        .then(|| claude::commands::home().ok())
+        .flatten()
+        .filter(|path| path.is_dir());
+    // Sends need an agent set up here: Codex with its program and home folder, or Claude Code
+    // with its home folder.
+    let sends_allowed = !options.validation
+        && ((codex_executable.is_some() && codex_home.is_some()) || claude_home.is_some());
+    let (shutdown, wait) = watch::channel(false);
     let store = Arc::new(
         Core::open(Options {
             database: AbsolutePath::from_canonical(profile.join("reviewq.sqlite3"))?,
             cursor_key,
+            sends_allowed,
+            validation: options.validation,
+            stopping: wait.clone(),
         })
         .await?,
     );
@@ -175,11 +194,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             is_key,
         },
     )?;
-    let source = Arc::new(reviewq_core::settings::State::new(
-        Core::clone(&store),
-        git_hosting.clone(),
-        issue_trackers.clone(),
-    ));
     let distribution = if options.validation {
         None
     } else {
@@ -189,15 +203,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .filter(|value| !value.is_empty())
             .or_else(wsl::distribution)
     };
-    let codex_executable = default_executable(
-        "codex",
-        settings.codex_command.as_deref(),
-        options.validation,
-    );
-    let codex_home = (!options.validation)
-        .then(|| chosen_home(&codex::descriptor::DESCRIPTOR.home))
-        .flatten()
-        .filter(|home| home.is_dir());
     // Only the installed service trusts the Codex hooks the installer wrote.
     let installed = options
         .managed
@@ -219,7 +224,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                     .with_hook_command(hook_command)
                     .with_trust_record(cx.as_ref().map(codex::installer::trust_record))
                     .with_wsl_distribution(distribution.clone())
-                    .serving(&store, source.clone()),
+                    .serving(&store),
             )
         }
         _ => None,
@@ -239,16 +244,11 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .collect::<Vec<_>>();
     let claude_home_is_explicit =
         std::env::var_os(claude::descriptor::DESCRIPTOR.home.variable).is_some();
-    let claude_home = (!options.validation)
-        .then(|| claude::commands::home().ok())
-        .flatten()
-        .filter(|path| path.is_dir());
     let claude = claude_home
         .clone()
         .map(claude::Claude::new)
         .transpose()?
         .map(Arc::new);
-    let sends_allowed = !options.validation && (codex.is_some() || claude.is_some());
     let claude_transcripts = claude.clone();
     let claude_executable = default_executable(
         "claude",
@@ -271,7 +271,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let built: [Arc<dyn AgentProvider>; 2] = [
         match codex.clone() {
             Some(codex) => codex,
-            None => Arc::new(codex::provider::absent(&store, source.clone())),
+            None => Arc::new(codex::provider::absent(&store)),
         },
         match claude_transcripts {
             Some(claude) => Arc::new(claude::provider::ClaudeCode::new(
@@ -294,8 +294,12 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             })
             .collect::<Result<_, _>>()?,
     )?;
-    let live_transcript = codex.clone().map(|codex| codex as Arc<dyn LiveTranscript>);
-    store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
+    store.install_providers(Registries::new(
+        agents,
+        git_hosting,
+        issue_trackers,
+        transcript_format,
+    )?)?;
     // One send loop for each agent ReviewQ sends to itself, while sends are allowed and the
     // agent has its program.
     let senders = store
@@ -314,7 +318,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .get(HostProvider::Codex)?
             .provider,
     );
-    let (shutdown, wait) = watch::channel(false);
     let (activate, startup) = watch::channel(StartupState::Verifying);
     let browser_desktop =
         (!options.validation && settings.desktop_notifications).then(BrowserDesktop::default);
@@ -335,20 +338,11 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             .flatten()
             .map(|browser| Arc::new(browser) as Arc<dyn DrawingRenderer>)
     };
-    let file_transcripts = Arc::new(
-        FileTranscripts::with_search_profile(transcript_format, profile.clone())
-            .with_search_index(Core::clone(&store)),
-    );
     let router = reviewq_transport::router(
         store.clone(),
-        source.clone(),
-        file_transcripts,
-        live_transcript,
         reviewq_transport::ServiceRuntime {
-            sends_allowed,
             source_poll_interval: (!options.validation)
                 .then_some(Duration::from_secs(settings.poll_seconds)),
-            launches_allowed: !options.validation,
             claude,
             claude_sessions: Arc::new(claude::provider::ClaudeSessions),
             browser_desktop: browser_desktop.clone(),
@@ -426,12 +420,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 (*store).clone(),
                 agent,
                 store.subscribe(&[DELIVERY]),
-                source.clone(),
             )));
         }
         workers.push(tokio::spawn(workflow::run(
             store.clone(),
-            source,
             options.validation,
             wait.clone(),
         )));
@@ -484,12 +476,7 @@ async fn check_codex_hooks(codex: Arc<dyn AgentProvider>, paths: install::paths:
 }
 
 /// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time.
-async fn dispatch_deliveries(
-    core: Core,
-    agent: HostProvider,
-    mut commits: Subscription,
-    sources: Arc<reviewq_core::settings::State>,
-) {
+async fn dispatch_deliveries(core: Core, agent: HostProvider, mut commits: Subscription) {
     const CONCURRENCY: usize = 4;
     let mut running = tokio::task::JoinSet::new();
     let mut active = HashMap::new();
@@ -512,12 +499,11 @@ async fn dispatch_deliveries(
                             continue;
                         }
                         let core = core.clone();
-                        let sources = sources.clone();
                         let task = running.spawn(async move {
                             if !matches!(
                                 tokio::time::timeout(
                                     reviewq_core::sessions::DELIVERY_LIMIT,
-                                    deliver_one(core, agent, candidate, sources)
+                                    deliver_one(core, agent, candidate)
                                 )
                                 .await,
                                 Ok(Ok(()))

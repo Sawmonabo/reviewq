@@ -15,7 +15,7 @@ use super::content::{self, ContentReference, FileContentRef};
 use super::cursors::{self, Address, Cursor, PAGE_CURSOR, parse, parts_cursor};
 use super::page::{VisibleItem, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind};
 use super::source::Position;
-use super::{State, Transcripts, questions};
+use super::{Transcripts, questions};
 use crate::actor::Actor;
 use crate::providers::agents::transcript::TranscriptFormat;
 use crate::sessions::display_message_id;
@@ -55,7 +55,6 @@ impl Transcripts<'_> {
     /// The next parts of one item of the agent's file, from the parts cursor a page gave.
     pub async fn parts(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         cursor: &str,
@@ -75,8 +74,8 @@ impl Transcripts<'_> {
             part: None,
             position: address.point.into(),
         };
-        let viewed = state
-            .files
+        let viewed = self
+            .files()
             .parts(source.value.clone(), reference.clone(), address.first)
             .await?;
         if self
@@ -91,9 +90,9 @@ impl Transcripts<'_> {
             .next
             .map(|first| parts_cursor(core, &run, &session, &reference, first))
             .transpose()?;
-        let format = state
-            .files
-            .format(source.value.binding.identity().provider());
+        let format = self
+            .files()
+            .format(source.value.binding.identity().provider())?;
         let parts = viewed
             .parts
             .iter()

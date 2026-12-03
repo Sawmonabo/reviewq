@@ -169,12 +169,8 @@ impl SourceFailure {
 
 impl Queue<'_> {
     /// The sync state of the current settings, as the queue page shows it.
-    pub async fn sync(
-        &self,
-        sources: &settings::State,
-        actor: Actor,
-    ) -> Result<Snapshot<QueueSync>, Error> {
-        let active = sources.current().await?;
+    pub async fn sync(&self, actor: Actor) -> Result<Snapshot<QueueSync>, Error> {
+        let active = self.core.settings().connections().await?;
         let state = self.refresh_sync(actor, active.revision).await?;
         Ok(Snapshot {
             value: queue_sync(&active, state.value),
@@ -184,8 +180,8 @@ impl Queue<'_> {
 
     /// Starts a refresh of the current settings unless one already runs, and answers the
     /// receipt of the running attempt.
-    pub async fn refresh(&self, sources: &settings::State) -> Result<dto::RefreshResponse, Error> {
-        let context = sources.current().await?;
+    pub async fn refresh(&self) -> Result<dto::RefreshResponse, Error> {
+        let context = self.core.settings().connections().await?;
         if !context.collection_enabled || context.reader.is_none() {
             return Err(Error::Unavailable);
         }

@@ -9,7 +9,7 @@ use reviewq_core::actor::Actor;
 use reviewq_core::launch::{Unsaved, WaitCause};
 use reviewq_core::queue::RunSummary;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::{Core, Error, launch, settings, transcripts};
+use reviewq_core::{Core, Error};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::Tool;
@@ -43,9 +43,6 @@ const MAX_PAGE: u16 = 25;
 #[derive(Clone, Copy)]
 pub(crate) struct Services<'a> {
     pub(crate) core: &'a Core,
-    pub(crate) settings: &'a settings::State,
-    pub(crate) launch: &'a launch::State,
-    pub(crate) transcripts: &'a transcripts::State,
     /// Whether this service may send to an agent: a message, an answer or a follow-up review.
     pub(crate) sends_allowed: bool,
     /// The browser's address, which every dashboard link names.

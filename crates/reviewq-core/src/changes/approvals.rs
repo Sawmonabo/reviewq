@@ -12,7 +12,6 @@ use super::{Changes, check_source, parse_review, read_source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::discussions::ApprovalFacts;
-use crate::settings;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,13 +23,12 @@ impl Changes<'_> {
     /// The merge request's approvals and approval rules, as the Git host reports them now.
     pub async fn approvals(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: ApprovalQuery,
     ) -> Result<dto::approvals::ApprovalViewResponse, Error> {
         let review_id = parse_review(review)?;
-        let source = read_source(self.core, sources, &actor, &review_id).await?;
+        let source = read_source(self.core, &actor, &review_id).await?;
         let state = source.state()?;
         let expected = query
             .source_sha
@@ -44,7 +42,7 @@ impl Changes<'_> {
                 source.context.scope.additional_reviewers.clone(),
             )
             .await?;
-        check_source(self.core, sources, &actor, &review_id, &source).await?;
+        check_source(self.core, &actor, &review_id, &source).await?;
         let mut warnings = Vec::new();
         if current.approvals.is_none() {
             warnings.push(dto::ApprovalWarning::ApprovalsUnavailable);

@@ -23,7 +23,7 @@ use crate::transcripts::file::reader::{self, Lines};
 use crate::transcripts::file::records::{self, ReadMode, StringSpan};
 use crate::transcripts::file::{Cancel, FileSource, json_string, position};
 use crate::transcripts::tools::stream_value;
-use crate::{Core, Error};
+use crate::{Error, WeakCore};
 
 const MIN_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
@@ -34,7 +34,8 @@ const REBUILD_COOLDOWN: Duration = Duration::from_secs(8);
 const CARRY: usize = 256;
 
 pub struct Acceleration {
-    core: Core,
+    /// Core holds the file reads that hold this, so it reaches core without keeping it open.
+    core: WeakCore,
     interest: Mutex<Option<Interest>>,
 }
 
@@ -47,7 +48,7 @@ struct Interest {
 }
 
 impl Acceleration {
-    pub fn new(core: Core) -> Self {
+    pub(crate) fn new(core: WeakCore) -> Self {
         Self {
             core,
             interest: Mutex::default(),
@@ -72,8 +73,9 @@ impl Acceleration {
             .map_or(literal.len(), |(byte, _)| byte);
         let trigram = &literal[..length];
         let eligible = trigram.chars().count() == 3 && !trigram.contains('\0');
+        let core = self.core.upgrade().ok()?;
         let current = eligible
-            .then(|| self.core.store().search_index().reader(key, trigram))
+            .then(|| core.store().search_index().reader(key, trigram))
             .flatten();
         let mut interest = self.interest.lock().ok()?;
         if interest.as_ref().is_none_or(|prior| prior.key != key) {
@@ -117,7 +119,6 @@ impl Acceleration {
                     root_session: source.root_session.clone(),
                     path: source.path.clone(),
                 };
-                let core = self.core.clone();
                 let observation = observation.clone();
                 let owner = owner.clone();
                 let documents = documents.clone();

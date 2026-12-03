@@ -49,11 +49,10 @@ pub(super) async fn findings(
     args: GetFindings,
 ) -> Result<Value> {
     let core = services.core;
-    let (review, target_session) =
-        match resolve(core, services.settings, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
+    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
+        ResolvedReview::Review(id, session) => (id, session),
+        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+    };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -143,11 +142,10 @@ pub(super) async fn findings(
 /// questions, action, message delivery and recovery.
 pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -> Result<Value> {
     let core = services.core;
-    let (review, target_session) =
-        match resolve(core, services.settings, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
+    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
+        ResolvedReview::Review(id, session) => (id, session),
+        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+    };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -159,7 +157,7 @@ pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -
         Some(
             match core
                 .launch()
-                .find(services.launch, actor.clone(), &review, &submission)
+                .find(actor.clone(), &review, &submission)
                 .await?
             {
                 LaunchFound::Saved(stored) => serde_json::to_value(project_receipt(stored.value)?)
@@ -225,14 +223,7 @@ pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -
             let report = read_report(services, actor.clone(), run.clone(), args.report).await?;
             let questions = core
                 .sessions()
-                .questions(
-                    actor.clone(),
-                    run.clone(),
-                    session.clone(),
-                    question_id,
-                    services.transcripts,
-                    services.sends_allowed,
-                )
+                .questions(actor.clone(), run.clone(), session.clone(), question_id)
                 .await?
                 .value;
             let action = core
@@ -273,7 +264,7 @@ pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -
         .iter()
         .map(|run| run_summary(services, &review, run))
         .collect();
-    let active = services.settings.current().await?;
+    let active = core.settings().connections().await?;
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }
@@ -355,7 +346,7 @@ pub(super) async fn list(
             "matchedFinding": matched,
         }));
     }
-    let active = services.settings.current().await?;
+    let active = services.core.settings().connections().await?;
     if active.revision != page.settings {
         return Err(Error::StaleRevision);
     }

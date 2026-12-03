@@ -135,7 +135,6 @@ impl Changes<'_> {
     /// The thread or draft a note-search hit points at, after its witness is read again.
     pub async fn note_destination(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: DestinationQuery,
@@ -145,7 +144,7 @@ impl Changes<'_> {
         if !valid_revision(&query.revision) {
             return Err(Error::InvalidRequest);
         }
-        let source = read_source(core, sources, &actor, &review_id).await?;
+        let source = read_source(core, &actor, &review_id).await?;
         let epoch = discussion_epoch(core, review_id.clone(), source.context.revision)
             .await?
             .cursor;
@@ -165,23 +164,22 @@ impl Changes<'_> {
             .state()?
             .read_discussion_target(source.value.identity.clone(), scope.provider()?, address)
             .await;
-        let destination =
-            match target.and_then(|target| resolve(sources, target, &witness, &source)) {
-                Ok(destination) => destination,
-                Err(error) if invalidates(&error) => {
-                    invalidate_discussions(
-                        core,
-                        review_id,
-                        source.context.revision,
-                        epoch,
-                        DiscussionInvalidation::Changed,
-                    )
-                    .await?;
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
-            };
-        check_discussions(core, sources, &actor, &review_id, &source, epoch).await?;
+        let destination = match target.and_then(|target| resolve(core, target, &witness, &source)) {
+            Ok(destination) => destination,
+            Err(error) if invalidates(&error) => {
+                invalidate_discussions(
+                    core,
+                    review_id,
+                    source.context.revision,
+                    epoch,
+                    DiscussionInvalidation::Changed,
+                )
+                .await?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        check_discussions(core, &actor, &review_id, &source, epoch).await?;
         Ok(Success {
             cursor: source.cursor,
             data: DiscussionDestination {
@@ -229,7 +227,7 @@ pub(super) fn note_occurrence(text: &str, span: TextMatch) -> NoteOccurrence {
 }
 
 fn resolve(
-    sources: &settings::State,
+    core: &Core,
     target: DiscussionTarget,
     witness: &Witness,
     source: &SelectedSource,
@@ -247,7 +245,12 @@ fn resolve(
             verify_occurrence(&confirmed.body, witness)?;
             let kind = note_kind(thread.outdated, thread.anchor.is_some());
             Ok((
-                discussion(&thread, source, sources.git_hosting()?.as_ref(), &mr_url)?,
+                discussion(
+                    &thread,
+                    source,
+                    settings::git_hosting(core)?.as_ref(),
+                    &mr_url,
+                )?,
                 note.to_string(),
                 kind,
                 None,

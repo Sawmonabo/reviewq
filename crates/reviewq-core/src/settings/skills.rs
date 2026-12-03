@@ -6,7 +6,7 @@ use reviewq_protocol::api::settings as dto;
 use reviewq_utils::fs::AbsolutePath;
 
 use super::Settings;
-use super::active::State;
+use super::active::verify_draft_checkout;
 use super::connections::{draft, verify_connection};
 use super::workspace::{self, WorkspaceScope};
 use crate::Error;
@@ -34,7 +34,6 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::CheckoutSkillsRequest,
-        sources: &State,
     ) -> Result<Snapshot<dto::CheckoutSkills>, Error> {
         let expected = request.expected_revision;
         let provider = match request.provider {
@@ -54,11 +53,9 @@ impl Settings<'_> {
             dto::ConnectionDraft::Gitlab(request.gitlab),
             request.token,
         )?;
-        let gitlab = verify_connection(sources, &saved.value, expected, input).await?;
+        let gitlab = verify_connection(self.core, &saved.value, expected, input).await?;
         self.revision_snapshot(actor.clone(), expected).await?;
-        let verified = sources
-            .verify_draft_checkout(&gitlab, project, checkout)
-            .await?;
+        let verified = verify_draft_checkout(self.core, &gitlab, project, checkout).await?;
         let offered = agent.launcher().skills(verified.root.clone()).await?;
         if offered.len() > MAX_CHECKOUT_SKILLS {
             return Err(Error::PayloadTooLarge);

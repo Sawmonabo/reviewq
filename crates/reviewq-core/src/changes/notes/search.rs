@@ -28,7 +28,6 @@ use crate::markdown::displayed_markdown;
 use crate::providers::git_hosting::discussions::{DiscussionAnchor, discussion_page_at};
 use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
 use crate::search::{FoldedText, Literal};
-use crate::settings;
 
 const CURSOR: &[u8] = b"reviewq-changes-note-search-v1";
 const MAX_HITS: usize = 16;
@@ -143,7 +142,6 @@ impl Changes<'_> {
     /// One page of the notes and drafts whose shown text has `query.query`.
     pub async fn search_notes(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: NoteSearchQuery,
@@ -155,7 +153,7 @@ impl Changes<'_> {
         }
         let literal = Literal::new(&query.query).ok_or(Error::InvalidRequest)?;
         let query_hash = Sha256::digest(literal.folded().as_bytes()).into();
-        let source = read_source(core, sources, &actor, &review_id).await?;
+        let source = read_source(core, &actor, &review_id).await?;
         let epoch = discussion_epoch(core, review_id.clone(), source.context.revision)
             .await?
             .cursor;
@@ -314,7 +312,7 @@ impl Changes<'_> {
                 }
             }
         };
-        check_discussions(core, sources, &actor, &review_id, &source, epoch).await?;
+        check_discussions(core, &actor, &review_id, &source, epoch).await?;
         let items = page
             .items
             .into_iter()

@@ -42,12 +42,11 @@ impl Queue<'_> {
     /// issue tracker knows.
     pub async fn track(
         &self,
-        sources: &settings::State,
         actor: Actor,
         request: dto::TrackReviewRequest,
     ) -> Result<dto::TrackReviewResponse, Error> {
         let expected = request.expected_revision;
-        let active = sources.current().await?;
+        let active = self.core.settings().connections().await?;
         let scope = self.core.settings().workspace(actor.clone()).await?;
         if expected != active.revision || expected != scope.value.revision {
             return Err(Error::StaleRevision);

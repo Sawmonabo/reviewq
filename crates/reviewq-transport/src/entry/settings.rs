@@ -26,13 +26,7 @@ pub(super) async fn test(
 ) -> Result<Json<dto::VerifiedConnectionResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::TestConnection = decode(&bytes)?;
-    reply(
-        entry
-            .core
-            .settings()
-            .test(actor, request, &entry.source)
-            .await?,
-    )
+    reply(entry.core.settings().test(actor, request).await?)
 }
 
 pub(super) async fn checkout_skills(
@@ -46,7 +40,7 @@ pub(super) async fn checkout_skills(
         entry
             .core
             .settings()
-            .checkout_skills(actor, request, &entry.source)
+            .checkout_skills(actor, request)
             .await?,
     )
 }
@@ -58,13 +52,7 @@ pub(super) async fn catalog(
 ) -> Result<Json<dto::CatalogResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::CatalogRequest = decode(&bytes)?;
-    reply(
-        entry
-            .core
-            .settings()
-            .catalog(actor, request, &entry.source)
-            .await?,
-    )
+    reply(entry.core.settings().catalog(actor, request).await?)
 }
 
 pub(super) async fn save(
@@ -74,11 +62,7 @@ pub(super) async fn save(
 ) -> Result<Json<dto::SettingsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::SaveSettings = decode(&bytes)?;
-    let stored = entry
-        .core
-        .settings()
-        .save(actor, request, &entry.source)
-        .await?;
+    let stored = entry.core.settings().save(actor, request).await?;
     entry.refresh_wakeup.notify_one();
     reply(stored.view()?)
 }

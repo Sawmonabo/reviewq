@@ -41,7 +41,7 @@ async fn facts(
     // A source that cannot load, such as one with a broken saved token, leaves only the
     // last refresh unknown, so Quit and Uninstall stay on the page.
     let sync = async {
-        let active = entry.source.current().await.ok()?;
+        let active = entry.core.settings().connections().await.ok()?;
         entry
             .core
             .queue()

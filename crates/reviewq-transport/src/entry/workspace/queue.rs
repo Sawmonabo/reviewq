@@ -24,7 +24,7 @@ pub(in crate::entry) async fn list(
         entry
             .core
             .queue()
-            .list(&entry.source, actor, query, limit, cursor.as_deref())
+            .list(actor, query, limit, cursor.as_deref())
             .await?,
     ))
 }

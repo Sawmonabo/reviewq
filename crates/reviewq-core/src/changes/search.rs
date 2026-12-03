@@ -29,7 +29,6 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::diffs::DiffReader;
-use crate::settings;
 
 mod rows;
 
@@ -266,7 +265,6 @@ impl Changes<'_> {
     /// One page of matches of `query.query` in the revision's patches.
     pub async fn search(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: SearchQuery,
@@ -283,7 +281,7 @@ impl Changes<'_> {
         {
             return Err(Error::InvalidRequest);
         }
-        let source = read_source(self.core, sources, &actor, &review_id).await?;
+        let source = read_source(self.core, &actor, &review_id).await?;
         let settings = source.context.revision.get();
         let fingerprint: [u8; 32] = Sha256::digest(query.query.as_bytes()).into();
         let core = self.core;
@@ -322,7 +320,7 @@ impl Changes<'_> {
                 },
             )
             .await?;
-        check_source(core, sources, &actor, &review_id, &source).await?;
+        check_source(core, &actor, &review_id, &source).await?;
         let coverage = match (response.next.is_some(), response.partial) {
             (true, _) => PatchSearchCoverage::Reading,
             (false, true) => PatchSearchCoverage::Limited,

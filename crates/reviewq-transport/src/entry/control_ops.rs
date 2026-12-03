@@ -67,7 +67,7 @@ async fn decide(
     {
         return success(project_result(previous.value)?, previous.cursor);
     }
-    let review = match targets::resolve(&entry.core, &entry.source, &actor, &body.target).await? {
+    let review = match targets::resolve(&entry.core, &actor, &body.target).await? {
         ResolvedReview::Review(id, _) => id,
         ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
     };
@@ -80,7 +80,6 @@ async fn decide(
         .core
         .decisions()
         .execute(
-            &entry.source,
             actor,
             DecisionRequest {
                 review,

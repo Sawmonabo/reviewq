@@ -194,11 +194,10 @@ impl Followups<'_> {
     /// (except for a pause), then writes.
     pub async fn execute(
         &self,
-        sources: &settings::State,
         actor: Actor,
         input: MonitorRequest,
     ) -> Result<Snapshot<MonitorReceipt>, Error> {
-        let source = sources.current().await?.reader;
+        let source = self.core.settings().connections().await?.reader;
         let source = source
             .as_ref()
             .map(|connection| connection.reviews.as_ref());

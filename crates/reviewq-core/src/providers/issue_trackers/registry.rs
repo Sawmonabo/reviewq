@@ -15,8 +15,7 @@ pub struct IssueTrackerRegistration {
     pub build: fn(IssueTrackerServices) -> Arc<dyn IssueTrackerProvider>,
 }
 
-/// The built issue tracker providers, in list order. A clone holds the same providers.
-#[derive(Clone)]
+/// The built issue tracker providers, in list order.
 pub struct IssueTrackerRegistry {
     providers: Vec<(ProviderId, Arc<dyn IssueTrackerProvider>)>,
 }

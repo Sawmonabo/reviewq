@@ -19,7 +19,7 @@ use crate::sessions::{
     PresenceReport, PresenceSteps, ProvenSubagent, TurnResult,
 };
 use crate::transcripts::TranscriptSession;
-use crate::{Core, Result, settings};
+use crate::{Core, Result};
 
 /// The handles an agent may call back.
 #[derive(Clone)]
@@ -131,7 +131,6 @@ pub trait Polling: Send + Sync {
     /// and settings.
     fn authorize<'a>(
         &'a self,
-        sources: &'a settings::State,
         lead: LeadTarget,
         session: TranscriptSession,
         offer: LeaseOffer,

@@ -28,14 +28,7 @@ pub(super) async fn list(
     let forms = entry
         .core
         .sessions()
-        .questions(
-            actor,
-            parse(&run)?,
-            parse(&session)?,
-            query.request_id,
-            &entry.transcripts,
-            entry.sends_allowed,
-        )
+        .questions(actor, parse(&run)?, parse(&session)?, query.request_id)
         .await?;
     Ok(Json(success(forms.value, forms.cursor)?))
 }
@@ -61,14 +54,7 @@ pub(super) async fn answer(
     let form = entry
         .core
         .sessions()
-        .answer_question(
-            actor,
-            run,
-            session,
-            submission,
-            &entry.transcripts,
-            entry.sends_allowed,
-        )
+        .answer_question(actor, run, session, submission)
         .await?;
     Ok(Json(success(form.value, form.cursor)?))
 }

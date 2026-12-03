@@ -15,7 +15,6 @@ use super::revision::PatchRevision;
 use super::{Changes, check_source, parse_review, patch_revision, read_source, valid_revision};
 use crate::Error;
 use crate::actor::Actor;
-use crate::settings;
 
 mod index;
 mod window;
@@ -131,7 +130,6 @@ impl Changes<'_> {
     /// with the patch's ETag. `if_match` is the one ETag the caller sent.
     pub async fn patch_source(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: SourceQuery,
@@ -143,7 +141,7 @@ impl Changes<'_> {
         }
         let target = query.target()?;
         let if_match = if_match.ok_or(Error::PreconditionFailed)?;
-        let selected = read_source(self.core, sources, &actor, &review_id).await?;
+        let selected = read_source(self.core, &actor, &review_id).await?;
         let page = selected
             .state()?
             .read_source_window(
@@ -156,7 +154,7 @@ impl Changes<'_> {
                 },
             )
             .await?;
-        check_source(self.core, sources, &actor, &review_id, &selected).await?;
+        check_source(self.core, &actor, &review_id, &selected).await?;
         let response = dto::PatchSourceResponse {
             cursor: selected.cursor,
             data: dto::PatchSourcePage {

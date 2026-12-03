@@ -19,7 +19,7 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::launch::attempts::LaunchReceipt;
 use crate::launch::receipts::{authorize, previous};
-use crate::launch::{LaunchCommand, Started, State, execute};
+use crate::launch::{LaunchCommand, Started, execute};
 use crate::rows::parse;
 use crate::{Core, Error};
 
@@ -84,14 +84,15 @@ pub(in crate::launch) enum QueuedCancel {
 /// stays saved and is entered in a later round, and so is the whole line when it cannot be
 /// read, until every one is in line. A launch entered already in an earlier round is joined,
 /// which starts nothing.
-pub(in crate::launch) async fn resume_saved(core: &Core, state: &State) {
+pub(in crate::launch) async fn resume_saved(core: &Core) {
+    let state = &core.0.launch;
     let (mut pause, mut waited) = (FIRST_PAUSE, false);
     loop {
         if state.queue.stopping() {
             return;
         }
         let left = match core.queued_launches().await {
-            Ok(saved) => Ok(enter_saved(core, state, saved).await),
+            Ok(saved) => Ok(enter_saved(core, saved).await),
             Err(error) => Err(error),
         };
         if left.as_ref().is_ok_and(|left| *left == 0) {
@@ -313,7 +314,8 @@ pub(in crate::launch) async fn record(
 }
 
 /// Enters each of `saved` again and returns how many stay saved for a later round.
-async fn enter_saved(core: &Core, state: &State, saved: Vec<QueuedLaunch>) -> usize {
+async fn enter_saved(core: &Core, saved: Vec<QueuedLaunch>) -> usize {
+    let state = &core.0.launch;
     let mut left = 0;
     for QueuedLaunch { actor, request } in saved {
         if state.queue.stopping() {
@@ -321,7 +323,7 @@ async fn enter_saved(core: &Core, state: &State, saved: Vec<QueuedLaunch>) -> us
         }
         let submission = request.submission.clone();
         let entered = match rebuild(&request) {
-            Ok(command) => execute(core, state, actor.clone(), command).await,
+            Ok(command) => execute(core, actor.clone(), command).await,
             Err(error) => Err(error),
         };
         let reason = match entered {

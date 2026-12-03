@@ -7,10 +7,10 @@ use reviewq_protocol::ids::{InputId, RunId, SessionKey, TranscriptGeneration, Tr
 use reviewq_protocol::reply::Success;
 use struson::reader::{JsonReader, JsonStreamReader, ReaderError, ValueType};
 
+use super::Transcripts;
 use super::browser_json::{self, js_trim, js_trim_start, longer_than_utf16};
 use super::output::visible_part;
 use super::page::VisiblePart;
-use super::{State, Transcripts};
 use crate::Error;
 use crate::actor::Actor;
 
@@ -50,7 +50,6 @@ impl Transcripts<'_> {
     /// The session's current plan: from the agent's file, or else its live transcript.
     pub async fn plan(
         &self,
-        state: &State,
         actor: Actor,
         run: RunId,
         session: SessionKey,
@@ -58,12 +57,10 @@ impl Transcripts<'_> {
         let source = self
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
-        let loaded = match state.files.plan(source.value.clone()).await? {
+        let loaded = match self.files().plan(source.value.clone()).await? {
             Some(plan) => plan,
             None => {
-                state
-                    .live
-                    .as_ref()
+                self.live()?
                     .ok_or(Error::Unavailable)?
                     .plan(source.value.clone())
                     .await?
@@ -84,9 +81,8 @@ impl Transcripts<'_> {
                     entry_id: TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal)?,
                     part: visible_part(
                         self.core,
-                        state
-                            .files
-                            .format(source.value.binding.identity().provider()),
+                        self.files()
+                            .format(source.value.binding.identity().provider())?,
                         &run,
                         &session,
                         &part,

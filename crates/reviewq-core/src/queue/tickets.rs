@@ -16,7 +16,6 @@ use super::tracking::ticket_authority;
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::issue_trackers::provider;
-use crate::settings;
 
 const COMMENTS: &[u8] = b"reviewq-ticket-comments-v1";
 const TICKET_SCOPE: &[u8] = b"reviewq-ticket-scope-v1";
@@ -82,7 +81,6 @@ impl Queue<'_> {
     /// The ticket `key`'s detail, or a page of its comments, as `query` asks.
     pub async fn ticket(
         &self,
-        sources: &settings::State,
         actor: Actor,
         key: TicketKey,
         query: TicketQuery,
@@ -94,7 +92,7 @@ impl Queue<'_> {
         {
             return Err(Error::InvalidRequest);
         }
-        let active = sources.current().await?;
+        let active = self.core.settings().connections().await?;
         let allowed = ticket_authority(self.core, actor.clone(), key.clone()).await?;
         if active.revision != allowed.value.settings {
             return Err(Error::StaleRevision);

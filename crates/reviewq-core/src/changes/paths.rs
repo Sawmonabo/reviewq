@@ -10,7 +10,6 @@ use super::{Changes, check_source, parse_review, patch_revision, read_source, va
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::diffs::PatchPathCursor;
-use crate::settings;
 
 const PATH_CURSOR: &[u8] = b"reviewq-changes-paths-v1";
 
@@ -43,7 +42,6 @@ impl Changes<'_> {
     /// One page of the revision's changed paths, for the file tree.
     pub async fn paths(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: PathQuery,
@@ -53,7 +51,7 @@ impl Changes<'_> {
         if !valid_revision(&query.revision) {
             return Err(Error::InvalidRequest);
         }
-        let source = read_source(core, sources, &actor, &review_id).await?;
+        let source = read_source(core, &actor, &review_id).await?;
         let settings_revision = source.context.revision.get();
         let cursor = if let Some(token) = query.cursor {
             let position: Position = core.decode_cursor(PATH_CURSOR, &token)?;
@@ -81,7 +79,7 @@ impl Changes<'_> {
                 cursor,
             )
             .await?;
-        check_source(core, sources, &actor, &review_id, &source).await?;
+        check_source(core, &actor, &review_id, &source).await?;
         let next = response
             .next
             .map(|cursor| {

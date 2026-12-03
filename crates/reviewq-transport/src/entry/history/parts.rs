@@ -38,7 +38,6 @@ pub(super) async fn read(
         .core
         .transcripts()
         .parts(
-            &entry.transcripts,
             actor.clone(),
             (run.clone(), session.clone()),
             &request.cursor,

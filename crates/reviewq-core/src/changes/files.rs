@@ -20,7 +20,6 @@ use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::diffs::{DiffPageResponse, DiffReader};
-use crate::settings;
 
 /// The most files ReviewQ reads of one merge request.
 pub const MAX_PATCH_FILES: u32 = 10_000;
@@ -79,13 +78,12 @@ impl Changes<'_> {
     /// One page of the revision's files.
     pub async fn files(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: ChangeQuery,
     ) -> Result<dto::PatchFileIndexResponse, Error> {
         let review_id = parse_review(review)?;
-        let source = read_source(self.core, sources, &actor, &review_id).await?;
+        let source = read_source(self.core, &actor, &review_id).await?;
         if query.file_path_hint.is_some()
             && (query.preferred_file_id.is_some()
                 || query.cursor.is_some()
@@ -137,7 +135,7 @@ impl Changes<'_> {
                 preview,
             )
             .await?;
-        check_source(self.core, sources, &actor, &review_id, &source).await?;
+        check_source(self.core, &actor, &review_id, &source).await?;
         let position = |page| Position {
             review: review.to_owned(),
             settings: source.context.revision.get(),
@@ -172,7 +170,6 @@ impl Changes<'_> {
     /// One file of the revision by its ordinal, with its text when it is small.
     pub async fn selected(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         query: ChangeQuery,
@@ -191,7 +188,7 @@ impl Changes<'_> {
             return Err(Error::InvalidRequest);
         }
         let hint = query.file_path_hint.clone();
-        let source = read_source(self.core, sources, &actor, &review_id).await?;
+        let source = read_source(self.core, &actor, &review_id).await?;
         let settings = source.context.revision.get();
         let (_, ordinal, revision) =
             query.position(self.core, SELECTION_CURSOR, &review_id, settings, 1)?;
@@ -204,7 +201,7 @@ impl Changes<'_> {
                 hint,
             )
             .await?;
-        check_source(self.core, sources, &actor, &review_id, &source).await?;
+        check_source(self.core, &actor, &review_id, &source).await?;
         let cursor = |page: Option<u32>| {
             encode(
                 self.core,

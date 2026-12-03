@@ -18,7 +18,7 @@ use crate::providers::agents::identity::AgentIdentity;
 use crate::providers::agents::provider::{AgentProvider, AgentQuestions};
 use crate::sessions::{MessageBody, Sessions};
 use crate::transcripts::navigation::item_reference;
-use crate::transcripts::{self, Bookmark, SourceAnchor, TranscriptSession, session};
+use crate::transcripts::{Bookmark, SourceAnchor, TranscriptSession, session};
 use crate::{Core, Error};
 use answers::{check, emit, offset, receipt, replay, reserve};
 
@@ -232,8 +232,6 @@ impl Sessions<'_> {
         run: RunId,
         session: SessionKey,
         request: Option<String>,
-        transcripts: &transcripts::State,
-        sends_allowed: bool,
     ) -> Result<Snapshot<dto::Forms>, Error> {
         validate_request(request.as_deref())?;
         let stored = self
@@ -270,8 +268,10 @@ impl Sessions<'_> {
             let known = self
                 .observed_agent_questions(actor.clone(), stored.value.clone(), request.clone())
                 .await?;
-            let observed = match transcripts
-                .files
+            let observed = match self
+                .core
+                .transcripts()
+                .files()
                 .agent_questions(stored.value.clone(), known, request.clone())
                 .await
             {
@@ -295,7 +295,7 @@ impl Sessions<'_> {
             forms.truncate(8);
         }
         let local_operator = matches!(actor.scope(), ActorScope::LocalOperator);
-        let can_answer = sends_allowed && host.is_some() && (pending || local_operator);
+        let can_answer = self.core.sends_allowed() && host.is_some() && (pending || local_operator);
         if self
             .core
             .transcripts()

@@ -35,7 +35,7 @@ pub(in crate::entry) async fn register(
     let registered = entry
         .core
         .sessions()
-        .register(actor, &entry.source, review_id, provider, native)
+        .register(actor, review_id, provider, native)
         .await?;
     let Registration { lead, checkout } = registered.value;
     Ok(Json(success(

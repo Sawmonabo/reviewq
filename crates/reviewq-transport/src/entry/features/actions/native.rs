@@ -39,7 +39,6 @@ pub(in crate::entry::features) async fn declare(
         .core
         .actions()
         .declare(
-            &entry.source,
             async |lead: &LeadTarget| from_plugin(&entry, &headers, lead).await,
             command,
         )
@@ -58,7 +57,6 @@ pub(in crate::entry::features) async fn reconcile(
         .core
         .actions()
         .reconcile(
-            &entry.source,
             async |lead: &LeadTarget| from_plugin(&entry, &headers, lead).await,
             command,
         )

@@ -85,7 +85,6 @@ impl Actions<'_> {
     /// same call with the same declaration answers the stored action.
     pub async fn declare(
         &self,
-        connections: &settings::State,
         request_proof: impl AsyncFnOnce(&LeadTarget) -> Result<(), Error>,
         command: DeclareCommand,
     ) -> Result<Snapshot<PublicationAction>, Error> {
@@ -93,7 +92,7 @@ impl Actions<'_> {
         if encoded.len() > MAX_DECLARATION_BYTES {
             return Err(Error::PayloadTooLarge);
         }
-        let source = connections.reader().await?;
+        let source = self.core.settings().reader().await?;
         let lead = self.run_lead(command.session_key).await?;
         request_proof(&lead).await?;
         let call = active_call(

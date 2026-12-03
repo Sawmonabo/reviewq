@@ -163,7 +163,6 @@ impl Queue<'_> {
     /// The queue page under `query`, after the position `cursor` holds.
     pub async fn list(
         &self,
-        sources: &settings::State,
         actor: Actor,
         query: QueueFilter,
         limit: u16,
@@ -209,7 +208,7 @@ impl Queue<'_> {
             })
             .transpose()?;
         let page = self.read_queue(actor, query, after, limit).await?;
-        let active = sources.current().await?;
+        let active = self.core.settings().connections().await?;
         if active.revision != page.value.settings_revision {
             return Err(Error::StaleRevision);
         }

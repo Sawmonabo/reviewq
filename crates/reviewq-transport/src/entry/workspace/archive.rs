@@ -22,7 +22,7 @@ pub(in crate::entry) async fn list(
         entry
             .core
             .queue()
-            .archive(&entry.source, actor, query, limit, cursor.as_deref())
+            .archive(actor, query, limit, cursor.as_deref())
             .await?,
     ))
 }

@@ -6,9 +6,9 @@ use reviewq_protocol::api::reports::{ArtifactStats, DisplayFallback};
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
 
+use super::Transcripts;
 use super::content::ContentReference;
 use super::cursors::{Locator, parse};
-use super::{State, Transcripts};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
@@ -357,7 +357,6 @@ impl Transcripts<'_> {
     /// read past the start proves with the document's `sha256`.
     pub async fn document_window(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         reference: &str,
@@ -370,7 +369,6 @@ impl Transcripts<'_> {
         }
         let window = self
             .read_document(
-                state,
                 actor,
                 (run, session),
                 &reference,
@@ -391,7 +389,6 @@ impl Transcripts<'_> {
     /// its hash, when the document still has `sha256`.
     pub async fn document_markdown(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         reference: &str,
@@ -400,7 +397,6 @@ impl Transcripts<'_> {
         let reference = Locator::decode(self.core, reference, &run, &session)?;
         let window = self
             .read_document(
-                state,
                 actor,
                 (run, session),
                 &reference,
@@ -421,7 +417,6 @@ impl Transcripts<'_> {
     /// content reference names.
     pub async fn drawing_source(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         token: &str,
@@ -431,7 +426,6 @@ impl Transcripts<'_> {
         let reference = Locator::decode(self.core, token, &run, &session)?;
         let window = self
             .read_document(
-                state,
                 actor,
                 (run, session),
                 &reference,
@@ -458,7 +452,6 @@ impl Transcripts<'_> {
 
     async fn read_document(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         reference: &Locator,
@@ -469,15 +462,12 @@ impl Transcripts<'_> {
             .await?;
         let value = match reference.source()? {
             ContentReference::File(reference) => {
-                state
-                    .files
+                self.files()
                     .document(selected.value.clone(), reference, query)
                     .await?
             }
             ContentReference::Live(reference) => {
-                state
-                    .live
-                    .as_ref()
+                self.live()?
                     .ok_or(Error::Unavailable)?
                     .document(selected.value.clone(), reference, query)
                     .await?

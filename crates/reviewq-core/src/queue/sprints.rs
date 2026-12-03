@@ -32,7 +32,6 @@ impl Queue<'_> {
     /// sprint.
     pub async fn load_sprints(
         &self,
-        sources: &settings::State,
         actor: Actor,
         query: dto::sprints::LoadSprintsRequest,
     ) -> Result<dto::sprints::LoadSprintsResponse, Error> {
@@ -46,7 +45,7 @@ impl Queue<'_> {
         )
         .await
         .map_err(|_| Error::Busy)?;
-        let active = sources.current().await?;
+        let active = self.core.settings().connections().await?;
         if active.revision != expected {
             return Err(Error::StaleRevision);
         }

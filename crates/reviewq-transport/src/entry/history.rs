@@ -102,7 +102,6 @@ pub(super) async fn page(
         .core
         .transcripts()
         .page(
-            &entry.transcripts,
             actor.clone(),
             (run.clone(), session.clone()),
             query.into(),

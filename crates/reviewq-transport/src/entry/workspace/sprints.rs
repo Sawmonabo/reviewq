@@ -17,11 +17,5 @@ pub(in crate::entry) async fn load(
     let actor = entry.auth.browser_actor(&headers, true)?;
     let query: dto::sprints::LoadSprintsRequest =
         serde_json::from_slice(&body).map_err(|_| Error::InvalidRequest)?;
-    Ok(Json(
-        entry
-            .core
-            .queue()
-            .load_sprints(&entry.source, actor, query)
-            .await?,
-    ))
+    Ok(Json(entry.core.queue().load_sprints(actor, query).await?))
 }

@@ -23,7 +23,7 @@ use crate::providers::agents::identity::AgentIdentity;
 use crate::rows::{parse, text};
 use crate::sessions::identity::HostProvider;
 use crate::sessions::{MessageBody, Sessions};
-use crate::transcripts::{self, TranscriptSession, session};
+use crate::transcripts::{TranscriptSession, session};
 
 pub struct QuestionAnswer {
     pub request: String,
@@ -208,10 +208,8 @@ impl Sessions<'_> {
         run: RunId,
         session: SessionKey,
         input: Submission,
-        transcripts: &transcripts::State,
-        sends_allowed: bool,
     ) -> Result<Snapshot<dto::Form>, Error> {
-        if !sends_allowed {
+        if !self.core.sends_allowed() {
             return Err(Error::Forbidden);
         }
         validate_request(Some(&input.request))?;
@@ -256,10 +254,7 @@ impl Sessions<'_> {
             input.address,
         );
         let form = match known {
-            Some(evidence) => {
-                self.answer_by_message(actor, answer, evidence, transcripts)
-                    .await?
-            }
+            Some(evidence) => self.answer_by_message(actor, answer, evidence).await?,
             None => host.answer_question(answer).await?,
         };
         Ok(Snapshot {
@@ -275,8 +270,8 @@ impl Sessions<'_> {
         actor: Actor,
         answer: QuestionAnswer,
         evidence: ObservedAgentQuestion,
-        transcripts: &transcripts::State,
     ) -> Result<QuestionForm, Error> {
+        let files = self.core.transcripts().files();
         answer.check_address(
             &evidence.key.request,
             &evidence.key.turn,
@@ -295,8 +290,7 @@ impl Sessions<'_> {
             .await?
         {
             let bare = evidence.form(state);
-            let form = transcripts
-                .files
+            let form = files
                 .agent_questions(session, vec![evidence], Some(answer.request))
                 .await
                 .ok()
@@ -304,8 +298,7 @@ impl Sessions<'_> {
                 .unwrap_or(bare);
             return Ok(QuestionForm { state, ..form });
         }
-        let mut form = transcripts
-            .files
+        let mut form = files
             .prove_agent_question(session.clone(), evidence.clone())
             .await?
             .ok_or(Error::Unavailable)?;

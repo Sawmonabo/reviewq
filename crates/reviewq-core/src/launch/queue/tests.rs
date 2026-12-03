@@ -470,6 +470,9 @@ fn a_saved_line_survives_a_restart() {
             let store = Core::open(crate::Options {
                 database: path,
                 cursor_key: [0; 32],
+                sends_allowed: false,
+                validation: false,
+                stopping: tokio::sync::watch::channel(false).1,
             }).await.unwrap();
             let operator = Actor::local_operator();
             let key = operator.key();

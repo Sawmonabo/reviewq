@@ -16,9 +16,7 @@ use reviewq_core::providers::agents::provider::AgentSessions;
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
-use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::system::SystemControl;
-use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -69,15 +67,10 @@ pub(super) struct Entry {
     store: Arc<dyn Store>,
     /// The running core: it seals and opens page cursors.
     core: Core,
-    source: Arc<reviewq_core::settings::State>,
-    /// The line of launches and what a launch reads from.
-    launch: Arc<reviewq_core::launch::State>,
     refresh_wakeup: Notify,
     claude: Option<Arc<Claude>>,
     /// Who made a Claude Code tool call.
     claude_sessions: Arc<dyn AgentSessions>,
-    /// The transcript reads: the agent's file, the live transcript and the change watchers.
-    transcripts: Arc<reviewq_core::transcripts::State>,
     drawings: diagrams::Cache,
     browser_desktop: Option<BrowserDesktop>,
     system: Option<Arc<dyn SystemControl>>,
@@ -131,9 +124,7 @@ pub struct ServiceRuntime<'a> {
     pub agent_verifier: [u8; 32],
     pub web: &'a Path,
     pub retained_assets: Option<&'a Path>,
-    pub sends_allowed: bool,
     pub source_poll_interval: Option<Duration>,
-    pub launches_allowed: bool,
     pub claude: Option<Arc<Claude>>,
     pub claude_sessions: Arc<dyn AgentSessions>,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
@@ -145,45 +136,23 @@ pub struct ServiceRuntime<'a> {
 }
 
 /// Mounts production assets and the private versioned HTTP routes.
-pub fn router(
-    store: Arc<dyn Store>,
-    source: Arc<reviewq_core::settings::State>,
-    file_transcripts: Arc<FileTranscripts>,
-    live_transcript: Option<Arc<dyn LiveTranscript>>,
-    runtime: ServiceRuntime<'_>,
-) -> Result<Router, Error> {
-    let transcripts = Arc::new(reviewq_core::transcripts::State::new(
-        file_transcripts,
-        live_transcript,
-    ));
-    let launch = Arc::new(reviewq_core::launch::State::new(
-        runtime.launches_allowed,
-        runtime.shutdown.clone(),
-        source.clone(),
-        runtime.sends_allowed,
-    ));
+pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Router, Error> {
     let dispatcher = Arc::new(Dispatcher::new(
         runtime.core.clone(),
-        source.clone(),
-        launch.clone(),
-        transcripts.clone(),
-        runtime.sends_allowed,
+        runtime.core.sends_allowed(),
         runtime.endpoint.browser(),
     ));
     let entry = Arc::new(Entry {
         store,
+        sends_allowed: runtime.core.sends_allowed(),
         core: runtime.core,
-        launch,
-        source,
         refresh_wakeup: Notify::new(),
         claude: runtime.claude,
         claude_sessions: runtime.claude_sessions,
-        transcripts,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
         browser_desktop: runtime.browser_desktop,
         system: runtime.system,
         stopped_page: runtime.web.join("stopped.html"),
-        sends_allowed: runtime.sends_allowed,
         commits: runtime.commits,
         shutdown: runtime.shutdown,
         startup: runtime.startup.clone(),
@@ -401,7 +370,7 @@ async fn poll_source(
         let queue = entry.core.queue();
         tokio::select! {
             _ = shutdown.changed() => break,
-            _ = queue.refresh(&entry.source) => {},
+            _ = queue.refresh() => {},
         }
     }
 }
@@ -415,7 +384,7 @@ async fn resume_saved_launches(entry: Arc<Entry>, mut startup: watch::Receiver<S
     {
         return;
     }
-    entry.core.launch().resume_saved(&entry.launch).await;
+    entry.core.launch().resume_saved().await;
 }
 
 /// Waits while `pause` reports a wait GitLab or Jira asked for, so a rate-limited service is
@@ -498,7 +467,7 @@ async fn status(
         .queue()
         .readiness(Actor::local_operator())
         .await?;
-    let active = entry.source.current().await?;
+    let active = entry.core.settings().connections().await?;
     if queue.value.settings != active.revision {
         return control_ops::signed(
             &entry,

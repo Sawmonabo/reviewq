@@ -10,7 +10,6 @@ use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
 use tokio::time::Instant;
 
-use super::State;
 use super::attempts::{LaunchLocator, LaunchReceipt};
 use super::progress::NativeLaunchResult;
 use super::queue::LaunchStore;
@@ -113,18 +112,14 @@ impl NeverStartedReads {
 /// a saved attempt is never an error, and `busy` from a start always means nothing was saved.
 pub(super) async fn check_uncertain(
     core: &Core,
-    state: &State,
     actor: Actor,
     receipt: Snapshot<LaunchReceipt>,
 ) -> Result<Snapshot<LaunchReceipt>, Error> {
-    Ok(prove(core, state, actor, receipt.clone())
-        .await
-        .unwrap_or(receipt))
+    Ok(prove(core, actor, receipt.clone()).await.unwrap_or(receipt))
 }
 
 async fn prove(
     core: &Core,
-    state: &State,
     actor: Actor,
     receipt: Snapshot<LaunchReceipt>,
 ) -> Result<Snapshot<LaunchReceipt>, Error> {
@@ -140,7 +135,7 @@ async fn prove(
         if !agent.has_program() {
             return Ok(receipt);
         }
-        let Some(_slot) = state.queue.try_slot() else {
+        let Some(_slot) = core.0.launch.queue.try_slot() else {
             return Ok(receipt);
         };
         let Ok(LaunchCheckResult::JobFound { proof, job }) =
@@ -190,7 +185,13 @@ async fn prove(
         return Ok(receipt);
     };
     let check = value.check(Some(target.clone()));
-    let input = match state.never_started.read(agent.launcher(), check).await {
+    let input = match core
+        .0
+        .launch
+        .never_started
+        .read(agent.launcher(), check)
+        .await
+    {
         Ok(LaunchCheckResult::TurnStarted(input)) => input,
         // Two reads `LONG` apart showed the review never started, so the attempt ends
         // rejected and the review can be launched again. After the first, it stays uncertain.

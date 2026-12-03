@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use reviewq_core::actor::Actor;
-use reviewq_core::{Core, Error, launch, settings, transcripts};
+use reviewq_core::{Core, Error};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::deadlines::{NOT_STARTED, ToolDeadline, unknown_tool_deadline};
 use serde_json::{Map, Value};
@@ -20,14 +20,10 @@ const PLACES: usize = 32;
 
 /// The places of tool calls, which the MCP server and the Claude bridge's management route
 /// share: a call waits, in arrival order, for a running place. The caller's tool deadline
-/// bounds the wait. It holds what the tools read: core, and the parts the service holds beside
-/// core until core holds them.
+/// bounds the wait. It holds what the tools read beside the call itself.
 pub struct Dispatcher {
     places: Arc<Semaphore>,
     core: Core,
-    settings: Arc<settings::State>,
-    launch: Arc<launch::State>,
-    transcripts: Arc<transcripts::State>,
     /// Whether this service may send to an agent: a message, an answer or a follow-up review.
     sends_allowed: bool,
     /// The browser's address, which every dashboard link names.
@@ -35,20 +31,10 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    pub fn new(
-        core: Core,
-        settings: Arc<settings::State>,
-        launch: Arc<launch::State>,
-        transcripts: Arc<transcripts::State>,
-        sends_allowed: bool,
-        browser: SocketAddr,
-    ) -> Self {
+    pub fn new(core: Core, sends_allowed: bool, browser: SocketAddr) -> Self {
         Self {
             places: Arc::new(Semaphore::new(PLACES)),
             core,
-            settings,
-            launch,
-            transcripts,
             sends_allowed,
             browser,
         }
@@ -104,9 +90,6 @@ impl Dispatcher {
     pub(crate) fn services(&self) -> Services<'_> {
         Services {
             core: &self.core,
-            settings: &self.settings,
-            launch: &self.launch,
-            transcripts: &self.transcripts,
             sends_allowed: self.sends_allowed,
             browser: self.browser,
         }

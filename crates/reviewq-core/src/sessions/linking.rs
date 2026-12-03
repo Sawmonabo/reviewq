@@ -27,7 +27,7 @@ use crate::sessions::session_state::{
     HostActivity, MetadataUpdate, SessionMetadata, activity_columns, record_metadata,
     record_session_state, session_facts,
 };
-use crate::{Core, Error, settings};
+use crate::{Core, Error};
 
 /// The provider-verified review and lead to register in one transaction.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,13 +106,12 @@ impl Sessions<'_> {
     pub async fn register(
         &self,
         actor: Actor,
-        sources: &settings::State,
         review: ReviewId,
         provider: HostProvider,
         agent_session: AgentSessionId,
     ) -> Result<Snapshot<Registration>, Error> {
         let (revision, review) = authorize_registration(self.core, actor, review).await?;
-        let source = sources.current().await?;
+        let source = self.core.settings().connections().await?;
         if source.revision != revision {
             return Err(Error::StaleRevision);
         }

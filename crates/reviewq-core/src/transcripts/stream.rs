@@ -10,13 +10,13 @@ use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, watch};
 use tokio::task::JoinHandle;
 
+use super::Transcripts;
 use super::file::FileTranscripts;
 use super::session::TranscriptSession;
 use super::source::SourceAnchor;
-use super::{State, Transcripts};
 use crate::actor::Actor;
 use crate::providers::agents::identity::SessionTarget;
-use crate::providers::agents::transcript::LiveTranscript;
+use crate::providers::agents::provider::AgentProvider;
 use crate::sessions::identity::HostProvider;
 use crate::{Core, Error};
 
@@ -133,7 +133,7 @@ impl Watchers {
         &self,
         source: TranscriptSession,
         reader: Arc<FileTranscripts>,
-        live: Option<Arc<dyn LiveTranscript>>,
+        live: Option<Arc<dyn AgentProvider>>,
     ) -> Result<Arc<SharedWatch>, Error> {
         let key = (
             source.target.run_id().clone(),
@@ -292,14 +292,15 @@ impl Transcripts<'_> {
     /// session's one watcher. `resolve_actor` reads the reader again before every event.
     pub fn stream(
         &self,
-        state: &State,
         source: TranscriptSession,
         resolve_actor: Box<dyn Fn() -> Option<Actor> + Send + Sync>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<Feed, Error> {
-        let lease = state
-            .watchers
-            .open(source, state.files.clone(), state.live.clone())?;
+        let lease = self.core.0.transcripts.watchers.open(
+            source,
+            self.files().clone(),
+            self.live_agent()?.cloned(),
+        )?;
         Ok(Feed {
             core: self.core.clone(),
             resolve_actor,
@@ -317,11 +318,14 @@ impl Transcripts<'_> {
 
 async fn run(
     reader: Arc<FileTranscripts>,
-    host: Option<Arc<dyn LiveTranscript>>,
+    live_agent: Option<Arc<dyn AgentProvider>>,
     session: TranscriptSession,
     publish: watch::Sender<Option<Update>>,
     fragments: broadcast::Sender<Arc<Fragment>>,
 ) {
+    let host = live_agent
+        .as_deref()
+        .and_then(AgentProvider::live_transcript);
     let mut previous: Option<SourceAnchor> = None;
     let mut last_live: Option<LiveStamp> = None;
     let mut last_availability = None;

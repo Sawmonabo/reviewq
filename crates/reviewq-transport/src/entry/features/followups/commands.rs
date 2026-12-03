@@ -137,7 +137,6 @@ async fn respond(
         .core
         .followups()
         .execute(
-            entry.source.as_ref(),
             actor,
             MonitorRequest {
                 review: parse(review)?,

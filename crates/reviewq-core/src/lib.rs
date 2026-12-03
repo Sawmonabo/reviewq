@@ -1,12 +1,14 @@
 //! Shared ReviewQ use-case contracts for service adapters, and `Core`, the one value that opens
 //! the store with every feature's tables and holds the features' memory between calls.
 
-use std::sync::{Arc, OnceLock};
+use std::path::Path;
+use std::sync::{Arc, OnceLock, Weak};
 
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_store::events::{Subscription, Topic};
 use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
 use reviewq_utils::fs::AbsolutePath;
+use tokio::sync::watch;
 
 pub use error::{Error, Result};
 pub use sessions::WATCH_TICK;
@@ -59,15 +61,20 @@ impl Core {
         let sessions = sessions::State::new();
         let store = Store::open(options.database, schemas(Some(&sessions)), LONG).await?;
         let reports = reports::State::new(store.cache(DISPLAY_CACHE));
-        Ok(Self(Arc::new(Inner {
+        let directory = store.folder().path().parent().map(Path::to_owned);
+        Ok(Self(Arc::new_cyclic(|inner| Inner {
             store,
             providers: OnceLock::new(),
             cursor_key: options.cursor_key,
+            sends_allowed: options.sends_allowed,
             sessions,
             reports,
             markdown: markdown::State::new(),
             decisions: decisions::State::default(),
             queue: queue::State::default(),
+            settings: settings::State::default(),
+            launch: launch::State::new(!options.validation, options.stopping),
+            transcripts: transcripts::State::new(WeakCore(inner.clone()), directory),
         })))
     }
 
@@ -103,6 +110,12 @@ impl Core {
         self.0.providers.get().ok_or(Error::Unavailable)
     }
 
+    /// Whether this service may send to agents and post: not in a validation run, and only
+    /// with an agent set up here.
+    pub fn sends_allowed(&self) -> bool {
+        self.0.sends_allowed
+    }
+
     pub fn markdown(&self) -> markdown::Markdown<'_> {
         markdown::Markdown { core: self }
     }
@@ -116,6 +129,11 @@ impl Core {
     pub async fn close(&self) -> Result<(), Error> {
         Ok(self.0.store.close(Store::CLOSE_DEADLINE).await?)
     }
+
+    /// A handle on this core that does not keep it open.
+    pub(crate) fn downgrade(&self) -> WeakCore {
+        WeakCore(Arc::downgrade(&self.0))
+    }
 }
 
 /// The store and the memory features keep between calls.
@@ -125,6 +143,8 @@ struct Inner {
     providers: OnceLock<providers::Registries>,
     /// Seals page cursors.
     cursor_key: [u8; 32],
+    /// Whether this service may send to agents and post.
+    sends_allowed: bool,
     /// The presence watch behind `reviewq_presence_live` and `reviewq_presence_gone`.
     sessions: sessions::State,
     /// The report display index's build slots and its one side database.
@@ -135,6 +155,12 @@ struct Inner {
     decisions: decisions::State,
     /// The archive's membership cache and the sprint-load lock.
     queue: queue::State,
+    /// The Git hosting and issue tracker connections open for the current settings revision.
+    settings: settings::State,
+    /// The line of launches and the first "never started" read of each uncertain launch.
+    launch: launch::State,
+    /// The transcript file reads and the shared change watchers.
+    transcripts: transcripts::State,
 }
 
 /// What the program passes in: what is not in the database.
@@ -142,6 +168,25 @@ pub struct Options {
     pub database: AbsolutePath,
     /// Random per process, so a page cursor never outlives a restart.
     pub cursor_key: [u8; 32],
+    /// Whether this service may send to agents and post: not in a validation run, and only
+    /// with an agent set up here.
+    pub sends_allowed: bool,
+    /// A validation run, whose line of launches refuses every launch at once.
+    pub validation: bool,
+    /// Turns true when the service begins to stop, before the store closes: a launch that ends
+    /// then keeps its saved place, so the next start resumes it.
+    pub stopping: watch::Receiver<bool>,
+}
+
+/// A core that memory held inside it reaches without keeping it open.
+#[derive(Clone)]
+pub(crate) struct WeakCore(Weak<Inner>);
+
+impl WeakCore {
+    /// The core while it is open; `Unavailable` once it closed.
+    pub(crate) fn upgrade(&self) -> Result<Core, Error> {
+        self.0.upgrade().map(Core).ok_or(Error::Unavailable)
+    }
 }
 
 /// Every owner's schema after the store's own, in run order. With `sessions`, the owners
@@ -380,6 +425,9 @@ mod tests {
             let core = Core::open(Options {
                 database: path,
                 cursor_key: [0; 32],
+                sends_allowed: false,
+                validation: false,
+                stopping: tokio::sync::watch::channel(false).1,
             })
             .await
             .unwrap();

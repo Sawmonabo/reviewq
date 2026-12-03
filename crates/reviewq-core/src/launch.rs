@@ -46,45 +46,25 @@ mod receipts;
 /// recorded, kept read-only.
 pub(crate) const SCHEMA: Schema = Schema::new("launch", &[include_str!("launch/tables.sql")]);
 
-/// What launching holds between calls: the line of launches, the first "never started" read
-/// of each uncertain launch, and the connections a launch reads from. The service holds one;
-/// each launch asks the agent registry for its agent.
-pub struct State {
+/// What launching holds between calls: the line of launches and the first "never started"
+/// read of each uncertain launch. Core holds one; each launch asks the agent registry for its
+/// agent and the settings for its connections.
+pub(crate) struct State {
     /// The launches waiting for, or holding, a slot.
     queue: queue::LaunchQueue,
     /// The first "never started" read of each uncertain launch, for the two-read rule.
     never_started: check::NeverStartedReads,
-    source: Arc<crate::settings::State>,
-    sends_allowed: bool,
 }
 
 impl State {
     /// A line whose slots allow no launch when `launches_allowed` is false refuses one at
     /// once instead of holding it for a slot that never frees. `stopping` turns true when the
     /// service begins to stop, before its store closes.
-    pub fn new(
-        launches_allowed: bool,
-        stopping: watch::Receiver<bool>,
-        source: Arc<crate::settings::State>,
-        sends_allowed: bool,
-    ) -> Self {
+    pub(crate) fn new(launches_allowed: bool, stopping: watch::Receiver<bool>) -> Self {
         Self {
             queue: queue::LaunchQueue::new(launches_allowed, stopping),
             never_started: check::NeverStartedReads::default(),
-            source,
-            sends_allowed,
         }
-    }
-
-    /// Where the launch `submission` of `actor` for `review` is, if it is in line or ended
-    /// unsaved while the service runs.
-    pub fn stage(
-        &self,
-        actor: &Actor,
-        review: &ReviewId,
-        submission: &SubmissionId,
-    ) -> Option<InLine> {
-        self.queue.stage(actor, review, submission)
     }
 }
 
@@ -94,16 +74,25 @@ pub struct Launch<'a> {
 }
 
 impl Launch<'_> {
+    /// Where the launch `submission` of `actor` for `review` is, if it is in line or ended
+    /// unsaved while the service runs.
+    pub fn stage(
+        &self,
+        actor: &Actor,
+        review: &ReviewId,
+        submission: &SubmissionId,
+    ) -> Option<InLine> {
+        self.core.0.launch.queue.stage(actor, review, submission)
+    }
+
     /// What the launch of the requested review on its agent may choose from.
     pub async fn catalog(
         &self,
-        state: &State,
         actor: Actor,
         request: dto::RunCatalogRequest,
     ) -> Result<Snapshot<dto::Catalog>, Error> {
         let found = prepare::load(
             self.core,
-            state,
             actor,
             request.review_id.clone(),
             provider(request.provider),
@@ -148,7 +137,6 @@ impl Launch<'_> {
     /// The exact launch the request would start, with the prompt the lead would receive.
     pub async fn prepare(
         &self,
-        state: &State,
         actor: Actor,
         request: dto::PrepareRequest,
     ) -> Result<Snapshot<dto::Preview>, Error> {
@@ -160,7 +148,6 @@ impl Launch<'_> {
         )?;
         let prepared = prepare::load(
             self.core,
-            state,
             actor,
             request.review_id,
             provider(request.provider),
@@ -182,18 +169,13 @@ impl Launch<'_> {
     /// Starts the launch a dashboard start's body asks for. It answers once the launch is
     /// saved in line: the launch runs in the service whether or not the page waits, and the
     /// page follows it by reading its receipt.
-    pub async fn start(
-        &self,
-        state: &State,
-        actor: Actor,
-        body: &[u8],
-    ) -> Result<ReceiptReply, Error> {
+    pub async fn start(&self, actor: Actor, body: &[u8]) -> Result<ReceiptReply, Error> {
         let command = LaunchCommand::from_dashboard(body)?;
         let (review, submission) = (command.review.clone(), command.submission.clone());
-        let stored = match self.execute(state, actor.clone(), command).await? {
+        let stored = match self.execute(actor.clone(), command).await? {
             Started::Saved(stored) => *stored,
             Started::Lined(entered) if matches!(entered.stage(), LaunchQueueState::Ended(_)) => {
-                self.ended(state, actor, entered)
+                self.ended(actor, entered)
                     .await
                     .map_err(receipts::unsaved_refusal)?
             }
@@ -216,12 +198,11 @@ impl Launch<'_> {
     /// The receipt of the launch `submission` of `review`, wherever it is.
     pub async fn receipt(
         &self,
-        state: &State,
         actor: Actor,
         review: ReviewId,
         submission: SubmissionId,
     ) -> Result<ReceiptReply, Error> {
-        let stored = match self.find(state, actor, &review, &submission).await? {
+        let stored = match self.find(actor, &review, &submission).await? {
             LaunchFound::Saved(stored) => *stored,
             LaunchFound::Unsaved(unsaved @ (Unsaved::Queued(..) | Unsaved::Starting(_))) => {
                 let (since_ms, cause) = match unsaved {
@@ -250,12 +231,13 @@ impl Launch<'_> {
     /// its receipt explains; one never seen is `NotFound`.
     pub async fn cancel(
         &self,
-        state: &State,
         actor: Actor,
         review: ReviewId,
         submission: SubmissionId,
     ) -> Result<(), Error> {
-        state
+        self.core
+            .0
+            .launch
             .queue
             .withdraw(self.core, &actor, &review, &submission)
             .await
@@ -265,7 +247,6 @@ impl Launch<'_> {
     /// what the host can prove of an uncertain one recorded.
     pub async fn saved(
         &self,
-        state: &State,
         actor: Actor,
         submission: SubmissionId,
         digest: [u8; 32],
@@ -275,35 +256,27 @@ impl Launch<'_> {
             .launch_receipt(actor.clone(), None, submission, Some(digest))
             .await?;
         match found {
-            Some(found) => Ok(Some(
-                check::check_uncertain(self.core, state, actor, found).await?,
-            )),
+            Some(found) => Ok(Some(check::check_uncertain(self.core, actor, found).await?)),
             None => Ok(None),
         }
     }
 
     /// Starts the launch `command` describes, unless its submission was saved before or is in
     /// line already, which it then joins.
-    pub async fn execute(
-        &self,
-        state: &State,
-        actor: Actor,
-        command: LaunchCommand,
-    ) -> Result<Started, Error> {
-        execute(self.core, state, actor, command).await
+    pub async fn execute(&self, actor: Actor, command: LaunchCommand) -> Result<Started, Error> {
+        execute(self.core, actor, command).await
     }
 
     /// The receipt of the launch `entered` once it ended, or `None` once it is back in line
     /// after it held a slot, or withdrawn.
     pub async fn settled(
         &self,
-        state: &State,
         actor: Actor,
         entered: Entered,
     ) -> Option<Result<Snapshot<LaunchReceipt>, Error>> {
         Some(match entered.settled().await? {
             Ok(progress::LaunchStart::Existing(found)) => {
-                check::check_uncertain(self.core, state, actor, found).await
+                check::check_uncertain(self.core, actor, found).await
             }
             Ok(progress::LaunchStart::Finished(receipt)) => Ok(receipt),
             Err(error) => Err(error),
@@ -313,13 +286,12 @@ impl Launch<'_> {
     /// The receipt of the launch `entered` once it ended, however long it waits for its slot.
     pub async fn ended(
         &self,
-        state: &State,
         actor: Actor,
         entered: Entered,
     ) -> Result<Snapshot<LaunchReceipt>, Error> {
         match entered.ended().await? {
             progress::LaunchStart::Existing(found) => {
-                check::check_uncertain(self.core, state, actor, found).await
+                check::check_uncertain(self.core, actor, found).await
             }
             progress::LaunchStart::Finished(receipt) => Ok(receipt),
         }
@@ -332,7 +304,6 @@ impl Launch<'_> {
     /// between the reads is still found in one of them.
     pub async fn find(
         &self,
-        state: &State,
         actor: Actor,
         review: &ReviewId,
         submission: &SubmissionId,
@@ -343,10 +314,10 @@ impl Launch<'_> {
             .await?;
         if let queue::pending::LaunchRecord::Saved(found) = record {
             return Ok(LaunchFound::Saved(Box::new(
-                check::check_uncertain(self.core, state, actor, *found).await?,
+                check::check_uncertain(self.core, actor, *found).await?,
             )));
         }
-        let unsaved = match state.queue.stage(&actor, review, submission) {
+        let unsaved = match self.stage(&actor, review, submission) {
             Some(InLine { stage, since_ms }) => Unsaved::of(stage, since_ms),
             None => match record {
                 queue::pending::LaunchRecord::Queued(since_ms) => Unsaved::Queued(since_ms, None),
@@ -368,7 +339,7 @@ impl Launch<'_> {
                 .await?
             {
                 Some(found) => LaunchFound::Saved(Box::new(
-                    check::check_uncertain(self.core, state, actor, found).await?,
+                    check::check_uncertain(self.core, actor, found).await?,
                 )),
                 None => LaunchFound::Unsaved(unsaved),
             },
@@ -382,8 +353,8 @@ impl Launch<'_> {
 
     /// Enters again the launches a restart found saved in line; the service calls it once it
     /// is operational.
-    pub async fn resume_saved(&self, state: &State) {
-        queue::pending::resume_saved(self.core, state).await;
+    pub async fn resume_saved(&self) {
+        queue::pending::resume_saved(self.core).await;
     }
 }
 
@@ -512,12 +483,7 @@ impl Core {
 /// is prepared only once it has a slot, just before it is claimed, so the MR, checkout and
 /// catalogue it is checked against are current however long it waited, and no more launches
 /// read GitLab and the host at once than there are slots.
-async fn execute(
-    core: &Core,
-    state: &State,
-    actor: Actor,
-    command: LaunchCommand,
-) -> Result<Started, Error> {
+async fn execute(core: &Core, actor: Actor, command: LaunchCommand) -> Result<Started, Error> {
     let LaunchCommand {
         review,
         provider,
@@ -539,10 +505,10 @@ async fn execute(
         .await?
     {
         return Ok(Started::Saved(Box::new(
-            check::check_uncertain(core, state, actor, found).await?,
+            check::check_uncertain(core, actor, found).await?,
         )));
     }
-    if !state.sends_allowed {
+    if !core.sends_allowed() {
         return Err(Error::Forbidden);
     }
     let agent = core.providers()?.agents().get(provider)?.provider.clone();
@@ -551,7 +517,7 @@ async fn execute(
     if !agent.has_program() {
         return Err(Error::PreconditionFailed);
     }
-    let preparer = Arc::new(prepare::Preparer::new(core, state));
+    let preparer = Arc::new(prepare::Preparer::new(core));
     let (reader, lined) = (actor.clone(), review.clone());
     // Prepared afresh for each try the line makes, so a later one checks the MR as it is then.
     let prepare = move || {
@@ -581,7 +547,9 @@ async fn execute(
         requester,
         request,
     };
-    let entered = state
+    let entered = core
+        .0
+        .launch
         .queue
         .enter(
             Arc::new(core.clone()),

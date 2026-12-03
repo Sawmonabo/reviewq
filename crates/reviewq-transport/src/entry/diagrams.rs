@@ -347,7 +347,6 @@ async fn authorized(entry: &Entry, actor: Actor, owner: &Owner, hash: &str) -> R
                     .core
                     .transcripts()
                     .drawing_source(
-                        &entry.transcripts,
                         actor,
                         (parse(run)?, parse(session)?),
                         source,
@@ -360,7 +359,6 @@ async fn authorized(entry: &Entry, actor: Actor, owner: &Owner, hash: &str) -> R
                     .core
                     .transcripts()
                     .content(
-                        &entry.transcripts,
                         actor,
                         parse(run)?,
                         parse(session)?,

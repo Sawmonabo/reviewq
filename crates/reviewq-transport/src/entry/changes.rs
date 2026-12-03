@@ -30,13 +30,7 @@ pub(super) async fn revision(
     Path(review): Path<String>,
 ) -> Result<Json<dto::CurrentPatchRevisionResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    Ok(Json(
-        entry
-            .core
-            .changes()
-            .revision(&entry.source, actor, &review)
-            .await?,
-    ))
+    Ok(Json(entry.core.changes().revision(actor, &review).await?))
 }
 
 pub(super) async fn files(
@@ -47,11 +41,7 @@ pub(super) async fn files(
 ) -> Result<Json<dto::PatchFileIndexResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     Ok(Json(
-        entry
-            .core
-            .changes()
-            .files(&entry.source, actor, &review, query)
-            .await?,
+        entry.core.changes().files(actor, &review, query).await?,
     ))
 }
 
@@ -63,11 +53,7 @@ pub(super) async fn selected(
 ) -> Result<Json<dto::SelectedPatchResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     Ok(Json(
-        entry
-            .core
-            .changes()
-            .selected(&entry.source, actor, &review, query)
-            .await?,
+        entry.core.changes().selected(actor, &review, query).await?,
     ))
 }
 
@@ -79,11 +65,7 @@ pub(super) async fn paths(
 ) -> Result<Json<dto::PatchPathsResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     Ok(Json(
-        entry
-            .core
-            .changes()
-            .paths(&entry.source, actor, &review, query)
-            .await?,
+        entry.core.changes().paths(actor, &review, query).await?,
     ))
 }
 
@@ -103,7 +85,7 @@ pub(super) async fn source(
     let (bytes, etag) = entry
         .core
         .changes()
-        .patch_source(&entry.source, actor, &review, query, if_match)
+        .patch_source(actor, &review, query, if_match)
         .await?;
     let mut response = bytes.into_response();
     response.headers_mut().insert(
@@ -125,11 +107,7 @@ pub(super) async fn search(
 ) -> Result<Json<PatchSearchResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
     Ok(Json(
-        entry
-            .core
-            .changes()
-            .search(&entry.source, actor, &review, query)
-            .await?,
+        entry.core.changes().search(actor, &review, query).await?,
     ))
 }
 
@@ -148,7 +126,7 @@ pub(super) async fn discussions(
         entry
             .core
             .changes()
-            .discussions(&entry.source, actor, &review, query, with_text)
+            .discussions(actor, &review, query, with_text)
             .await?,
     ))
 }
@@ -164,7 +142,7 @@ pub(super) async fn search_notes(
         entry
             .core
             .changes()
-            .search_notes(&entry.source, actor, &review, query)
+            .search_notes(actor, &review, query)
             .await?,
     ))
 }
@@ -180,7 +158,7 @@ pub(super) async fn note_destination(
         entry
             .core
             .changes()
-            .note_destination(&entry.source, actor, &review, query)
+            .note_destination(actor, &review, query)
             .await?,
     ))
 }
@@ -196,7 +174,7 @@ pub(super) async fn approvals(
         entry
             .core
             .changes()
-            .approvals(&entry.source, actor, &review, query)
+            .approvals(actor, &review, query)
             .await?,
     ))
 }

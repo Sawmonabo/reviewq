@@ -21,7 +21,6 @@ use super::{Changes, State, check_source, parse_review, read_source};
 use crate::Error;
 use crate::actor::Actor;
 use crate::providers::git_hosting::MrIdentity;
-use crate::settings;
 
 /// The most bytes one read of a large patch fetches again around what it needs.
 pub(super) const READ_AHEAD_BYTES: usize = 1024 * 1024;
@@ -172,7 +171,6 @@ impl Changes<'_> {
     /// The bytes of one complete patch, as `read` asks, after the review is checked again.
     pub async fn patch(
         &self,
-        sources: &settings::State,
         actor: Actor,
         review: &str,
         revision: String,
@@ -180,12 +178,12 @@ impl Changes<'_> {
         read: PatchRead,
     ) -> Result<PatchBytes, Error> {
         let review_id = parse_review(review)?;
-        let source = read_source(self.core, sources, &actor, &review_id).await?;
+        let source = read_source(self.core, &actor, &review_id).await?;
         let patch = source
             .state()?
             .read_patch(source.value.identity.clone(), revision, file, read)
             .await?;
-        check_source(self.core, sources, &actor, &review_id, &source).await?;
+        check_source(self.core, &actor, &review_id, &source).await?;
         if patch.file.availability != PatchAvailability::Complete {
             return Err(Error::Unavailable);
         }

@@ -27,7 +27,7 @@ pub(in crate::entry) async fn cancel(
     entry
         .core
         .launch()
-        .cancel(&entry.launch, actor, review.clone(), submission.clone())
+        .cancel(actor, review.clone(), submission.clone())
         .await?;
     let cancelled = dto::Cancelled {
         review_id: review.clone(),

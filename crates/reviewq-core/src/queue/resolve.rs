@@ -17,7 +17,6 @@ use crate::error::ProblemKind;
 use crate::providers::git_hosting::provider::{HistoryCandidate, ReviewListing, ReviewTarget};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::queue::history::{HISTORY_PAGES, ProjectHistoryStore, catch_up, open_matches};
-use crate::settings;
 use crate::{Core, Error};
 
 /// As many matches as an ambiguous answer lists, and as many closed merge requests as one
@@ -48,12 +47,7 @@ pub enum ReviewResolution {
 
 /// The review `target` names, with the session when `target` is a registered session key, or
 /// the merge request addresses to choose from when it names several.
-pub async fn resolve(
-    core: &Core,
-    sources: &settings::State,
-    actor: &Actor,
-    target: &str,
-) -> Result<ResolvedReview, Error> {
+pub async fn resolve(core: &Core, actor: &Actor, target: &str) -> Result<ResolvedReview, Error> {
     if let Ok(id) = target.parse::<ReviewId>() {
         match core
             .sessions()
@@ -76,7 +70,7 @@ pub async fn resolve(
             Some(binding.session_key().clone()),
         ));
     }
-    let active = sources.current().await?;
+    let active = core.settings().connections().await?;
     let source = active.reader.ok_or(Error::NotFound)?.reviews;
     let workspace = core.settings().workspace(actor.clone()).await?.value;
     if active.revision != workspace.revision {
@@ -84,7 +78,7 @@ pub async fn resolve(
     }
     let resolved =
         resolve_review(core, source.as_ref(), workspace.projects, target.to_owned()).await?;
-    if sources.current().await?.revision != active.revision {
+    if core.settings().connections().await?.revision != active.revision {
         return Err(Error::StaleRevision);
     }
     match resolved {

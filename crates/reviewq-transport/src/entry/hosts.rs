@@ -103,7 +103,7 @@ pub(super) async fn claude_link(
     let command: ClaudeCommand = bridge.command(&bytes, 16_384)?;
     protocol(command.protocol_version)?;
     let companion = entry.claude.as_deref().ok_or(Error::Unavailable)?;
-    let source = entry.source.reader().await?;
+    let source = entry.core.settings().reader().await?;
     let proof = companion.prove(command.context()?).await?;
     let target = command.target.ok_or(Error::InvalidRequest)?;
     claude::require_companion_to_link(&entry, &headers, &proof.binding).await?;

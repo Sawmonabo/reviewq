@@ -1,7 +1,7 @@
 //! Codex as core asks for an agent: each part is Codex itself, and each call goes to the file
 //! that does the work.
 
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
@@ -18,7 +18,7 @@ use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_core::sessions::{DeliveryObservation, DispatchGuard, MessageBody, ReportRef};
 use reviewq_core::transcripts::TranscriptSession;
-use reviewq_core::{Core, Error, settings};
+use reviewq_core::{Core, Error};
 use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 
@@ -230,10 +230,10 @@ impl LostSessionRecovery for Codex {
 }
 
 /// Codex when this installation lacks its program or its home folder, serving Codex's routes
-/// over `core` and the review sources `sources`.
-pub fn absent(core: &Core, sources: Arc<settings::State>) -> AbsentAgent {
+/// over `core`.
+pub fn absent(core: &Core) -> AbsentAgent {
     AbsentAgent {
-        routes: routes(core, sources, Weak::new()),
+        routes: routes(core, Weak::new()),
         ..ABSENT
     }
 }

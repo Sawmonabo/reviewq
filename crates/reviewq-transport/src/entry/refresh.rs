@@ -17,7 +17,7 @@ pub(super) async fn sync(
     headers: HeaderMap,
 ) -> Result<Json<Success<dto::QueueSync>>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let state = entry.core.queue().sync(&entry.source, actor).await?;
+    let state = entry.core.queue().sync(actor).await?;
     Ok(Json(Success {
         data: state.value,
         cursor: state.cursor,
@@ -35,7 +35,7 @@ pub(super) async fn start(
         &headers,
         "POST",
         StatusCode::ACCEPTED,
-        entry.core.queue().refresh(&entry.source),
+        entry.core.queue().refresh(),
     )
     .await
 }

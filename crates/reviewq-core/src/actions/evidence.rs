@@ -12,11 +12,11 @@ use reviewq_protocol::ids::numbers::Revision;
 
 use super::declaration::{active_call, verify_active_call};
 use super::{Action, Actions, CommentTarget, project};
+use crate::Error;
 use crate::events::Snapshot;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
 use crate::sessions::identity::LeadTarget;
-use crate::{Error, settings};
 
 pub struct ActionWork {
     pub target: LeadTarget,
@@ -47,11 +47,10 @@ impl Actions<'_> {
     /// the lead and the active call. `None` when the run has no action to check.
     pub async fn reconcile(
         &self,
-        connections: &settings::State,
         request_proof: impl AsyncFnOnce(&LeadTarget) -> Result<(), Error>,
         command: ReconcileCommand,
     ) -> Result<Option<Snapshot<PublicationAction>>, Error> {
-        let source = connections.reader().await?;
+        let source = self.core.settings().reader().await?;
         let lead = self.run_lead(command.session_key).await?;
         request_proof(&lead).await?;
         let call = active_call(self.core, lead, None, command.call_id.as_str(), None).await?;

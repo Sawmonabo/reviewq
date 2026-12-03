@@ -47,14 +47,7 @@ pub(in crate::entry) async fn patch(
     let patch = entry
         .core
         .changes()
-        .patch(
-            &entry.source,
-            actor,
-            &review,
-            query.revision,
-            query.file_id,
-            read,
-        )
+        .patch(actor, &review, query.revision, query.file_id, read)
         .await?;
     let metrics = patch.file.metrics.ok_or(Error::Internal)?;
     let etag = metrics.etag.as_str();

@@ -55,11 +55,10 @@ pub(super) async fn answer(
     args: AnswerAgentQuestion,
 ) -> Result<Value> {
     let core = services.core;
-    let (review, target_session) =
-        match resolve(core, services.settings, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
+    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
+        ResolvedReview::Review(id, session) => (id, session),
+        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+    };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -101,8 +100,6 @@ pub(super) async fn answer(
                 answers: args.answers,
                 address: None,
             },
-            services.transcripts,
-            services.sends_allowed,
         )
         .await?;
     serde_json::to_value(result.value).map_err(|_| Error::Internal)
@@ -132,11 +129,10 @@ pub(super) async fn followups(
     {
         return followup_output(services, found.value);
     }
-    let (review, target_session) =
-        match resolve(core, services.settings, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
+    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
+        ResolvedReview::Review(id, session) => (id, session),
+        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+    };
     let run = args
         .run_id
         .map(|value| parse::<RunId>(value.as_str()))
@@ -209,7 +205,6 @@ pub(super) async fn followups(
     let result = core
         .followups()
         .execute(
-            services.settings,
             actor,
             MonitorRequest {
                 review,
@@ -237,11 +232,10 @@ pub(super) async fn send(
     if !services.sends_allowed {
         return Err(Error::Forbidden);
     }
-    let (review, target_session) =
-        match resolve(core, services.settings, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
+    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
+        ResolvedReview::Review(id, session) => (id, session),
+        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+    };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -312,11 +306,10 @@ pub(super) async fn transcript(
     args: ReadAgentTranscript,
 ) -> Result<Value> {
     let core = services.core;
-    let (review, target_session) =
-        match resolve(core, services.settings, &actor, &args.target).await? {
-            ResolvedReview::Review(id, session) => (id, session),
-            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
-        };
+    let (review, target_session) = match resolve(core, &actor, &args.target).await? {
+        ResolvedReview::Review(id, session) => (id, session),
+        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+    };
     let session = targets::session(
         target_session,
         args.session_key.as_ref().map(|key| key.as_str()),
@@ -342,7 +335,6 @@ pub(super) async fn transcript(
             let encoded = core
                 .transcripts()
                 .page(
-                    services.transcripts,
                     actor,
                     (run, session),
                     PageRequest {
@@ -363,7 +355,6 @@ pub(super) async fn transcript(
             let source = core
                 .transcripts()
                 .content(
-                    services.transcripts,
                     actor,
                     run,
                     session,
@@ -406,19 +397,17 @@ pub(super) async fn start(
     let submission: SubmissionId = parse(args.submission_id.as_str())?;
     let launch = core.launch();
     if let Some(stored) = launch
-        .saved(services.launch, actor.clone(), submission.clone(), digest)
+        .saved(actor.clone(), submission.clone(), digest)
         .await?
     {
         return launch_output(services, stored.value);
     }
-    let review = match resolve(core, services.settings, &actor, &args.target).await? {
+    let review = match resolve(core, &actor, &args.target).await? {
         ResolvedReview::Review(id, _) => id,
         ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
     };
     let command = LaunchCommand::from_tool(args, review.clone())?;
-    let started = launch
-        .execute(services.launch, actor.clone(), command)
-        .await?;
+    let started = launch.execute(actor.clone(), command).await?;
     // Only a launch this call started on a free slot is waited for here: its wait is for its
     // work, and it ends before the call's cut. One in line, or another call's, is answered at
     // once, so a call that would only wait for its turn holds none of the turns the tool calls
@@ -432,13 +421,13 @@ pub(super) async fn start(
         let (reader, since) = (actor.clone(), entered.since_ms());
         // Waited for until it ends, the cut comes, or it goes back in line to wait out a
         // passing failure, which the agent reads as queued rather than waiting through it.
-        let settled = launch.settled(services.launch, actor, entered);
+        let settled = launch.settled(actor, entered);
         if let Ok(Some(stored)) = timeout_at(until - ANSWER_MARGIN, settled).await {
             return launch_output(services, stored?.value);
         }
         // Where it is now: back in line, or starting, as one that just saved its attempt and
         // left the line is.
-        let now = services.launch.stage(&reader, &review, &submission);
+        let now = launch.stage(&reader, &review, &submission);
         let unsaved = now.map_or(Unsaved::Starting(since), |now| {
             Unsaved::of(now.stage, now.since_ms)
         });
@@ -540,14 +529,7 @@ async fn search(
     let (page, _) = services
         .core
         .transcripts()
-        .search(
-            services.transcripts,
-            actor,
-            (run, session),
-            query,
-            cursor,
-            reverse,
-        )
+        .search(actor, (run, session), query, cursor, reverse)
         .await?;
     let hits: Vec<Value> = page
         .hits

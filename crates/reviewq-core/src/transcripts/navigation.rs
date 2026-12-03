@@ -12,6 +12,7 @@ use reviewq_protocol::ids::{
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::timestamp::Timestamp;
 
+use super::Transcripts;
 use super::cursors::{
     self, AROUND_CURSOR, ItemLocator, MAX_ENVELOPE, OVERVIEW_CURSOR, OverviewCursor,
     PREVIEWS_CURSOR, PromptCursor, parse,
@@ -19,7 +20,6 @@ use super::cursors::{
 use super::overview::PromptOverviewCheckpoint;
 use super::session::TranscriptSession;
 use super::source::{Bookmark, SourceAnchor};
-use super::{State, Transcripts};
 use crate::actor::Actor;
 use crate::{Core, Error};
 
@@ -89,7 +89,6 @@ impl Transcripts<'_> {
     /// The overview of the session's prompt groups, or the previews of one group, on the wire.
     pub async fn navigation(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         query: NavigationRequest,
@@ -147,11 +146,10 @@ impl Transcripts<'_> {
                 start: None,
             }
         };
-        let (result, reset) = match self.live_navigation(state, &source.value, nav).await {
+        let (result, reset) = match self.live_navigation(&source.value, nav).await {
             Ok(result) => (result, false),
             Err(Error::CursorExpired) => (
                 self.live_navigation(
-                    state,
                     &source.value,
                     NavigationQuery::Overview {
                         groups,
@@ -320,7 +318,6 @@ impl Transcripts<'_> {
     /// checkpoint, or else from the agent's live transcript.
     async fn live_navigation(
         &self,
-        state: &State,
         source: &TranscriptSession,
         query: NavigationQuery,
     ) -> Result<Navigation, Error> {
@@ -344,7 +341,14 @@ impl Transcripts<'_> {
             _ => None,
         };
         let _build = if window.is_some() {
-            Some(state.watchers.claim_overview(source).await?)
+            Some(
+                self.core
+                    .0
+                    .transcripts
+                    .watchers
+                    .claim_overview(source)
+                    .await?,
+            )
         } else {
             None
         };
@@ -357,8 +361,8 @@ impl Transcripts<'_> {
             && checkpoint.first_ordinal == *first
             && generation.is_none_or(|generation| generation == checkpoint.anchor.generation)
         {
-            match state
-                .files
+            match self
+                .files()
                 .extend_overview(source.clone(), checkpoint.clone(), point.clone())
                 .await
             {
@@ -377,8 +381,8 @@ impl Transcripts<'_> {
                 Err(error) => return Err(error),
             }
         }
-        if let Some(result) = state
-            .files
+        if let Some(result) = self
+            .files()
             .navigation(source.clone(), query.clone())
             .await?
         {
@@ -414,9 +418,7 @@ impl Transcripts<'_> {
             }
             return Ok(result);
         }
-        state
-            .live
-            .as_ref()
+        self.live()?
             .ok_or(Error::Unavailable)?
             .navigation(source.clone(), query)
             .await

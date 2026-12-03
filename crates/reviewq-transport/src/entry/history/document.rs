@@ -53,7 +53,6 @@ pub(in crate::entry) async fn document(
         .core
         .transcripts()
         .document_window(
-            &entry.transcripts,
             actor.clone(),
             address,
             &query.reference,
@@ -182,13 +181,7 @@ pub(in crate::entry) async fn markdown(
     let (markdown, hash) = entry
         .core
         .transcripts()
-        .document_markdown(
-            &entry.transcripts,
-            actor,
-            address,
-            &query.reference,
-            &query.sha256,
-        )
+        .document_markdown(actor, address, &query.reference, &query.sha256)
         .await?;
     let etag = format!("\"{hash}\"");
     Ok((

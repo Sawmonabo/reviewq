@@ -11,7 +11,7 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use super::Settings;
-use super::active::State;
+use super::active;
 use super::connections::{draft, resource, source_authority};
 use super::workspace::number;
 use crate::actor::Actor;
@@ -32,7 +32,6 @@ impl Settings<'_> {
         &self,
         actor: Actor,
         request: dto::CatalogRequest,
-        sources: &State,
     ) -> Result<Snapshot<dto::CatalogResult>, Error> {
         let expected = request.expected_revision;
         let saved = self.read_credentials(actor.clone()).await?;
@@ -68,7 +67,7 @@ impl Settings<'_> {
             return Err(Error::InvalidRequest);
         }
         let draft = draft(request.provider, request.connection, request.token)?;
-        let authority = source_authority(sources, &saved.value, expected, draft)?;
+        let authority = source_authority(self.core, &saved.value, expected, draft)?;
         let fingerprint = Sha256::digest(authority.token.expose().as_bytes());
         let scope = serde_json::to_vec(&(
             "settings-catalog",
@@ -114,7 +113,7 @@ impl Settings<'_> {
                 next: None,
             }
         } else {
-            sources.catalog(authority, query).await?
+            active::catalog(self.core, authority, query).await?
         };
         let current = self.revision_snapshot(actor, expected).await?;
         let next_cursor = found

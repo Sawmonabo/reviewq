@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::actor::Actor;
 use crate::providers::git_hosting::provider::ChangeReads;
 use crate::providers::git_hosting::reviews::ReviewSource;
-use crate::settings::{self, ActiveConnections};
+use crate::settings::ActiveConnections;
 use crate::{Core, Error};
 use discussions::observations::DiscussionCache;
 use leases::Leases;
@@ -191,11 +191,10 @@ fn encode(
 
 async fn read_source(
     core: &Core,
-    sources: &settings::State,
     actor: &Actor,
     review: &ReviewId,
 ) -> Result<SelectedSource, Error> {
-    let context = sources.current().await?;
+    let context = core.settings().connections().await?;
     let snapshot = core
         .queue()
         .authorized_source(actor.clone(), review.clone())
@@ -213,12 +212,11 @@ async fn read_source(
 
 async fn check_source(
     core: &Core,
-    sources: &settings::State,
     actor: &Actor,
     review: &ReviewId,
     source: &SelectedSource,
 ) -> Result<(), Error> {
-    let current = read_source(core, sources, actor, review).await?;
+    let current = read_source(core, actor, review).await?;
     if current.context.revision != source.context.revision {
         return Err(Error::StaleRevision);
     }

@@ -60,7 +60,6 @@ pub(super) async fn live(
         .map_err(|_| Error::Busy)?;
     let reader = entry.clone();
     let feed = entry.core.transcripts().stream(
-        &entry.transcripts,
         source,
         Box::new(move || reader.auth.browser_actor(&headers, false).ok()),
         entry.shutdown.clone(),

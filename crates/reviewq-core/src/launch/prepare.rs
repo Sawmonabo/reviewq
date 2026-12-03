@@ -3,8 +3,6 @@
 //! time it tries, and a failure there names the step's part, which a launch that waits it out
 //! tells as its cause.
 
-use std::sync::Arc;
-
 use reviewq_protocol::api::launch as dto;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::api::sessions::HostProviderDto;
@@ -12,7 +10,6 @@ use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_utils::fs::AbsolutePath;
 
-use super::State;
 use super::queue::{Blocked, WaitCause};
 use super::receipts::{path, project_invocation};
 use crate::access::GITLAB;
@@ -180,15 +177,11 @@ impl<T> On<T> for Result<T, Error> {
 /// slot in a task of its own prepares itself there.
 pub(super) struct Preparer {
     core: Core,
-    source: Arc<crate::settings::State>,
 }
 
 impl Preparer {
-    pub(super) fn new(core: &Core, state: &State) -> Self {
-        Self {
-            core: core.clone(),
-            source: state.source.clone(),
-        }
+    pub(super) fn new(core: &Core) -> Self {
+        Self { core: core.clone() }
     }
 
     /// Reads what the launch of `review` on `provider` needs. With no GitLab token saved it
@@ -201,7 +194,12 @@ impl Preparer {
         provider: HostProvider,
     ) -> Result<Snapshot<LaunchPreparation>, Blocked> {
         let host = WaitCause::Host(provider);
-        let active = self.source.current().await.on(WaitCause::ReviewQ)?;
+        let active = self
+            .core
+            .settings()
+            .connections()
+            .await
+            .on(WaitCause::ReviewQ)?;
         let reader = active
             .reader
             .ok_or_else(|| Error::Provider(GITLAB.problem(ProblemKind::NotConnected, None)))
@@ -302,12 +300,11 @@ impl Preparer {
 /// What the launch of `review` on `provider` needs, read now; a failure is its error alone.
 pub(super) async fn load(
     core: &Core,
-    state: &State,
     actor: Actor,
     review: ReviewId,
     provider: HostProvider,
 ) -> Result<Snapshot<LaunchPreparation>, Error> {
-    Preparer::new(core, state)
+    Preparer::new(core)
         .load(actor, review, provider)
         .await
         .map_err(|blocked| blocked.error)

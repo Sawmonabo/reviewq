@@ -27,11 +27,7 @@ pub(super) async fn catalog(
 ) -> Result<Json<dto::RunCatalogResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::RunCatalogRequest = decode(&bytes)?;
-    let found = entry
-        .core
-        .launch()
-        .catalog(&entry.launch, actor, request)
-        .await?;
+    let found = entry.core.launch().catalog(actor, request).await?;
     Ok(Json(success(found.value, found.cursor)?))
 }
 
@@ -42,11 +38,7 @@ pub(super) async fn prepare(
 ) -> Result<Json<dto::PreviewResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
     let request: dto::PrepareRequest = decode(&bytes)?;
-    let prepared = entry
-        .core
-        .launch()
-        .prepare(&entry.launch, actor, request)
-        .await?;
+    let prepared = entry.core.launch().prepare(actor, request).await?;
     Ok(Json(success(prepared.value, prepared.cursor)?))
 }
 
@@ -56,11 +48,7 @@ pub(super) async fn start(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<dto::ReceiptResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    let reply = entry
-        .core
-        .launch()
-        .start(&entry.launch, actor, &bytes)
-        .await?;
+    let reply = entry.core.launch().start(actor, &bytes).await?;
     answer(&entry, reply)
 }
 
@@ -74,7 +62,7 @@ pub(super) async fn receipt(
     let reply = entry
         .core
         .launch()
-        .receipt(&entry.launch, actor, review, submission)
+        .receipt(actor, review, submission)
         .await?;
     answer(&entry, reply)
 }

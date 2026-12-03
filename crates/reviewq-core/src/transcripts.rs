@@ -2,6 +2,7 @@
 //! wrote, the prompt overview, the plan, the final response, search and the change stream.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
@@ -29,8 +30,9 @@ pub use stream::{
 
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::transcript::LiveTranscript;
-use crate::{Core, Error};
+use crate::{Core, Error, WeakCore};
 use file::FileTranscripts;
 use stream::Watchers;
 
@@ -56,19 +58,19 @@ pub mod tools;
 pub(crate) const SCHEMA: Schema =
     Schema::new("transcripts", &[include_str!("transcripts/tables.sql")]);
 
-/// What a transcript read reads from: the agent's file, the agent's live transcript while
-/// the agent is connected, and the shared change watchers. The service holds one.
-pub struct State {
-    pub(crate) files: Arc<FileTranscripts>,
-    live: Option<Arc<dyn LiveTranscript>>,
+/// What a transcript read reads from beside the agent's live transcript: the agent's file and
+/// the shared change watchers. Core holds one.
+pub(crate) struct State {
+    files: Arc<FileTranscripts>,
     watchers: Watchers,
 }
 
 impl State {
-    pub fn new(files: Arc<FileTranscripts>, live: Option<Arc<dyn LiveTranscript>>) -> Self {
+    /// The file reads, each format found in the installed providers when it is read, with large
+    /// records kept in `directory`.
+    pub(crate) fn new(core: WeakCore, directory: Option<PathBuf>) -> Self {
         Self {
-            files,
-            live,
+            files: Arc::new(FileTranscripts::registered(core, directory)),
             watchers: Watchers::default(),
         }
     }
@@ -79,7 +81,7 @@ pub struct Transcripts<'a> {
     pub(crate) core: &'a Core,
 }
 
-impl Transcripts<'_> {
+impl<'a> Transcripts<'a> {
     /// The session's transcript identity, checked against the actor's access.
     pub async fn session(
         &self,
@@ -135,6 +137,29 @@ impl Transcripts<'_> {
             .store()
             .write(move |tx| overview::remember(tx, &source, expected, checkpoint))
             .await
+    }
+
+    /// The reads of the agent's own transcript file.
+    pub(crate) fn files(&self) -> &'a Arc<FileTranscripts> {
+        &self.core.0.transcripts.files
+    }
+
+    /// The live reads, from the present agent that serves its transcript through its own
+    /// connection: a session whose file is not found is read there. `Unavailable` before
+    /// start-up installed the providers.
+    fn live(&self) -> Result<Option<&'a dyn LiveTranscript>, Error> {
+        Ok(self.live_agent()?.and_then(|agent| agent.live_transcript()))
+    }
+
+    /// The present agent whose live reads `live` answers with.
+    fn live_agent(&self) -> Result<Option<&'a Arc<dyn AgentProvider>>, Error> {
+        Ok(self
+            .core
+            .providers()?
+            .agents()
+            .iter()
+            .map(|agent| &agent.provider)
+            .find(|agent| agent.present() && agent.live_transcript().is_some()))
     }
 }
 

@@ -8,9 +8,12 @@ use url::Url;
 
 use crate::error::{ProblemKind, ProviderProblem};
 use crate::providers::agents::registry::AgentRegistry;
+use crate::providers::agents::transcript::TranscriptFormat;
 use crate::providers::connections::VerifiedAccount;
 use crate::providers::git_hosting::registry::GitHostingRegistry;
 use crate::providers::issue_trackers::registry::IssueTrackerRegistry;
+use crate::sessions::identity::HostProvider;
+use crate::transcripts::file::Formats;
 use crate::{Error, Result};
 
 pub mod agents;
@@ -19,21 +22,24 @@ pub mod git_hosting;
 pub mod http;
 pub mod issue_trackers;
 
-/// The built providers of all three kinds, which core features look a provider up in.
+/// The built providers of all three kinds, which core features look a provider up in, and
+/// each agent's transcript file format.
 pub struct Registries {
     agents: AgentRegistry,
     git_hosting: GitHostingRegistry,
     issue_trackers: IssueTrackerRegistry,
+    transcript_formats: Formats,
 }
 
 impl Registries {
-    /// Holds the three registries. `Internal` when providers of two kinds share an ID, since
-    /// one notifications column holds both agent and Git hosting sources: ReviewQ does not
-    /// start.
+    /// Holds the three registries and the transcript formats. `Internal` when providers of two
+    /// kinds share an ID, since one notifications column holds both agent and Git hosting
+    /// sources: ReviewQ does not start.
     pub fn new(
         agents: AgentRegistry,
         git_hosting: GitHostingRegistry,
         issue_trackers: IssueTrackerRegistry,
+        transcript_formats: Formats,
     ) -> Result<Self> {
         let mut ids: Vec<&'static str> = Vec::new();
         for id in agents
@@ -55,6 +61,7 @@ impl Registries {
             agents,
             git_hosting,
             issue_trackers,
+            transcript_formats,
         })
     }
 
@@ -68,6 +75,11 @@ impl Registries {
 
     pub fn issue_trackers(&self) -> &IssueTrackerRegistry {
         &self.issue_trackers
+    }
+
+    /// The format of `agent`'s own transcript files, whether or not the agent is set up here.
+    pub fn transcript_format(&self, agent: HostProvider) -> &'static dyn TranscriptFormat {
+        (self.transcript_formats)(agent)
     }
 }
 

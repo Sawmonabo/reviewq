@@ -24,7 +24,7 @@ use crate::sessions::{
     RecoverableDeliveryState,
 };
 use crate::transcripts::{FilePosition, TranscriptSession};
-use crate::{Core, Error, settings};
+use crate::{Core, Error};
 
 labelled!(
     /// M3: how far one polling lease got. An offered lease is authorized once the agent proves
@@ -116,7 +116,6 @@ impl Polling for Core {
 
     fn authorize<'a>(
         &'a self,
-        sources: &'a settings::State,
         lead: LeadTarget,
         session: TranscriptSession,
         offer: LeaseOffer,
@@ -135,7 +134,7 @@ impl Polling for Core {
                     return Err(Error::StaleRevision);
                 }
                 self.sessions()
-                    .verify_source(sources, &pending.claim, guard, false)
+                    .verify_source(&pending.claim, guard, false)
                     .await?;
                 Some(current)
             } else {

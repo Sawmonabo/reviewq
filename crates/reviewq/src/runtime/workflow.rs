@@ -17,17 +17,12 @@ use tokio::time::MissedTickBehavior;
 /// tick only settles, which reads stored state alone and asks no provider. A step's error
 /// skips that step for the tick, as a settle error does. Every step that reads whether a
 /// Claude session is live or gone asks the store's one companion watch.
-pub(super) async fn run(
-    store: Arc<Core>,
-    sources: Arc<reviewq_core::settings::State>,
-    settle_only: bool,
-    shutdown: watch::Receiver<bool>,
-) {
+pub(super) async fn run(store: Arc<Core>, settle_only: bool, shutdown: watch::Receiver<bool>) {
     let _ = store.sessions().end_presences().await;
     // Dropping the set aborts the watch, so it ends with this task.
     let mut watch = tokio::task::JoinSet::new();
     watch.spawn(watch_companions(Arc::clone(&store)));
-    work(store, sources, settle_only, shutdown).await;
+    work(store, settle_only, shutdown).await;
 }
 
 /// Ends silent and dead companions every `WATCH_TICK`, which also reads the watch each time.
@@ -41,12 +36,7 @@ async fn watch_companions(store: Arc<Core>) {
     }
 }
 
-async fn work(
-    store: Arc<Core>,
-    sources: Arc<reviewq_core::settings::State>,
-    settle_only: bool,
-    mut shutdown: watch::Receiver<bool>,
-) {
+async fn work(store: Arc<Core>, settle_only: bool, mut shutdown: watch::Receiver<bool>) {
     let mut cursor = None;
     let mut revision = None;
     let mut attention_cursor = None;
@@ -80,7 +70,7 @@ async fn work(
         if settle_only {
             continue;
         }
-        let Ok(context) = sources.current().await else {
+        let Ok(context) = store.settings().connections().await else {
             continue;
         };
         if revision != Some(context.revision) {

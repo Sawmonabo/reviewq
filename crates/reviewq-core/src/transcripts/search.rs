@@ -17,6 +17,7 @@ use reviewq_protocol::reply::Success;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::Transcripts;
 use super::content::{self, ContentReference, FileContentRef, LiveContentRef};
 use super::cursors::{
     self, Continuation, Cursor, LIVE_PAGE_BUDGET, LiveItemAnchor, Point, SEARCH_HIT_CURSOR,
@@ -26,7 +27,6 @@ use super::navigation::item_reference;
 use super::session::TranscriptSession;
 use super::source::{Bookmark, Position};
 use super::stream::LiveStamp;
-use super::{State, Transcripts};
 use crate::actor::Actor;
 use crate::search::Literal;
 use crate::{Core, Error};
@@ -419,7 +419,6 @@ impl Transcripts<'_> {
     /// still after it, with the same source, or the page is refused as expired.
     pub async fn search(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         query: &str,
@@ -438,7 +437,7 @@ impl Transcripts<'_> {
         let current = self
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
-        let page = read_authorized(state, &scope, current.value.clone(), literal, from).await?;
+        let page = read_authorized(self, &scope, current.value.clone(), literal, from).await?;
         let confirmed = self.session(actor, run.clone(), session.clone()).await?;
         if current.value != confirmed.value {
             return Err(Error::CursorExpired);
@@ -449,7 +448,6 @@ impl Transcripts<'_> {
     /// Where one sealed hit is in the transcript, still there, for the page read around it.
     pub async fn locate(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         hit: &str,
@@ -460,7 +458,7 @@ impl Transcripts<'_> {
         let current = self
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
-        let (source, bookmark) = verify_hit(state, current.value.clone(), &hit).await?;
+        let (source, bookmark) = verify_hit(self, current.value.clone(), &hit).await?;
         let confirmed = self.session(actor, run.clone(), session.clone()).await?;
         if current.value != confirmed.value {
             return Err(Error::CursorExpired);
@@ -527,7 +525,7 @@ impl Transcripts<'_> {
 }
 
 async fn read_authorized(
-    state: &State,
+    transcripts: &Transcripts<'_>,
     scope: &SearchScope<'_>,
     target: TranscriptSession,
     literal: Literal,
@@ -555,8 +553,8 @@ async fn read_authorized(
                     byte,
                 },
             });
-            let page = state
-                .files
+            let page = transcripts
+                .files()
                 .search(
                     target,
                     SearchQuery {
@@ -577,7 +575,12 @@ async fn read_authorized(
             window,
             byte,
         }) => {
-            if state.files.head(target.clone(), None).await?.is_some() {
+            if transcripts
+                .files()
+                .head(target.clone(), None)
+                .await?
+                .is_some()
+            {
                 return Err(Error::CursorExpired);
             }
             Some((
@@ -595,8 +598,8 @@ async fn read_authorized(
             ))
         }
         None => {
-            if let Some(page) = state
-                .files
+            if let Some(page) = transcripts
+                .files()
                 .search(
                     target.clone(),
                     SearchQuery {
@@ -613,7 +616,7 @@ async fn read_authorized(
         }
     };
     let from_live = live.is_some();
-    if let Some(reader) = state.live.as_ref() {
+    if let Some(reader) = transcripts.live()? {
         match reader
             .search(
                 target,
@@ -637,7 +640,7 @@ async fn read_authorized(
 }
 
 async fn verify_hit(
-    state: &State,
+    transcripts: &Transcripts<'_>,
     target: TranscriptSession,
     hit: &Hit,
 ) -> Result<(ContentReference, Bookmark), Error> {
@@ -653,8 +656,8 @@ async fn verify_hit(
                 part: hit.part,
                 position: point.clone().into(),
             };
-            state
-                .files
+            transcripts
+                .files()
                 .confirm_search_hit(target, observation, reference.clone())
                 .await?;
             let bookmark = Bookmark::File(reference.position.clone());
@@ -666,10 +669,15 @@ async fn verify_hit(
             anchor,
             tail,
         } => {
-            if state.files.head(target.clone(), None).await?.is_some() {
+            if transcripts
+                .files()
+                .head(target.clone(), None)
+                .await?
+                .is_some()
+            {
                 return Err(Error::CursorExpired);
             }
-            let reader = state.live.as_ref().ok_or(Error::Unavailable)?;
+            let reader = transcripts.live()?.ok_or(Error::Unavailable)?;
             let expected = LiveStamp {
                 generation: hit.generation.clone(),
                 tail: tail.clone(),

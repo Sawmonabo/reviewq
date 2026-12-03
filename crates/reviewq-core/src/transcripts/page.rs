@@ -4,6 +4,7 @@
 use reviewq_protocol::api::transcripts::{Direction, TranscriptToolState};
 use reviewq_protocol::ids::{DeliveryId, InputId, RunId, SessionKey, TurnId};
 
+use super::Transcripts;
 use super::content::ContentReference;
 use super::cursors::{Cursor, DEFAULT_JUMP_LIMIT, DEFAULT_PAGE_LIMIT, PAGE_CURSOR, parse};
 use super::navigation::open_anchor;
@@ -11,7 +12,6 @@ use super::output::{self, InlineDisplay, Projection, Trim};
 use super::questions::QuestionOutcome;
 use super::session::TranscriptSession;
 use super::source::{Bookmark, Position, SourceAnchor};
-use super::{State, Transcripts};
 use crate::Error;
 use crate::actor::Actor;
 use crate::sessions::Question;
@@ -159,7 +159,6 @@ impl Transcripts<'_> {
     /// longer matches the transcript gives its first page with `reset`.
     pub async fn page(
         &self,
-        state: &State,
         actor: Actor,
         (run, session): (RunId, SessionKey),
         query: PageRequest,
@@ -205,7 +204,9 @@ impl Transcripts<'_> {
             .await?;
         let projection = Projection {
             core,
-            format: state.files.format(lead.value.binding.identity().provider()),
+            format: self
+                .files()
+                .format(lead.value.binding.identity().provider())?,
             run: &run,
             session: &session,
             display,
@@ -238,7 +239,7 @@ impl Transcripts<'_> {
                 limit
             };
             let current = around_page(
-                state,
+                self,
                 lead.value.clone(),
                 &around,
                 anchor.clone(),
@@ -248,7 +249,7 @@ impl Transcripts<'_> {
             let (mut result, reset) = match current {
                 Ok(current) => (current, false),
                 Err(Error::CursorExpired) if anchor.is_some() && exact_turn.is_none() => (
-                    around_page(state, lead.value.clone(), &around, None, jump_limit).await?,
+                    around_page(self, lead.value.clone(), &around, None, jump_limit).await?,
                     true,
                 ),
                 Err(error) => return Err(error),
@@ -277,7 +278,7 @@ impl Transcripts<'_> {
             );
         }
         let mut reset = false;
-        let history = page_at(state, lead.value.clone(), position, limit).await;
+        let history = page_at(self, lead.value.clone(), position, limit).await;
         let mut history = match history {
             Ok(page)
                 if cursor
@@ -288,7 +289,7 @@ impl Transcripts<'_> {
             }
             Ok(_) | Err(Error::CursorExpired) if cursor.is_some() => {
                 reset = true;
-                page_at(state, lead.value.clone(), first, limit).await?
+                page_at(self, lead.value.clone(), first, limit).await?
             }
             Err(error) => return Err(error),
             Ok(page) => page,
@@ -348,38 +349,42 @@ impl Transcripts<'_> {
 
 /// A page from `position`: the agent's file first, then its live transcript.
 pub(super) async fn page_at(
-    state: &State,
+    transcripts: &Transcripts<'_>,
     session: TranscriptSession,
     position: Position,
     limit: u16,
 ) -> Result<VisiblePage, Error> {
-    if let Some(page) = state
-        .files
+    if let Some(page) = transcripts
+        .files()
         .page(session.clone(), position.clone(), limit)
         .await?
     {
         return Ok(page);
     }
-    let live = state.live.as_ref().ok_or(Error::Unavailable)?;
+    let live = transcripts.live()?.ok_or(Error::Unavailable)?;
     live.page(session, position, limit).await
 }
 
 /// A page around one item, from the bookmark the caller holds when it holds one. A live
 /// bookmark is honoured only while the session has no file.
 async fn around_page(
-    state: &State,
+    transcripts: &Transcripts<'_>,
     session: TranscriptSession,
     id: &InputId,
     anchor: Option<(String, Bookmark)>,
     limit: u16,
 ) -> Result<VisiblePage, Error> {
     if let Some((generation, Bookmark::Live(position))) = anchor.as_ref() {
-        if state.files.head(session.clone(), None).await?.is_some() {
+        if transcripts
+            .files()
+            .head(session.clone(), None)
+            .await?
+            .is_some()
+        {
             return Err(Error::CursorExpired);
         }
-        return state
-            .live
-            .as_ref()
+        return transcripts
+            .live()?
             .ok_or(Error::Unavailable)?
             .around(
                 session,
@@ -397,8 +402,8 @@ async fn around_page(
             })
         })
         .transpose()?;
-    if let Some(result) = state
-        .files
+    if let Some(result) = transcripts
+        .files()
         .around(session.clone(), id.clone(), file.clone(), limit)
         .await?
     {
@@ -407,9 +412,8 @@ async fn around_page(
     if file.is_some() {
         return Err(Error::CursorExpired);
     }
-    state
-        .live
-        .as_ref()
+    transcripts
+        .live()?
         .ok_or(Error::Unavailable)?
         .around(session, id.clone(), None, limit)
         .await

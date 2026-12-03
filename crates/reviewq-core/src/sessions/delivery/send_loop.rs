@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, GitSha, RunId, SessionKey, SubmissionId};
@@ -16,7 +15,7 @@ use crate::sessions::{
     MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, RecoverableDelivery, RecoverableDeliveryState,
     ReportRef, Sessions, SubmitMessage, lead_for_run,
 };
-use crate::{Core, Error, settings};
+use crate::{Core, Error};
 
 /// How long one delivery attempt may take, from its claim to its recorded outcome. The
 /// service cuts `deliver_one` at this time. Within it the host must return its
@@ -33,7 +32,6 @@ pub struct DispatchGuard {
     core: Core,
     claim: DeliveryClaim,
     workflow_confirmed: bool,
-    sources: Arc<settings::State>,
     deadline: Instant,
 }
 
@@ -106,7 +104,7 @@ impl DispatchGuard {
         let guard = self.workflow().ok_or(Error::InvalidRequest)?;
         self.core
             .sessions()
-            .verify_source(&self.sources, &self.claim, guard, true)
+            .verify_source(&self.claim, guard, true)
             .await
     }
 
@@ -145,7 +143,6 @@ pub async fn deliver_one(
     core: Core,
     agent: HostProvider,
     candidate: RecoverableDelivery,
-    sources: Arc<settings::State>,
 ) -> Result<(), Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
     let registered = core.providers()?.agents().get(agent)?;
@@ -170,7 +167,6 @@ pub async fn deliver_one(
                     core: core.clone(),
                     claim: claim.clone(),
                     workflow_confirmed: false,
-                    sources,
                     deadline,
                 },
             )

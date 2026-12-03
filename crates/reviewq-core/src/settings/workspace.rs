@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::Settings;
-use super::active::State;
+use super::active::{git_hosting, issue_tracker, normalize};
 use super::connections::{SavedConnections, TokenChange, resource};
 use super::scope::Provider;
 use super::skills::NativeSkill;
@@ -26,7 +26,7 @@ use crate::providers::git_hosting::GitHostingOrigin;
 use crate::providers::git_hosting::reviews::ConfiguredProject;
 use crate::providers::issue_trackers::provider::BoardScope;
 use crate::sessions::identity::HostProvider;
-use crate::{Error, queue, rows, settings};
+use crate::{Core, Error, queue, rows, settings};
 
 pub const MAX_CONFIGURED_BOARDS: usize = 128;
 pub const MAX_CONFIGURED_REPOSITORIES: usize = 256;
@@ -151,7 +151,7 @@ pub(super) fn skill(value: NativeSkill) -> Result<dto::Skill, Error> {
 /// The narrowed workspace when the draft keeps both saved connections and tokens and only
 /// removes from the saved workspace; `None` when the draft must be verified.
 pub(super) fn local_reduction(
-    sources: &State,
+    core: &Core,
     current: &SavedConnections,
     expected: Revision,
     gitlab: &DraftConnection,
@@ -165,7 +165,7 @@ pub(super) fn local_reduction(
         if !matches!(input.token, TokenChange::Keep) {
             return Ok(None);
         }
-        let normalized = sources.normalize(input.connection.clone())?;
+        let normalized = normalize(core, input.connection.clone())?;
         if current
             .get(provider)
             .is_none_or(|saved| saved.account.connection != normalized)
@@ -179,7 +179,7 @@ pub(super) fn local_reduction(
 /// Checks a workspace draft in today's order: the local checks, then each repository with the
 /// Git hosting provider, then, when there are boards, each board with the issue tracker.
 pub(super) async fn verify_workspace(
-    sources: &State,
+    core: &Core,
     gitlab: &SavedConnection,
     jira: &SavedConnection,
     draft: WorkspaceDraft,
@@ -204,7 +204,7 @@ pub(super) async fn verify_workspace(
         .iter()
         .map(|repo| repo.project)
         .collect::<HashSet<_>>();
-    let tracker = sources.issue_tracker()?;
+    let tracker = issue_tracker(core)?;
     for board in boards {
         if !valid_id(board.board_id)
             || board.scope_id.is_empty()
@@ -226,8 +226,7 @@ pub(super) async fn verify_workspace(
             return Err(Error::InvalidRequest);
         }
     }
-    let verified = sources
-        .git_hosting()?
+    let verified = git_hosting(core)?
         .verify_projects(gitlab, &draft, &skill_rule)
         .await?;
     let mut scope = WorkspaceScope {

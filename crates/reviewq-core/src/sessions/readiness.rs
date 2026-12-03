@@ -205,13 +205,12 @@ impl Sessions<'_> {
     /// reads the authenticated review head, every other the workflow snapshot.
     pub async fn verify_source(
         &self,
-        sources: &settings::State,
         claim: &DeliveryClaim,
         guard: &MessageReadiness,
         check_settings: bool,
     ) -> Result<GitSha, Error> {
         let checked = if check_settings {
-            let views = sources.current().await?;
+            let views = self.core.settings().connections().await?;
             if views.revision != guard.settings || !views.collection_enabled {
                 return Err(Error::StaleRevision);
             }
@@ -222,7 +221,7 @@ impl Sessions<'_> {
         let requirements = self.workflow_requirements(claim).await?;
         let reader = match checked {
             Some(reader) => reader,
-            None => sources.reader().await?,
+            None => self.core.settings().reader().await?,
         };
         if matches!(requirements.requirement, Requirement::Recovery) {
             let live = reader

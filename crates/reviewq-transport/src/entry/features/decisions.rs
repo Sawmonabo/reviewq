@@ -23,7 +23,7 @@ pub(super) async fn save(
     let stored = entry
         .core
         .decisions()
-        .save(&entry.source, actor, parse(&review)?, request)
+        .save(actor, parse(&review)?, request)
         .await?;
     Ok(Json(success(stored.value, stored.cursor)?))
 }
@@ -40,7 +40,7 @@ pub(super) async fn checkpoint(
     let stored = entry
         .core
         .decisions()
-        .save_checkpoint(&entry.source, actor, parse(&review)?, request)
+        .save_checkpoint(actor, parse(&review)?, request)
         .await?;
     Ok(Json(success(stored.value, stored.cursor)?))
 }

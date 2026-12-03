@@ -127,7 +127,6 @@ impl Queue<'_> {
     /// The archive page under `query`, after the position `cursor` holds.
     pub async fn archive(
         &self,
-        sources: &settings::State,
         actor: Actor,
         query: ArchiveFilter,
         limit: u16,
@@ -143,7 +142,7 @@ impl Queue<'_> {
                 .map(|pair| (pair.board, pair.sprint))
                 .collect::<Vec<_>>(),
         ))?;
-        let (scope, metadata, generation) = self.metadata(sources, &actor).await?;
+        let (scope, metadata, generation) = self.metadata(&actor).await?;
         let generation = if query.pairs.is_empty() {
             [0; 16]
         } else {
@@ -243,7 +242,6 @@ impl Queue<'_> {
     /// for the same scope. The cache's lock is held until both are read.
     async fn metadata(
         &self,
-        sources: &settings::State,
         actor: &Actor,
     ) -> Result<(Arc<ArchiveScope>, Arc<ArchiveMetadata>, [u8; 16]), Error> {
         let mut cache = wait::until(
@@ -253,7 +251,7 @@ impl Queue<'_> {
         .await
         .map_err(|_| Error::Busy)?;
         let scope = read_archive_scope(self.core, actor.clone()).await?.value;
-        let active = sources.current().await?;
+        let active = self.core.settings().connections().await?;
         if scope.settings != active.revision {
             return Err(Error::StaleRevision);
         }
