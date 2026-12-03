@@ -19,7 +19,7 @@ use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::super::live_transcript::signals::Live;
 use super::super::questions::live::Questions;
-use super::frame::{receive_frame, send};
+use super::frame::{Ended, receive_frame, send};
 use super::queue::{AnswerRequest, Guarded, Inbox, Rpc};
 use super::{
     AnswerError, CHECK_LIMIT, CallError, DEADLINE, Effect, IDLE_TIME, PLAIN_LIMIT, Pending, Reply,
@@ -146,7 +146,19 @@ impl<'a> Work<'a> {
                             }
                         }
                         Ok(None) => (),
-                        Err(()) => break,
+                        Err(ended) => {
+                            // The frame was dropped unread, so whose reply it was is not
+                            // known: each request that asked is told, and `end` answers
+                            // the rest.
+                            if ended == Ended::TooLarge {
+                                for (_, item) in self.pending.extract_if(|_, item| item.told) {
+                                    let _ = item
+                                        .reply
+                                        .send(Err(CallError::Remote(Error::PayloadTooLarge)));
+                                }
+                            }
+                            break;
+                        }
                     }
                 }
                 () = sleep_until(wake) => {
@@ -251,6 +263,7 @@ impl<'a> Work<'a> {
                 reply: request.reply,
                 deadline: delivery.is_none().then(|| Instant::now() + DEADLINE),
                 plain,
+                told: request.told,
             },
         );
         Ok(())

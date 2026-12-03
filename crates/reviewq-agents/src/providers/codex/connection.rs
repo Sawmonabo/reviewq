@@ -49,6 +49,8 @@ mod tests;
 /// written requests wait for a reply at once.
 const PLAIN_LIMIT: usize = 8;
 pub(super) const FRAME_LIMIT: usize = 2 * 1024 * 1024;
+/// The JSON-RPC error code of a reply to a method the server does not have.
+const METHOD_NOT_FOUND: i64 = -32601;
 /// How long a written request waits for its reply, and how long one write may take. A
 /// delivery's reply has no deadline: it is held until it comes or the connection ends.
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -233,6 +235,32 @@ impl Connection {
         serde_json::from_value(rpc_result(frame)?).map_err(|_| Error::Unavailable)
     }
 
+    /// Like `read_decisive`, for a page of a record searched for a message: every error reply
+    /// other than a passing failure is the agent's refusal, `NotFound`, but for a method this
+    /// Codex does not have, which says nothing of the record and is `Unavailable`; and a session that a
+    /// frame over `FRAME_LIMIT` ended while the request waited is `PayloadTooLarge`, since the
+    /// frame may be its reply.
+    pub(super) async fn read_refusable<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<T, Error> {
+        let (frame, _) = self
+            .round_trip_told(method, params, None, None, true)
+            .await
+            .map_err(CallError::app)?;
+        frame::passing_error(&frame).map_or(Ok(()), Err)?;
+        if let Some(error) = frame.get("error") {
+            let code = error.get("code").and_then(Value::as_i64);
+            return Err(if code == Some(METHOD_NOT_FOUND) {
+                Error::Unavailable
+            } else {
+                Error::NotFound
+            });
+        }
+        serde_json::from_value(rpc_result(frame)?).map_err(|_| Error::Unavailable)
+    }
+
     /// Like `read`, for a catalogue a launch checks: an error Codex answered, other than the
     /// ones `rpc_result` and `passing_error` name, or a reply ReviewQ cannot read, is
     /// `Unusable`, since asking again gets the same answer, as for a method Codex dropped.
@@ -293,7 +321,7 @@ impl Connection {
         let effect = Some(effect);
         let (wrote, mut written) = oneshot::channel();
         let (receive, mark) = self
-            .queue(method, params, effect, write_by, Some(wrote))
+            .queue(method, params, effect, write_by, Some(wrote), false)
             .await?;
         // Until the loop takes the request to write it, it may still be withdrawn unsent;
         // once taken, the loop names its session at once.
@@ -349,8 +377,24 @@ impl Connection {
         guard: Option<Effect>,
         write_by: Option<Instant>,
     ) -> Result<Reply, CallError> {
+        self.round_trip_told(method, params, guard, write_by, false)
+            .await
+    }
+
+    /// `round_trip`, answered `Remote` with `PayloadTooLarge` when `told` and a frame over
+    /// `FRAME_LIMIT` ends the session while the request waits for its reply.
+    async fn round_trip_told(
+        &self,
+        method: &'static str,
+        params: Value,
+        guard: Option<Effect>,
+        write_by: Option<Instant>,
+        told: bool,
+    ) -> Result<Reply, CallError> {
         let write_by = write_by.unwrap_or_else(|| Instant::now() + LONG);
-        let (receive, mark) = self.queue(method, params, guard, write_by, None).await?;
+        let (receive, mark) = self
+            .queue(method, params, guard, write_by, None, told)
+            .await?;
         // A request the loop dropped or never reached is unsent unless the loop took it to
         // write; only then may it have been sent.
         match timeout_at(answer_by(write_by), receive).await {
@@ -370,6 +414,7 @@ impl Connection {
         guard: Option<Effect>,
         write_by: Instant,
         wrote: Option<oneshot::Sender<Arc<Served>>>,
+        told: bool,
     ) -> Result<(oneshot::Receiver<Result<Reply, CallError>>, Withdraw), CallError> {
         let (reply, receive) = oneshot::channel();
         let mark = Withdraw(RequestWrite::default());
@@ -380,6 +425,7 @@ impl Connection {
             state: mark.0.clone(),
             reply,
             wrote,
+            told,
         };
         let queued = match guard {
             Some(guard) => timeout_at(write_by, self.guarded.reserve())
@@ -406,6 +452,8 @@ struct Pending {
     deadline: Option<Instant>,
     /// Whether it holds one of the `PLAIN_LIMIT` places.
     plain: bool,
+    /// Whether it is told when a frame over `FRAME_LIMIT` ends the session.
+    told: bool,
 }
 
 enum Effect {
@@ -555,7 +603,7 @@ async fn exchange(
 ) -> Result<Result<Value, Error>, ()> {
     send(socket, json!({"id":id,"method":method,"params":params})).await?;
     loop {
-        let Some(frame) = receive_frame(socket).await? else {
+        let Some(frame) = receive_frame(socket).await.map_err(|_| ())? else {
             continue;
         };
         if frame.get("id").and_then(Value::as_u64) != Some(id) || frame.get("method").is_some() {

@@ -20,7 +20,7 @@ import { ReportTable } from "./ReportTable";
 import { RichReport } from "./RichReport";
 import { finishReading, readBookmark } from "./report-position";
 import { loadReport } from "./load-report";
-import { readQuote } from "./quote-draft";
+import { keepAttached, readAttached, readQuote } from "./quote-draft";
 import type { Quote } from "./quote-draft";
 import { useVisibleContent } from "./useVisibleContent";
 import { drawerScroller } from "../../../lib/drawer-scroller";
@@ -398,22 +398,27 @@ export default function ReportDocument({
           targetLabel="To the registered lead with this report and revision."
           targetTitle={`Report ${report.sha256.slice(0, 12)}`}
           disabled={Boolean(quote?.text.trim() && !quote.reference)}
-          attachment={quoteDraft}
+          attachment={keepAttached({
+            quote: quoteDraft,
+            receiptId: report.receiptId,
+            reportHash: report.sha256,
+          })}
           send={(text, submissionId, attached) => {
-            const sent = readQuote(attached);
+            const kept = readAttached(attached);
+            const sent = readQuote(kept?.quote ?? "");
             return reportFeedback(target, {
               text,
               submissionId,
               quote: sent?.reference ? sent.text : "",
               quoteRef: sent?.reference ?? null,
-              receiptId: report.receiptId,
-              reportHash: report.sha256,
+              receiptId: kept?.receiptId ?? report.receiptId,
+              reportHash: kept?.reportHash ?? report.sha256,
             });
           }}
           onAccepted={(attached) => {
             if (
               drafts.getSnapshot().entries.find((draft) => draft.key === quoteKey)?.text ===
-              attached
+              readAttached(attached)?.quote
             ) {
               writeQuote();
               setFeedbackNotice(undefined);

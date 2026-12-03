@@ -62,7 +62,7 @@ pub struct LaunchCheck {
 #[derive(Clone)]
 pub enum LaunchAsk {
     /// The arrival rule's read of the first turn, with what it knows of the request.
-    Rule(SettleRead),
+    Rule(Box<SettleRead>),
     /// Whether the agent's list of sessions shows the launch.
     Listed,
     /// The one read of a launch the upgrade found open, which holds no server identity: the
@@ -434,7 +434,8 @@ pub(crate) async fn load_open(core: &Core) {
         .read(|db| {
             let mut query = db.prepare_cached(
                 "SELECT id, needs_turn, converted, server_process, state, created_at_ms, turn_id,
-                   reply_code, reply_data, read_head, read_cursor, read_complete
+                   reply_code, reply_data, read_head, read_cursor, read_complete, read_part,
+                   read_items, read_page, sent_at_ms
                  FROM launch_attempts
                  WHERE state='pending'
                     OR (agent_id IS NOT NULL AND state='rejected' AND needs_turn=1)",
@@ -450,6 +451,7 @@ pub(crate) async fn load_open(core: &Core) {
                         row.get::<_, i64>(5)?,
                         row.get::<_, Option<String>>(6)?,
                         kept_next(row)?,
+                        row.get::<_, Option<i64>>(15)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -457,7 +459,7 @@ pub(crate) async fn load_open(core: &Core) {
         })
         .await;
     let now_ms = unix_millis().unwrap_or_default();
-    for (id, needs_turn, converted, server, state, created_at_ms, turn, next) in
+    for (id, needs_turn, converted, server, state, created_at_ms, turn, next, written_at_ms) in
         found.unwrap_or_default()
     {
         let Ok(id) = parse::<DeliveryId>(&id) else {
@@ -474,13 +476,16 @@ pub(crate) async fn load_open(core: &Core) {
                 )
             }
             (true, _) => (
-                LaunchAsk::Rule(SettleRead {
+                LaunchAsk::Rule(Box::new(SettleRead {
                     turn: turn.and_then(|turn| turn.parse().ok()),
                     server: server.as_deref().and_then(ProcessIdentity::parse),
                     watching: state == "rejected",
                     latest_only: false,
+                    // A launch whose read was not kept, or one an earlier build started, has
+                    // no write time; it was written after it was created.
+                    written_at_ms: written_at_ms.or(Some(created_at_ms)),
                     next,
-                }),
+                })),
                 Instant::now(),
             ),
         };
@@ -503,7 +508,7 @@ pub(super) fn hand_over(
     verdict: Option<oneshot::Sender<LaunchVerdict>>,
 ) {
     let (ask, reply) = match over {
-        LaunchHandOver::Written { reply, read } => (LaunchAsk::Rule(*read), reply),
+        LaunchHandOver::Written { reply, read } => (LaunchAsk::Rule(read), reply),
         LaunchHandOver::Ended => (LaunchAsk::Listed, None),
     };
     let mut row = Box::new(LaunchRow {
@@ -550,14 +555,28 @@ async fn keep_read(core: &Core, id: &DeliveryId, read: &SettleRead) -> Result<()
         next.head.clone(),
         next.cursor.clone(),
     );
-    let complete = next.complete;
+    let (part, items, page) = (next.part.clone(), next.items.clone(), next.page);
+    let (complete, written_at_ms) = (next.complete, read.written_at_ms);
     core.store()
         .write(move |tx| {
             tx.execute(
                 "UPDATE launch_attempts SET turn_id=?2, reply_code=?3, reply_data=?4,
-                   read_head=?5, read_cursor=?6, read_complete=?7
+                   read_head=?5, read_cursor=?6, read_complete=?7, read_part=?8, read_items=?9,
+                   read_page=?10, sent_at_ms=?11
                  WHERE id=?1 AND state IN ('pending','rejected')",
-                params![id.as_str(), turn, code, data, head, cursor, complete],
+                params![
+                    id.as_str(),
+                    turn,
+                    code,
+                    data,
+                    head,
+                    cursor,
+                    complete,
+                    part,
+                    items,
+                    page,
+                    written_at_ms
+                ],
             )?;
             Ok::<_, Error>(())
         })
@@ -574,6 +593,9 @@ fn kept_next(row: &rusqlite::Row<'_>) -> rusqlite::Result<NextRead> {
         }),
         head: row.get(9)?,
         cursor: row.get(10)?,
+        part: row.get(12)?,
+        items: row.get(13)?,
+        page: row.get(14)?,
         complete: row.get(11)?,
     })
 }

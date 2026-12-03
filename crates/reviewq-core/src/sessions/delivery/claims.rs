@@ -118,6 +118,9 @@ pub(in crate::sessions) fn claim(
                     watching: delivery.watched,
                     latest_only: expected == DeliveryState::Dispatching
                         && time < first_look_end(&delivery),
+                    // A message sent by an earlier build has no send time; it was written
+                    // after it was created.
+                    written_at_ms: delivery.sent_at_ms.or(Some(delivery.receipt.created_at_ms)),
                     next: delivery.next.clone(),
                 }),
             )

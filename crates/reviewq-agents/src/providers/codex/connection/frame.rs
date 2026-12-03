@@ -4,7 +4,7 @@
 use futures_util::{SinkExt, StreamExt};
 use reviewq_core::Error;
 use serde_json::Value;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WireError, Message};
 
 use super::Socket;
 
@@ -12,6 +12,14 @@ use super::Socket;
 const OVERLOADED: i64 = -32001;
 /// The reason Codex's app server gives in an error reply while it drains to restart.
 const SERVER_SHUTTING_DOWN: &str = "serverShuttingDown";
+
+/// How a session's socket ended.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Ended {
+    /// A frame larger than `FRAME_LIMIT` came, and was dropped unread.
+    TooLarge,
+    Closed,
+}
 
 /// The passing failure an error reply of Codex's app server names, if it names one: busy when
 /// its request queue is full, and unavailable while it drains to restart, which it marks with
@@ -38,14 +46,21 @@ pub(super) async fn send(socket: &mut Socket, value: Value) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
-pub(super) async fn receive_frame(socket: &mut Socket) -> Result<Option<Value>, ()> {
-    match socket.next().await.ok_or(())?.map_err(|_| ())? {
-        Message::Text(text) => serde_json::from_str(&text).map(Some).map_err(|_| ()),
+pub(super) async fn receive_frame(socket: &mut Socket) -> Result<Option<Value>, Ended> {
+    let message = match socket.next().await.ok_or(Ended::Closed)? {
+        Ok(message) => message,
+        Err(WireError::Capacity(_)) => return Err(Ended::TooLarge),
+        Err(_) => return Err(Ended::Closed),
+    };
+    match message {
+        Message::Text(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|_| Ended::Closed),
         Message::Ping(_) => {
-            socket.flush().await.map_err(|_| ())?;
+            socket.flush().await.map_err(|_| Ended::Closed)?;
             Ok(None)
         }
-        Message::Close(_) => Err(()),
+        Message::Close(_) => Err(Ended::Closed),
         _ => Ok(None),
     }
 }

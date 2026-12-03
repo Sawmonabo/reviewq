@@ -35,6 +35,8 @@ pub(super) struct Rpc {
     /// For a delivery: told the session the moment the loop takes the request to write it.
     /// Its reply then waits without a deadline.
     pub(super) wrote: Option<oneshot::Sender<Arc<Served>>>,
+    /// Told when a frame over `FRAME_LIMIT` ends the session while it waits for its reply.
+    pub(super) told: bool,
 }
 
 /// A queued answer, written only by `write_by` as an `Rpc` is.

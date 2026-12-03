@@ -69,13 +69,14 @@ async fn a_launch_whose_turn_shows_late_stays_starting_then_runs_with_its_pass()
     let row = |verdict| {
         Box::new(LaunchRow {
             id: id.clone(),
-            ask: LaunchAsk::Rule(SettleRead {
+            ask: LaunchAsk::Rule(Box::new(SettleRead {
                 turn: None,
                 server: None,
                 watching: false,
                 latest_only: false,
+                written_at_ms: None,
                 next: NextRead::default(),
-            }),
+            })),
             known: None,
             verdict,
             only_confirms: false,
@@ -88,6 +89,9 @@ async fn a_launch_whose_turn_shows_late_stays_starting_then_runs_with_its_pass()
         reply: None,
         head: Some("turn-9".to_owned()),
         cursor: Some("older".to_owned()),
+        part: None,
+        items: None,
+        page: None,
         complete: false,
     };
     let shown = LaunchRead::Arrival(

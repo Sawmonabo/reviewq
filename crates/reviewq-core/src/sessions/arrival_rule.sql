@@ -120,13 +120,21 @@ CREATE TABLE outbox_arrival (
     turn_id TEXT,
     -- The agent's server process that held the written request, as the agent names it.
     server_process TEXT CHECK (length(CAST(server_process AS BLOB)) BETWEEN 1 AND 256),
+    -- When the send was authorized, just before the write, in Unix milliseconds: nothing the
+    -- agent finished before it holds the message. NULL for a message sent by an earlier build.
+    sent_at_ms INTEGER,
     -- What a read of the written message hands the next one: the agent's error reply, its code
     -- and its data as JSON, and how far the search of the agent's record got, in the agent's
-    -- own terms. Each new send starts them afresh.
+    -- own terms: the newest part covered, where the walk goes on, the part being read, where in
+    -- it and how many items a page of it asks for, and whether the walk reached its end. Each
+    -- new send starts them afresh.
     reply_code INTEGER,
     reply_data TEXT,
     read_head TEXT CHECK (length(CAST(read_head AS BLOB)) BETWEEN 1 AND 2048),
     read_cursor TEXT CHECK (length(CAST(read_cursor AS BLOB)) BETWEEN 1 AND 2048),
+    read_part TEXT CHECK (length(CAST(read_part AS BLOB)) BETWEEN 1 AND 2048),
+    read_items TEXT CHECK (length(CAST(read_items AS BLOB)) BETWEEN 1 AND 2048),
+    read_page INTEGER CHECK (read_page BETWEEN 0 AND 64),
     read_complete INTEGER NOT NULL DEFAULT 0 CHECK (read_complete IN (0, 1)),
     CHECK (reply_data IS NULL OR reply_code IS NOT NULL)
 ) STRICT, WITHOUT ROWID;

@@ -29,6 +29,9 @@ pub(in crate::providers::codex) struct ItemWindow<'a> {
     pub(in crate::providers::codex) anchor: Option<&'a InputId>,
     pub(in crate::providers::codex) limit: u16,
     pub(in crate::providers::codex) defer: bool,
+    /// Read as `read_refusable` reads: every error reply but a passing failure is `NotFound`,
+    /// and a session a frame over the limit ended is `PayloadTooLarge`.
+    pub(in crate::providers::codex) decisive: bool,
 }
 
 impl Codex {
@@ -50,6 +53,7 @@ impl Codex {
                 anchor,
                 limit,
                 defer: false,
+                decisive: false,
             },
         )
         .await
@@ -67,6 +71,7 @@ impl Codex {
             anchor,
             limit,
             defer,
+            decisive,
         } = window;
         if cursor.is_some() && anchor.is_some() {
             return Err(Error::CursorExpired);
@@ -81,10 +86,15 @@ impl Codex {
         if defer {
             params["deferOutput"] = json!({"commandExecution":true,"mcpToolCall":true});
         }
-        let page: ItemPage = self
-            .connection
-            .read("thread/items/list", params, None)
-            .await?;
+        let page: ItemPage = if decisive {
+            self.connection
+                .read_refusable("thread/items/list", params)
+                .await?
+        } else {
+            self.connection
+                .read("thread/items/list", params, None)
+                .await?
+        };
         if page.data.len() > usize::from(limit)
             || page.data.iter().any(|item| item.turn_id != turn.as_str())
             || [&page.next_cursor, &page.backwards_cursor]
@@ -350,6 +360,7 @@ impl Codex {
                     anchor: None,
                     limit: 1,
                     defer: true,
+                    decisive: false,
                 };
                 match self.read_item_window(&thread.id, &id, window).await {
                     Ok(page) => (Some(page), true),

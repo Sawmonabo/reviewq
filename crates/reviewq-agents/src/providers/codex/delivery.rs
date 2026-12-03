@@ -22,6 +22,8 @@ use search::Found;
 use crate::providers::codex::descriptor::DESCRIPTOR;
 
 mod search;
+#[cfg(test)]
+mod tests;
 
 /// The part of a delivery attempt kept after Codex's submit must be taken to write: the write
 /// itself, up to `DEADLINE`, and the service's record of it.
@@ -341,6 +343,7 @@ impl Codex {
             server,
             watching,
             latest_only,
+            written_at_ms,
             ..
         } = read;
         let reply = next.reply.clone();
@@ -379,7 +382,14 @@ impl Codex {
             return no_proof(NoProofCause::UnknownConversation, reply);
         }
         let found = match self
-            .search(&thread.id, delivery, turn.as_ref(), latest_only, next)
+            .search(
+                &thread.id,
+                delivery,
+                turn.as_ref(),
+                written_at_ms,
+                latest_only,
+                next,
+            )
             .await
         {
             Ok(found) => found,

@@ -183,6 +183,7 @@ pub(super) fn reconcile_claim(
         server: None,
         watching: true,
         latest_only: false,
+        written_at_ms: None,
         next: NextRead::default(),
     });
     Ok(claim)

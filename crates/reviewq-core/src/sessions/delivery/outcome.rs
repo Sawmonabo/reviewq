@@ -56,7 +56,7 @@ enum Row {
     Keep {
         turn: Option<TurnId>,
         replied: bool,
-        next: Option<NextRead>,
+        next: Option<Box<NextRead>>,
     },
     /// Back in line to be sent again.
     Requeue,
@@ -200,7 +200,7 @@ fn record_delivery_outcome(
         DeliveryObservation::QuestionAlreadyAnswered => return Err(Error::Conflict),
         DeliveryObservation::Arrival(arrival) => decide(arrival, None, sent, watched, kind)?,
         DeliveryObservation::Read(arrival, next) => {
-            decide(arrival, Some(*next), sent, watched, kind)?
+            decide(arrival, Some(next), sent, watched, kind)?
         }
     };
     let replied = matches!(row, Row::Keep { replied: true, .. });
@@ -288,7 +288,7 @@ fn record_delivery_outcome(
                 let count = stored.retry_count.saturating_add(1).min(7);
                 (count, now.saturating_add(1_000_i64 << (count - 1)))
             };
-            update_row(tx, &claim, due, count, turn.as_ref(), next.as_ref())?;
+            update_row(tx, &claim, due, count, turn.as_ref(), next.as_deref())?;
         }
     }
     let settled = settled.map(|settled| match (settled, &outcome) {
@@ -312,7 +312,7 @@ fn record_delivery_outcome(
 /// row.
 fn decide(
     arrival: Arrival,
-    next: Option<NextRead>,
+    next: Option<Box<NextRead>>,
     sent: bool,
     watched: bool,
     kind: ClaimKind,
@@ -391,7 +391,10 @@ fn update_row(
             reply_data=CASE WHEN ?5 THEN ?7 ELSE reply_data END,
             read_head=CASE WHEN ?5 THEN ?8 ELSE read_head END,
             read_cursor=CASE WHEN ?5 THEN ?9 ELSE read_cursor END,
-            read_complete=CASE WHEN ?5 THEN ?10 ELSE read_complete END
+            read_complete=CASE WHEN ?5 THEN ?10 ELSE read_complete END,
+            read_part=CASE WHEN ?5 THEN ?11 ELSE read_part END,
+            read_items=CASE WHEN ?5 THEN ?12 ELSE read_items END,
+            read_page=CASE WHEN ?5 THEN ?13 ELSE read_page END
          WHERE delivery_id=?1",
         params![
             claim.delivery_id.as_str(),
@@ -403,7 +406,10 @@ fn update_row(
             data,
             next.and_then(|next| next.head.as_deref()),
             next.and_then(|next| next.cursor.as_deref()),
-            next.is_some_and(|next| next.complete)
+            next.is_some_and(|next| next.complete),
+            next.and_then(|next| next.part.as_deref()),
+            next.and_then(|next| next.items.as_deref()),
+            next.and_then(|next| next.page)
         ],
     )?;
     Ok(())

@@ -245,6 +245,7 @@ impl Codex {
                     anchor,
                     limit,
                     defer: true,
+                    decisive: false,
                 };
                 match self.read_item_window(&thread.id, &id, window).await {
                     Ok(items) => items,

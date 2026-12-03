@@ -48,13 +48,20 @@ CREATE TABLE launch_attempts_settled (
     -- Set only by this step, on every attempt that existed when it ran.
     converted INTEGER NOT NULL DEFAULT 0 CHECK (converted IN (0, 1)),
     -- What a read of the written first turn hands the next one while the attempt is open: the
-    -- turn the agent's reply or record named, the agent's error reply, its code and its data as
-    -- JSON, and how far the search of the agent's record got, in the agent's own terms.
+    -- turn the agent's reply or record named, when the first turn was written, in Unix
+    -- milliseconds, just before the write, the agent's error reply, its code and its data as
+    -- JSON, and how far the search of the agent's record got, in the agent's own terms: the
+    -- newest part covered, where the walk goes on, the part being read, where in it and how
+    -- many items a page of it asks for, and whether the walk reached its end.
     turn_id TEXT CHECK (length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
+    sent_at_ms INTEGER,
     reply_code INTEGER,
     reply_data TEXT,
     read_head TEXT CHECK (length(CAST(read_head AS BLOB)) BETWEEN 1 AND 2048),
     read_cursor TEXT CHECK (length(CAST(read_cursor AS BLOB)) BETWEEN 1 AND 2048),
+    read_part TEXT CHECK (length(CAST(read_part AS BLOB)) BETWEEN 1 AND 2048),
+    read_items TEXT CHECK (length(CAST(read_items AS BLOB)) BETWEEN 1 AND 2048),
+    read_page INTEGER CHECK (read_page BETWEEN 0 AND 64),
     read_complete INTEGER NOT NULL DEFAULT 0 CHECK (read_complete IN (0, 1)),
     UNIQUE (actor, submission_id),
     CHECK (reply_data IS NULL OR reply_code IS NOT NULL),

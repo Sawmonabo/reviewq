@@ -59,7 +59,8 @@ const RECEIPT_COLUMNS: &str =
      d.purpose, o.claim_kind, o.due_at_ms, coalesce(o.retry_count, 0),
      d.receipt_id, d.report_hash, d.current_receipt_id, o.turn_id, o.server_process,
      o.delivery_id IS NOT NULL, d.operation, o.reply_code, o.reply_data, o.read_head,
-     o.read_cursor, coalesce(o.read_complete, 0)";
+     o.read_cursor, coalesce(o.read_complete, 0), o.sent_at_ms, o.read_items,
+     o.read_part, o.read_page";
 const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
      LEFT JOIN outbox o ON o.delivery_id=d.message_id";
 /// Deliveries due in order within each session of the agent `?1`: those to send, those whose
@@ -214,6 +215,8 @@ pub(in crate::sessions) struct Delivery {
     server: Option<ProcessIdentity>,
     /// A rejected message that keeps its outbox row is watched for a late record.
     watched: bool,
+    /// When its send was authorized, just before the write.
+    sent_at_ms: Option<i64>,
     /// What the last read of a written message handed on.
     next: NextRead,
 }
@@ -339,22 +342,25 @@ pub(super) fn existing_dispatch(
 }
 
 /// Notes, just before the send to the agent, that the claim's attempt may reach the host, with
-/// the running turn a steer goes into and the agent's server process that takes it. What reads
-/// of an earlier send handed on starts afresh.
+/// the running turn a steer goes into and the agent's server process that takes it, and its
+/// time, which comes before the write. What reads of an earlier send handed on starts afresh.
 pub(super) fn mark_sent(
     connection: &Connection,
     claim: &DeliveryClaim,
     written: &WrittenTo,
 ) -> Result<(), Error> {
+    let now = unix_millis().ok_or(Error::Internal)?;
     connection.execute(
-        "UPDATE outbox SET sent_fence=?2, turn_id=?3, server_process=?4, reply_code=NULL,
-            reply_data=NULL, read_head=NULL, read_cursor=NULL, read_complete=0
+        "UPDATE outbox SET sent_fence=?2, turn_id=?3, server_process=?4, sent_at_ms=?5,
+            reply_code=NULL, reply_data=NULL, read_head=NULL, read_cursor=NULL, read_part=NULL,
+            read_items=NULL, read_page=NULL, read_complete=0
          WHERE delivery_id=?1 AND fence=?2",
         params![
             claim.delivery_id.as_str(),
             claim.fence.as_sqlite_integer(),
             written.turn.as_ref().map(TurnId::as_str),
             written.server.as_ref().map(ProcessIdentity::to_text),
+            now,
         ],
     )?;
     Ok(())
@@ -506,6 +512,7 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
             .as_deref()
             .and_then(ProcessIdentity::parse),
         watched,
+        sent_at_ms: row.get(27)?,
         next: NextRead {
             reply: row
                 .get::<_, Option<i64>>(22)?
@@ -522,6 +529,9 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
                 .transpose()?,
             head: row.get(24)?,
             cursor: row.get(25)?,
+            part: row.get(29)?,
+            page: row.get(30)?,
+            items: row.get(28)?,
             complete: row.get(26)?,
         },
     })

@@ -204,6 +204,7 @@ pub(super) async fn run_launch(
                 server: None,
                 watching: false,
                 latest_only: false,
+                written_at_ms: None,
                 next: NextRead::default(),
             };
             let over = LaunchHandOver::Written {

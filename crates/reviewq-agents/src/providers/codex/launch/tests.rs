@@ -109,6 +109,7 @@ async fn a_first_turn_codex_shows_after_its_reply_arrives_on_a_later_read() {
         server: None,
         watching: false,
         latest_only: true,
+        written_at_ms: None,
         next: NextRead::default(),
     };
     let LaunchOutcome::Handed(over) = codex.first_look(&lead, &delivery, read, replied).await
@@ -130,7 +131,7 @@ async fn a_first_turn_codex_shows_after_its_reply_arrives_on_a_later_read() {
         agent_id: None,
         agent_job_id: None,
         agent_home: None,
-        ask: LaunchAsk::Rule(*read),
+        ask: LaunchAsk::Rule(read),
     };
     let LaunchRead::Arrival(Arrival::Arrived { input, .. }, _) = codex.settle_launch(check).await
     else {
@@ -146,7 +147,11 @@ async fn a_first_turn_codex_shows_after_its_reply_arrives_on_a_later_read() {
 /// A launch whose first turn's reply was lost is found in Codex's record however far back the
 /// turn is: each read of the settling task takes a bounded piece of the record and hands its
 /// place to the next one, which goes on from there. The first turn is 1, 17 and 10,000 turns
-/// back, a page each. The synthetic daemon lives in a private folder; no Codex runs.
+/// back, a page each, with no end of turns before it that ended before the write. Each turn
+/// costs two requests, its header and a page of its items, so a read of sixteen requests covers
+/// eight turns. The walk reads only the turns since the write: when the first turn does not
+/// hold the launch's input, it stops at the next header, which ended before the write, and
+/// reads no item of it. The synthetic daemon lives in a private folder; no Codex runs.
 #[tokio::test]
 async fn a_first_turn_whose_reply_was_lost_is_found_at_any_distance() {
     let root = tempfile::tempdir().unwrap();
@@ -167,32 +172,58 @@ async fn a_first_turn_whose_reply_was_lost_is_found_at_any_distance() {
         "00000000-0000-4000-8000-000000000004",
     );
 
-    let turns = Arc::new(AtomicUsize::new(0));
-    let count = turns.clone();
+    // The turns since the write, whether the first holds the launch's input, and the headers
+    // and item pages read.
+    let (turns, holds, headers, pages) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (count, input, listed, read) =
+        (turns.clone(), holds.clone(), headers.clone(), pages.clone());
     let server_home = home.clone();
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(stream).await.unwrap();
         while let Some(Ok(Message::Text(request))) = ws.next().await {
             let request: Value = serde_json::from_str(&request).unwrap();
+            let params = &request["params"];
             let result = match request["method"].as_str().unwrap() {
                 "initialize" => json!({"codexHome":server_home}),
                 "initialized" => continue,
                 "thread/read" => json!({"thread":{"id":thread,"cwd":server_home,
                     "status":{"type":"idle"}}}),
-                // Newest first, one turn a page; the oldest turn is the launch's.
+                // Newest first, one turn a page, without items: the turns since the write
+                // ended in 2100, the oldest of them is the launch's, and each turn before it
+                // ended at the start of 1970.
                 "thread/turns/list" => {
-                    let total = count.load(Ordering::Relaxed);
-                    let at: usize = request["params"]["cursor"]
+                    listed.fetch_add(1, Ordering::Relaxed);
+                    let since = count.load(Ordering::Relaxed);
+                    let at: usize = params["cursor"]
                         .as_str()
                         .map_or(0, |cursor| cursor.parse().unwrap());
-                    let index = total - 1 - at;
-                    let client = (index == 0).then_some(delivery);
-                    let more = (at + 1 < total).then(|| (at + 1).to_string());
-                    json!({"data":[{"id":format!("turn-{index}"),"status":"completed","items":[
-                        {"type":"userMessage","id":format!("input-{index}"),"clientId":client,
-                         "content":[]}
-                    ]}],"nextCursor":more})
+                    let (id, ended) = match since.checked_sub(at + 1) {
+                        Some(index) => (format!("turn-{index}"), 4_102_444_800_u64),
+                        None => (format!("before-{}", at - since), 1),
+                    };
+                    json!({"data":[{"id":id,"status":"completed","completedAt":ended,
+                        "items":[]}],"nextCursor":(at + 1).to_string()})
+                }
+                "thread/items/list" => {
+                    read.fetch_add(1, Ordering::Relaxed);
+                    let turn = params["turnId"].as_str().unwrap();
+                    assert!(
+                        turn.starts_with("turn-"),
+                        "a turn before the write was read"
+                    );
+                    let data = if turn == "turn-0" && input.load(Ordering::Relaxed) {
+                        json!([{"turnId":turn,"item":{"type":"userMessage","id":"input-0",
+                            "clientId":delivery,"content":[]}}])
+                    } else {
+                        json!([])
+                    };
+                    json!({"data":data,"nextCursor":null})
                 }
                 other => panic!("the launch's reads requested unexpected method {other}"),
             };
@@ -221,14 +252,20 @@ async fn a_first_turn_whose_reply_was_lost_is_found_at_any_distance() {
         ),
     );
     let delivery: DeliveryId = delivery.parse().unwrap();
-    for distance in [1, 17, 10_000] {
+    for (distance, found) in [1, 17, 10_000]
+        .into_iter()
+        .flat_map(|at| [(at, false), (at, true)])
+    {
         turns.store(distance, Ordering::Relaxed);
+        holds.store(found, Ordering::Relaxed);
+        headers.store(0, Ordering::Relaxed);
+        pages.store(0, Ordering::Relaxed);
         let mut next = NextRead::default();
         let mut reads = 0;
         let input = loop {
             reads += 1;
             assert!(
-                reads <= distance / 15 + 2,
+                reads <= distance / 8 + 2,
                 "the reads did not go on from their place at {distance} turns back"
             );
             let check = LaunchCheck {
@@ -240,20 +277,28 @@ async fn a_first_turn_whose_reply_was_lost_is_found_at_any_distance() {
                 agent_id: None,
                 agent_job_id: None,
                 agent_home: None,
-                ask: LaunchAsk::Rule(SettleRead {
+                ask: LaunchAsk::Rule(Box::new(SettleRead {
                     turn: None,
                     server: None,
                     watching: false,
                     latest_only: false,
+                    written_at_ms: Some(1_700_000_000_000),
                     next: next.clone(),
-                }),
+                })),
             };
             match codex.settle_launch(check).await {
-                LaunchRead::Arrival(Arrival::Arrived { input, .. }, _) => break input,
+                LaunchRead::Arrival(Arrival::Arrived { input, .. }, _) => break Some(input),
+                LaunchRead::Arrival(Arrival::NoProof { .. }, _) if !found => break None,
                 LaunchRead::Arrival(Arrival::Pending { turn: None }, kept) => next = *kept,
                 _ => panic!("a read at {distance} turns back did not go on"),
             }
         };
+        let read = (
+            headers.load(Ordering::Relaxed),
+            pages.load(Ordering::Relaxed),
+        );
+        assert_eq!(read, (distance + usize::from(!found), distance));
+        let Some(input) = input else { continue };
         assert_eq!(input.turn_id.as_str(), "turn-0");
         assert_eq!(
             input.entry_id.as_ref().map(|entry| entry.as_str()),

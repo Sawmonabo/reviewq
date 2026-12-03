@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, GitSha, RunId, SessionKey, SubmissionId};
+use reviewq_utils::clock::unix_millis;
 use tokio::time::Instant;
 
 use crate::actor::Actor;
@@ -152,6 +153,9 @@ pub struct ReplyWait {
     agent: ProviderId,
     claim: DeliveryClaim,
     written: Written,
+    /// A time before the send was authorized: nothing the agent finished before it holds the
+    /// message.
+    written_at_ms: Option<i64>,
 }
 
 impl ReplyWait {
@@ -164,6 +168,7 @@ impl ReplyWait {
             agent,
             claim,
             written,
+            written_at_ms,
         } = self;
         let reply = written.reply.await;
         let observation = match arrival::from_reply(written.turn.as_ref(), &reply) {
@@ -189,6 +194,7 @@ impl ReplyWait {
                         server: written.server,
                         watching: false,
                         latest_only: false,
+                        written_at_ms,
                         next: NextRead {
                             reply: error,
                             ..NextRead::default()
@@ -419,6 +425,7 @@ pub async fn deliver_one(
         DeliveryWork::Dispatch {
             text, report_ref, ..
         } => {
+            let written_at_ms = unix_millis();
             let dispatched = host
                 .dispatch(
                     claim.target.clone(),
@@ -441,6 +448,7 @@ pub async fn deliver_one(
                         agent,
                         claim,
                         written,
+                        written_at_ms,
                     }));
                 }
             }

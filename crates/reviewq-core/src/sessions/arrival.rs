@@ -145,6 +145,9 @@ pub struct SettleRead {
     pub watching: bool,
     /// Within the first look after the reply: only the latest turn is read.
     pub latest_only: bool,
+    /// When the send was authorized, just before the write, in Unix milliseconds: nothing the
+    /// agent finished before it holds the message. `None` when it is not known.
+    pub written_at_ms: Option<i64>,
     /// What the reads before this one handed on.
     pub next: NextRead,
 }
@@ -159,6 +162,12 @@ pub struct NextRead {
     pub head: Option<String>,
     /// Where the search goes on.
     pub cursor: Option<String>,
+    /// The part of the record being read when the last read stopped, and where in it.
+    pub part: Option<String>,
+    pub items: Option<String>,
+    /// How many items a page of `part` asks for, when a reply too large for the connection
+    /// made it fewer; `Some(0)` once a single item was: `part` is not read past `items`.
+    pub page: Option<u16>,
     /// The search reached the start of what it searches.
     pub complete: bool,
 }

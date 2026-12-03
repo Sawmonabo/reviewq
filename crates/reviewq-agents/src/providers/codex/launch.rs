@@ -16,6 +16,7 @@ use reviewq_core::sessions::{
 use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
+use reviewq_utils::clock::unix_millis;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -106,7 +107,7 @@ impl AgentLauncher for Codex {
                 LaunchAsk::Rule(read) => {
                     let mut next = read.next.clone();
                     let arrival = self
-                        .arrival(&target, &check.delivery, read, &mut next)
+                        .arrival(&target, &check.delivery, *read, &mut next)
                         .await;
                     LaunchRead::Arrival(arrival, Box::new(next))
                 }
@@ -228,6 +229,9 @@ impl Codex {
         if let Some(effort) = input.effort {
             params["effort"] = json!(effort);
         }
+        // Taken before the write, so no turn the conversation finished before it holds the
+        // launch's input.
+        let written_at_ms = unix_millis();
         let TurnStart::Written { mut reply, server } =
             self.start_turn(params, &progress, registered).await
         else {
@@ -238,6 +242,7 @@ impl Codex {
             server,
             watching: false,
             latest_only: true,
+            written_at_ms,
             next: NextRead::default(),
         };
         match tokio::time::timeout(HAND_OVER_AFTER, &mut reply).await {
