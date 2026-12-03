@@ -3,6 +3,7 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::Duration;
 
+use reviewq_agents::providers::codex::transcript::questions::observe_async_questions;
 use reviewq_core::Error;
 use reviewq_core::notifications::NativeOccurrence;
 use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
@@ -136,13 +137,10 @@ impl Codex {
             .children(&target.session, target.child_cursor.as_ref())
             .await
             .ok();
-        let async_questions = super::super::history::observe_async_questions(
-            target.session,
-            target.started_at_ms,
-            target.questions,
-        )
-        .await
-        .unwrap_or_default();
+        let async_questions =
+            observe_async_questions(target.session, target.started_at_ms, target.questions)
+                .await
+                .unwrap_or_default();
         Ok(Some(Attention {
             activity,
             metadata,
@@ -198,13 +196,10 @@ impl Codex {
         if !free {
             return Err(Error::Unavailable);
         }
-        let async_questions = super::super::history::observe_async_questions(
-            target.session,
-            target.started_at_ms,
-            target.questions,
-        )
-        .await
-        .unwrap_or_default();
+        let async_questions =
+            observe_async_questions(target.session, target.started_at_ms, target.questions)
+                .await
+                .unwrap_or_default();
         Ok(Some(Attention {
             activity: Some(HostActivity {
                 phase: HostPhase::Idle,

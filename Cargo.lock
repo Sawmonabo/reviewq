@@ -1978,8 +1978,12 @@ version = "0.1.0"
 dependencies = [
  "reviewq-core",
  "reviewq-protocol",
+ "reviewq-utils",
  "serde",
  "serde_json",
+ "sha2",
+ "struson",
+ "tempfile",
  "tokio",
 ]
 
@@ -2092,6 +2096,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "jiff",
+ "reviewq-agents",
  "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",

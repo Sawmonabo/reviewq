@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TurnId};
 use reviewq_store::Schema;
 
@@ -30,7 +29,6 @@ pub use stream::{
 
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::hosts::{ObservedAsyncQuestion, QuestionForm};
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::{Core, Error};
 use file::FileTranscripts;
@@ -138,25 +136,6 @@ impl Transcripts<'_> {
             .write(move |tx| overview::remember(tx, &source, expected, checkpoint))
             .await
     }
-}
-
-/// The questions a session asks through its agent's own answer tool, read from its
-/// transcript file for the question routes.
-pub trait AsyncQuestionReads: Send + Sync {
-    /// The forms of the `known` questions, from `request` when the caller names one.
-    fn async_questions(
-        &self,
-        session: TranscriptSession,
-        known: Vec<ObservedAsyncQuestion>,
-        request: Option<String>,
-    ) -> BoxFuture<'_, Result<Vec<QuestionForm>, Error>>;
-
-    /// The form of one question, proven against the file, before it is answered.
-    fn prove_async_question(
-        &self,
-        session: TranscriptSession,
-        evidence: ObservedAsyncQuestion,
-    ) -> BoxFuture<'_, Result<Option<QuestionForm>, Error>>;
 }
 
 impl Core {

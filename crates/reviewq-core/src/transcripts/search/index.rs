@@ -341,10 +341,11 @@ fn index_record(
     work.check()?;
     remainder.map_err(|_| Error::Unavailable)?;
     index.begin_record(span.start)?;
-    if record
-        .as_ref()
-        .is_ok_and(|record| record.as_ref().is_some_and(|record| record.agent_wait))
-    {
+    if record.as_ref().is_ok_and(|record| {
+        record
+            .as_ref()
+            .is_some_and(|record| !source.format.certifies(record))
+    }) {
         // An output can be appended after the wait's completed item. Search
         // these rows directly so a reused prefix cannot skip the new detail.
         index.commit_record(span.end, false)?;

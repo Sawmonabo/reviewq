@@ -249,7 +249,12 @@ impl Codex {
         );
         let source = match thread.path {
             Some(path) => {
-                crate::history::verified_codex_source(binding.clone(), path, parent).await?
+                reviewq_agents::providers::codex::transcript::verified_codex_source(
+                    binding.clone(),
+                    path,
+                    parent,
+                )
+                .await?
             }
             None => None,
         };

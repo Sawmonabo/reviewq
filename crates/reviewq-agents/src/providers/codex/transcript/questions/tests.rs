@@ -3,14 +3,13 @@ use std::io::Write;
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::transcripts::file::{FileTranscripts, locate};
-use reviewq_core::transcripts::{AsyncQuestionReads, TranscriptSession, VisiblePartKind};
+use reviewq_core::transcripts::{TranscriptSession, VisiblePartKind};
 use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::history::format::CODEX;
-use crate::history::{CodexQuestionReads, observe_async_questions, transcript_format};
 
 fn event(thread: &str, turn: &str, item: Value) -> String {
     format!(
@@ -87,7 +86,7 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
     // Keep the original inode allocated so the replacement cannot reuse it.
     fs::rename(rollout, rollout.with_extension("original")).unwrap();
     fs::write(rollout, &bytes).unwrap();
-    let file = std::sync::Arc::new(FileTranscripts::new(transcript_format));
+    let file = std::sync::Arc::new(FileTranscripts::new(codex_format));
     let reader = CodexQuestionReads::new(file.clone());
     let forms = reader
         .async_questions(session.clone(), known.clone(), None)
@@ -189,7 +188,7 @@ async fn pending_send_proof_requires_current_generation_and_complete_unanswered_
 }
 
 #[tokio::test]
-async fn native_opening_is_located_without_showing_tool_payloads() {
+async fn question_opening_is_located_without_showing_tool_payloads() {
     let profile = tempfile::tempdir().unwrap();
     let (session, mut bytes) = fixture(profile.path(), "");
     let turn = "native-turn";
@@ -212,11 +211,11 @@ async fn native_opening_is_located_without_showing_tool_payloads() {
     let source = locate::open(&CODEX, &session, &cancel).unwrap().unwrap();
     let target: (TurnId, InputId) = (turn.parse().unwrap(), id.parse().unwrap());
     let wrong_turn = ("other-turn".parse().unwrap(), target.1.clone());
-    let found = native_locations(&source, &[wrong_turn, target.clone()], &cancel).unwrap();
+    let found = question_locations(&source, &[wrong_turn, target.clone()], &cancel).unwrap();
     assert_eq!(found.len(), 1);
 
     let locator = found.get(&target).cloned().unwrap();
-    let page = FileTranscripts::new(transcript_format)
+    let page = FileTranscripts::new(codex_format)
         .around(session, target.1, Some(locator), 1)
         .await
         .unwrap()
@@ -238,4 +237,8 @@ async fn native_opening_is_located_without_showing_tool_payloads() {
     };
     assert_eq!(request, &request_id("thread", turn, id));
     assert!(questions.is_empty());
+}
+
+fn codex_format(_: HostProvider) -> &'static dyn TranscriptFormat {
+    &CODEX
 }

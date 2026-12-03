@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::codex::transcript::{proof, turns};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::sessions::DispatchGuard;
@@ -236,9 +237,9 @@ impl Codex {
         };
         let binding = lead.binding().clone();
         let settings = if failed.is_some() {
-            crate::history::codex_exact_turn_settings(binding, path.clone(), turn.id.clone()).await
+            turns::codex_exact_turn_settings(binding, path.clone(), turn.id.clone()).await
         } else {
-            crate::history::codex_turn_settings(binding, path.clone(), turn.id.clone()).await
+            turns::codex_turn_settings(binding, path.clone(), turn.id.clone()).await
         };
         let (model, effort) = match settings {
             Ok(Some(settings)) => settings,
@@ -284,7 +285,7 @@ async fn workflow_source(
     position: Option<u64>,
 ) -> Result<(String, u64), Error> {
     let path = thread.path.as_ref().ok_or(Error::Unavailable)?;
-    crate::history::codex_opening(
+    proof::codex_opening(
         lead.binding().clone(),
         path.clone(),
         call_id.to_owned(),

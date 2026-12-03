@@ -482,7 +482,7 @@ fn rpc_tool(
     result: Option<String>,
 ) -> Option<Vec<VisiblePart>> {
     let call: InputId = id.parse().ok()?;
-    let state = reviewq_core::transcripts::tools::state(Some(&status));
+    let state = reviewq_agents::providers::codex::transcript::status_state(Some(&status));
     let mut parts = vec![VisiblePart {
         index: 0,
         kind: VisiblePartKind::ToolCall {

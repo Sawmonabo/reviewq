@@ -1,8 +1,8 @@
-//! Tool parts of a transcript row: their bodies, labels, kinds, details and states.
+//! Tool parts of a transcript row: their bodies, labels, kinds and details.
 
 use std::io::{self, Read, Write};
 
-use reviewq_protocol::api::transcripts::{ToolKind, TranscriptToolState};
+use reviewq_protocol::api::transcripts::ToolKind;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 use struson::writer::{JsonStreamWriter, JsonWriter};
 
@@ -153,15 +153,6 @@ pub fn label(name: &str) -> &'static str {
         "AskUserQuestion" => "UserQuestion",
         _ if name.starts_with("mcp__") => "MCP",
         _ => "Tool",
-    }
-}
-
-pub fn state(value: Option<&str>) -> TranscriptToolState {
-    match value {
-        Some("in_progress" | "inProgress" | "running") => TranscriptToolState::Running,
-        Some("completed" | "success") => TranscriptToolState::Completed,
-        Some("failed" | "error" | "declined") => TranscriptToolState::Failed,
-        _ => TranscriptToolState::Unknown,
     }
 }
 

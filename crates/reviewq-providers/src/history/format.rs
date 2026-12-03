@@ -1,5 +1,5 @@
-//! The transcript files of Codex and Claude Code: where each keeps them, which row proves a
-//! session, and how each row's tool parts are proven.
+//! The transcript files of Claude Code: where it keeps them, which row proves a session, and
+//! how each row's tool parts are proven; and the transcript format of each agent.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use reviewq_agents::providers::codex::transcript::CODEX;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
@@ -18,131 +19,14 @@ use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{
     self, BodyField, BodySink, Part, Projection, ReadMode, Record, RowReader, Window,
 };
-use reviewq_core::transcripts::{
-    PlanTask, TerminalFailure, TranscriptParent, VisibleKind, VisiblePartKind,
-};
+use reviewq_core::transcripts::{PlanTask, TranscriptParent, VisibleKind, VisiblePartKind};
 use reviewq_protocol::ids::{AgentSessionId, InputId};
 
 use super::claude_questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
-use super::records::questions::{NATIVE_QUESTION_TURN_BYTES, bind_native_question};
-use super::{codex_failure, identity, task_plan, tools, wait};
+use super::{identity, task_plan, tools};
 
-/// The transcript format of Codex.
-pub(crate) static CODEX: CodexFormat = CodexFormat;
 /// The transcript format of Claude Code.
 pub(crate) static CLAUDE: ClaudeFormat = ClaudeFormat;
-
-/// Codex's rollout files.
-pub(crate) struct CodexFormat;
-
-impl TranscriptFormat for CodexFormat {
-    fn agent(&self) -> HostProvider {
-        HostProvider::Codex
-    }
-
-    fn layout(&self) -> FileLayout {
-        FileLayout {
-            folders: &["sessions", "archived_sessions"],
-            depth: 3,
-            opening_rows: 1,
-        }
-    }
-
-    fn names_session(&self, name: &str, session: &str) -> bool {
-        name.starts_with("rollout-") && name.ends_with(&format!("-{session}.jsonl"))
-    }
-
-    fn discovers(&self, _parent: Option<&TranscriptParent>) -> bool {
-        true
-    }
-
-    fn path_fits(
-        &self,
-        _candidate: &Path,
-        _depth: usize,
-        _session: &str,
-        _parent: Option<&TranscriptParent>,
-    ) -> bool {
-        true
-    }
-
-    fn read_identity(&self, input: &mut dyn Read) -> Result<IdentityRecord, Error> {
-        identity::read(HostProvider::Codex, input)
-    }
-
-    fn identity_matches(
-        &self,
-        record: &IdentityRecord,
-        binding: &AgentBinding,
-        parent: Option<&TranscriptParent>,
-    ) -> bool {
-        let expected = parent.map(|parent| parent.session_id.as_str());
-        record.session.as_deref() == Some(binding.identity().native_id().as_str())
-            && record.parent.as_deref() == expected
-            && same_cwd(record, binding)
-    }
-
-    fn root_session(&self, _parent: Option<&TranscriptParent>) -> Option<AgentSessionId> {
-        None
-    }
-
-    fn project(
-        &self,
-        reader: &mut RowReader<'_>,
-        session: &AgentSessionId,
-        _root_session: Option<&AgentSessionId>,
-        window: Window,
-        output: &mut BodySink<'_>,
-    ) -> Result<Projection, Error> {
-        super::records::codex(reader, session, window, output)
-    }
-
-    fn body_field(&self, record: &Record, part: &Part) -> Result<BodyField, Error> {
-        Ok(match &part.kind {
-            VisiblePartKind::Text(_) if record.text_blocks.is_empty() => BodyField::Text,
-            VisiblePartKind::Text(_) => BodyField::TextBlock(part.index),
-            VisiblePartKind::Plan => BodyField::CombinedText(record.text_blocks.clone()),
-            VisiblePartKind::ToolCall { .. } => {
-                BodyField::Named(record.argument_field.clone().ok_or(Error::CursorExpired)?)
-            }
-            VisiblePartKind::ToolResult { .. } => {
-                BodyField::Named(record.result_field.clone().ok_or(Error::CursorExpired)?)
-            }
-            VisiblePartKind::UserQuestion { .. } => BodyField::InputBlock(part.index),
-        })
-    }
-
-    fn tool_proof<'a>(&self, file: &'a File, cancel: &'a AtomicBool) -> Box<dyn ToolProof + 'a> {
-        Box::new(CodexProof {
-            wait_budget: wait::PROOF_BYTES,
-            lines: Lines::new(file, cancel),
-        })
-    }
-
-    fn question_turn_bytes(&self) -> u64 {
-        NATIVE_QUESTION_TURN_BYTES
-    }
-
-    fn bind_question_turn(
-        &self,
-        record: &mut Record,
-        source: &FileSource,
-        start: u64,
-        budget: &mut u64,
-        cancel: &AtomicBool,
-    ) -> bool {
-        bind_native_question(record, source, start, budget, cancel)
-    }
-
-    fn terminal_failure(
-        &self,
-        source: &FileSource,
-        complete: u64,
-        cancel: &AtomicBool,
-    ) -> Option<TerminalFailure> {
-        codex_failure::latest_failure(source, complete, cancel)
-    }
-}
 
 /// Claude Code's project files, and a lead's subagent files beside them.
 pub(crate) struct ClaudeFormat;
@@ -186,7 +70,7 @@ impl TranscriptFormat for ClaudeFormat {
     }
 
     fn read_identity(&self, input: &mut dyn Read) -> Result<IdentityRecord, Error> {
-        identity::read(HostProvider::Claude, input)
+        identity::read(input)
     }
 
     fn identity_matches(
@@ -253,39 +137,6 @@ impl TranscriptFormat for ClaudeFormat {
     ) -> Result<Option<Vec<PlanTask>>, Error> {
         task_plan::read(binding, source, cancel)
     }
-}
-
-/// Attaches a Codex wait's detail to the wait's row.
-struct CodexProof<'a> {
-    wait_budget: u64,
-    lines: Lines<'a>,
-}
-
-impl ToolProof for CodexProof<'_> {
-    fn entry(&mut self, source: &FileSource, span: Range<u64>, complete: u64, record: &mut Record) {
-        self.project(source, span, complete, record);
-    }
-
-    fn project(
-        &mut self,
-        source: &FileSource,
-        span: Range<u64>,
-        complete: u64,
-        record: &mut Record,
-    ) {
-        if record.agent_wait {
-            wait::attach(
-                &mut self.lines,
-                source.session_id.as_str(),
-                span,
-                complete,
-                &mut self.wait_budget,
-                record,
-            );
-        }
-    }
-
-    fn redact(&mut self, _source: &FileSource, _start: u64, _record: &mut Record) {}
 }
 
 /// Keeps a Claude tool result only under the one call it answers, and reads the outcome of
@@ -408,67 +259,4 @@ fn tool_parent(
         end = start;
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::Write;
-    use std::sync::atomic::AtomicBool;
-
-    use reviewq_core::transcripts::file::FileSource;
-    use reviewq_core::transcripts::file::read::final_response;
-
-    use super::CODEX;
-
-    #[test]
-    fn selects_only_the_last_proven_native_final_response() {
-        let mut source = FileSource {
-            file: tempfile::tempfile().unwrap(),
-            format: &CODEX,
-            session_id: "target".parse().unwrap(),
-            fingerprint: [0; 32],
-            root_session: None,
-            path: "unused".into(),
-        };
-        let write = |file: &mut std::fs::File, item: serde_json::Value, thread: &str| {
-            writeln!(
-                file,
-                "{}",
-                serde_json::json!({"type":"event_msg","payload":{
-                    "type":"item_completed","turn_id":"turn","thread_id":thread,"item":item,
-                }})
-            )
-            .unwrap();
-        };
-        write(
-            &mut source.file,
-            serde_json::json!({"type":"AgentMessage","id":"earlier","text":"preview","phase":"commentary"}),
-            "target",
-        );
-        let cancel = AtomicBool::new(false);
-        assert!(final_response(&source, &cancel).unwrap().entry.is_none());
-        write(
-            &mut source.file,
-            serde_json::json!({"type":"AgentMessage","id":"response","text":"final result","phase":"final_answer"}),
-            "target",
-        );
-        write(
-            &mut source.file,
-            serde_json::json!({"type":"AgentMessage","id":"later","text":"preview","phase":"commentary"}),
-            "target",
-        );
-        write(
-            &mut source.file,
-            serde_json::json!({"type":"AgentMessage","id":"async","text":"question","phase":"final_answer","delivery":"async"}),
-            "target",
-        );
-        write(
-            &mut source.file,
-            serde_json::json!({"type":"AgentMessage","id":"other","text":"wrong session","phase":"final_answer"}),
-            "other",
-        );
-        let result = final_response(&source, &cancel).unwrap().entry.unwrap();
-        assert_eq!(result.id.as_str(), "response");
-        assert_eq!(result.text, "final result");
-    }
 }

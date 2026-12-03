@@ -1,21 +1,37 @@
+//! The questions Codex asks through its answer tool, read from the rollout: their forms for
+//! the question routes, the proof before an answer is sent, the question parts of a page, and
+//! the turn a question opening belongs to.
+
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
 use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::request_id;
 use reviewq_core::sessions::{
     ObservedAsyncQuestion, Question, QuestionAnchor, QuestionForm, QuestionKey, QuestionStatus,
 };
-use reviewq_core::transcripts::SourceAnchor;
-use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
+use reviewq_core::transcripts::file::json::{date, invalid};
+use reviewq_core::transcripts::file::records::{
+    MAX_CONTENT_BLOCKS, Message, Part, ReadMode, Record, Text, Window,
+};
+use reviewq_core::transcripts::file::{
+    Cancel, FileSource, FileTranscripts, locate, position, reader, records,
+};
+use reviewq_core::transcripts::{
+    SourceAnchor, TranscriptSession, VisibleKind, VisiblePartKind, tools,
+};
+use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, TurnId};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use crate::question_wire::{ASYNC_FORM_BYTES, AsyncQuestions};
-use reviewq_core::sessions::request_id;
-use reviewq_core::transcripts::file::records::{ReadMode, Window};
-use reviewq_core::transcripts::file::{FileSource, position, reader, records};
+use super::envelope::{self, ResponseType};
+use super::{CODEX, turns};
+use crate::providers::codex::questions::{ASYNC_FORM_BYTES, AsyncQuestions, QUESTION_TOOL};
 
 const MAX_FORMS: usize = 8;
 const ANSWER_BYTES: u64 = 384 * 1024;
@@ -26,8 +42,56 @@ const PROOF_BYTES: u64 = 64 * 1024 * 1024;
 const PROOF_RECORDS: usize = 16_384;
 const ANSWER_PREFIX: &str = "Answer to Codex question (";
 
+pub(super) const QUESTION_TURN_BYTES: u64 = 16 * 1024 * 1024;
+const INLINE_QUESTION_BYTES: u64 = 42 * 1024;
+
+/// The questions Codex sessions ask, read from their rollout files in the file reads' slots.
+pub struct CodexQuestionReads {
+    file: Arc<FileTranscripts>,
+}
+
+impl CodexQuestionReads {
+    pub fn new(file: Arc<FileTranscripts>) -> Self {
+        Self { file }
+    }
+
+    /// The forms of the `known` questions, from `request` when the caller names one.
+    pub async fn async_questions(
+        &self,
+        session: TranscriptSession,
+        known: Vec<ObservedAsyncQuestion>,
+        request: Option<String>,
+    ) -> Result<Vec<QuestionForm>, Error> {
+        let unavailable: Vec<_> = known.iter().map(unverified).collect();
+        match self
+            .file
+            .inspect(session, move |source, cancel| {
+                read(&source, &known, request.as_deref(), cancel)
+            })
+            .await
+        {
+            Ok(Some(forms)) => Ok(forms),
+            Ok(None) => Ok(unavailable),
+            Err(_) if !unavailable.is_empty() => Ok(unavailable),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The form of one question, proven against the file, before it is answered.
+    pub fn prove_async_question(
+        &self,
+        session: TranscriptSession,
+        evidence: ObservedAsyncQuestion,
+    ) -> impl Future<Output = Result<Option<QuestionForm>, Error>> + Send + '_ {
+        self.file.inspect(session, move |source, cancel| {
+            prove(&source, &evidence, cancel)
+        })
+    }
+}
+
+/// A rollout row as the question reads parse it whole.
 #[derive(Deserialize)]
-struct Record {
+struct Row {
     #[serde(rename = "type")]
     kind: String,
     timestamp: Option<String>,
@@ -98,7 +162,222 @@ impl ReplyProof {
     }
 }
 
-pub(super) fn unverified(evidence: &ObservedAsyncQuestion) -> QuestionForm {
+pub async fn observe_async_questions(
+    session: TranscriptSession,
+    started_at_ms: i64,
+    known: Vec<ObservedAsyncQuestion>,
+) -> Result<Vec<ObservedAsyncQuestion>, Error> {
+    let stopped = Cancel::new();
+    let cancel = stopped.flag();
+    tokio::task::spawn_blocking(move || match locate::open(&CODEX, &session, &cancel)? {
+        Some(source) => observe(&source, started_at_ms, &known, &cancel),
+        None => Ok(Vec::new()),
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
+pub async fn locate_question_forms(
+    session: TranscriptSession,
+    path: PathBuf,
+    forms: &mut [QuestionForm],
+) {
+    let wanted = forms
+        .iter()
+        .map(|form| (form.turn.clone(), form.item.clone()))
+        .collect::<Vec<_>>();
+    if wanted.is_empty()
+        || session
+            .source
+            .as_ref()
+            .is_some_and(|source| source.as_path() != path)
+    {
+        return;
+    }
+    let stopped = Cancel::new();
+    let cancel = stopped.flag();
+    let lookup = tokio::task::spawn_blocking(move || {
+        let source = locate::verify(
+            &CODEX,
+            &session.binding,
+            session.parent.as_ref(),
+            &path,
+            &cancel,
+        )?
+        .ok_or(Error::NotFound)?;
+        question_locations(&source, &wanted, &cancel)
+    });
+    if let Ok(Ok(mut found)) = lookup.await {
+        for form in forms {
+            form.locator = found.remove(&(form.turn.clone(), form.item.clone()));
+        }
+    }
+}
+
+pub async fn verify_pending_async_question(
+    mut session: TranscriptSession,
+    path: std::path::PathBuf,
+    mut evidence: ObservedAsyncQuestion,
+) -> Result<bool, Error> {
+    if evidence.state != reviewq_core::sessions::QuestionStatus::Submitting {
+        return Err(Error::PreconditionFailed);
+    }
+    let stopped = Cancel::new();
+    let cancel = stopped.flag();
+    let source =
+        reviewq_utils::fs::AbsolutePath::from_canonical(path).map_err(|_| Error::Conflict)?;
+    if session.source.as_ref().is_some_and(|path| path != &source) {
+        return Err(Error::Conflict);
+    }
+    session.source = Some(source);
+    evidence.state = reviewq_core::sessions::QuestionStatus::Pending;
+    tokio::task::spawn_blocking(move || {
+        let source = locate::open(&CODEX, &session, &cancel)?.ok_or(Error::Unavailable)?;
+        let form = prove(&source, &evidence, &cancel)?;
+        match form.state {
+            reviewq_core::sessions::QuestionStatus::Pending
+                if !form.questions.iter().any(|q| q.secret) =>
+            {
+                Ok(true)
+            }
+            reviewq_core::sessions::QuestionStatus::Answered => Ok(false),
+            _ => Err(Error::Forbidden),
+        }
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
+pub(super) fn inline_questions<R: Read>(
+    reader: &mut JsonStreamReader<R>,
+) -> Result<Option<Vec<Question>>, Error> {
+    if reader.peek().map_err(invalid)? != ValueType::Array {
+        reader.skip_value().map_err(invalid)?;
+        return Ok(None);
+    }
+    let body = tools::body(reader, window(INLINE_QUESTION_BYTES as usize), None)?;
+    if body.bytes > INLINE_QUESTION_BYTES {
+        // The detailed question endpoint can return an independently verified
+        // body. Keep the native row usable within the history page budget.
+        return Ok(Some(Vec::new()));
+    }
+    Ok(serde_json::from_slice::<AsyncQuestions>(&body.picked)
+        .ok()
+        .and_then(AsyncQuestions::project))
+}
+
+pub(super) fn delivery<R: Read>(
+    reader: &mut JsonStreamReader<R>,
+    item: &mut Message,
+) -> Result<(), Error> {
+    let kind = reader.peek().map_err(invalid)?;
+    item.delivered = kind != ValueType::Null;
+    if kind == ValueType::String {
+        let body = tools::body(reader, window(5), None)?;
+        item.async_delivery = body.bytes == 5 && body.picked == b"async";
+        Ok(())
+    } else {
+        reader.skip_value().map_err(invalid)
+    }
+}
+
+pub(super) fn attach(event: &mut envelope::Event, thread: &AgentSessionId, first_part: u16) {
+    let item = &mut event.item;
+    let (Some(turn), Some(id)) = (event.turn.as_deref(), item.id.as_deref()) else {
+        return;
+    };
+    if !item.async_delivery || item.moderated || turn.parse::<TurnId>().is_err() {
+        return;
+    }
+    if let Some(mut questions) = item.questions.take()
+        && item.next_part.is_none()
+        && first_part <= MAX_CONTENT_BLOCKS
+    {
+        if first_part == 0 && item.parts.is_empty() && item.text.bytes > 0 {
+            item.parts.push(Part {
+                index: 0,
+                kind: VisiblePartKind::Text(VisibleKind::Assistant),
+                body: item.text.clone(),
+            });
+        }
+        questions.retain(|question| !question.secret);
+        item.parts.push(Part {
+            index: MAX_CONTENT_BLOCKS,
+            kind: VisiblePartKind::UserQuestion {
+                request: request_id(thread.as_str(), turn, id),
+                questions,
+                outcome: None,
+            },
+            body: Text::default(),
+        });
+    }
+}
+
+pub(super) fn question_opening(
+    event: &mut envelope::Event,
+    thread: &AgentSessionId,
+) -> Option<Message> {
+    if ResponseType::of(event.kind.as_deref()) != ResponseType::FunctionCall
+        || event.tool.as_deref() != Some(QUESTION_TOOL)
+        || event
+            .thread
+            .as_deref()
+            .is_some_and(|id| id != thread.as_str())
+        || event
+            .turn
+            .as_deref()
+            .is_some_and(|turn| turn.parse::<TurnId>().is_err())
+    {
+        return None;
+    }
+    Some(Message {
+        id: event.call.take(),
+        native_question: true,
+        ..Message::default()
+    })
+}
+
+pub(super) fn bind_question_turn(
+    record: &mut Record,
+    source: &FileSource,
+    offset: u64,
+    budget: &mut u64,
+    cancel: &AtomicBool,
+) -> bool {
+    if !record.native_question {
+        return true;
+    }
+    let Ok(Some(turn)) = turns::turn_before(source, offset, budget, cancel) else {
+        return false;
+    };
+    if record
+        .turn
+        .as_ref()
+        .is_some_and(|explicit| explicit.as_str() != turn)
+    {
+        return false;
+    }
+    let Ok(turn) = turn.parse::<TurnId>() else {
+        return false;
+    };
+    record.parts.push(Part {
+        index: 0,
+        kind: VisiblePartKind::UserQuestion {
+            request: request_id(
+                source.session_id.as_str(),
+                turn.as_str(),
+                record.id.as_str(),
+            ),
+            questions: Vec::new(),
+            outcome: None,
+        },
+        body: Text::default(),
+    });
+    record.turn = Some(turn);
+    true
+}
+
+fn unverified(evidence: &ObservedAsyncQuestion) -> QuestionForm {
     evidence.form(unverified_state(evidence.state))
 }
 
@@ -110,7 +389,7 @@ fn unverified_state(state: QuestionStatus) -> QuestionStatus {
     }
 }
 
-pub(super) fn read(
+fn read(
     source: &FileSource,
     known: &[ObservedAsyncQuestion],
     request: Option<&str>,
@@ -185,7 +464,7 @@ pub(super) fn read(
     Ok(forms)
 }
 
-pub(super) fn observe(
+fn observe(
     source: &FileSource,
     started_at_ms: i64,
     known: &[ObservedAsyncQuestion],
@@ -221,7 +500,7 @@ pub(super) fn observe(
     Ok(evidence)
 }
 
-pub(super) fn native_locations(
+fn question_locations(
     source: &FileSource,
     wanted: &[(TurnId, InputId)],
     cancel: &AtomicBool,
@@ -230,7 +509,7 @@ pub(super) fn native_locations(
     let mut found = HashMap::new();
     let mut budget = NATIVE_LOCATOR_BYTES;
     let mut offset = reader::end_of_line(&source.file, length(source)?, &mut budget, cancel)?;
-    let mut turn_budget = super::records::questions::NATIVE_QUESTION_TURN_BYTES;
+    let mut turn_budget = QUESTION_TURN_BYTES;
     let mut lines = reader::Lines::new(&source.file, cancel);
     for _ in 0..DISCOVERY_RECORDS {
         if offset == 0 || found.len() == wanted.len() {
@@ -251,13 +530,7 @@ pub(super) fn native_locations(
             }),
         ) && row.native_question
             && wanted.iter().any(|(_, item)| *item == row.id)
-            && super::records::questions::bind_native_question(
-                &mut row,
-                source,
-                start,
-                &mut turn_budget,
-                cancel,
-            )
+            && bind_question_turn(&mut row, source, start, &mut turn_budget, cancel)
             && let Some(turn) = row.turn
             && let Some(key) = wanted.iter().find(|(t, id)| *t == turn && *id == row.id)
             && let Ok(file) = position::file_position(&source.file, start, offset)
@@ -272,7 +545,7 @@ pub(super) fn native_locations(
     Ok(found)
 }
 
-pub(super) fn prove(
+fn prove(
     source: &FileSource,
     evidence: &ObservedAsyncQuestion,
     cancel: &AtomicBool,
@@ -333,7 +606,7 @@ fn exact(
     if bytes.len() as u64 != end - start || !bytes.ends_with(b"\n") {
         return Ok(None);
     }
-    let Some(found) = project(&bytes, source, generation, start) else {
+    let Some(found) = observe_question(&bytes, source, generation, start) else {
         return Ok(None);
     };
     // The native opening survives a filesystem move. Compare every persisted
@@ -373,7 +646,7 @@ fn recent(
                 answers.insert(address);
             }
             if offset - start <= ASYNC_FORM_BYTES
-                && let Some(mut found) = project(&bytes, source, generation, start)
+                && let Some(mut found) = observe_question(&bytes, source, generation, start)
                 && seen.insert(found.evidence.key.request.clone())
             {
                 if answers.contains(&address(&found.evidence.key)) {
@@ -481,13 +754,13 @@ fn raw_record(
     Ok(bytes)
 }
 
-fn event(bytes: &[u8], source: &FileSource, marker: &[u8]) -> Option<Record> {
+fn event(bytes: &[u8], source: &FileSource, marker: &[u8]) -> Option<Row> {
     if source.format.agent() != HostProvider::Codex
         || !bytes.windows(marker.len()).any(|bytes| bytes == marker)
     {
         return None;
     }
-    let record: Record = serde_json::from_slice(bytes).ok()?;
+    let record: Row = serde_json::from_slice(bytes).ok()?;
     (record.kind == "event_msg"
         && record.payload.kind == "item_completed"
         && record.payload.thread_id == source.session_id.as_str()
@@ -496,7 +769,12 @@ fn event(bytes: &[u8], source: &FileSource, marker: &[u8]) -> Option<Record> {
     .then_some(record)
 }
 
-fn project(bytes: &[u8], source: &FileSource, generation: &str, start: u64) -> Option<Observation> {
+fn observe_question(
+    bytes: &[u8],
+    source: &FileSource,
+    generation: &str,
+    start: u64,
+) -> Option<Observation> {
     let record = event(bytes, source, b"AgentMessage")?;
     let event = record.payload;
     if event.item.kind != "AgentMessage" || event.item.delivery.as_deref() != Some("async") {
@@ -516,12 +794,20 @@ fn project(bytes: &[u8], source: &FileSource, generation: &str, start: u64) -> O
         evidence: ObservedAsyncQuestion {
             key,
             line_sha256: ReportHash::from_sha256(Sha256::digest(bytes).into()),
-            occurred_at_ms: reviewq_core::transcripts::file::json::date(record.timestamp)?,
+            occurred_at_ms: date(record.timestamp)?,
             state: QuestionStatus::Pending,
         },
         questions,
         end: start + bytes.len() as u64,
     })
+}
+
+fn window(limit: usize) -> Window {
+    Window {
+        start: 0,
+        limit,
+        part: None,
+    }
 }
 
 #[cfg(test)]

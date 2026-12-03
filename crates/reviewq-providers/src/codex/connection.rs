@@ -178,7 +178,7 @@ impl Effect {
             Self::Delivery(guard, question_source) => {
                 if let Some(question) = guard.async_question() {
                     let path = question_source.ok_or(Error::Unavailable)?;
-                    if !crate::history::verify_pending_async_question(
+                    if !reviewq_agents::providers::codex::transcript::questions::verify_pending_async_question(
                         question.session.clone(),
                         path,
                         question.question.clone(),

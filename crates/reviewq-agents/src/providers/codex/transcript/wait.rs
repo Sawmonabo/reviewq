@@ -1,15 +1,13 @@
+//! A Codex wait's arguments and outcome, proven from the rows beside the wait.
+
 use std::io::Read;
 use std::ops::Range;
 
 use reviewq_core::transcripts::VisiblePartKind;
-use serde::Deserialize;
-use serde_json::json;
-
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{Part, Record, Text};
-
-#[cfg(test)]
-mod tests;
+use serde::Deserialize;
+use serde_json::json;
 
 pub(super) const PROOF_BYTES: u64 = 2 * 1024 * 1024;
 const NEARBY_BYTES: u64 = 16 * 1024;
@@ -223,3 +221,6 @@ fn scan(
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

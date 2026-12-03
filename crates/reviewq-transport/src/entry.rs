@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
+use reviewq_agents::providers::codex::transcript::questions::CodexQuestionReads;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
 use reviewq_core::launch::{LaunchStore, NativeLaunchers, NativeModels};
@@ -23,7 +24,6 @@ use reviewq_core::sessions::{
 };
 use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
-use reviewq_core::transcripts::AsyncQuestionReads;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::queue::QueueSync;
@@ -123,7 +123,7 @@ pub(super) struct Entry {
     codex_sessions: Arc<dyn AgentSessions>,
     /// The transcript reads: the agent's file, the live transcript and the change watchers.
     transcripts: reviewq_core::transcripts::State,
-    async_questions: Arc<dyn AsyncQuestionReads>,
+    async_questions: CodexQuestionReads,
     workflow: WorkflowIntegration,
     drawings: diagrams::Cache,
     terminal: Arc<dyn NativeTerminal>,
@@ -206,9 +206,9 @@ pub fn router(
     source: Arc<reviewq_core::settings::State>,
     host: Option<Arc<dyn NativeHost>>,
     file_transcripts: Arc<FileTranscripts>,
-    async_questions: Arc<dyn AsyncQuestionReads>,
     runtime: ServiceRuntime<'_>,
 ) -> Result<Router, Error> {
+    let async_questions = CodexQuestionReads::new(file_transcripts.clone());
     let transcripts = reviewq_core::transcripts::State::new(
         file_transcripts,
         host.clone().map(|host| host as Arc<dyn LiveTranscript>),

@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::codex::questions::{ToolQuestion, project_questions};
+use reviewq_agents::providers::codex::transcript::{self, proof};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::retry::until_recorded;
@@ -12,6 +14,7 @@ use reviewq_core::sessions::{
     QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode,
     QuestionReceipt, QuestionStatus,
 };
+use reviewq_core::sessions::{request_id, visible};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
@@ -21,8 +24,6 @@ use serde_json::{Value, json};
 use super::Codex;
 use super::connection::AnswerError;
 use super::session::{Thread, ThreadStatus, canonical_cwd};
-use crate::question_wire::{NativeQuestion, project_questions};
-use reviewq_core::sessions::{request_id, visible};
 
 const MAX_FORMS: usize = 64;
 const MAX_RESULT_SECONDS: u64 = 8;
@@ -51,7 +52,7 @@ struct NativeForm {
     turn_id: String,
     item_id: String,
     is_blocking: bool,
-    questions: Vec<NativeQuestion>,
+    questions: Vec<ToolQuestion>,
 }
 
 impl AgentQuestions for Codex {
@@ -145,7 +146,7 @@ impl AgentQuestions for Codex {
             forms.truncate(8);
             let lookup = verify.or_else(|| self.question_proofs.try_acquire().ok());
             if let (Some(_permit), Some(path)) = (lookup, path) {
-                crate::history::locate_native_question_forms(session.clone(), path, &mut forms)
+                transcript::questions::locate_question_forms(session.clone(), path, &mut forms)
                     .await;
             }
             Ok(forms)
@@ -217,7 +218,7 @@ impl AgentQuestions for Codex {
                         .await?;
                 }
             }
-            let anchor = crate::history::codex_question_opening(
+            let anchor = proof::codex_question_opening(
                 session.clone(),
                 path,
                 form.item.as_str().to_owned(),
@@ -365,7 +366,7 @@ impl Codex {
         receipt: &mut QuestionReceipt,
         path: PathBuf,
     ) -> Result<(), Error> {
-        if let Ok(Some(state)) = crate::history::codex_question_answered(
+        if let Ok(Some(state)) = proof::codex_question_answered(
             access.session().clone(),
             path,
             receipt.key.clone(),

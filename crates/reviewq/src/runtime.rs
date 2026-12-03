@@ -25,8 +25,8 @@ use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
 use reviewq_providers::{
-    Claude, ClaudeCli, ClaudeSessions, ClaudeWorkflow, Codex, CodexQuestionReads, CodexSessions,
-    Terminal, TerminalProvider, Workflows,
+    Claude, ClaudeCli, ClaudeSessions, ClaudeWorkflow, Codex, CodexSessions, Terminal,
+    TerminalProvider, Workflows,
 };
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
@@ -320,8 +320,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         store.clone(),
         source.clone(),
         host.clone(),
-        file_transcripts.clone(),
-        Arc::new(CodexQuestionReads::new(file_transcripts)),
+        file_transcripts,
         reviewq_transport::ServiceRuntime {
             sends_allowed,
             source_poll_interval: (!options.validation)

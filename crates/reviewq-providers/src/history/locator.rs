@@ -1,7 +1,6 @@
-//! Finding and proving the transcript file of a Codex or Claude session.
+//! Finding and proving the transcript file of a Claude Code session.
 
 use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviewq_core::Error;
@@ -11,56 +10,13 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::file::locate::{
     self, IDENTITY_SCAN_BYTES, MAX_DISCOVERY_ENTRIES, fs_error,
 };
-use reviewq_core::transcripts::file::{position, reader};
-use reviewq_core::transcripts::{SourceAnchor, TranscriptParent, TranscriptSession};
+use reviewq_core::transcripts::file::reader;
+use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 
-use super::format::{CLAUDE, CODEX};
+use super::format::CLAUDE;
 use super::identity;
-
-pub(crate) async fn verified_codex_source(
-    binding: AgentBinding,
-    path: PathBuf,
-    parent: Option<TranscriptParent>,
-) -> Result<Option<AbsolutePath>, Error> {
-    tokio::task::spawn_blocking(move || {
-        let cancelled = AtomicBool::new(false);
-        if locate::verify(&CODEX, &binding, parent.as_ref(), &path, &cancelled)?.is_none() {
-            return Ok(None);
-        }
-        AbsolutePath::from_canonical(path)
-            .map(Some)
-            .map_err(|_| Error::Forbidden)
-    })
-    .await
-    .map_err(|_| Error::Unavailable)?
-}
-
-pub(crate) async fn verify_codex_live_source(
-    session: TranscriptSession,
-    path: AbsolutePath,
-    anchor: SourceAnchor,
-) -> Result<(), Error> {
-    tokio::task::spawn_blocking(move || {
-        let stopped = AtomicBool::new(false);
-        let source = locate::verify(
-            &CODEX,
-            &session.binding,
-            session.parent.as_ref(),
-            path.as_path(),
-            &stopped,
-        )?
-        .ok_or(Error::NotFound)?;
-        let length = source.file.metadata().map_err(fs_error)?.len();
-        if position::generation(&source)? != anchor.generation {
-            return Err(Error::CursorExpired);
-        }
-        position::verify_position(&source.file, &anchor.file, length)
-    })
-    .await
-    .map_err(|_| Error::Unavailable)?
-}
 
 pub(crate) fn verified_claude_source(
     binding: &AgentBinding,
@@ -146,10 +102,7 @@ pub(crate) fn inspect_claude_lead(
                 break;
             }
             let end = reader::next_line(&file, offset, length, &mut budget, cancelled)?;
-            let record = identity::read(
-                HostProvider::Claude,
-                reader::input(&file, offset, end, cancelled),
-            );
+            let record = identity::read(reader::input(&file, offset, end, cancelled));
             offset = end;
             let Ok(record) = record else {
                 continue;

@@ -7,6 +7,7 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::request_id;
 use reviewq_core::sessions::{
     ClaudeQuestionAnswers, HeldQuestion, QuestionAccess, QuestionAnswer, QuestionForm,
     QuestionMode, QuestionStatus, claude_answer_digest,
@@ -18,7 +19,6 @@ use tokio::sync::oneshot;
 
 use super::Claude;
 use crate::question_wire::claude;
-use reviewq_core::sessions::request_id;
 
 const MAX_FORMS: usize = 64;
 const MAX_SESSION_FORMS: usize = 8;

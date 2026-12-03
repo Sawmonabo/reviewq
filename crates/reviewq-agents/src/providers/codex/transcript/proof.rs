@@ -1,3 +1,6 @@
+//! Proofs read from a Codex rollout about one call: where it opened, and whether a question
+//! it asked was answered.
+
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::PathBuf;
@@ -6,22 +9,37 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{QuestionAnchor, QuestionKey, QuestionStatus, answer_digest};
+use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, string};
+use reviewq_core::transcripts::file::{Cancel, locate, position, reader};
 use reviewq_core::transcripts::{TranscriptParent, TranscriptSession};
 use reviewq_protocol::ids::TurnId;
 use serde::Deserialize;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use reviewq_core::transcripts::file::json::NameBudget;
-use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
-use reviewq_core::transcripts::file::{Cancel, locate, position, reader};
+use super::envelope::{self, EventType, Level, RecordType, ResponseType};
+use super::{CODEX, SEARCH_BYTES, turns};
+use crate::providers::codex::questions::QUESTION_TOOL;
 
-use super::format::CODEX;
-use crate::question_wire::NATIVE_QUESTION_TOOL;
+/// The call fields of a call's opening row.
+struct ResponseCall {
+    kind: ResponseType,
+    call: Option<String>,
+    name: Option<String>,
+}
 
-const SEARCH_BYTES: u64 = 16 * 1024 * 1024;
+/// The answers in a question tool's result.
+#[derive(Deserialize)]
+struct ResultPayload {
+    answers: BTreeMap<String, ResponseValues>,
+}
+
+#[derive(Deserialize)]
+struct ResponseValues {
+    answers: Vec<String>,
+}
 
 /// The original tool invocation's ordered address in the verified rollout.
-pub(crate) async fn codex_opening(
+pub async fn codex_opening(
     binding: AgentBinding,
     path: PathBuf,
     call_id: String,
@@ -30,7 +48,7 @@ pub(crate) async fn codex_opening(
     codex_call(binding, None, path, call_id, position, None).await
 }
 
-pub(crate) async fn codex_question_opening(
+pub async fn codex_question_opening(
     session: TranscriptSession,
     path: PathBuf,
     call_id: String,
@@ -77,9 +95,7 @@ async fn codex_call(
         } else {
             SEARCH_BYTES
         };
-        let name = expected_question_turn
-            .as_ref()
-            .map(|_| NATIVE_QUESTION_TOOL);
+        let name = expected_question_turn.as_ref().map(|_| QUESTION_TOOL);
         let offset = if let Some(position) = position {
             if position >= length || !position::boundary(&source.file, position)? {
                 return Err(Error::Conflict);
@@ -116,8 +132,7 @@ async fn codex_call(
         };
         if let Some(turn) = expected_question_turn {
             let mut turn_budget = reader::READ_BUDGET;
-            if super::turn_metadata::turn_before(&source, offset, &mut turn_budget, &stopped)?
-                .as_deref()
+            if turns::turn_before(&source, offset, &mut turn_budget, &stopped)?.as_deref()
                 != Some(turn.as_str())
             {
                 return Err(Error::Conflict);
@@ -129,55 +144,41 @@ async fn codex_call(
     .map_err(|_| Error::Unavailable)?
 }
 
-pub(super) fn opening(
-    input: impl Read,
-    expected: &str,
-    expected_tool: Option<&str>,
-) -> Result<bool, Error> {
+fn opening(input: impl Read, expected: &str, expected_tool: Option<&str>) -> Result<bool, Error> {
     let Some(row) = response_call(input)? else {
         return Ok(false);
     };
     Ok(row.call.as_deref() == Some(expected)
         && expected_tool.is_none_or(|name| {
-            row.kind.as_deref() == Some("function_call") && row.name.as_deref() == Some(name)
+            row.kind == ResponseType::FunctionCall && row.name.as_deref() == Some(name)
         }))
 }
 
-#[derive(Default)]
-struct ResponseCall {
-    kind: Option<String>,
-    call: Option<String>,
-    item: Option<String>,
-    name: Option<String>,
-}
-
+/// A call's opening row: a `response_item` whose payload is a function, custom tool or shell
+/// call. The payload's `id` is read only so that one too long refuses the row.
 fn response_call(input: impl Read) -> Result<Option<ResponseCall>, Error> {
-    let mut reader = JsonStreamReader::new(NameBudget::new(input));
-    let mut outer = None;
-    let mut row = ResponseCall::default();
-    object(&mut reader, |name, reader| match name {
-        "type" => string(reader, ID_BYTES).map(|value| outer = value),
-        "payload" if reader.peek().map_err(invalid)? == ValueType::Object => {
-            object(reader, |name, reader| match name {
-                "type" => string(reader, ID_BYTES).map(|value| row.kind = value),
-                "call_id" => string(reader, ID_BYTES).map(|value| row.call = value),
-                "id" => string(reader, ID_BYTES).map(|value| row.item = value),
-                "name" => string(reader, ID_BYTES).map(|value| row.name = value),
-                _ => reader.skip_value().map_err(invalid),
-            })
-        }
+    let mut kind = None;
+    let mut call = None;
+    let mut name = None;
+    let record_type = envelope::read(input, |level, field, reader| match (level, field) {
+        (Level::Payload, "type") => string(reader, ID_BYTES).map(|value| kind = value),
+        (Level::Payload, "call_id") => string(reader, ID_BYTES).map(|value| call = value),
+        (Level::Payload, "id") => string(reader, ID_BYTES).map(drop),
+        (Level::Payload, "name") => string(reader, ID_BYTES).map(|value| name = value),
         _ => reader.skip_value().map_err(invalid),
     })?;
-    reader.consume_trailing_whitespace().map_err(invalid)?;
-    Ok((outer.as_deref() == Some("response_item")
+    let kind = ResponseType::of(kind.as_deref());
+    Ok((record_type == RecordType::ResponseItem
         && matches!(
-            row.kind.as_deref(),
-            Some("function_call" | "custom_tool_call" | "local_shell_call")
+            kind,
+            ResponseType::FunctionCall
+                | ResponseType::CustomToolCall
+                | ResponseType::LocalShellCall
         ))
-    .then_some(row))
+    .then_some(ResponseCall { kind, call, name }))
 }
 
-pub(crate) async fn codex_question_answered(
+pub async fn codex_question_answered(
     session: TranscriptSession,
     path: PathBuf,
     key: QuestionKey,
@@ -212,7 +213,7 @@ pub(crate) async fn codex_question_answered(
             || !opening(
                 lines.input(key.anchor.opening, start),
                 key.item.as_str(),
-                Some(NATIVE_QUESTION_TOOL),
+                Some(QUESTION_TOOL),
             )?
         {
             return Err(Error::CursorExpired);
@@ -252,35 +253,27 @@ fn answer(
     expected_digest: Option<[u8; 32]>,
     allow_implicit_turn: bool,
 ) -> Result<Option<QuestionStatus>, Error> {
-    let mut reader = JsonStreamReader::new(NameBudget::new(input));
-    let (mut outer, mut kind, mut call, mut turn, mut output) = (None, None, None, None, None);
-    object(&mut reader, |name, reader| match name {
-        "type" => string(reader, ID_BYTES).map(|value| outer = value),
-        "payload" if reader.peek().map_err(invalid)? == ValueType::Object => {
-            object(reader, |name, reader| match name {
-                "type" => string(reader, ID_BYTES).map(|value| kind = value),
-                "call_id" => string(reader, ID_BYTES).map(|value| call = value),
-                "turn_id" => string(reader, ID_BYTES).map(|value| turn = value),
-                "output"
-                    if expected_digest.is_some()
-                        && reader.peek().map_err(invalid)? == ValueType::String =>
-                {
-                    // Keep only a bounded decoded field. Skipping the rest still verifies
-                    // the frame's exact native call/turn ownership.
-                    small_output(reader).map(|value| output = value)
-                }
-                _ => reader.skip_value().map_err(invalid),
-            })
+    let (mut kind, mut call, mut turn, mut output) = (None, None, None, None);
+    let record_type = envelope::read(input, |level, name, reader| match (level, name) {
+        (Level::Payload, "type") => string(reader, ID_BYTES).map(|value| kind = value),
+        (Level::Payload, "call_id") => string(reader, ID_BYTES).map(|value| call = value),
+        (Level::Payload, "turn_id") => string(reader, ID_BYTES).map(|value| turn = value),
+        (Level::Payload, "output")
+            if expected_digest.is_some()
+                && reader.peek().map_err(invalid)? == ValueType::String =>
+        {
+            // Keep only a bounded decoded field. Skipping the rest still verifies
+            // the frame's exact native call/turn ownership.
+            small_output(reader).map(|value| output = value)
         }
         _ => reader.skip_value().map_err(invalid),
     })?;
-    reader.consume_trailing_whitespace().map_err(invalid)?;
-    if outer.as_deref() == Some("event_msg")
-        && match kind.as_deref() {
-            Some("task_complete" | "turn_complete" | "turn_aborted") => {
+    if record_type == RecordType::EventMsg
+        && match EventType::of(kind.as_deref()) {
+            EventType::TaskComplete | EventType::TurnComplete | EventType::TurnAborted => {
                 turn.as_deref() == Some(key.turn.as_str())
             }
-            Some("task_started" | "turn_started") => turn
+            EventType::TaskStarted | EventType::TurnStarted => turn
                 .as_deref()
                 .is_some_and(|turn| turn != key.turn.as_str()),
             _ => false,
@@ -288,8 +281,8 @@ fn answer(
     {
         return Ok(Some(QuestionStatus::Closed));
     }
-    if outer.as_deref() != Some("response_item")
-        || kind.as_deref() != Some("function_call_output")
+    if record_type != RecordType::ResponseItem
+        || ResponseType::of(kind.as_deref()) != ResponseType::FunctionCallOutput
         || call.as_deref() != Some(key.item.as_str())
         || match turn.as_deref() {
             Some(turn) => turn != key.turn.as_str(),
@@ -297,14 +290,6 @@ fn answer(
         }
     {
         return Ok(None);
-    }
-    #[derive(Deserialize)]
-    struct ResultPayload {
-        answers: BTreeMap<String, ResponseValues>,
-    }
-    #[derive(Deserialize)]
-    struct ResponseValues {
-        answers: Vec<String>,
     }
     let Some(result) = output
         .as_deref()

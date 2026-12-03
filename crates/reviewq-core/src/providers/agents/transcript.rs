@@ -163,6 +163,12 @@ pub trait TranscriptFormat: Send + Sync {
     /// The field of a row that holds a part's body.
     fn body_field(&self, record: &Record, part: &Part) -> Result<BodyField>;
 
+    /// Whether the search index may certify a row. A row whose parts are proven from the rows
+    /// after it is searched directly instead, so a later row cannot be skipped.
+    fn certifies(&self, _record: &Record) -> bool {
+        true
+    }
+
     /// The proof of tool parts for one read, which looks at rows near each row it fixes.
     fn tool_proof<'a>(&self, file: &'a File, cancel: &'a AtomicBool) -> Box<dyn ToolProof + 'a>;
 

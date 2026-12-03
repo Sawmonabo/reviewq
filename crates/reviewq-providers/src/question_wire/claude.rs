@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use reviewq_core::sessions::{Question, QuestionOption, visible};
+use reviewq_core::sessions::visible;
+use reviewq_core::sessions::{Question, QuestionOption};
 use serde::Deserialize;
 
 pub(crate) const MAX_INPUT_BYTES: usize = 42 * 1024;

@@ -416,7 +416,7 @@ pub(super) async fn proved_new_turn(
         return false;
     };
     matches!(
-        crate::history::codex_turn_started(
+        reviewq_agents::providers::codex::transcript::turns::codex_turn_started(
             lead.binding().clone(),
             path,
             turn,

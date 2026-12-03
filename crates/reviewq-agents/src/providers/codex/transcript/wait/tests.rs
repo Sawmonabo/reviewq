@@ -2,6 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
+use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::search::Literal;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::search::SearchQuery;
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 
 use reviewq_core::transcripts::file::FileTranscripts;
 
-use crate::history::transcript_format;
+use super::super::CODEX;
 
 fn invocation(id: &str, namespace: &str) -> Value {
     json!({"type":"response_item", "payload":{
@@ -87,7 +88,7 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
     }
     write!(file, "{}", output("valid", "turn")).unwrap();
 
-    let reader = FileTranscripts::new(transcript_format);
+    let reader = FileTranscripts::new(codex_format);
     let page = reader
         .page(session.clone(), Position::default(), 10)
         .await
@@ -149,4 +150,8 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         .unwrap();
     assert_eq!(chunk.text, result);
     assert_eq!(chunk.next_offset, None);
+}
+
+fn codex_format(_: HostProvider) -> &'static dyn TranscriptFormat {
+    &CODEX
 }
