@@ -27,7 +27,7 @@ use crate::followups::hold_executing_batch;
 use crate::notifications::publish;
 use crate::queue;
 use crate::rows::{parse, text};
-use crate::sqlite::hosts::claude::watch;
+use crate::sessions::presence;
 
 /// A session that is working, blocked or asking is not idle. Reads `active_sessions`,
 /// the same evidence the stage classifier reads, which keeps a Claude session's stored state
@@ -256,7 +256,7 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
                AND s.state IS NOT NULL)
              AND NOT EXISTS(SELECT 1 FROM active_sessions s WHERE s.run_id=x.run_id
                AND s.parent_session_key IS NULL AND {BUSY})
-             AND NOT EXISTS(SELECT 1 FROM claude_companions c WHERE c.session_key=r.lead_session_key
+             AND NOT EXISTS(SELECT 1 FROM session_presence c WHERE c.session_key=r.lead_session_key
                AND {unknown}),
            NOT EXISTS(SELECT 1 FROM active_sessions s WHERE s.run_id=x.run_id
              AND s.parent_session_key IS NOT NULL AND {BUSY}),
@@ -276,7 +276,7 @@ fn candidates(db: &Connection) -> Result<Vec<SettleCandidate>, Error> {
              AND d.kind=CASE WHEN p.pass_id IS NULL THEN 'update_failed' ELSE 'unfinished_review' END
              AND d.state='unresolved' AND d.draft_sequence=coalesce(l.sequence, 0))
          ORDER BY x.run_id",
-        unknown = watch::unknown("c.seen_at_ms"),
+        unknown = presence::unknown("c.seen_at_ms"),
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query([])?;

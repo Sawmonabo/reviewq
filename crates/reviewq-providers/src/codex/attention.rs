@@ -8,7 +8,7 @@ use reviewq_core::Error;
 use reviewq_core::notifications::NativeOccurrence;
 use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
 use reviewq_core::sessions::recovery::{NativeFailure, RecoveryKind};
-use reviewq_core::sessions::{HostActivity, HostPhase, QuestionStatus, SessionMetadata};
+use reviewq_core::sessions::{HostActivity, QuestionStatus, SessionMetadata, SessionState};
 use reviewq_platform::process;
 use reviewq_protocol::api::notifications::NotificationKind;
 use serde::Deserialize;
@@ -128,7 +128,7 @@ impl Codex {
                     }
                     events.push(event);
                 }
-                activity.phase = HostPhase::Failed;
+                activity.phase = SessionState::Failed;
                 metadata.status = Some("failed".to_owned());
                 terminal_failure = Some(id);
             }
@@ -202,7 +202,7 @@ impl Codex {
                 .unwrap_or_default();
         Ok(Some(Attention {
             activity: Some(HostActivity {
-                phase: HostPhase::Idle,
+                phase: SessionState::Idle,
                 has_questions: false,
             }),
             metadata: SessionMetadata::default(),
@@ -320,9 +320,9 @@ async fn saved_turn_activity(
     writer_gone: impl Future<Output = bool>,
 ) -> Option<HostActivity> {
     let phase = match (turn.status.as_str(), turn.completed_at) {
-        ("failed", _) => HostPhase::Failed,
-        (_, Some(_)) => HostPhase::Idle,
-        (_, None) if writer_gone.await => HostPhase::Idle,
+        ("failed", _) => SessionState::Failed,
+        (_, Some(_)) => SessionState::Idle,
+        (_, None) if writer_gone.await => SessionState::Idle,
         (_, None) => return None,
     };
     Some(HostActivity {

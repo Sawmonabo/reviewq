@@ -441,8 +441,10 @@ fn a_saved_line_survives_a_restart() {
                          INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                            VALUES('review','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),'open',0);
                          INSERT INTO runs VALUES('run','review','codex:lead',0);
-                         INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state)
-                           VALUES('codex:lead','run','codex',CAST('/codex' AS BLOB),'lead',CAST('/work' AS BLOB),'idle');",
+                         INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,
+                           delivery,reports_presence,run_activity_holds_messages)
+                           VALUES('codex:lead','run','codex',CAST('/codex' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
+                           'direct',0,1);",
                     )?;
                     // A claim made with a slot: one that never reached Codex, and one whose
                     // run was registered, so its first turn may have been sent.

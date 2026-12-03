@@ -27,8 +27,10 @@ async fn a_codex_call_binds_by_its_thread() {
     let lead = |run: &str, profile: &str| {
         format!(
             "INSERT INTO runs VALUES('{run}','review','codex:{run}',0);
-             INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state)
-               VALUES('codex:{run}','{run}','codex',CAST('{profile}' AS BLOB),'thread',CAST('/work' AS BLOB),'idle');"
+             INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,
+               delivery,reports_presence,run_activity_holds_messages)
+               VALUES('codex:{run}','{run}','codex',CAST('{profile}' AS BLOB),'thread',CAST('/work' AS BLOB),'idle',
+               'direct',0,1);"
         )
     };
     let register = |sql: String| {

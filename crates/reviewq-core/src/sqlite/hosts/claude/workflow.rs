@@ -7,7 +7,7 @@ use crate::rows::parse;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::ensure_lead;
 use crate::sessions::polling::fresh;
-use crate::sessions::{ClaudeTurnResult, ClaudeWorkflowContext};
+use crate::sessions::{ClaudeWorkflowContext, TurnResult};
 use crate::transcripts::session;
 
 pub(crate) fn context(
@@ -25,18 +25,19 @@ pub(crate) fn context(
     let key = lead.session_key().as_str();
     let live = db
         .query_row(
-            "SELECT c.generation, c.turn_id,
-           CASE WHEN s.state='working' AND c.turn_id=c.latest_prompt_turn_id
+            "SELECT p.generation, p.turn_id,
+           CASE WHEN s.state='working' AND p.turn_id=p.latest_user_turn_id
                      AND (c.latest_prompt_manual=1 OR EXISTS (
-                           SELECT 1 FROM messages m WHERE m.session_key=c.session_key AND m.run_id=s.run_id
-                             AND m.agent_turn_id=c.latest_prompt_turn_id AND m.agent_input_id=c.latest_prompt_id
+                           SELECT 1 FROM messages m WHERE m.session_key=p.session_key AND m.run_id=s.run_id
+                             AND m.agent_turn_id=p.latest_user_turn_id AND m.agent_input_id=p.latest_user_item_id
                              AND m.state='started' AND m.actor_key IS NOT NULL AND m.purpose IN ('user','report_feedback')
-                     )) THEN c.latest_prompt_id END,
+                     )) THEN p.latest_user_item_id END,
            coalesce(s.state='working',0),
            coalesce(s.state='idle' AND s.questions_pending=0 AND c.permission_turn_id IS NULL,0),
-           CASE WHEN s.state='working' AND c.turn_id=c.latest_prompt_turn_id THEN c.latest_prompt_id END
-         FROM claude_companions c JOIN sessions s USING(session_key)
-         WHERE c.session_key=?1 AND reviewq_companion_live(c.seen_at_ms)",
+           CASE WHEN s.state='working' AND p.turn_id=p.latest_user_turn_id THEN p.latest_user_item_id END
+         FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
+         JOIN sessions s USING(session_key)
+         WHERE p.session_key=?1 AND reviewq_presence_live(p.seen_at_ms)",
             [key],
             |row| {
                 Ok((
@@ -69,7 +70,7 @@ pub(crate) fn context(
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()?
-        .map(|(generation, normal)| ClaudeTurnResult {
+        .map(|(generation, normal)| TurnResult {
             turn,
             generation,
             normal,

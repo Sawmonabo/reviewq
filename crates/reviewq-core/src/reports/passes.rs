@@ -28,7 +28,6 @@ use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::rows::{parse, text};
 use crate::sessions::identity::HostProvider;
-use crate::sqlite::report_drafts::passes::mark_started;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
 /// is newer than the hold, a started ReviewQ message or a new Claude turn. Writes that see a
@@ -36,7 +35,7 @@ use crate::sqlite::report_drafts::passes::mark_started;
 pub(crate) const EFFECTIVE_STATE: &str = "CASE WHEN p.state='waiting' AND (
       EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.run_id=r.run_id AND m.session_key=r.lead_session_key
              WHERE r.run_id=p.run_id AND m.state='started' AND m.updated_at_ms>p.held_at_ms)
-      OR EXISTS(SELECT 1 FROM runs r JOIN claude_companions c ON c.session_key=r.lead_session_key
+      OR EXISTS(SELECT 1 FROM runs r JOIN session_presence c ON c.session_key=r.lead_session_key
              WHERE r.run_id=p.run_id AND p.held_turn_id IS NOT NULL AND c.turn_id<>p.held_turn_id))
     THEN 'open' ELSE p.state END";
 
@@ -440,6 +439,26 @@ pub(crate) fn close_for_publish(db: &Connection, pass: PassId) -> Result<(), Err
     Ok(())
 }
 
+/// The run's lead started a turn, as its stored state shows: the open pass records that its
+/// lead started, and a held pass reopens. Inside the transaction that stores the lead's state.
+/// A hold records its lead as working first, so the state that follows the holding turn is a
+/// change only once the lead was seen out of that turn.
+pub(crate) fn lead_started(db: &Connection, run: &str, time: i64) -> Result<(), Error> {
+    mark_started(db, run, time)?;
+    resume_pass(db, run, None, true)
+}
+
+/// The open pass records that its lead started, once: the lead started a turn, called, or
+/// failed. Settling waits for it.
+pub(crate) fn mark_started(db: &Connection, run: &str, time: i64) -> Result<(), Error> {
+    db.prepare_cached(
+        "UPDATE review_passes SET lead_started_at_ms=?2
+         WHERE run_id=?1 AND state<>'closed' AND lead_started_at_ms IS NULL",
+    )?
+    .execute(params![run, time])?;
+    Ok(())
+}
+
 /// A lead call or a lead stop request on `run`: the lead has started a turn for the open
 /// pass, and a held pass reopens when this is a turn other than the one that held it.
 pub(crate) fn lead_seen(
@@ -605,7 +624,9 @@ pub(crate) fn lead_calling(db: &Connection, run: &str) -> Result<bool, Error> {
         .query_row([run], |row| row.get(0))
         .optional()?;
     match lead {
-        Some(session) => crate::sqlite::hosts::record_activity(db, &session, None, false),
+        Some(session) => {
+            crate::sessions::session_state::record_session_state(db, &session, None, false)
+        }
         None => Ok(false),
     }
 }
@@ -632,9 +653,12 @@ fn lead_working(db: &Connection, run: &str) -> Result<bool, Error> {
         .query_row([run], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     match lead {
-        Some((session, questions)) => {
-            crate::sqlite::hosts::record_activity(db, &session, Some("working"), questions)
-        }
+        Some((session, questions)) => crate::sessions::session_state::record_session_state(
+            db,
+            &session,
+            Some("working"),
+            questions,
+        ),
         None => Ok(false),
     }
 }

@@ -23,10 +23,10 @@ use crate::queue::resolve::{ReviewResolution, resolve_review};
 use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::session_state::{
-    HostActivity, MetadataUpdate, SessionMetadata, record_metadata,
+    HostActivity, MetadataUpdate, SessionMetadata, activity_columns, record_metadata,
+    record_session_state, session_facts,
 };
 use crate::sessions::{LeadStore, NativeLink};
-use crate::sqlite::hosts::{activity_columns, record_activity};
 use crate::{Core, Error};
 
 /// The provider-verified review and lead to register in one transaction.
@@ -183,7 +183,7 @@ pub(crate) fn register(
         }
         if let Some(activity) = input.activity {
             let (phase, questions) = activity_columns(Some(activity));
-            if record_activity(tx, target.session_key().as_str(), phase, questions)? {
+            if record_session_state(tx, target.session_key().as_str(), phase, questions)? {
                 queue::advance(tx)?;
                 crate::events::record(
                     tx,
@@ -216,9 +216,11 @@ pub(crate) fn register(
         params![run_id.as_str(), review_id.as_str(), input.session_key.as_str(), unix_millis().ok_or(Error::Internal)?],
     )?;
     let (phase, questions) = activity_columns(input.activity);
+    let facts = session_facts(native.provider());
     tx.execute(
-        "INSERT INTO sessions(session_key, run_id, provider, agent_home, agent_id, cwd, source_path, state, questions_pending)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO sessions(session_key, run_id, provider, agent_home, agent_id, cwd, source_path, state, questions_pending,
+           delivery, reports_presence, run_activity_holds_messages)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             input.session_key.as_str(),
             run_id.as_str(),
@@ -226,7 +228,8 @@ pub(crate) fn register(
             bytes(native.profile()),
             native.native_id().as_str(),
             bytes(binding.cwd()),
-            input.native_source.as_ref().map(bytes), phase, questions
+            input.native_source.as_ref().map(bytes), phase, questions,
+            facts.delivery, facts.reports_presence, facts.run_activity_holds_messages
         ],
     )?;
     record_metadata(

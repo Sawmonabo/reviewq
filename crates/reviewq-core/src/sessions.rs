@@ -1,13 +1,15 @@
 //! Agent sessions: linking a lead, its presence, delivery of messages to it, its questions,
 //! recovery and interrupts, and the ports each agent provides for them.
 
+use std::sync::Arc;
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
 };
-use reviewq_store::Schema;
 use reviewq_store::events::Topic;
+use reviewq_store::{Schema, SqlFunctions};
 use reviewq_utils::fs::AbsolutePath;
 
 use crate::actor::Actor;
@@ -20,12 +22,13 @@ use crate::providers::agents::transcript::LiveTranscript;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
 use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::presence::PresenceWatch;
 use crate::transcripts::TranscriptSession;
 use crate::{Core, Error};
 
 pub use claude::{
-    ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeHost, ClaudeQuestionAnswers,
-    ClaudeWorkflowContext, claude_answer_digest,
+    ClaudeHost, ClaudeQuestionAnswers, ClaudeWorkflowContext, PresenceReply, PresenceReport,
+    claude_answer_digest,
 };
 pub use delivery::{
     DELIVERY_LIMIT, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,
@@ -39,16 +42,16 @@ pub use messages::{
     MessagePosition, MessagePurpose, MessageReplay, RecordedMessage, RecordedPurpose, ReportQuote,
     ReportRef, SubmitMessage, display_message_id,
 };
-pub use polling::{LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend};
-pub use presence::ClaudeClassicEvent;
+pub use polling::{LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend, PollingLeaseState};
+pub use presence::{PresenceEvent, WATCH_TICK};
 pub use questions::{
     AsyncQuestionDispatch, ObservedAsyncQuestion, Question, QuestionAccess, QuestionAdmission,
     QuestionAnchor, QuestionAnswer, QuestionForm, QuestionKey, QuestionMode, QuestionOption,
     QuestionReceipt, QuestionStatus, QuestionStore, answer_digest, request_id, visible,
 };
-pub use session_state::{HostActivity, HostPhase, SessionMetadata};
+pub use session_state::{HostActivity, SessionMetadata, SessionState};
 pub use subagents::{ClaudeChild, ProvenSubagent};
-pub use turns::{ClaudeTurnResult, HeldQuestion};
+pub use turns::{HeldQuestion, TurnResult};
 
 pub use crate::sqlite::report_drafts::caller::{
     lead_of_registered_session, run_lead, runs_with_subagent, subagent_recordings,
@@ -76,6 +79,26 @@ pub const MAX_RECOVERY_LIMIT: u16 = 128;
 pub const DELIVERY: Topic = Topic::new("hosts.delivery");
 /// The sessions feature's tables, view and indexes.
 pub(crate) const SCHEMA: Schema = Schema::new("sessions", &[include_str!("sessions/tables.sql")]);
+
+/// The sessions feature's memory: the presence watch, made before the store opens its
+/// connections, behind the SQL functions every connection registers.
+pub(crate) struct State {
+    pub(crate) presence: Arc<PresenceWatch>,
+}
+
+impl State {
+    pub(crate) fn new() -> Self {
+        Self {
+            presence: Arc::new(PresenceWatch::start()),
+        }
+    }
+
+    /// Registers `reviewq_presence_live` and `reviewq_presence_gone` over this watch.
+    pub(crate) fn sql_functions(&self) -> SqlFunctions {
+        let watch = Arc::clone(&self.presence);
+        Arc::new(move |connection| presence::register(connection, &watch))
+    }
+}
 
 pub trait NativeHost:
     AgentQuestions + LiveTranscript + DirectSend + HookTrust + AgentInterrupts + Send + Sync

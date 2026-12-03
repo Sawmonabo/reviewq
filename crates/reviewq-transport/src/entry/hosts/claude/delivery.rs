@@ -7,8 +7,7 @@ use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
 use reviewq_core::reports::{GateRequest, HookSession};
 use reviewq_core::sessions::{
-    ClaudeChild, ClaudeClassicEvent, ClaudeTurnResult, DeliveryWork, LeaseAck, LeaseOutcome,
-    ObservedInput,
+    ClaudeChild, DeliveryWork, LeaseAck, LeaseOutcome, ObservedInput, PresenceEvent, TurnResult,
 };
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::StopCheckReply;
@@ -200,16 +199,16 @@ enum ChildStatus {
 }
 
 impl ChildStatus {
-    fn facts(self) -> (&'static str, reviewq_core::sessions::HostPhase) {
-        use reviewq_core::sessions::HostPhase;
+    fn facts(self) -> (&'static str, reviewq_core::sessions::SessionState) {
+        use reviewq_core::sessions::SessionState;
         match self {
-            Self::Pending => ("pending", HostPhase::Working),
-            Self::Running => ("running", HostPhase::Working),
-            Self::Waiting => ("waiting", HostPhase::Blocked),
-            Self::Idle => ("idle", HostPhase::Idle),
-            Self::Completed => ("completed", HostPhase::Idle),
-            Self::Failed => ("failed", HostPhase::Failed),
-            Self::Killed => ("killed", HostPhase::Idle),
+            Self::Pending => ("pending", SessionState::Working),
+            Self::Running => ("running", SessionState::Working),
+            Self::Waiting => ("waiting", SessionState::Blocked),
+            Self::Idle => ("idle", SessionState::Idle),
+            Self::Completed => ("completed", SessionState::Idle),
+            Self::Failed => ("failed", SessionState::Failed),
+            Self::Killed => ("killed", SessionState::Idle),
         }
     }
 }
@@ -300,19 +299,17 @@ pub(super) async fn hook(
                     return gate_hook(&entry, &call.context, stop_hook_active).await;
                 }
                 Classic::Compacted => return read_back_hook(&entry, &call.context).await,
-                Classic::PermissionPending => ClaudeClassicEvent::PermissionPending,
-                Classic::Disconnected { generation } => {
-                    ClaudeClassicEvent::Disconnected { generation }
-                }
-                Classic::Display => ClaudeClassicEvent::Display,
+                Classic::PermissionPending => PresenceEvent::PermissionPending,
+                Classic::Disconnected { generation } => PresenceEvent::Disconnected { generation },
+                Classic::Display => PresenceEvent::Display,
             };
             let (lead, _) = verified_context(&entry, call.context).await?;
             // Claude Code runs the plugin's command hooks as processes that cannot hold the
             // module's proof, so only the module's own disconnect must carry it.
-            if matches!(event, ClaudeClassicEvent::Disconnected { .. }) {
+            if matches!(event, PresenceEvent::Disconnected { .. }) {
                 require_companion(&entry, &headers, lead.session_key()).await?;
             }
-            entry.store.record_claude_classic(lead, event).await?;
+            entry.store.event(lead, event).await?;
             return answered(&entry, ());
         }
         Hook::Child(child) => {
@@ -352,9 +349,9 @@ pub(super) async fn hook(
             require_companion(&entry, &headers, lead.session_key()).await?;
             entry
                 .store
-                .record_claude_turn(
+                .record_turn(
                     lead,
-                    ClaudeTurnResult {
+                    TurnResult {
                         turn: parse(&turn.turn_id)?,
                         generation: turn.generation,
                         normal: turn.normal,
@@ -420,10 +417,7 @@ pub(super) async fn hook(
             LeaseOutcome::Started { anchor, input }
         }
     };
-    entry
-        .store
-        .finish_claude_delivery(lead, offer, result)
-        .await?;
+    entry.store.finish(lead, offer, result).await?;
     answered(&entry, ())
 }
 

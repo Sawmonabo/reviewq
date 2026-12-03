@@ -1,8 +1,6 @@
 //! The features' SQL: each feature's typed ports implemented on the store, with the tables they
 //! read and write in `schema/`.
 
-pub use hosts::claude::watch::WATCH_TICK;
-
 pub(crate) mod actions;
 pub(crate) mod followups;
 pub(crate) mod hosts;

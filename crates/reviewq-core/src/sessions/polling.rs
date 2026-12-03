@@ -4,6 +4,7 @@
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::ids::numbers::DeliveryFence;
+use reviewq_protocol::labelled;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -21,6 +22,24 @@ use crate::sessions::{
 };
 use crate::transcripts::FilePosition;
 use crate::{Core, Error};
+
+labelled!(
+    /// M3: how far one polling lease got. An offered lease is authorized once the agent proves
+    /// it is about to send; it finishes started, deferred (only from offered) or dropped (only
+    /// from authorized). An authorized lease stays open while its message is uncertain.
+    PollingLeaseState {
+        Offered => "offered",
+        Authorized => "authorized",
+        Started => "started",
+        Deferred => "deferred",
+        Dropped => "dropped",
+    }
+);
+
+impl PollingLeaseState {
+    /// The states of a lease that is not finished; a session holds at most one.
+    pub const OPEN: &'static [Self] = &[Self::Offered, Self::Authorized];
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LeaseOffer {
@@ -53,7 +72,7 @@ pub enum LeaseOutcome {
 }
 
 impl Polling for Core {
-    fn offer_claude_delivery(
+    fn offer(
         &self,
         lead: LeadTarget,
         generation: String,
@@ -100,7 +119,7 @@ impl Polling for Core {
         })
     }
 
-    fn finish_claude_delivery(
+    fn finish(
         &self,
         lead: LeadTarget,
         offer: crate::sessions::LeaseOffer,
@@ -123,11 +142,11 @@ pub(in crate::sessions) fn offer(
     let key = lead.session_key().as_str();
     if let Some((id, fence, prior, authorized, expired, state)) = tx
         .query_row(
-            "SELECT c.delivery_id,c.fence,c.generation,c.authorized_at_ms IS NOT NULL,
+            "SELECT c.delivery_id,c.fence,c.generation,c.state='authorized',
                 o.due_at_ms<=?2,m.state
          FROM polling_leases c JOIN outbox o USING(delivery_id)
          JOIN messages m ON m.message_id=c.delivery_id
-         WHERE c.session_key=?1 AND c.finished_kind IS NULL",
+         WHERE c.session_key=?1 AND c.state IN ('offered','authorized')",
             params![key, now],
             |row| {
                 Ok((
@@ -187,8 +206,8 @@ pub(in crate::sessions) fn offer(
         return Ok(None);
     };
     tx.execute(
-        "INSERT INTO polling_leases(delivery_id,session_key,fence,generation)
-         VALUES(?1,?2,?3,?4)",
+        "INSERT INTO polling_leases(delivery_id,session_key,fence,generation,state)
+         VALUES(?1,?2,?3,?4,'offered')",
         params![id, key, claim.fence.as_sqlite_integer(), generation],
     )?;
     Ok(Some(LeaseOffer {
@@ -211,7 +230,8 @@ pub(in crate::sessions) fn read(
     let anchor = db
         .query_row(
             "SELECT anchor_generation,anchor_offset,anchor_digest FROM polling_leases
-         WHERE delivery_id=?1 AND session_key=?2 AND fence=?3 AND generation=?4 AND finished_kind IS NULL",
+         WHERE delivery_id=?1 AND session_key=?2 AND fence=?3 AND generation=?4
+           AND state IN ('offered','authorized')",
             params![
                 offer.id.as_str(),
                 lead.session_key().as_str(),
@@ -275,11 +295,10 @@ pub(in crate::sessions) fn authorize(
     }
     let changed = db.execute(
         "UPDATE polling_leases SET
-            authorized_at_ms=?2,anchor_generation=?3,anchor_offset=?4,anchor_digest=?5
-         WHERE delivery_id=?1 AND fence=?6 AND authorized_at_ms IS NULL AND finished_kind IS NULL",
+            state='authorized',anchor_generation=?2,anchor_offset=?3,anchor_digest=?4
+         WHERE delivery_id=?1 AND fence=?5 AND state='offered'",
         params![
             offer.id.as_str(),
-            unix_millis().ok_or(Error::Internal)?,
             anchor.source_generation,
             i64::try_from(anchor.file.offset).map_err(|_| Error::InvalidRequest)?,
             anchor.file.witness.as_slice(),
@@ -300,18 +319,20 @@ pub(in crate::sessions) fn finish(
 ) -> Result<(), Error> {
     let send = read(tx, lead, &offer)?;
     let (observation, finished) = match result {
-        LeaseOutcome::Deferred if send.anchor.is_none() => {
-            (DeliveryObservation::NotSubmitted, Some("deferred"))
-        }
-        LeaseOutcome::Dropped if send.anchor.is_some() => {
-            (DeliveryObservation::NotSubmitted, Some("dropped"))
-        }
+        LeaseOutcome::Deferred if send.anchor.is_none() => (
+            DeliveryObservation::NotSubmitted,
+            Some(PollingLeaseState::Deferred),
+        ),
+        LeaseOutcome::Dropped if send.anchor.is_some() => (
+            DeliveryObservation::NotSubmitted,
+            Some(PollingLeaseState::Dropped),
+        ),
         LeaseOutcome::Started { anchor, input } if send.anchor.as_ref() == Some(&anchor) => (
             DeliveryObservation::Started {
                 delivery_id: offer.id.clone(),
                 input,
             },
-            Some("started"),
+            Some(PollingLeaseState::Started),
         ),
         LeaseOutcome::Uncertain if send.anchor.is_some() => (DeliveryObservation::Uncertain, None),
         _ => return Err(Error::Conflict),
@@ -322,7 +343,7 @@ pub(in crate::sessions) fn finish(
         |row| row.get(0),
     )?;
     let mut claim = send.claim;
-    let confirmed_late_drop = state == "uncertain" && finished == Some("dropped");
+    let confirmed_late_drop = state == "uncertain" && finished == Some(PollingLeaseState::Dropped);
     if state == "uncertain" {
         if finished.is_none() {
             return Ok(());
@@ -349,8 +370,12 @@ pub(in crate::sessions) fn finish(
     }
     if let Some(finished) = finished {
         tx.execute(
-            "UPDATE polling_leases SET finished_kind=?3 WHERE delivery_id=?1 AND fence=?2",
-            params![offer.id.as_str(), offer.fence.as_sqlite_integer(), finished],
+            "UPDATE polling_leases SET state=?3 WHERE delivery_id=?1 AND fence=?2",
+            params![
+                offer.id.as_str(),
+                offer.fence.as_sqlite_integer(),
+                finished.as_str()
+            ],
         )?;
     }
     Ok(())
@@ -368,20 +393,24 @@ pub(in crate::sessions) fn replay(
         &lead,
     )?;
     let previous = db.query_row(
-        "SELECT c.finished_kind,m.agent_turn_id,m.agent_input_id
+        "SELECT c.state,m.agent_turn_id,m.agent_input_id
          FROM polling_leases c JOIN messages m ON m.message_id=c.delivery_id
          WHERE c.delivery_id=?1 AND c.fence=?2 AND c.generation=?3 AND c.session_key=?4 AND m.run_id=?5",
         params![offer.id.as_str(),offer.fence.as_sqlite_integer(),offer.generation,lead.session_key().as_str(),lead.run_id().as_str()],
-        |row| Ok((row.get::<_, Option<String>>(0)?,row.get::<_, Option<String>>(1)?,row.get::<_, Option<String>>(2)?)),
+        |row| Ok((row.get::<_, String>(0)?,row.get::<_, Option<String>>(1)?,row.get::<_, Option<String>>(2)?)),
     ).optional()?;
-    let Some((Some(kind), turn, input)) = previous else {
+    let Some((state, turn, input)) = previous else {
         return Ok(false);
     };
+    let state: PollingLeaseState = parse(&state)?;
+    if PollingLeaseState::OPEN.contains(&state) {
+        return Ok(false);
+    }
     let same = match outcome {
-        LeaseAck::Deferred => kind == "deferred",
-        LeaseAck::Dropped => kind == "dropped",
+        LeaseAck::Deferred => state == PollingLeaseState::Deferred,
+        LeaseAck::Dropped => state == PollingLeaseState::Dropped,
         LeaseAck::Started(value) => {
-            kind == "started"
+            state == PollingLeaseState::Started
                 && turn.as_deref() == Some(value.turn_id.as_str())
                 && input.as_deref() == Some(value.entry_id.as_str())
         }
@@ -398,10 +427,10 @@ pub(crate) fn fresh(
     generation: &str,
 ) -> Result<(bool, Option<ReadyWorkflow>), Error> {
     let value = db.query_row(
-        "SELECT s.state='idle' AND s.questions_pending=0,c.model,c.effort,c.latest_prompt_id,
-                c.latest_prompt_turn_id
-         FROM claude_companions c JOIN sessions s USING(session_key)
-         WHERE c.session_key=?1 AND c.generation=?2 AND reviewq_companion_live(c.seen_at_ms) AND s.run_id=?3",
+        "SELECT s.state='idle' AND s.questions_pending=0,c.model,c.effort,c.latest_user_item_id,
+                c.latest_user_turn_id
+         FROM session_presence c JOIN sessions s USING(session_key)
+         WHERE c.session_key=?1 AND c.generation=?2 AND reviewq_presence_live(c.seen_at_ms) AND s.run_id=?3",
         params![lead.session_key().as_str(),generation,lead.run_id().as_str()],
         |row| Ok((row.get::<_, Option<bool>>(0)?,row.get::<_, Option<String>>(1)?,row.get::<_, Option<String>>(2)?,
             row.get::<_, Option<String>>(3)?,row.get::<_, Option<String>>(4)?)),

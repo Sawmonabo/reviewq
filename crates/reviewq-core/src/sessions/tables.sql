@@ -1,6 +1,7 @@
 -- Read by other features: runs, sessions, messages (not their bodies), agent_questions,
--- recovery_episodes, claude_companions, session_turns, active_sessions and the SQL
--- functions reviewq_companion_live and reviewq_companion_gone.
+-- recovery_episodes, session_presence, session_turns, active_sessions and the SQL functions
+-- reviewq_presence_live and reviewq_presence_gone. claude_plugin_sessions is the Claude
+-- agent's own table, kept here until that agent registers its own schema.
 
 CREATE TABLE runs (
     run_id TEXT PRIMARY KEY,
@@ -32,6 +33,16 @@ CREATE TABLE sessions (
     child_scan_cursor TEXT CHECK (length(CAST(child_scan_cursor AS BLOB)) BETWEEN 1 AND 4096),
     child_scan_archived INTEGER CHECK (child_scan_archived IN (0,1)),
     parent_session_key TEXT CHECK (parent_session_key <> session_key),
+    -- What the session's agent is, stored when the row is made: whether ReviewQ sends its
+    -- messages (direct) or the agent fetches them (polling), whether it reports presence,
+    -- and whether messages wait while another session of its run is busy.
+    delivery TEXT NOT NULL CHECK (delivery IN ('direct','polling')),
+    reports_presence INTEGER NOT NULL CHECK (reports_presence IN (0,1)),
+    run_activity_holds_messages INTEGER NOT NULL CHECK (run_activity_holds_messages IN (0,1)),
+    -- 0 once the agent says it unloaded the session, else NULL.
+    agent_loaded INTEGER CHECK (agent_loaded = 0),
+    -- A permission prompt waits, as the agent's own permission columns hold.
+    permission_pending INTEGER NOT NULL DEFAULT 0 CHECK (permission_pending IN (0,1)),
     UNIQUE (run_id, session_key),
     UNIQUE (provider, agent_home, agent_id),
     CHECK ((child_scan_cursor IS NULL) = (child_scan_archived IS NULL)),
@@ -118,23 +129,28 @@ END;
 
 CREATE UNIQUE INDEX runs_review_identity ON runs(review_id, run_id);
 
-CREATE TABLE claude_companions (
+CREATE TABLE session_presence (
     session_key TEXT PRIMARY KEY REFERENCES sessions(session_key),
     generation TEXT NOT NULL CHECK (length(generation)=32 AND generation NOT GLOB '*[^0-9a-f]*'),
     sequence INTEGER NOT NULL CHECK (sequence > 0),
     seen_at_ms INTEGER NOT NULL,
     turn_id TEXT,
-    permission_turn_id TEXT,
     turn_step INTEGER CHECK(turn_step>=0),
-    permission_step INTEGER,
-    -- A permission prompt that arrived while the companion was neither live nor gone, which its
-    -- next report binds to the turn and step that report names.
-    permission_unbound INTEGER NOT NULL DEFAULT 0 CHECK (permission_unbound IN (0,1)),
-    latest_prompt_id TEXT,
-    latest_prompt_turn_id TEXT,
-    latest_prompt_manual INTEGER NOT NULL CHECK (latest_prompt_manual IN (0,1)),
     model TEXT CHECK (length(CAST(model AS BLOB)) BETWEEN 1 AND 128),
     effort TEXT CHECK (length(CAST(effort AS BLOB)) BETWEEN 1 AND 64),
+    latest_user_item_id TEXT,
+    latest_user_turn_id TEXT,
+    CHECK (latest_user_turn_id IS NULL OR latest_user_item_id IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE claude_plugin_sessions (
+    session_key TEXT PRIMARY KEY REFERENCES sessions(session_key),
+    permission_turn_id TEXT,
+    permission_step INTEGER,
+    -- A permission prompt that arrived while presence was neither live nor gone, which the
+    -- next report binds to the turn and step that report names.
+    permission_unbound INTEGER NOT NULL DEFAULT 0 CHECK (permission_unbound IN (0,1)),
+    latest_prompt_manual INTEGER NOT NULL CHECK (latest_prompt_manual IN (0,1)),
     -- The process hosting this generation, as its heartbeats name it, since the first report
     -- that named it; trusted once a report at least 5 seconds later named the same process.
     host_pid INTEGER CHECK (host_pid > 0),
@@ -142,37 +158,35 @@ CREATE TABLE claude_companions (
     host_boot TEXT CHECK (length(CAST(host_boot AS BLOB)) BETWEEN 1 AND 64),
     host_namespace TEXT CHECK (length(CAST(host_namespace AS BLOB)) BETWEEN 1 AND 64),
     host_since_ms INTEGER,
-    host_trusted INTEGER NOT NULL DEFAULT 0 CHECK (host_trusted IN (0,1)),
+    trust_state TEXT NOT NULL DEFAULT 'untrusted' CHECK (trust_state IN ('untrusted','trusted')),
     -- The SHA-256 of the proof this generation's first report carried; every later report of
     -- the generation and every plugin request of the session must carry the same proof.
     proof_sha256 BLOB NOT NULL CHECK (length(proof_sha256) = 32),
-    CHECK (latest_prompt_turn_id IS NULL OR latest_prompt_id IS NOT NULL),
     CHECK ((host_pid IS NULL) = (host_start IS NULL) AND (host_pid IS NULL) = (host_boot IS NULL)
        AND (host_pid IS NULL) = (host_namespace IS NULL) AND (host_pid IS NULL) = (host_since_ms IS NULL)),
-    CHECK (host_trusted = 0 OR host_pid IS NOT NULL),
-    CHECK (latest_prompt_manual=0 OR latest_prompt_turn_id IS NOT NULL)
+    CHECK (trust_state = 'untrusted' OR host_pid IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE polling_leases (
     delivery_id TEXT NOT NULL REFERENCES messages(message_id),
-    session_key TEXT NOT NULL REFERENCES claude_companions(session_key),
+    session_key TEXT NOT NULL REFERENCES session_presence(session_key),
     fence INTEGER NOT NULL CHECK (fence > 0),
     generation TEXT NOT NULL CHECK (length(generation)=32 AND generation NOT GLOB '*[^0-9a-f]*'),
-    authorized_at_ms INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('offered','authorized','started','deferred','dropped')),
     anchor_generation TEXT CHECK (length(anchor_generation)=64),
     anchor_offset INTEGER CHECK (anchor_offset >= 0),
     anchor_digest BLOB CHECK (length(anchor_digest)=32),
-    finished_kind TEXT CHECK (finished_kind IN ('started','deferred','dropped')),
     PRIMARY KEY(delivery_id,fence),
     CHECK ((anchor_generation IS NULL) = (anchor_offset IS NULL)
        AND (anchor_offset IS NULL) = (anchor_digest IS NULL)
-       AND (anchor_digest IS NULL) = (authorized_at_ms IS NULL))
+       AND (anchor_digest IS NULL) = (state IN ('offered','deferred')))
 ) STRICT, WITHOUT ROWID;
 
-CREATE UNIQUE INDEX polling_leases_one_open ON polling_leases(session_key) WHERE finished_kind IS NULL;
+CREATE UNIQUE INDEX polling_leases_one_open ON polling_leases(session_key)
+    WHERE state IN ('offered','authorized');
 
 CREATE TABLE session_turns (
-    session_key TEXT NOT NULL REFERENCES claude_companions(session_key),
+    session_key TEXT NOT NULL REFERENCES session_presence(session_key),
     turn_id TEXT NOT NULL,
     generation TEXT NOT NULL CHECK (length(generation)=32),
     normal INTEGER NOT NULL CHECK (normal IN (0,1)),
@@ -188,11 +202,11 @@ CREATE TABLE session_subagents (
 CREATE VIEW active_sessions AS
     SELECT s.* FROM sessions s
     JOIN runs r ON r.run_id=s.run_id
-    LEFT JOIN claude_companions c ON c.session_key=r.lead_session_key
+    LEFT JOIN session_presence p ON p.session_key=r.lead_session_key
     LEFT JOIN session_subagents child ON child.session_key=s.session_key
-    WHERE s.provider <> 'claude'
-       OR (NOT reviewq_companion_gone(c.seen_at_ms) AND
-           (s.parent_session_key IS NULL OR child.generation=c.generation));
+    WHERE s.reports_presence = 0
+       OR (NOT reviewq_presence_gone(p.seen_at_ms) AND
+           (s.parent_session_key IS NULL OR child.generation=p.generation));
 
 CREATE TABLE agent_questions (
     run_id TEXT NOT NULL,

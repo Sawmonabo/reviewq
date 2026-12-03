@@ -5,7 +5,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
-use crate::sqlite::hosts::claude::watch::SILENCE;
+use crate::sessions::presence::SILENCE;
 
 const COLUMNS: &str = "review_id,run_id,focus_run,focus_session,own,personal_approval,our_comments,
   unread_replies,has_questions,stage_reason,queue_state,full_mr_reviewed_sha,coverage,last_activity,hide_reviewed";
@@ -53,7 +53,7 @@ fn rebuild(db: &Connection, revision: i64, now: i64, exists: bool) -> Result<(),
     // silent while silence does not count yet is unknown and shown as stored, so until the
     // watch has run long enough the projection is rebuilt at each read.
     let expires: Option<i64> = db.query_row(
-        "SELECT min(seen_at_ms+?1) FROM claude_companions WHERE NOT reviewq_companion_gone(seen_at_ms)",
+        "SELECT min(seen_at_ms+?1) FROM session_presence WHERE NOT reviewq_presence_gone(seen_at_ms)",
         [SILENCE.as_millis() as i64],
         |row| row.get(0),
     )?;

@@ -1,6 +1,5 @@
-//! What stays of the pass statements until the stop check, the read-back and sessions' activity
-//! writer move: the stop gate, the read-back, the Codex stop hook's report, and the two writes
-//! the stored activity of a run's lead makes on its pass.
+//! What stays of the pass statements until the stop check and the read-back move: the stop
+//! gate, the read-back and the Codex stop hook's report.
 
 use reviewq_protocol::api::reports::CallerRole;
 use reviewq_protocol::ids::RunId;
@@ -10,7 +9,7 @@ use rusqlite::{Connection, params};
 
 use super::caller;
 use crate::Error;
-use crate::reports::passes::{current, describe, lead_seen, open_pass, resume_pass};
+use crate::reports::passes::{current, describe, lead_seen, open_pass};
 use crate::reports::record_rows::{self, LINE_COLUMNS};
 use crate::reports::records::active_findings;
 use crate::reports::rules::{GateDecision, GateFacts, gate};
@@ -21,26 +20,6 @@ const RELEASE: GateAnswer = GateAnswer {
     pass: None,
     active_findings: 0,
 };
-
-/// The run's lead started a turn, as its stored activity shows: the open pass records that
-/// its lead started, and a held pass reopens. Inside the transaction that stores the lead's
-/// activity. A hold records its lead as working first, so the activity that follows the
-/// holding turn is a change only once the lead was seen out of that turn.
-pub(crate) fn lead_started(db: &Connection, run: &str, time: i64) -> Result<(), Error> {
-    mark_started(db, run, time)?;
-    resume_pass(db, run, None, true)
-}
-
-/// The open pass records that its lead started, once: the lead started a turn, called, or
-/// failed. Settling waits for it.
-pub(crate) fn mark_started(db: &Connection, run: &str, time: i64) -> Result<(), Error> {
-    db.prepare_cached(
-        "UPDATE review_passes SET lead_started_at_ms=?2
-         WHERE run_id=?1 AND state<>'closed' AND lead_started_at_ms IS NULL",
-    )?
-    .execute(params![run, time])?;
-    Ok(())
-}
 
 /// The release of a stop request that needs no write: one from a session that is not a run's
 /// lead, when it is Claude's or Codex's stop hook report is already stored. `None` when the
@@ -80,9 +59,7 @@ pub(crate) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswe
         .map_or(0, |row| row.stop_blocks);
     let pending_question: bool = db
         .prepare_cached(
-            "SELECT s.questions_pending=1 OR s.state IS 'blocked'
-               OR EXISTS(SELECT 1 FROM claude_companions c WHERE c.session_key=s.session_key
-                    AND (c.permission_turn_id IS NOT NULL OR c.permission_unbound=1))
+            "SELECT s.questions_pending=1 OR s.state IS 'blocked' OR s.permission_pending=1
                OR EXISTS(SELECT 1 FROM agent_questions q WHERE q.session_key=s.session_key
                     AND q.state IN ('pending','submitting','uncertain'))
              FROM sessions s WHERE s.session_key=?1",

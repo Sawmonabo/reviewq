@@ -1,9 +1,12 @@
 //! What a session is doing, as its agent reports it, and the facts it shows about itself:
 //! name, status, start time, model and effort.
 
-use rusqlite::{Connection, Row, params};
+use reviewq_utils::clock::unix_millis;
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
+use crate::reports::passes::{lead_started, mark_started};
+use crate::sessions::identity::HostProvider;
 
 /// Bounded presentation facts observed from the exact native session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -17,12 +20,12 @@ pub struct SessionMetadata {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostActivity {
-    pub phase: HostPhase,
+    pub phase: SessionState,
     pub has_questions: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HostPhase {
+pub enum SessionState {
     Idle,
     Working,
     Blocked,
@@ -34,11 +37,116 @@ pub(crate) enum MetadataUpdate {
     Partial,
 }
 
+/// What a lead's change of state means for its run's open pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PassEvent {
+    /// The lead entered a turn: the pass records that its lead started, and a held pass
+    /// reopens.
+    LeadStarted,
+    /// The lead failed: the pass records that its lead started, without reopening a hold.
+    MarkStarted,
+}
+
+/// The facts a session row stores about its agent when it is made, so that no statement asks
+/// which agent it belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SessionFacts {
+    /// `direct` when ReviewQ sends messages itself, `polling` when the agent fetches them.
+    pub(crate) delivery: &'static str,
+    /// The agent reports its presence, so its sessions count as active only while it is there.
+    pub(crate) reports_presence: bool,
+    /// Messages wait while another session of the run works or holds an open question.
+    pub(crate) run_activity_holds_messages: bool,
+}
+
+/// The stored facts of `provider`'s sessions. The one place that knows them until the agent
+/// registry carries them in each agent's descriptor.
+pub(crate) fn session_facts(provider: HostProvider) -> SessionFacts {
+    match provider {
+        HostProvider::Codex => SessionFacts {
+            delivery: "direct",
+            reports_presence: false,
+            run_activity_holds_messages: true,
+        },
+        HostProvider::Claude => SessionFacts {
+            delivery: "polling",
+            reports_presence: true,
+            run_activity_holds_messages: false,
+        },
+    }
+}
+
+/// Stores a session's observed state and returns whether it changed. When the session is its
+/// run's lead, `pass_event` says what the change means for the run's open pass, and reports
+/// records it in the same transaction.
+pub(crate) fn record_session_state(
+    db: &Connection,
+    session: &str,
+    state: Option<&str>,
+    questions: bool,
+) -> Result<bool, Error> {
+    let before = db
+        .prepare_cached(
+            "SELECT s.run_id, s.state, r.lead_session_key IS s.session_key
+             FROM sessions s LEFT JOIN runs r ON r.run_id=s.run_id
+             WHERE s.session_key=?1 AND (s.state,s.questions_pending) IS DISTINCT FROM (?2,?3)",
+        )?
+        .query_row(params![session, state, questions], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })
+        .optional()?;
+    let Some((run, previous, lead)) = before else {
+        return Ok(false);
+    };
+    db.prepare_cached("UPDATE sessions SET state=?2,questions_pending=?3 WHERE session_key=?1")?
+        .execute(params![session, state, questions])?;
+    if lead && let Some(event) = pass_event(previous.as_deref(), state) {
+        let time = unix_millis().ok_or(Error::Internal)?;
+        match event {
+            PassEvent::LeadStarted => lead_started(db, &run, time)?,
+            PassEvent::MarkStarted => mark_started(db, &run, time)?,
+        }
+    }
+    Ok(true)
+}
+
+/// What a lead moving from `previous` to `next` means for its pass. Entering working or
+/// blocked from anything else starts a turn; moving between them is the same turn going on.
+/// Becoming failed has started the pass too, without reopening a hold.
+pub(crate) fn pass_event(previous: Option<&str>, next: Option<&str>) -> Option<PassEvent> {
+    let in_turn = |state: Option<&str>| matches!(state, Some("working" | "blocked"));
+    if in_turn(next) && !in_turn(previous) {
+        Some(PassEvent::LeadStarted)
+    } else if next == Some("failed") {
+        Some(PassEvent::MarkStarted)
+    } else {
+        None
+    }
+}
+
+/// The stored state and questions flag of an observed activity, or none.
+pub(crate) fn activity_columns(activity: Option<HostActivity>) -> (Option<&'static str>, bool) {
+    let Some(value) = activity else {
+        return (None, false);
+    };
+    let phase = match value.phase {
+        SessionState::Idle => "idle",
+        SessionState::Working => "working",
+        SessionState::Blocked => "blocked",
+        SessionState::Failed => "failed",
+    };
+    (Some(phase), value.has_questions)
+}
+
 pub(crate) fn read_metadata(db: &Connection, session: &str) -> Result<SessionMetadata, Error> {
     Ok(db.query_row(
         "SELECT s.agent_name, coalesce(s.agent_status, s.state), s.agent_started_at_ms,
                 coalesce(s.agent_model, c.model), coalesce(s.agent_effort, c.effort)
-         FROM sessions s LEFT JOIN claude_companions c USING(session_key)
+         FROM sessions s LEFT JOIN session_presence c USING(session_key)
          WHERE s.session_key=?1",
         [session],
         |row| metadata_from_row(row, 0),
@@ -83,7 +191,8 @@ pub(crate) fn record_metadata(
          ) UPDATE sessions
             SET agent_name=observed.name, agent_status=observed.status,
                 agent_started_at_ms=observed.started_at_ms, agent_model=observed.model,
-                agent_effort=observed.effort
+                agent_effort=observed.effort,
+                agent_loaded=CASE WHEN observed.status='not_loaded' THEN 0 END
          FROM observed WHERE session_key=?1 AND
             (agent_name,agent_status,agent_started_at_ms,agent_model,agent_effort)
               IS DISTINCT FROM (observed.name,observed.status,observed.started_at_ms,observed.model,observed.effort)",

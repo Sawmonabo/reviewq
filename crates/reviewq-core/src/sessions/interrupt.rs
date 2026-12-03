@@ -178,9 +178,9 @@ fn active_claude_turn(db: &Connection, target: &LeadTarget, turn: &TurnId) -> Re
 fn fresh_claude_turn(db: &Connection, target: &LeadTarget) -> Result<Option<TurnId>, Error> {
     let turn: Option<String> = db
         .query_row(
-            "SELECT c.turn_id FROM claude_companions c JOIN sessions s USING(session_key)
+            "SELECT c.turn_id FROM session_presence c JOIN sessions s USING(session_key)
          WHERE s.run_id=?1 AND c.session_key=?2 AND c.turn_id IS NOT NULL
-           AND reviewq_companion_live(c.seen_at_ms)
+           AND reviewq_presence_live(c.seen_at_ms)
            AND s.state IN ('working','blocked')
            AND NOT EXISTS(SELECT 1 FROM session_turns t
              WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id)",

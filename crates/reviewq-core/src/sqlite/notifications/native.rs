@@ -114,7 +114,8 @@ fn record(
     if !configured {
         return Err(Error::StaleRevision);
     }
-    let (mut phase, questions) = crate::sqlite::hosts::activity_columns(observed.activity);
+    let (mut phase, questions) =
+        crate::sessions::session_state::activity_columns(observed.activity);
     // Only an observation that read no thread carries no metadata: a thread read always
     // reports its status. Such an observation finds the session idle because no process can
     // be running it, which says nothing of how its last turn ended, so a stored failure stays.
@@ -129,8 +130,12 @@ fn record(
             phase = Some("failed");
         }
     }
-    let changed =
-        crate::sqlite::hosts::record_activity(db, target.session_key().as_str(), phase, questions)?;
+    let changed = crate::sessions::session_state::record_session_state(
+        db,
+        target.session_key().as_str(),
+        phase,
+        questions,
+    )?;
     let metadata = crate::sessions::session_state::record_metadata(
         db,
         target.session_key().as_str(),

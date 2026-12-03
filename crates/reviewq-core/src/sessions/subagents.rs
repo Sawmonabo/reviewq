@@ -16,8 +16,9 @@ use crate::queue;
 use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::{bytes, ensure_lead};
-use crate::sessions::session_state::{MetadataUpdate, record_metadata};
-use crate::sqlite::hosts::activity_columns;
+use crate::sessions::session_state::{
+    MetadataUpdate, activity_columns, record_metadata, session_facts,
+};
 use crate::sqlite::hosts::children::child_session_key;
 use crate::transcripts::TranscriptSession;
 
@@ -64,17 +65,19 @@ pub(crate) fn record_discovered_subagents(
         let cwd = bytes(child.binding.cwd());
         let (phase, questions) = activity_columns(child.activity);
         let source = child.source.as_ref().map(bytes);
+        let facts = session_facts(HostProvider::Codex);
         let changed = db.execute(
             "INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,source_path,
-               state,questions_pending,parent_session_key)
-             VALUES(?1,?2,'codex',?3,?4,?5,?6,?7,?8,?9)
+               state,questions_pending,parent_session_key,delivery,reports_presence,run_activity_holds_messages)
+             VALUES(?1,?2,'codex',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(provider,agent_home,agent_id) DO UPDATE SET
                source_path=coalesce(excluded.source_path,sessions.source_path)
              WHERE sessions.run_id=excluded.run_id AND sessions.parent_session_key=excluded.parent_session_key
                AND sessions.cwd=excluded.cwd
                AND coalesce(excluded.source_path,sessions.source_path) IS DISTINCT FROM sessions.source_path
              ON CONFLICT(session_key) DO NOTHING",
-            params![session_key, run, profile, id, cwd, source, phase, questions, parent_key],
+            params![session_key, run, profile, id, cwd, source, phase, questions, parent_key,
+                facts.delivery, facts.reports_presence, facts.run_activity_holds_messages],
         )? != 0;
         if !changed {
             continue;
@@ -128,7 +131,7 @@ pub(in crate::sessions) fn record_reported_subagent(
         lead.session_key().to_string()
     };
     let live: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND generation=?2 AND reviewq_companion_live(seen_at_ms))",
+        "SELECT EXISTS(SELECT 1 FROM session_presence WHERE session_key=?1 AND generation=?2 AND reviewq_presence_live(seen_at_ms))",
         params![lead.session_key().as_str(), child.generation],
         |row| row.get(0),
     )?;
@@ -144,9 +147,11 @@ pub(in crate::sessions) fn record_reported_subagent(
     if key == parent {
         return Err(Error::Conflict);
     }
+    let facts = session_facts(HostProvider::Claude);
     let changed = db.execute(
-        "INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,source_path,state,parent_session_key)
-         VALUES(?1,?2,'claude',?3,?4,?5,?6,?7,?8)
+        "INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,source_path,state,parent_session_key,
+           delivery,reports_presence,run_activity_holds_messages)
+         VALUES(?1,?2,'claude',?3,?4,?5,?6,?7,?8,?11,?12,?13)
          ON CONFLICT(provider,agent_home,agent_id) DO UPDATE SET state=excluded.state
          WHERE sessions.run_id=excluded.run_id AND sessions.parent_session_key=excluded.parent_session_key
            AND sessions.cwd=excluded.cwd AND sessions.source_path=excluded.source_path
@@ -158,7 +163,8 @@ pub(in crate::sessions) fn record_reported_subagent(
                 SELECT 1 FROM session_subagents c WHERE c.session_key=sessions.session_key
                   AND c.generation=?9 AND c.sequence>=?10
            )",
-        params![key,run,profile,id,cwd,source,phase,parent,child.generation,sequence],
+        params![key,run,profile,id,cwd,source,phase,parent,child.generation,sequence,
+            facts.delivery,facts.reports_presence,facts.run_activity_holds_messages],
     )?;
     let bound = db.query_row(
         "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND agent_home=?2 AND agent_id=?3

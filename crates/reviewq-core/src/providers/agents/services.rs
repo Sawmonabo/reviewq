@@ -14,9 +14,9 @@ use crate::providers::agents::provider::TranscriptAnchor;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
-    ClaudeClassicEvent, ClaudeContext, ClaudeHeartbeat, ClaudeHeartbeatResult, ClaudeTurnResult,
-    ClaudeWorkflowContext, DeliveryClaim, HeldQuestion, LeaseAck, LeaseOffer, LeaseOutcome,
-    LeaseSend, ProvenSubagent,
+    ClaudeContext, ClaudeWorkflowContext, DeliveryClaim, HeldQuestion, LeaseAck, LeaseOffer,
+    LeaseOutcome, LeaseSend, PresenceEvent, PresenceReply, PresenceReport, ProvenSubagent,
+    TurnResult,
 };
 
 /// The handles an agent may call back.
@@ -50,11 +50,7 @@ pub trait Presence: Send + Sync {
         turn: Option<TurnId>,
     ) -> BoxFuture<'_, Result<ClaudeWorkflowContext>>;
 
-    fn record_claude_turn(
-        &self,
-        lead: LeadTarget,
-        result: ClaudeTurnResult,
-    ) -> BoxFuture<'_, Result<()>>;
+    fn record_turn(&self, lead: LeadTarget, result: TurnResult) -> BoxFuture<'_, Result<()>>;
 
     fn claude_companion_available(
         &self,
@@ -62,17 +58,13 @@ pub trait Presence: Send + Sync {
         target: SessionTarget,
     ) -> BoxFuture<'_, Result<Option<bool>>>;
 
-    fn record_claude_classic(
-        &self,
-        lead: LeadTarget,
-        event: ClaudeClassicEvent,
-    ) -> BoxFuture<'_, Result<()>>;
+    fn event(&self, lead: LeadTarget, event: PresenceEvent) -> BoxFuture<'_, Result<()>>;
 
-    fn record_claude_heartbeat(
+    fn report(
         &self,
         lead: LeadTarget,
-        observation: ClaudeHeartbeat,
-    ) -> BoxFuture<'_, Result<Snapshot<ClaudeHeartbeatResult>>>;
+        observation: PresenceReport,
+    ) -> BoxFuture<'_, Result<Snapshot<PresenceReply>>>;
 
     /// Admits a request of the agent's plugin for `session` when `proof`, the SHA-256 of the
     /// proof it carried, is the one the session's presence registered. A session ReviewQ does
@@ -89,7 +81,7 @@ pub trait Presence: Send + Sync {
 
 /// Leases on the messages a polling agent's plugin asks for.
 pub trait Polling: Send + Sync {
-    fn offer_claude_delivery(
+    fn offer(
         &self,
         lead: LeadTarget,
         generation: String,
@@ -116,7 +108,7 @@ pub trait Polling: Send + Sync {
         outcome: LeaseAck,
     ) -> BoxFuture<'_, Result<bool>>;
 
-    fn finish_claude_delivery(
+    fn finish(
         &self,
         lead: LeadTarget,
         offer: LeaseOffer,

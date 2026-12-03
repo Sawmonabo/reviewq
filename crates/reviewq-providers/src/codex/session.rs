@@ -10,8 +10,8 @@ use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::{
-    DeliveryObservation, DispatchGuard, FollowupResume, HostActivity, HostPhase, LiveHooks,
-    MessageBody, NativeHost, ReportRef, SessionMetadata,
+    DeliveryObservation, DispatchGuard, FollowupResume, HostActivity, LiveHooks, MessageBody,
+    NativeHost, ReportRef, SessionMetadata, SessionState,
 };
 use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePage};
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
@@ -429,14 +429,14 @@ impl ThreadStatus {
 
     pub(super) fn activity(&self) -> Option<HostActivity> {
         let (phase, has_questions) = match self {
-            Self::Idle => (HostPhase::Idle, false),
-            Self::SystemError => (HostPhase::Failed, false),
+            Self::Idle => (SessionState::Idle, false),
+            Self::SystemError => (SessionState::Failed, false),
             Self::NotLoaded => return None,
             Self::Active { active_flags } => {
                 let phase = if active_flags.is_empty() {
-                    HostPhase::Working
+                    SessionState::Working
                 } else {
-                    HostPhase::Blocked
+                    SessionState::Blocked
                 };
                 (
                     phase,

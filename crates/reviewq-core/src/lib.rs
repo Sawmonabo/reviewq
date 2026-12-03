@@ -9,10 +9,9 @@ use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
 use reviewq_utils::fs::AbsolutePath;
 
 pub use error::{Error, Result};
-pub use sqlite::WATCH_TICK;
+pub use sessions::WATCH_TICK;
 
 use crate::reports::DISPLAY_CACHE;
-use crate::sqlite::hosts::claude::watch::{self, CompanionWatch};
 
 pub mod access;
 pub mod actions;
@@ -57,13 +56,13 @@ impl Core {
     /// functions, and waits at most `LONG` for room in its queues. The store's own error is
     /// returned unchanged, because `reviewq serve` prints it.
     pub async fn open(options: Options) -> Result<Self, reviewq_store::Error> {
-        let companions = Arc::new(CompanionWatch::start());
-        let store = Store::open(options.database, schemas(Some(&companions)), LONG).await?;
+        let sessions = sessions::State::new();
+        let store = Store::open(options.database, schemas(Some(&sessions)), LONG).await?;
         let reports = reports::State::new(store.cache(DISPLAY_CACHE));
         Ok(Self(Arc::new(Inner {
             store,
             cursor_key: options.cursor_key,
-            companions,
+            sessions,
             reports,
             markdown: markdown::State::new(),
             decisions: decisions::State::default(),
@@ -109,8 +108,8 @@ struct Inner {
     store: Store,
     /// Seals page cursors.
     cursor_key: [u8; 32],
-    /// The Claude companion watch behind `reviewq_companion_live` and `reviewq_companion_gone`.
-    companions: Arc<CompanionWatch>,
+    /// The presence watch behind `reviewq_presence_live` and `reviewq_presence_gone`.
+    sessions: sessions::State,
     /// The report display index's build slots and its one side database.
     reports: reports::State,
     /// The prepared tables and the indexed long table.
@@ -128,24 +127,19 @@ pub struct Options {
     pub cursor_key: [u8; 32],
 }
 
-/// Every owner's schema after the store's own, in run order. With `companions`, the owners
+/// Every owner's schema after the store's own, in run order. With `sessions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
 /// `queue`, `sessions`, `launch`, `reports`, `followups`, `actions`, `decisions`,
 /// `notifications` and `transcripts` run before `sqlite`: none of them makes an index or
 /// trigger on another's tables, and a view or a foreign key may name a table a later step makes.
-fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
+fn schemas(state: Option<&sessions::State>) -> Vec<Schema> {
     let queue = queue::SCHEMA;
     let sessions = sessions::SCHEMA;
-    let (queue, sessions) = match companions {
-        Some(companions) => {
-            let companions = Arc::clone(companions);
-            (
-                queue.with_functions(Arc::new(queue::sql_functions)),
-                sessions.with_functions(Arc::new(move |connection| {
-                    watch::register(connection, &companions)
-                })),
-            )
-        }
+    let (queue, sessions) = match state {
+        Some(state) => (
+            queue.with_functions(Arc::new(queue::sql_functions)),
+            sessions.with_functions(state.sql_functions()),
+        ),
         None => (queue, sessions),
     };
     vec![
@@ -184,6 +178,7 @@ mod tests {
     use crate::followups::ObservationKind;
     use crate::notifications::{DesktopReason, DesktopReceiptState};
     use crate::reports::{DraftFindingState, ReportFailureState};
+    use crate::sessions::PollingLeaseState;
 
     /// A schema step's text is fixed, so each value list it repeats in a check or a partial index
     /// is compared with the one list the code reads and writes: the object, its column, and the
@@ -345,6 +340,16 @@ mod tests {
                 "report_draft_findings",
                 "state",
                 texts(DraftFindingState::ALL, DraftFindingState::as_str),
+            ),
+            (
+                "polling_leases",
+                "state",
+                texts(PollingLeaseState::ALL, PollingLeaseState::as_str),
+            ),
+            (
+                "polling_leases_one_open",
+                "state",
+                texts(PollingLeaseState::OPEN, PollingLeaseState::as_str),
             ),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()

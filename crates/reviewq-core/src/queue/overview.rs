@@ -206,7 +206,7 @@ pub(super) fn run_detail(
         "SELECT s.session_key, s.parent_session_key, s.provider, s.agent_id, s.cwd,
                 s.agent_name, coalesce(s.agent_status, s.state), s.agent_started_at_ms,
                 coalesce(s.agent_model, c.model), coalesce(s.agent_effort, c.effort)
-         FROM sessions s LEFT JOIN claude_companions c USING(session_key)
+         FROM sessions s LEFT JOIN session_presence c USING(session_key)
          WHERE s.run_id=?1 AND s.session_key>?2 ORDER BY s.session_key LIMIT ?3",
     )?;
     let mut rows = statement.query(params![

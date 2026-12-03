@@ -9,7 +9,7 @@ use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::{
-    ClaudeContext, ClaudeHeartbeat, ClaudeHost, HostActivity, HostPhase, LeaseOffer,
+    ClaudeContext, ClaudeHost, HostActivity, LeaseOffer, PresenceReport, SessionState,
 };
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::SessionKey;
@@ -92,14 +92,14 @@ async fn heartbeat(
     let (lead, _) = verified_context(&entry, command.context).await?;
     let activity = command.phase.map(|phase| HostActivity {
         phase: match phase {
-            Phase::Idle => HostPhase::Idle,
-            Phase::Working => HostPhase::Working,
-            Phase::Blocked => HostPhase::Blocked,
-            Phase::Failed => HostPhase::Failed,
+            Phase::Idle => SessionState::Idle,
+            Phase::Working => SessionState::Working,
+            Phase::Blocked => SessionState::Blocked,
+            Phase::Failed => SessionState::Failed,
         },
         has_questions: command.has_questions,
     });
-    let observation = ClaudeHeartbeat {
+    let observation = PresenceReport {
         generation: command.generation.clone(),
         sequence: command.sequence,
         activity,
@@ -123,14 +123,11 @@ async fn heartbeat(
         }),
         proof,
     };
-    let recorded = entry
-        .store
-        .record_claude_heartbeat(lead.clone(), observation)
-        .await?;
+    let recorded = entry.store.report(lead.clone(), observation).await?;
     let offer = if entry.sends_allowed {
         entry
             .store
-            .offer_claude_delivery(lead, command.generation)
+            .offer(lead, command.generation)
             .await?
             .map(delivery::Offer::from_offer)
             .transpose()?

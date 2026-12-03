@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use super::item::{FocusedLaunch, QueueItem};
 use crate::Error;
 use crate::rows::{parse, parsed_optional, text};
-use crate::sessions::HostPhase;
+use crate::sessions::SessionState;
 
 pub(super) fn hydrate<'a>(
     db: &Connection,
@@ -53,7 +53,7 @@ pub(super) fn hydrate<'a>(
          FROM json_each(?1) p
          LEFT JOIN runs r ON r.run_id=(p.value->>2) AND r.review_id=(p.value->>1)
          LEFT JOIN sessions s ON s.session_key=(p.value->>3) AND s.run_id=r.run_id
-         LEFT JOIN claude_companions c ON c.session_key=s.session_key
+         LEFT JOIN session_presence c ON c.session_key=s.session_key
          LEFT JOIN sessions lead ON lead.session_key=r.lead_session_key AND lead.run_id=r.run_id
          LEFT JOIN launch_attempts l
            ON l.run_id=r.run_id AND l.review_id=r.review_id AND s.session_key=r.lead_session_key
@@ -79,10 +79,10 @@ pub(super) fn hydrate<'a>(
             .map(parse)
             .transpose()?;
         signals.focused_activity = match row.get::<_, Option<String>>(8)?.as_deref() {
-            Some("idle") => Some(HostPhase::Idle),
-            Some("working") => Some(HostPhase::Working),
-            Some("blocked") => Some(HostPhase::Blocked),
-            Some("failed") => Some(HostPhase::Failed),
+            Some("idle") => Some(SessionState::Idle),
+            Some("working") => Some(SessionState::Working),
+            Some("blocked") => Some(SessionState::Blocked),
+            Some("failed") => Some(SessionState::Failed),
             None => None,
             _ => return Err(Error::Internal),
         };

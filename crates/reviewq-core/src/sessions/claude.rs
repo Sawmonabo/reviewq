@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
 use sha2::{Digest, Sha256};
 
-use super::{ClaudeTurnResult, HostActivity};
+use super::{HostActivity, TurnResult};
 use crate::Error;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::transcripts::TranscriptSession;
@@ -14,7 +14,7 @@ pub use process::ClaudeHost;
 
 mod process;
 
-pub struct ClaudeHeartbeat {
+pub struct PresenceReport {
     pub generation: String,
     pub sequence: u64,
     pub activity: Option<HostActivity>,
@@ -33,7 +33,7 @@ pub struct ClaudeHeartbeat {
     pub proof: [u8; 32],
 }
 
-impl ClaudeHeartbeat {
+impl PresenceReport {
     pub fn validate(&self) -> Result<(), Error> {
         if self.generation.len() != 32
             || !self
@@ -59,7 +59,7 @@ impl ClaudeHeartbeat {
     }
 }
 
-pub struct ClaudeHeartbeatResult {
+pub struct PresenceReply {
     pub label: String,
 }
 
@@ -72,7 +72,7 @@ pub struct ClaudeWorkflowContext {
     pub idle: bool,
     pub request: Option<InputId>,
     pub ready: Option<ReadyWorkflow>,
-    pub terminal: Option<ClaudeTurnResult>,
+    pub terminal: Option<TurnResult>,
 }
 
 /// Exact canonical native result, independent of JSON field order.

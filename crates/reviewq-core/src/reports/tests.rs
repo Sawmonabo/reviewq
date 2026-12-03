@@ -51,8 +51,10 @@ async fn open(path: AbsolutePath) -> Core {
                  INSERT OR IGNORE INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,updated_at_ms)
                    VALUES('review','https://git.example',1,7,'billing/api','Bound invoice retries',printf('%040d',0),'open',0);
                  INSERT OR IGNORE INTO runs VALUES('run','review','claude:lead',0);
-                 INSERT OR IGNORE INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state)
-                   VALUES('claude:lead','run','claude',CAST('/claude' AS BLOB),'lead',CAST('/work' AS BLOB),'idle');",
+                 INSERT OR IGNORE INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,
+                   delivery,reports_presence,run_activity_holds_messages)
+                   VALUES('claude:lead','run','claude',CAST('/claude' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
+                   'polling',1,0);",
             )?;
             Ok::<_, Error>(())
         })
@@ -113,7 +115,9 @@ async fn activity(store: &Core, phase: impl Into<Option<&'static str>>) {
     let phase = phase.into();
     store
         .store()
-        .write(move |tx| crate::sqlite::hosts::record_activity(tx, "claude:lead", phase, false))
+        .write(move |tx| {
+            crate::sessions::session_state::record_session_state(tx, "claude:lead", phase, false)
+        })
         .await
         .unwrap();
 }

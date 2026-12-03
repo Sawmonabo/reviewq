@@ -17,7 +17,7 @@ use crate::Error;
 use crate::decisions::{self, Decision};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::rows::{parse, parsed, parsed_optional, text};
-use crate::sessions::HostPhase;
+use crate::sessions::SessionState;
 use crate::sessions::identity::HostProvider;
 
 pub(super) const ITEM_COLUMNS: &str =
@@ -76,7 +76,7 @@ pub struct ReviewSignals {
     pub focus: Option<SessionKey>,
     pub focused_provider: Option<HostProvider>,
     pub focused_lead_name: Option<String>,
-    pub focused_activity: Option<HostPhase>,
+    pub focused_activity: Option<SessionState>,
     pub registered_providers: Vec<HostProvider>,
     pub unread_non_reply_count: u64,
     pub focused_launch: Option<FocusedLaunch>,
@@ -207,10 +207,10 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
         focus_session_key: signals.focus.clone(),
         focused_provider: signals.focused_provider.map(provider),
         focused_activity: signals.focused_activity.map(|phase| match phase {
-            HostPhase::Idle => dto::FocusedActivity::Idle,
-            HostPhase::Working => dto::FocusedActivity::Working,
-            HostPhase::Blocked => dto::FocusedActivity::Blocked,
-            HostPhase::Failed => dto::FocusedActivity::Failed,
+            SessionState::Idle => dto::FocusedActivity::Idle,
+            SessionState::Working => dto::FocusedActivity::Working,
+            SessionState::Blocked => dto::FocusedActivity::Blocked,
+            SessionState::Failed => dto::FocusedActivity::Failed,
         }),
         registered_providers: signals
             .registered_providers

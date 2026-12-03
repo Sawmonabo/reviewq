@@ -281,7 +281,7 @@ WHERE EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id = u.run_id AND p.state
         AND CASE WHEN p.state='waiting' AND (
       EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.run_id=r.run_id AND m.session_key=r.lead_session_key
              WHERE r.run_id=p.run_id AND m.state='started' AND m.updated_at_ms>p.held_at_ms)
-      OR EXISTS(SELECT 1 FROM runs r JOIN claude_companions c ON c.session_key=r.lead_session_key
+      OR EXISTS(SELECT 1 FROM runs r JOIN session_presence c ON c.session_key=r.lead_session_key
              WHERE r.run_id=p.run_id AND p.held_turn_id IS NOT NULL AND c.turn_id<>p.held_turn_id))
     THEN 'open' ELSE p.state END = 'open')
    OR (NOT EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id = u.run_id AND p.state <> 'closed')

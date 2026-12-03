@@ -14,17 +14,20 @@ use crate::providers::agents::services::{Polling, Presence};
 use crate::queue;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::{
-    ClaudeClassicEvent, ClaudeHeartbeat, ClaudeHost, ClaudeTurnResult, HostActivity, HostPhase,
-    LeadStore, MessageBody, MessagePurpose, SubmitMessage,
+    ClaudeHost, HostActivity, LeadStore, MessageBody, MessagePurpose, PresenceEvent,
+    PresenceReport, SessionState, SubmitMessage, TurnResult,
 };
 use crate::transcripts::FilePosition;
 
 pub(super) async fn restarted_companion(store: &Core) {
     // After a restart a companion that has not reported yet is unknown: neither idle for
     // dispatch nor settled, whatever it last reported, until the watch lets it be gone.
-    let companion = "INSERT INTO claude_companions(session_key,generation,sequence,seen_at_ms,
-        turn_id,latest_prompt_manual,proof_sha256) VALUES('claude:lead',printf('%032d',0),1,1000,'turn-1',0,zeroblob(32))";
-    sql(store, companion).await;
+    let presence = "INSERT INTO session_presence(session_key,generation,sequence,seen_at_ms,
+        turn_id) VALUES('claude:lead',printf('%032d',0),1,1000,'turn-1')";
+    sql(store, presence).await;
+    let plugin = "INSERT INTO claude_plugin_sessions(session_key,latest_prompt_manual,proof_sha256)
+        VALUES('claude:lead',0,zeroblob(32))";
+    sql(store, plugin).await;
     let lead = store
         .store()
         .read(|db| Ok::<_, Error>(queue::lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
@@ -37,23 +40,30 @@ pub(super) async fn restarted_companion(store: &Core) {
     activity(store, "working").await;
     assert_eq!(lead_idle(store).await, [false]);
     assert_eq!(live().await, (false, false));
-    // A permission prompt from Claude's own hook shows the session present, and is kept.
+    // A permission prompt from Claude's own hook shows the session present, and is kept, and
+    // the stop gate's neutral copy of it holds with it.
     prompt(store, &lead).await;
+    assert!(permission_pending(store).await);
     activity(store, "idle").await;
     assert_eq!(lead_idle(store).await, [false]);
     assert_eq!(live().await, (false, false));
     // It ends with its turn, so the next report of a new turn raises no alert.
     finish(store, &lead, "turn-1").await;
+    assert!(!permission_pending(store).await);
     let (zero, one) = ("0".repeat(32), "1".repeat(32));
-    heartbeat(store, &lead, report(&zero, 2, HostPhase::Working, "turn-2"))
-        .await
-        .unwrap();
+    heartbeat(
+        store,
+        &lead,
+        report(&zero, 2, SessionState::Working, "turn-2"),
+    )
+    .await
+    .unwrap();
     assert_eq!(shown(store).await, ("working".into(), None));
     // One that lands after its turn ended is dropped by a report naming that ended turn.
     finish(store, &lead, "turn-2").await;
-    sql(store, "UPDATE claude_companions SET seen_at_ms=1000").await;
+    sql(store, "UPDATE session_presence SET seen_at_ms=1000").await;
     prompt(store, &lead).await;
-    heartbeat(store, &lead, report(&zero, 3, HostPhase::Idle, "turn-2"))
+    heartbeat(store, &lead, report(&zero, 3, SessionState::Idle, "turn-2"))
         .await
         .unwrap();
     assert_eq!(shown(store).await, ("idle".into(), None));
@@ -68,7 +78,7 @@ pub(super) async fn restarted_companion(store: &Core) {
     };
     let admitted = store.admit_message(Actor::local_operator(), message);
     admitted.await.unwrap();
-    let offer = store.offer_claude_delivery(lead.clone(), zero.clone());
+    let offer = store.offer(lead.clone(), zero.clone());
     let offer = offer.await.unwrap().unwrap();
     let file = FilePosition {
         offset: 7,
@@ -89,28 +99,39 @@ pub(super) async fn restarted_companion(store: &Core) {
     sql(store, "DELETE FROM messages").await;
     // A host on an earlier boot is proven dead, so a newer generation takes over at once, and
     // a prompt stored meanwhile binds to the running turn it reports, with one alert.
-    sql(store, "UPDATE claude_companions SET seen_at_ms=1000").await;
+    sql(store, "UPDATE session_presence SET seen_at_ms=1000").await;
     prompt(store, &lead).await;
-    let restarted = "UPDATE claude_companions SET host_trusted=1, host_boot='an earlier boot'";
+    let restarted =
+        "UPDATE claude_plugin_sessions SET trust_state='trusted', host_boot='an earlier boot'";
     sql(store, restarted).await;
-    heartbeat(store, &lead, report(&one, 1, HostPhase::Working, "turn-3"))
-        .await
-        .unwrap();
+    heartbeat(
+        store,
+        &lead,
+        report(&one, 1, SessionState::Working, "turn-3"),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         shown(store).await,
         ("blocked".into(), Some("turn-3".into()))
     );
+    assert!(permission_pending(store).await);
     // Its host is this test's own process, trusted as two reports 5 seconds apart make it.
+    sql(store, "UPDATE session_presence SET seen_at_ms=1000").await;
     sql(
         store,
-        "UPDATE claude_companions SET seen_at_ms=1000, host_trusted=1",
+        "UPDATE claude_plugin_sessions SET trust_state='trusted'",
     )
     .await;
     // A ReviewQ stopped for a minute has not watched it, and its live host proves nothing:
     // the companion is still unknown. A host process that no longer exists ends it at once,
     // and a report of its generation that outlived the process is refused.
-    store.0.companions.watched_long_enough();
-    store.0.companions.stopped_for(Duration::from_secs(60));
+    store.0.sessions.presence.watched_long_enough();
+    store
+        .0
+        .sessions
+        .presence
+        .stopped_for(Duration::from_secs(60));
     store.end_companions().await.unwrap();
     assert_eq!(lead_idle(store).await, [false]);
     // A link of the session needs the companion's proof while the companion is unknown, and
@@ -120,11 +141,20 @@ pub(super) async fn restarted_companion(store: &Core) {
         store.prove_claude_companion(session, proof, true).await
     };
     assert!(matches!(link(None).await, Err(Error::Unauthorized)));
-    sql(store, "UPDATE claude_companions SET host_pid=4294967295").await;
+    sql(
+        store,
+        "UPDATE claude_plugin_sessions SET host_pid=4294967295",
+    )
+    .await;
     store.end_companions().await.unwrap();
     assert_eq!(lead_idle(store).await, [true]);
     link(None).await.unwrap();
-    let late = heartbeat(store, &lead, report(&one, 2, HostPhase::Working, "turn-3")).await;
+    let late = heartbeat(
+        store,
+        &lead,
+        report(&one, 2, SessionState::Working, "turn-3"),
+    )
+    .await;
     assert!(matches!(late, Err(Error::StaleRevision)));
     assert_eq!(lead_idle(store).await, [true]);
 }
@@ -138,34 +168,28 @@ async fn sql(store: &Core, sql: &'static str) {
 }
 
 async fn prompt(store: &Core, lead: &LeadTarget) {
-    let event = ClaudeClassicEvent::PermissionPending;
-    store
-        .record_claude_classic(lead.clone(), event)
-        .await
-        .unwrap();
+    let event = PresenceEvent::PermissionPending;
+    store.event(lead.clone(), event).await.unwrap();
 }
 
 async fn finish(store: &Core, lead: &LeadTarget, turn: &str) {
     let (turn, generation) = (turn.parse().unwrap(), "0".repeat(32));
-    let result = ClaudeTurnResult {
+    let result = TurnResult {
         turn,
         generation,
         normal: true,
     };
-    store
-        .record_claude_turn(lead.clone(), result)
-        .await
-        .unwrap();
+    store.record_turn(lead.clone(), result).await.unwrap();
 }
 
-async fn heartbeat(store: &Core, lead: &LeadTarget, report: ClaudeHeartbeat) -> Result<(), Error> {
-    let reported = store.record_claude_heartbeat(lead.clone(), report);
+async fn heartbeat(store: &Core, lead: &LeadTarget, report: PresenceReport) -> Result<(), Error> {
+    let reported = store.report(lead.clone(), report);
     reported.await.map(|_| ())
 }
 
 /// A report of `generation` naming `turn` at step 3, from this test's own process.
-fn report(generation: &str, sequence: u64, phase: HostPhase, turn: &str) -> ClaudeHeartbeat {
-    ClaudeHeartbeat {
+fn report(generation: &str, sequence: u64, phase: SessionState, turn: &str) -> PresenceReport {
+    PresenceReport {
         generation: generation.into(),
         sequence,
         activity: Some(HostActivity {
@@ -183,6 +207,15 @@ fn report(generation: &str, sequence: u64, phase: HostPhase, turn: &str) -> Clau
         host: ClaudeHost::of(std::process::id()),
         proof: [0; 32],
     }
+}
+
+/// Whether the lead's stored state says a permission prompt waits, as the stop gate reads it.
+async fn permission_pending(store: &Core) -> bool {
+    let sql = "SELECT permission_pending FROM sessions WHERE session_key='claude:lead'";
+    let read = store
+        .store()
+        .read(move |db| Ok::<_, Error>(db.query_row(sql, [], |row| row.get(0))?));
+    read.await.unwrap()
 }
 
 /// The lead's shown activity and the turns of its permission alerts.

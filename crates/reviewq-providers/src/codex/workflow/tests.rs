@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use reviewq_core::providers::agents::provider::TrackedSession;
-use reviewq_core::sessions::HostPhase;
+use reviewq_core::sessions::SessionState;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_utils::fs::AbsolutePath;
@@ -160,7 +160,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
             .unwrap();
         observed.activity.map(|seen| seen.phase)
     };
-    assert_eq!(phase(true).await, Some(HostPhase::Idle));
+    assert_eq!(phase(true).await, Some(SessionState::Idle));
     *latest_turn.lock().unwrap() = ("interrupted", None);
     assert_eq!(phase(true).await, None);
     let locks = session_dir.with_file_name("thread-writer-locks");
@@ -170,9 +170,9 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     writer.lock().unwrap();
     assert_eq!(phase(true).await, None);
     drop(writer);
-    assert_eq!(phase(true).await, Some(HostPhase::Idle));
+    assert_eq!(phase(true).await, Some(SessionState::Idle));
     *latest_turn.lock().unwrap() = ("interrupted", Some(2));
-    assert_eq!(phase(true).await, Some(HostPhase::Idle));
+    assert_eq!(phase(true).await, Some(SessionState::Idle));
     assert_eq!(phase(false).await, None);
     assert_eq!(turn_reads.load(Ordering::Relaxed), 5);
     *latest_turn.lock().unwrap() = ("completed", Some(1));
@@ -250,12 +250,12 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
         json!({"loaded":[thread_id]}).to_string(),
     )
     .unwrap();
-    assert_eq!(phase(true).await, Some(HostPhase::Idle));
+    assert_eq!(phase(true).await, Some(SessionState::Idle));
     let command = fs::File::create(state.join("daemon.lock")).unwrap();
     command.lock().unwrap();
     assert!(unknown().await);
     drop(command);
-    assert_eq!(phase(true).await, Some(HostPhase::Idle));
+    assert_eq!(phase(true).await, Some(SessionState::Idle));
 
     // A daemon a command launched but gave up waiting for may still resume the saved threads,
     // so its live process keeps the session unknown. A record from an earlier boot does not.
@@ -269,7 +269,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     fs::write(state.join("daemon.pid"), record(&boot)).unwrap();
     assert!(unknown().await);
     fs::write(state.join("daemon.pid"), record("an-earlier-boot")).unwrap();
-    assert_eq!(phase(true).await, Some(HostPhase::Idle));
+    assert_eq!(phase(true).await, Some(SessionState::Idle));
 }
 
 /// A time no resume in these tests reaches.

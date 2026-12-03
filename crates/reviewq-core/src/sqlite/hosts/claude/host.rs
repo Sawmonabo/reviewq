@@ -13,26 +13,30 @@ use crate::sessions::ClaudeHost;
 /// process that runs the session.
 const TRUST_AFTER_MS: i64 = 5_000;
 
-/// The report names the stored generation and the same host.
-const SAME: &str = "(generation=excluded.generation AND excluded.host_pid IS NOT NULL
+/// The report names the stored generation and the same host: `?12` is the stored generation
+/// and `?14` the report's.
+const SAME: &str = "(?12=?14 AND excluded.host_pid IS NOT NULL
     AND host_pid IS excluded.host_pid AND host_start IS excluded.host_start
     AND host_boot IS excluded.host_boot AND host_namespace IS excluded.host_namespace)";
 
-/// The heartbeat upsert's host assignments. `excluded` is the report, which names its host as
-/// `?12` to `?15` and its time as `seen_at_ms`; every other name is the stored row as it was.
+/// The heartbeat upsert's host assignments over `claude_plugin_sessions`. `excluded` is the
+/// report, which names its host as `?3` to `?6`; its `host_since_ms` is the report's time
+/// whenever it names a host. Every other name is the stored row as it was.
 pub(crate) fn upsert() -> String {
     format!(
-        "host_trusted=CASE WHEN {SAME}
-           THEN max(host_trusted, excluded.seen_at_ms-host_since_ms>={TRUST_AFTER_MS}) ELSE 0 END,
+        "trust_state=CASE WHEN {SAME} AND (trust_state='trusted'
+             OR excluded.host_since_ms-host_since_ms>={TRUST_AFTER_MS})
+           THEN 'trusted' ELSE 'untrusted' END,
          host_since_ms=CASE WHEN {SAME} THEN host_since_ms ELSE excluded.host_since_ms END,
          host_pid=excluded.host_pid, host_start=excluded.host_start,
          host_boot=excluded.host_boot, host_namespace=excluded.host_namespace"
     )
 }
 
-/// The stored companion's host columns, in the order `trusted` reads them.
+/// The stored plugin session's host columns, in the order `trusted` reads them, over the
+/// alias `c` for `claude_plugin_sessions`.
 pub(crate) const COLUMNS: &str =
-    "c.host_trusted, c.host_pid, c.host_start, c.host_boot, c.host_namespace";
+    "c.trust_state='trusted', c.host_pid, c.host_start, c.host_boot, c.host_namespace";
 
 /// The trusted host in the five `COLUMNS` starting at `first`, or `None`.
 pub(crate) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<ClaudeHost>> {
@@ -57,8 +61,9 @@ pub(crate) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Cl
 pub(crate) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, Error> {
     let found = db
         .prepare_cached(&format!(
-            "SELECT c.generation, {COLUMNS} FROM claude_companions c
-             WHERE c.session_key=?1 AND c.host_trusted=1"
+            "SELECT p.generation, {COLUMNS} FROM claude_plugin_sessions c
+             JOIN session_presence p USING(session_key)
+             WHERE c.session_key=?1 AND c.trust_state='trusted'"
         ))?
         .query_row([session], |row| {
             Ok((row.get::<_, String>(0)?, trusted(row, 1)?))
@@ -70,7 +75,7 @@ pub(crate) fn dead_generation(db: &Connection, session: &str) -> Result<Option<S
     }))
 }
 
-/// The report's host as the upsert's `?12` to `?15`, or all `NULL` without one or when it is
+/// The report's host as the upsert's `?3` to `?6`, or all `NULL` without one or when it is
 /// not on this service's own boot and pid namespace now, so a stored host can be proven dead.
 pub(crate) type HostParams<'a> = (Option<i64>, Option<i64>, Option<&'a str>, Option<&'a str>);
 

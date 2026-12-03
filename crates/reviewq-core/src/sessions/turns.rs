@@ -10,6 +10,7 @@ use rusqlite::params;
 use crate::providers::agents::services::QuestionCallbacks;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::ensure_lead;
+use crate::sessions::presence::set_permission_pending;
 use crate::{Core, Error};
 
 #[derive(Clone, Eq, PartialEq)]
@@ -21,7 +22,7 @@ pub struct HeldQuestion {
 }
 
 #[derive(Clone)]
-pub struct ClaudeTurnResult {
+pub struct TurnResult {
     pub turn: TurnId,
     pub generation: String,
     pub normal: bool,
@@ -38,9 +39,9 @@ impl QuestionCallbacks for Core {
             let verify = move |db: &rusqlite::Connection| -> Result<LeadTarget, Error> {
                 ensure_lead(db, &lead)?;
                 let active: bool = db.prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM claude_companions c JOIN sessions s USING(session_key)
+                    "SELECT EXISTS(SELECT 1 FROM session_presence c JOIN sessions s USING(session_key)
                      WHERE c.session_key=?1 AND c.generation=?2 AND c.turn_id=?3
-                       AND reviewq_companion_live(c.seen_at_ms) AND s.state IN ('working','blocked')
+                       AND reviewq_presence_live(c.seen_at_ms) AND s.state IN ('working','blocked')
                        AND NOT EXISTS(SELECT 1 FROM session_turns t WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id))",
                 )?.query_row(params![
                     lead.session_key().as_str(), address.generation, address.turn.as_str(),
@@ -71,14 +72,14 @@ impl QuestionCallbacks for Core {
 pub(in crate::sessions) fn record_turn(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
-    result: ClaudeTurnResult,
+    result: TurnResult,
 ) -> Result<(), Error> {
     let db = &**tx;
     ensure_lead(db, lead)?;
     let key = lead.session_key().as_str();
     let id = result.turn.as_str();
     let live: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM claude_companions WHERE session_key=?1 AND turn_id=?2 AND generation=?3)",
+        "SELECT EXISTS(SELECT 1 FROM session_presence WHERE session_key=?1 AND turn_id=?2 AND generation=?3)",
         params![key,id,result.generation], |row| row.get(0),
     )?;
     if !live {
@@ -102,11 +103,13 @@ pub(in crate::sessions) fn record_turn(
         }
     }
     // The turn's permission prompt ends with it, bound or not: a prompt stored unbound while
-    // the companion was unknown and the turn ended belonged to this turn or an earlier one.
+    // the presence was unknown and the turn ended belonged to this turn or an earlier one. The
+    // presence holds this turn and generation, as read above.
     db.execute(
-        "UPDATE claude_companions SET permission_turn_id=NULL, permission_unbound=0
-         WHERE session_key=?1 AND turn_id=?2 AND generation=?3",
-        params![key, id, result.generation],
+        "UPDATE claude_plugin_sessions SET permission_turn_id=NULL, permission_unbound=0
+         WHERE session_key=?1 AND (permission_turn_id IS NOT NULL OR permission_unbound=1)",
+        [key],
     )?;
+    set_permission_pending(db, key, false)?;
     Ok(())
 }
