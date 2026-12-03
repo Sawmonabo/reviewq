@@ -6,9 +6,8 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessBinding};
 use reviewq_core::sessions::{
-    AgentReply, Arrival, ArrivedCause, ArrivedInput, DeliveryObservation, DispatchGuard,
-    Dispatched, ErrorReply, MessageBody, NoProofCause, RefusedCause, ReportRef, RetryCause,
-    SettleRead, Written,
+    AgentReply, Arrival, ArrivedCause, DeliveryObservation, DispatchGuard, Dispatched, ErrorReply,
+    MessageBody, NextRead, NoProofCause, RefusedCause, ReportRef, RetryCause, SettleRead, Written,
 };
 use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::ids::{DeliveryId, TurnId};
@@ -17,15 +16,16 @@ use tokio::time::timeout_at;
 
 use super::Codex;
 use super::connection::{CallError, Outstanding, Sent};
-use super::session::{Item, ThreadRead, ThreadState, TurnState, canonical_cwd};
+use super::session::{ThreadRead, ThreadState, TurnState, canonical_cwd};
+use search::Found;
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
+
+mod search;
 
 /// The part of a delivery attempt kept after Codex's submit must be taken to write: the write
 /// itself, up to `DEADLINE`, and the service's record of it.
 const AFTER_SUBMIT: Duration = Duration::from_secs(20);
-/// How many pages of turns, one turn each, a read goes back to find a known turn.
-const TURN_PAGES: usize = 64;
 
 /// A submit to Codex, ready to be written.
 struct Prepared {
@@ -317,24 +317,33 @@ impl Codex {
     }
 
     /// Whether a sent message arrived, by the arrival rule, from Codex's record of its
-    /// conversation and what `read` knows of the request.
+    /// conversation and what `read` knows of the request, with what this read hands the next.
     pub(super) async fn settle(
         &self,
         lead: LeadTarget,
         delivery: DeliveryId,
         read: SettleRead,
     ) -> DeliveryObservation {
-        DeliveryObservation::Arrival(self.arrival(&lead, &delivery, read).await)
+        let mut next = read.next.clone();
+        let arrival = self.arrival(&lead, &delivery, read, &mut next).await;
+        DeliveryObservation::Read(arrival, Box::new(next))
     }
 
-    async fn arrival(&self, lead: &LeadTarget, delivery: &DeliveryId, read: SettleRead) -> Arrival {
+    async fn arrival(
+        &self,
+        lead: &LeadTarget,
+        delivery: &DeliveryId,
+        read: SettleRead,
+        next: &mut NextRead,
+    ) -> Arrival {
         let SettleRead {
             turn,
             server,
+            watching,
             latest_only,
-            reply,
             ..
         } = read;
+        let reply = next.reply.clone();
         let identity = lead.binding().identity();
         if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
             return no_proof(NoProofCause::UnknownConversation, reply);
@@ -355,13 +364,13 @@ impl Codex {
         let thread = match read {
             Ok(found) if found.thread.id == id => found.thread,
             Ok(_) => return waiting(turn, reply),
-            Err(Error::NotFound) if reply.is_some() => {
+            Err(Error::NotFound) if reply.is_some() && !watching => {
                 return Arrival::Refused {
                     cause: RefusedCause::UnknownConversation,
                     reply,
                 };
             }
-            Err(Error::NotFound) => return no_proof(NoProofCause::UnknownConversation, None),
+            Err(Error::NotFound) => return no_proof(NoProofCause::UnknownConversation, reply),
             Err(_) => return waiting(turn, reply),
         };
         if thread.cwd != lead.binding().cwd().as_path()
@@ -369,13 +378,8 @@ impl Codex {
         {
             return no_proof(NoProofCause::UnknownConversation, reply);
         }
-        let pages = match (latest_only, &turn) {
-            (true, _) => 1,
-            (false, Some(_)) => TURN_PAGES,
-            (false, None) => 4,
-        };
         let found = match self
-            .find_item(&thread.id, delivery, turn.as_ref(), pages)
+            .search(&thread.id, delivery, turn.as_ref(), latest_only, next)
             .await
         {
             Ok(found) => found,
@@ -388,10 +392,11 @@ impl Codex {
                     cause: ArrivedCause::Item,
                 };
             }
-            Found::Turn(state) => (state != TurnState::InProgress).then_some(state),
-            Found::Nothing => None,
+            Found::Absent { interrupted } => Some(interrupted),
+            Found::Unfinished => None,
         };
-        if let Some(cause) = reply.as_ref().and_then(retry_cause) {
+        // A refusal while the message is watched was already decided: it ran nothing.
+        if !watching && let Some(cause) = reply.as_ref().and_then(retry_cause) {
             return Arrival::Retry { cause, reply };
         }
         if gone {
@@ -399,83 +404,32 @@ impl Codex {
         }
         match (turn, ended) {
             // A steer refused at the end of its turn, which it needed running.
-            (Some(_), Some(_)) if reply.is_some() => Arrival::Retry {
+            (Some(_), Some(_)) if reply.is_some() && !watching => Arrival::Retry {
                 cause: RetryCause::SteerTurnEnded,
                 reply,
             },
-            (Some(_), Some(TurnState::Interrupted)) => {
-                no_proof(NoProofCause::InterruptedAbsent, None)
-            }
-            (Some(_), Some(_)) => no_proof(NoProofCause::AbsentAtTurnEnd, None),
+            (Some(_), Some(true)) => no_proof(NoProofCause::InterruptedAbsent, reply),
+            (Some(_), Some(false)) => no_proof(NoProofCause::AbsentAtTurnEnd, reply),
             (Some(turn), None) => Arrival::Pending { turn: Some(turn) },
             // A `turn/start` whose turn is not known: the conversation is idle once the
-            // connection that carried it has closed.
+            // connection that carried it has closed, and every turn was searched.
             (None, _) if self.connection.is_outstanding(delivery) => {
                 Arrival::Pending { turn: None }
             }
-            (None, _) if matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded) => {
+            (None, Some(_))
+                if matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded) =>
+            {
                 match reply {
-                    Some(_) => Arrival::Refused {
+                    Some(_) if !watching => Arrival::Refused {
                         cause: RefusedCause::Refused,
                         reply,
                     },
-                    None => no_proof(NoProofCause::NoReply, None),
+                    _ => no_proof(NoProofCause::NoReply, reply),
                 }
             }
             (None, _) => Arrival::Pending { turn: None },
         }
     }
-
-    /// Reads up to `pages` of the conversation's turns, newest first, for the item that holds
-    /// `delivery` as its `clientId`, stopping at `turn` when it is given.
-    async fn find_item(
-        &self,
-        thread: &str,
-        delivery: &DeliveryId,
-        turn: Option<&TurnId>,
-        pages: usize,
-    ) -> Result<Found, Error> {
-        let mut cursor: Option<String> = None;
-        for _ in 0..pages {
-            let mut turns = self
-                .turns(thread, cursor.as_deref(), false, 1, true)
-                .await?;
-            let Some(page) = turns.data.pop() else {
-                break;
-            };
-            for item in &page.items {
-                if let Item::UserMessage { id, client_id, .. } = item
-                    && client_id.as_deref() == Some(delivery.as_str())
-                    && let Ok(turn_id) = page.id.parse()
-                {
-                    return Ok(Found::Item(ArrivedInput {
-                        turn_id,
-                        entry_id: id.parse().ok(),
-                    }));
-                }
-            }
-            if turn.is_some_and(|turn| turn.as_str() == page.id) {
-                return Ok(Found::Turn(page.status));
-            }
-            match turns
-                .next_cursor
-                .filter(|next| Some(next) != cursor.as_ref())
-            {
-                Some(next) => cursor = Some(next),
-                None => break,
-            }
-        }
-        Ok(Found::Nothing)
-    }
-}
-
-/// What a read of the conversation's turns found.
-enum Found {
-    /// The item that holds the delivery ID.
-    Item(ArrivedInput),
-    /// The turn asked for, without the item.
-    Turn(TurnState),
-    Nothing,
 }
 
 /// What came back for a written delivery: Codex's success reply and the turn it names, which

@@ -398,20 +398,22 @@ export default function ReportDocument({
           targetLabel="To the registered lead with this report and revision."
           targetTitle={`Report ${report.sha256.slice(0, 12)}`}
           disabled={Boolean(quote?.text.trim() && !quote.reference)}
-          send={(text, submissionId) =>
-            reportFeedback(target, {
+          attachment={quoteDraft}
+          send={(text, submissionId, attached) => {
+            const sent = readQuote(attached);
+            return reportFeedback(target, {
               text,
               submissionId,
-              quote: quote?.reference ? quote.text : "",
-              quoteRef: quote?.reference ?? null,
+              quote: sent?.reference ? sent.text : "",
+              quoteRef: sent?.reference ?? null,
               receiptId: report.receiptId,
               reportHash: report.sha256,
-            })
-          }
-          onAccepted={() => {
+            });
+          }}
+          onAccepted={(attached) => {
             if (
               drafts.getSnapshot().entries.find((draft) => draft.key === quoteKey)?.text ===
-              quoteDraft
+              attached
             ) {
               writeQuote();
               setFeedbackNotice(undefined);

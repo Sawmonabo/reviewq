@@ -1,6 +1,7 @@
 //! Schema steps per owner. Each owner's tables are an ordered list of SQL steps, and a database
 //! records which steps ran. Nothing compares SQL text: only owners and step numbers are recorded.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,11 +52,7 @@ pub type SqlFunctions = Arc<dyn Fn(&Connection) -> rusqlite::Result<()> + Send +
 /// Creates `schema_steps`, then runs the store's own step and every owner's steps in order on
 /// `connection`, recording each, in one transaction.
 pub(crate) fn create(connection: &mut Connection, schemas: &[Schema]) -> Result<(), Error> {
-    rebuilding(connection, |tx| {
-        tx.execute_batch(RECORD)?;
-        run_missing(tx, std::iter::once(&STORE).chain(schemas))?;
-        Ok(())
-    })
+    rebuilding(connection, schemas, |tx| Ok(tx.execute_batch(RECORD)?))
 }
 
 /// Refuses a file this build cannot read: one without the record (made before schema steps),
@@ -80,11 +77,7 @@ pub(crate) fn run_pending(
     schemas: &[Schema],
     path: &Path,
 ) -> Result<(), Error> {
-    rebuilding(connection, |tx| {
-        check(tx, schemas, path)?;
-        run_missing(tx, std::iter::once(&STORE).chain(schemas))?;
-        Ok(())
-    })
+    rebuilding(connection, schemas, |tx| check(tx, schemas, path))
 }
 
 /// Every recorded owner and step in order, or `None` when the file has no record.
@@ -130,26 +123,32 @@ pub(crate) fn run_missing<'a>(
     Ok(())
 }
 
-/// Runs `steps` in one IMMEDIATE transaction in the way SQLite documents for building a table
-/// again (its "making other kinds of table schema changes"): with foreign keys off, so dropping
-/// a table that others reference deletes nothing, and with the legacy rename, so a view or a
-/// trigger that names the table keeps the name for the table built in its place. Before the
-/// commit every foreign key is checked, and one that no longer holds rolls the steps back. Both
-/// settings are restored afterwards, whatever the result.
+/// Runs `first`, then every step of `schemas` not recorded yet, in one IMMEDIATE transaction in
+/// the way SQLite documents for building a table again (its "making other kinds of table schema
+/// changes"): with foreign keys off, so dropping a table that others reference deletes nothing,
+/// and with the legacy rename, so a view or a trigger that names the table keeps the name for
+/// the table built in its place. When a step runs, the rows that break a foreign key are counted
+/// per table before and after: a table with more of them after rolls the steps back, and a row
+/// that broke one before the steps ran is not theirs and is left as it was. Both settings are
+/// restored afterwards, whatever the result.
 fn rebuilding(
     connection: &mut Connection,
-    steps: impl FnOnce(&Connection) -> Result<(), Error>,
+    schemas: &[Schema],
+    first: impl FnOnce(&Connection) -> Result<(), Error>,
 ) -> Result<(), Error> {
     connection.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")?;
     let result = (|| {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        steps(&tx)?;
-        let broken = tx
-            .prepare("PRAGMA foreign_key_check")?
-            .query([])?
-            .next()?
-            .is_some();
-        if broken {
+        first(&tx)?;
+        let before = pending(&tx, std::iter::once(&STORE).chain(schemas))?
+            .then(|| broken(&tx))
+            .transpose()?;
+        run_missing(&tx, std::iter::once(&STORE).chain(schemas))?;
+        if let Some(before) = before
+            && broken(&tx)?
+                .iter()
+                .any(|(table, count)| before.get(table).is_none_or(|was| count > was))
+        {
             return Err(Error::Internal);
         }
         tx.commit()?;
@@ -157,4 +156,33 @@ fn rebuilding(
     })();
     connection.execute_batch("PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;")?;
     result
+}
+
+/// Whether a step of `schemas` is not recorded yet.
+fn pending<'a>(
+    connection: &Connection,
+    schemas: impl IntoIterator<Item = &'a Schema>,
+) -> rusqlite::Result<bool> {
+    for schema in schemas {
+        let done: i64 = connection.query_row(
+            "SELECT count(*) FROM schema_steps WHERE owner = ?1",
+            [schema.owner],
+            |row| row.get(0),
+        )?;
+        if usize::try_from(done).is_ok_and(|done| done < schema.steps.len()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How many rows of each table break a foreign key.
+fn broken(connection: &Connection) -> rusqlite::Result<HashMap<String, u64>> {
+    let mut counts = HashMap::new();
+    let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        *counts.entry(row.get::<_, String>(0)?).or_insert(0) += 1;
+    }
+    Ok(counts)
 }

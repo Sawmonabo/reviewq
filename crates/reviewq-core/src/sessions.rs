@@ -12,8 +12,8 @@ use crate::Core;
 use crate::sessions::presence::PresenceWatch;
 
 pub use arrival::{
-    AgentReply, Arrival, ArrivedCause, ArrivedInput, Dispatched, ErrorReply, NoProofCause,
-    RefusedCause, RetryCause, SettleRead, Written,
+    AgentReply, Arrival, ArrivedCause, ArrivedInput, Dispatched, ErrorReply, NextRead,
+    NoProofCause, RefusedCause, RetryCause, SettleRead, Written,
 };
 pub use delivery::{
     DELIVERY_LIMIT, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,

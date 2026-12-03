@@ -514,6 +514,9 @@ fn heartbeat(
     if recorded == 0 {
         return Err(Error::StaleRevision);
     }
+    if let (Some(item), Some(turn)) = (&report.latest_prompt, &report.latest_prompt_turn) {
+        crate::sessions::polling::record_prompt_turn(db, lead.session_key(), item, turn)?;
+    }
     let presence = (steps.write)(
         tx,
         StoredReport {

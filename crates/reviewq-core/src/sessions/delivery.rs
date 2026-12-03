@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::rows::{listed, parse, text};
-use crate::sessions::arrival::{Arrival, ArrivedInput, SettleRead};
+use crate::sessions::arrival::{Arrival, ArrivedInput, ErrorReply, NextRead, SettleRead};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
 use crate::sessions::{AsyncQuestionDispatch, MessageBody, MessagePurpose, ReportQuote, ReportRef};
@@ -58,7 +58,8 @@ const RECEIPT_COLUMNS: &str =
      d.created_at_ms, d.updated_at_ms, d.agent_turn_id, d.agent_input_id, coalesce(o.fence, 0),
      d.purpose, o.claim_kind, o.due_at_ms, coalesce(o.retry_count, 0),
      d.receipt_id, d.report_hash, d.current_receipt_id, o.turn_id, o.server_process,
-     o.delivery_id IS NOT NULL, d.operation";
+     o.delivery_id IS NOT NULL, d.operation, o.reply_code, o.reply_data, o.read_head,
+     o.read_cursor, coalesce(o.read_complete, 0)";
 const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
      LEFT JOIN outbox o ON o.delivery_id=d.message_id";
 /// Deliveries due in order within each session of the agent `?1`: those to send, those whose
@@ -194,6 +195,9 @@ pub enum DeliveryObservation {
     QuestionAlreadyAnswered,
     /// What the arrival rule decided of a written message.
     Arrival(Arrival),
+    /// What a read of a written message decided by the arrival rule, and what it hands the
+    /// next read of it.
+    Read(Arrival, Box<NextRead>),
 }
 
 pub(in crate::sessions) struct Delivery {
@@ -210,6 +214,8 @@ pub(in crate::sessions) struct Delivery {
     server: Option<ProcessIdentity>,
     /// A rejected message that keeps its outbox row is watched for a late record.
     watched: bool,
+    /// What the last read of a written message handed on.
+    next: NextRead,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -340,14 +346,16 @@ pub(super) fn existing_dispatch(
 }
 
 /// Notes, just before the send to the agent, that the claim's attempt may reach the host, with
-/// the running turn a steer goes into and the agent's server process that takes it.
+/// the running turn a steer goes into and the agent's server process that takes it. What reads
+/// of an earlier send handed on starts afresh.
 pub(super) fn mark_sent(
     connection: &Connection,
     claim: &DeliveryClaim,
     written: &WrittenTo,
 ) -> Result<(), Error> {
     connection.execute(
-        "UPDATE outbox SET sent_fence=?2, turn_id=?3, server_process=?4
+        "UPDATE outbox SET sent_fence=?2, turn_id=?3, server_process=?4, reply_code=NULL,
+            reply_data=NULL, read_head=NULL, read_cursor=NULL, read_complete=0
          WHERE delivery_id=?1 AND fence=?2",
         params![
             claim.delivery_id.as_str(),
@@ -505,6 +513,24 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
             .as_deref()
             .and_then(ProcessIdentity::parse),
         watched,
+        next: NextRead {
+            reply: row
+                .get::<_, Option<i64>>(22)?
+                .map(|code| {
+                    Ok::<_, Error>(ErrorReply {
+                        code,
+                        data: row
+                            .get::<_, Option<String>>(23)?
+                            .map(|data| serde_json::from_str(&data))
+                            .transpose()
+                            .map_err(|_| Error::Internal)?,
+                    })
+                })
+                .transpose()?,
+            head: row.get(24)?,
+            cursor: row.get(25)?,
+            complete: row.get(26)?,
+        },
     })
 }
 

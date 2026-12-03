@@ -41,25 +41,16 @@ struct Unattended {
 
 /// Part 4 of the arrival rule: settles the hand-overs of `agent` whose plugin is gone and whose
 /// claim time passed, at the paced reads' pace. A process proven gone is read once from the
-/// transcript; one nothing can judge, as in another pid namespace, ends without proof; one
-/// still running waits. Answers when the next such lease is due.
+/// transcript, and a transcript that cannot be read then shows nothing; one nothing can judge,
+/// as in another pid namespace, ends without proof; one still running waits. What fails for
+/// one lease puts off that lease alone. Answers when the next such lease is due.
 pub async fn settle_unattended(core: &Core, agent: &ProviderId) -> Result<Option<i64>, Error> {
     let now = unix_millis().ok_or(Error::Internal)?;
     let provider = agent.clone();
-    let (leases, unreadable) = core
+    let (leases, mut later) = core
         .store()
         .read(move |db| unattended(db, &provider, now))
         .await?;
-    if !unreadable.is_empty() {
-        core.store()
-            .write(move |tx| {
-                for offer in &unreadable {
-                    read_later(tx, offer, now)?;
-                }
-                Ok::<_, Error>(())
-            })
-            .await?;
-    }
     if !leases.is_empty() {
         let registered = core.providers()?.agents().get(agent)?;
         let expiry = registered
@@ -75,7 +66,11 @@ pub async fn settle_unattended(core: &Core, agent: &ProviderId) -> Result<Option
             .iter()
             .map(|lease| lease.lead.session_key().clone())
             .collect();
-        let hosts = expiry.hosts(keys, &AgentStore::new(core)).await?;
+        // A failed read of the agent's rows proves no process gone yet.
+        let hosts = match expiry.hosts(keys, &AgentStore::new(core)).await {
+            Ok(hosts) if hosts.len() == leases.len() => hosts,
+            _ => vec![HostProof::Running; leases.len()],
+        };
         for (lease, host) in leases.into_iter().zip(hosts) {
             let arrival = match host {
                 HostProof::Running => None,
@@ -83,23 +78,37 @@ pub async fn settle_unattended(core: &Core, agent: &ProviderId) -> Result<Option
                 HostProof::Gone => Some(
                     match sends
                         .find_prompt(lease.session, lease.anchor, lease.body)
-                        .await?
+                        .await
                     {
-                        PromptRecord::Row(input) => Arrival::Arrived {
+                        Ok(PromptRecord::Row(input)) => Arrival::Arrived {
                             input,
                             cause: ArrivedCause::Row,
                         },
-                        PromptRecord::Queued => no_proof(NoProofCause::ExitQueued),
-                        PromptRecord::Removed => no_proof(NoProofCause::Removed),
-                        PromptRecord::Absent => no_proof(NoProofCause::ProcessGone),
+                        Ok(PromptRecord::Queued) => no_proof(NoProofCause::ExitQueued),
+                        Ok(PromptRecord::Removed) => no_proof(NoProofCause::Removed),
+                        Ok(PromptRecord::Absent) | Err(_) => no_proof(NoProofCause::ProcessGone),
                     },
                 ),
             };
-            let (lead, offer) = (lease.lead, lease.offer);
-            core.store()
+            let (lead, offer) = (lease.lead, lease.offer.clone());
+            let settled = core
+                .store()
                 .write(move |tx| settle_lease(tx, lead, offer, arrival, now))
-                .await?;
+                .await;
+            if settled.is_err() {
+                later.push(lease.offer);
+            }
         }
+    }
+    if !later.is_empty() {
+        core.store()
+            .write(move |tx| {
+                for offer in &later {
+                    read_later(tx, offer, now)?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await?;
     }
     let provider = agent.clone();
     core.store()
@@ -108,8 +117,8 @@ pub async fn settle_unattended(core: &Core, agent: &ProviderId) -> Result<Option
 }
 
 /// The due leases of `agent` whose plugin is gone, at most `UNATTENDED_LIMIT`, and the offers
-/// among them the pass cannot read, no longer of the run's lead or with nothing handed over,
-/// which wait for a later pass.
+/// among them the pass cannot read, no longer of the run's lead, with nothing handed over or
+/// failing to read, which wait for a later pass.
 fn unattended(
     db: &Connection,
     agent: &ProviderId,
@@ -137,30 +146,42 @@ fn unattended(
             fence: fence.try_into().map_err(|_| Error::Internal)?,
             generation,
         };
-        let run = parse(&run)?;
-        let Some(lead) = crate::sessions::lead_for_run(db, &run)?
-            .filter(|lead| lead.session_key().as_str() == session)
-        else {
-            unreadable.push(offer);
-            continue;
-        };
-        let transcript =
-            crate::transcripts::session::load(db, &Actor::local_operator(), run, parse(&session)?)?;
-        let send = read(db, lead.clone(), &offer)?;
-        let (Some(anchor), DeliveryWork::Dispatch { text, .. }) = (send.anchor, send.claim.work)
-        else {
-            unreadable.push(offer);
-            continue;
-        };
-        leases.push(Unattended {
-            offer,
-            lead,
-            session: transcript,
-            anchor,
-            body: text,
-        });
+        match lease(db, &offer, &run, &session) {
+            Ok(Some((lead, session, anchor, body))) => leases.push(Unattended {
+                offer,
+                lead,
+                session,
+                anchor,
+                body,
+            }),
+            Ok(None) | Err(_) => unreadable.push(offer),
+        }
     }
     Ok((leases, unreadable))
+}
+
+/// What the pass reads to settle the lease `offer` of `session` in `run`: the lead, the
+/// transcript, the anchor and the message; `None` when the lease is no longer of the run's lead
+/// or handed nothing over.
+fn lease(
+    db: &Connection,
+    offer: &LeaseOffer,
+    run: &str,
+    session: &str,
+) -> Result<Option<(LeadTarget, TranscriptSession, TranscriptAnchor, MessageBody)>, Error> {
+    let run = parse(run)?;
+    let Some(lead) = crate::sessions::lead_for_run(db, &run)?
+        .filter(|lead| lead.session_key().as_str() == session)
+    else {
+        return Ok(None);
+    };
+    let transcript =
+        crate::transcripts::session::load(db, &Actor::local_operator(), run, parse(session)?)?;
+    let send = read(db, lead.clone(), offer)?;
+    let (Some(anchor), DeliveryWork::Dispatch { text, .. }) = (send.anchor, send.claim.work) else {
+        return Ok(None);
+    };
+    Ok(Some((lead, transcript, anchor, text)))
 }
 
 /// When the next lease of `agent` whose plugin is gone is due.
@@ -189,10 +210,12 @@ fn settle_lease(
     }
     let arrival = match arrival {
         None => return read_later(tx, &offer, now),
-        Some(Arrival::Arrived { input, .. }) => match row_arrival(tx, &lead, input, true)? {
-            Some(arrival) => arrival,
-            None => return read_later(tx, &offer, now),
-        },
+        Some(Arrival::Arrived { input, .. }) => {
+            match row_arrival(tx, &lead, &offer, input, true)? {
+                Some(arrival) => arrival,
+                None => return read_later(tx, &offer, now),
+            }
+        }
         Some(arrival) => arrival,
     };
     let send = read(tx, lead, &offer)?;

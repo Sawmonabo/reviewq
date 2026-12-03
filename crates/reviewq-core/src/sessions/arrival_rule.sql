@@ -5,14 +5,22 @@
 -- foreign keys off and keeps references by name while it does (schema.rs, `rebuilding`).
 
 -- An uncertain message that was sent is read again now, in the turn it landed in when one is
--- known; one never sent is queued again. Its created time is kept, so it keeps its place.
-UPDATE outbox SET claim_kind=NULL, retry_count=0,
+-- known; one never sent is queued again. Its created time is kept, so it keeps its place. One
+-- handed over to an agent that fetches its messages keeps its authorized lease, which it was
+-- handed over under: its claim is the lease's again, past its claim time, so the session's next
+-- offer reads its transcript at once.
+UPDATE outbox SET claim_kind=CASE WHEN EXISTS (SELECT 1 FROM polling_leases c
+        WHERE c.delivery_id=outbox.delivery_id AND c.fence=outbox.fence AND c.state='authorized')
+    THEN 'dispatch' END, retry_count=0,
     due_at_ms=min(due_at_ms, CAST(unixepoch('subsec')*1000 AS INTEGER))
  WHERE delivery_id IN (SELECT message_id FROM messages WHERE state='uncertain');
 UPDATE messages SET state=CASE WHEN EXISTS (SELECT 1 FROM outbox o
-        WHERE o.delivery_id=messages.message_id AND o.sent_fence IS NOT NULL)
+        WHERE o.delivery_id=messages.message_id AND (o.sent_fence IS NOT NULL OR o.claim_kind='dispatch'))
     THEN 'dispatching' ELSE 'queued' END
  WHERE state='uncertain';
+-- A lease whose message was queued again hands nothing over any more.
+UPDATE polling_leases SET state='dropped'
+ WHERE state='authorized' AND delivery_id IN (SELECT message_id FROM messages WHERE state='queued');
 -- The two values that kept a message waiting for its first look or marked a steered automatic
 -- send; the row settles by the rule.
 UPDATE messages SET outcome_detail=NULL
@@ -111,7 +119,16 @@ CREATE TABLE outbox_arrival (
     -- agent's reply named.
     turn_id TEXT,
     -- The agent's server process that held the written request, as the agent names it.
-    server_process TEXT CHECK (length(CAST(server_process AS BLOB)) BETWEEN 1 AND 256)
+    server_process TEXT CHECK (length(CAST(server_process AS BLOB)) BETWEEN 1 AND 256),
+    -- What a read of the written message hands the next one: the agent's error reply, its code
+    -- and its data as JSON, and how far the search of the agent's record got, in the agent's
+    -- own terms. Each new send starts them afresh.
+    reply_code INTEGER,
+    reply_data TEXT,
+    read_head TEXT CHECK (length(CAST(read_head AS BLOB)) BETWEEN 1 AND 2048),
+    read_cursor TEXT CHECK (length(CAST(read_cursor AS BLOB)) BETWEEN 1 AND 2048),
+    read_complete INTEGER NOT NULL DEFAULT 0 CHECK (read_complete IN (0, 1)),
+    CHECK (reply_data IS NULL OR reply_code IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
 INSERT INTO outbox_arrival (delivery_id, fence, claim_kind, due_at_ms, retry_count, sent_fence, turn_id)
@@ -199,3 +216,9 @@ ALTER TABLE agent_questions_arrival RENAME TO agent_questions;
 
 CREATE INDEX agent_question_pending ON agent_questions(run_id, occurred_at_ms DESC, session_key)
     WHERE state='pending';
+
+-- The prompts the session's plugin reported, each with its turn, while the lease was
+-- authorized: a JSON array of [item, turn] pairs, so the turn of the lease's own prompt stays
+-- known after the person's later prompt.
+ALTER TABLE polling_leases ADD COLUMN prompt_turns TEXT
+    CHECK (prompt_turns IS NULL OR json_valid(prompt_turns));

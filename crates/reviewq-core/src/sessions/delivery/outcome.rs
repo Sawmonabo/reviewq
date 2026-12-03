@@ -9,14 +9,14 @@ use rusqlite::{ErrorCode, params};
 
 use super::{
     ClaimKind, Delivery, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,
-    INPUT_OBSERVATION_MS, emit_delivery, matching_claim,
+    HELD, INPUT_OBSERVATION_MS, emit_delivery, matching_claim,
 };
 use crate::Error;
 use crate::actions::apply_retry_delivery;
 use crate::followups::apply_batch_delivery;
 use crate::providers::agents::identity::LeadTarget;
 use crate::queue;
-use crate::sessions::arrival::{Arrival, ArrivedInput, NoProofCause};
+use crate::sessions::arrival::{Arrival, ArrivedInput, NextRead, NoProofCause};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness::{self, MessageReadiness, ReadinessBinding};
 use crate::sessions::recovery;
@@ -51,10 +51,12 @@ enum Unsettled {
 enum Row {
     Delete,
     /// Read again at the pace `paced` gives, with the turn whose end decides it when one became
-    /// known. `replied` when the agent's success reply just came, which starts the first look.
+    /// known, and what the read hands the next one when it says. `replied` when the agent's
+    /// success reply just came, which starts the first look.
     Keep {
         turn: Option<TurnId>,
         replied: bool,
+        next: Option<NextRead>,
     },
     /// Back in line to be sent again.
     Requeue,
@@ -168,8 +170,7 @@ fn record_delivery_outcome(
     let terminal_answer = matches!(observation, DeliveryObservation::QuestionAlreadyAnswered);
     let sent = matches!(stored.receipt.outcome, DeliveryOutcome::Dispatching);
     let watched = stored.watched;
-    // What the message becomes, what becomes of its outbox row, and what moves its owner on: a
-    // refusal at once, a message rejected without proof only at its watch's end.
+    // What the message becomes, what becomes of its outbox row, and what moves its owner on.
     let (outcome, row, settled) = match observation {
         DeliveryObservation::NotSubmitted if matches!(authority, Authority::LeaseDrop) => {
             (DeliveryOutcome::Queued, Row::Requeue, None)
@@ -197,54 +198,10 @@ fn record_delivery_outcome(
             )
         }
         DeliveryObservation::QuestionAlreadyAnswered => return Err(Error::Conflict),
-        DeliveryObservation::Arrival(arrival) => match arrival {
-            Arrival::Arrived { input, .. } if sent || watched => (
-                DeliveryOutcome::Started(input),
-                Row::Delete,
-                Some(Unsettled::Started),
-            ),
-            Arrival::Retry { .. } if sent => (DeliveryOutcome::Queued, Row::Requeue, None),
-            Arrival::Refused { .. } if sent => (
-                DeliveryOutcome::Rejected,
-                Row::Delete,
-                Some(Unsettled::Refused),
-            ),
-            // The watch ends with the server that held the request: nothing can show it later.
-            Arrival::Refused { .. }
-            | Arrival::NoProof {
-                cause: NoProofCause::ServerGone,
-                ..
-            } if sent || watched => (
-                DeliveryOutcome::Rejected,
-                Row::Delete,
-                Some(Unsettled::Unproved),
-            ),
-            Arrival::NoProof { .. } if sent || watched => (
-                DeliveryOutcome::Rejected,
-                Row::Keep {
-                    turn: None,
-                    replied: false,
-                },
-                None,
-            ),
-            Arrival::Pending { turn } if sent => (
-                DeliveryOutcome::Dispatching,
-                Row::Keep {
-                    turn,
-                    replied: kind == ClaimKind::Dispatch,
-                },
-                None,
-            ),
-            Arrival::Pending { .. } if watched => (
-                DeliveryOutcome::Rejected,
-                Row::Keep {
-                    turn: None,
-                    replied: false,
-                },
-                None,
-            ),
-            _ => return Err(Error::Conflict),
-        },
+        DeliveryObservation::Arrival(arrival) => decide(arrival, None, sent, watched, kind)?,
+        DeliveryObservation::Read(arrival, next) => {
+            decide(arrival, Some(*next), sent, watched, kind)?
+        }
     };
     let replied = matches!(row, Row::Keep { replied: true, .. });
     let state = outcome.state().as_str();
@@ -266,7 +223,9 @@ fn record_delivery_outcome(
         let changed = tx
             .execute(
                 "UPDATE messages SET state=?2, updated_at_ms=?3, agent_turn_id=?4, agent_input_id=?5,
-                    outcome_detail=CASE WHEN ?2=?6 THEN outcome_detail END
+                    outcome_detail=CASE
+                        WHEN ?2<>?6 AND (?2='started' OR outcome_detail=?7) THEN NULL
+                        ELSE outcome_detail END
                  WHERE message_id=?1 AND state=?6",
                 params![
                     claim.delivery_id.as_str(),
@@ -274,7 +233,8 @@ fn record_delivery_outcome(
                     timestamp,
                     turn,
                     item,
-                    prior
+                    prior,
+                    HELD
                 ],
             )
             .map_err(|error| {
@@ -304,9 +264,14 @@ fn record_delivery_outcome(
                 now.saturating_add(1_000_i64 << (count - 1)),
                 count,
                 None,
+                None,
             )?;
         }
-        Row::Keep { turn, replied } => {
+        Row::Keep {
+            turn,
+            replied,
+            next,
+        } => {
             let (count, due) = if replied {
                 (0, now)
             } else if matches!(outcome, DeliveryOutcome::Dispatching)
@@ -323,7 +288,7 @@ fn record_delivery_outcome(
                 let count = stored.retry_count.saturating_add(1).min(7);
                 (count, now.saturating_add(1_000_i64 << (count - 1)))
             };
-            update_row(tx, &claim, due, count, turn.as_ref())?;
+            update_row(tx, &claim, due, count, turn.as_ref(), next.as_ref())?;
         }
     }
     let settled = settled.map(|settled| match (settled, &outcome) {
@@ -340,22 +305,105 @@ fn record_delivery_outcome(
     Ok(stored.receipt)
 }
 
-/// Clears the claim of the message's outbox row and sets when it is due next.
+/// What a written message becomes by the arrival rule's result, what becomes of its outbox row
+/// and what moves its owner on: a refusal at once, a message rejected without proof only at its
+/// watch's end, which comes with the server that held the request or with a conversation that
+/// is not where the message was sent. `next` is what a read hands the next one, kept with the
+/// row.
+fn decide(
+    arrival: Arrival,
+    next: Option<NextRead>,
+    sent: bool,
+    watched: bool,
+    kind: ClaimKind,
+) -> Result<(DeliveryOutcome, Row, Option<Unsettled>), Error> {
+    Ok(match arrival {
+        Arrival::Arrived { input, .. } if sent || watched => (
+            DeliveryOutcome::Started(input),
+            Row::Delete,
+            Some(Unsettled::Started),
+        ),
+        Arrival::Retry { .. } if sent => (DeliveryOutcome::Queued, Row::Requeue, None),
+        Arrival::Refused { .. } if sent => (
+            DeliveryOutcome::Rejected,
+            Row::Delete,
+            Some(Unsettled::Refused),
+        ),
+        Arrival::Refused { .. }
+        | Arrival::NoProof {
+            cause: NoProofCause::ServerGone | NoProofCause::UnknownConversation,
+            ..
+        } if sent || watched => (
+            DeliveryOutcome::Rejected,
+            Row::Delete,
+            Some(Unsettled::Unproved),
+        ),
+        Arrival::NoProof { .. } if sent || watched => (
+            DeliveryOutcome::Rejected,
+            Row::Keep {
+                turn: None,
+                replied: false,
+                next,
+            },
+            None,
+        ),
+        Arrival::Pending { turn } if sent => (
+            DeliveryOutcome::Dispatching,
+            Row::Keep {
+                turn,
+                replied: kind == ClaimKind::Dispatch,
+                next,
+            },
+            None,
+        ),
+        Arrival::Pending { .. } if watched => (
+            DeliveryOutcome::Rejected,
+            Row::Keep {
+                turn: None,
+                replied: false,
+                next,
+            },
+            None,
+        ),
+        _ => return Err(Error::Conflict),
+    })
+}
+
+/// Clears the claim of the message's outbox row and sets when it is due next, keeping what a
+/// read hands the next one when it says.
 fn update_row(
     tx: &WriteTransaction<'_>,
     claim: &DeliveryClaim,
     due_at_ms: i64,
     retry_count: u8,
     turn: Option<&TurnId>,
+    next: Option<&NextRead>,
 ) -> Result<(), Error> {
+    let reply = next.and_then(|next| next.reply.as_ref());
+    let data = reply
+        .and_then(|reply| reply.data.as_ref())
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| Error::Internal)?;
     tx.execute(
-        "UPDATE outbox SET claim_kind=NULL,due_at_ms=?2,retry_count=?3,turn_id=coalesce(?4,turn_id)
+        "UPDATE outbox SET claim_kind=NULL,due_at_ms=?2,retry_count=?3,turn_id=coalesce(?4,turn_id),
+            reply_code=CASE WHEN ?5 THEN ?6 ELSE reply_code END,
+            reply_data=CASE WHEN ?5 THEN ?7 ELSE reply_data END,
+            read_head=CASE WHEN ?5 THEN ?8 ELSE read_head END,
+            read_cursor=CASE WHEN ?5 THEN ?9 ELSE read_cursor END,
+            read_complete=CASE WHEN ?5 THEN ?10 ELSE read_complete END
          WHERE delivery_id=?1",
         params![
             claim.delivery_id.as_str(),
             due_at_ms,
             retry_count,
-            turn.map(TurnId::as_str)
+            turn.map(TurnId::as_str),
+            next.is_some(),
+            reply.map(|reply| reply.code),
+            data,
+            next.and_then(|next| next.head.as_deref()),
+            next.and_then(|next| next.cursor.as_deref()),
+            next.is_some_and(|next| next.complete)
         ],
     )?;
     Ok(())

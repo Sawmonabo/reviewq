@@ -21,9 +21,9 @@ use crate::providers::claude::plugin_sessions;
 use crate::providers::claude::provider::ClaudeChild;
 
 /// A held message offered to one generation of the plugin, as the heartbeat answers it and
-/// the plugin names it back.
+/// the plugin names it back. A plugin of any version is read: only these fields are taken.
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Offer {
     delivery_id: String,
     fence: u64,
@@ -73,7 +73,7 @@ struct Settings {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct DeliveryHook {
     context: ClaudeCommand,
     offer: Offer,
@@ -175,8 +175,11 @@ impl Hook {
     }
 }
 
+/// How the plugin's send of an offer ended. Any other kind, such as the `uncertain` an earlier
+/// plugin still loaded in a session reports, says nothing: ReviewQ's own read of the
+/// transcript settles that offer.
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum Outcome {
     Deferred,
     Dropped,
@@ -187,6 +190,8 @@ enum Outcome {
         #[serde(rename = "turnId")]
         turn_id: String,
     },
+    #[serde(other)]
+    Unreported,
 }
 
 /// The plugin's check before it hands the offered message over: the message, its report
@@ -306,6 +311,7 @@ pub(super) async fn hook(
     routes.proof.require(headers, lead.session_key()).await?;
     let offer = command.offer.checked()?;
     let replay = match &command.outcome {
+        Outcome::Unreported => return reply(&()),
         Outcome::Deferred => LeaseAck::Deferred,
         Outcome::Dropped => LeaseAck::Dropped,
         Outcome::Started {
@@ -326,6 +332,7 @@ pub(super) async fn hook(
         return reply(&());
     }
     let result = match command.outcome {
+        Outcome::Unreported => return reply(&()),
         Outcome::Deferred => LeaseOutcome::Deferred,
         Outcome::Dropped => LeaseOutcome::Dropped,
         Outcome::Started {
@@ -395,3 +402,6 @@ fn child_label(value: Option<String>, max: usize) -> Option<String> {
     (value.len() <= max && !value.trim().is_empty() && !value.chars().any(char::is_control))
         .then_some(value)
 }
+
+#[cfg(test)]
+mod tests;

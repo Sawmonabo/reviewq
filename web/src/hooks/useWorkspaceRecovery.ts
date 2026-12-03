@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useRef } from "react";
 
 export type WorkspaceIssue = {
-  readonly kind: "read" | "sync" | "receipt";
+  readonly kind: "read" | "sync";
   readonly label: string;
   readonly confirmedAt?: number | string | undefined;
   readonly message?: string | undefined;

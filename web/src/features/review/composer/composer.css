@@ -36,9 +36,6 @@
 .composer textarea::placeholder {
   color: var(--muted);
 }
-.composer-status {
-  font-size: 12px;
-}
 .composer-bottom {
   display: flex;
   align-items: center;

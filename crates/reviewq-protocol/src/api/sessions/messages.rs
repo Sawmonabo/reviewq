@@ -27,6 +27,7 @@ pub struct MessageHistoryItem {
     pub submission_id: SubmissionId,
     pub purpose: RecordedPurpose,
     pub state: DeliveryState,
+    pub outcome_detail: Option<String>,
     /// A message still being delivered to an agent that fetches its messages, past the time its
     /// hand-over was due: the transcript draws it from then on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

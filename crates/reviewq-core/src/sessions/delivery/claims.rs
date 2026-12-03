@@ -118,7 +118,7 @@ pub(in crate::sessions) fn claim(
                     watching: delivery.watched,
                     latest_only: expected == DeliveryState::Dispatching
                         && time < first_look_end(&delivery),
-                    reply: None,
+                    next: delivery.next.clone(),
                 }),
             )
         }

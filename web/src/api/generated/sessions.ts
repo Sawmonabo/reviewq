@@ -330,6 +330,7 @@ export interface MessageHistoryItem {
    */
   held?: boolean;
   messageId: ResourceId;
+  outcomeDetail: string | null;
   purpose: RecordedPurpose;
   serviceAdmitted: boolean;
   state: DeliveryState;

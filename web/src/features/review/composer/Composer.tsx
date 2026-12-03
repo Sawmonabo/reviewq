@@ -23,14 +23,20 @@ type Props = {
   readonly targetLabel: string;
   readonly targetTitle?: string;
   readonly draftLabel?: string;
-  readonly send?: (text: string, submissionId: string) => Promise<DeliveryReceipt>;
-  readonly onAccepted?: () => void;
+  /** What goes with the text, read when it is sent and kept with it until the service has it. */
+  readonly attachment?: string;
+  readonly send?: (
+    text: string,
+    submissionId: string,
+    attachment: string,
+  ) => Promise<DeliveryReceipt>;
+  readonly onAccepted?: (attachment: string) => void;
   readonly disabled?: boolean;
   readonly deliveryPending?: boolean | undefined;
 };
 type ComposerStatus = { readonly busy: boolean; readonly failure: string | undefined };
 /** A submission the service has not admitted yet, kept in the tab's session storage. */
-type Unsent = { readonly text: string; readonly submissionId: string };
+type Unsent = { readonly text: string; readonly submissionId: string; readonly attachment: string };
 
 const MAX_MESSAGE = 12_000;
 const RECEIPT_TIMEOUT_MS = 10_000;
@@ -52,6 +58,7 @@ function MessageComposer({
   targetLabel,
   targetTitle,
   draftLabel = label,
+  attachment = "",
   send,
   onAccepted,
   disabled = false,
@@ -81,10 +88,10 @@ function MessageComposer({
     },
     observing ? [{ kind: "session", id: target.sessionKey }] : [],
   );
-  // A message this tab kept unsent before a reload is sent again under the same ID. A composer
-  // with a `send` of its own builds its request from what the reload lost, so it keeps none.
+  // A message this tab kept unsent before a reload is sent again under the same ID, with what
+  // went with it.
   useEffect(() => {
-    const unsent = send ? undefined : savedUnsent(draftKey);
+    const unsent = savedUnsent(draftKey);
     if (unsent && !managed.get(draftKey)) void deliver(unsent);
     // Read once, when the composer of this draft opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -117,12 +124,12 @@ function MessageComposer({
    * good ends it with its reason.
    */
   async function deliver(unsent: Unsent) {
-    const { text: captured, submissionId } = unsent;
-    if (!send) saveValue(unsentKey(draftKey), unsent);
+    const { text: captured, submissionId, attachment: attached } = unsent;
+    saveValue(unsentKey(draftKey), unsent);
     const attempt = {
       kind: "sending",
       submissionId,
-      ...(onAccepted ? { accepted: onAccepted } : {}),
+      ...(onAccepted ? { accepted: () => onAccepted(attached) } : {}),
     } as const;
     managed.sent(draftKey, attempt);
     setStatus(started);
@@ -130,7 +137,7 @@ function MessageComposer({
       for (let delay = FIRST_RESEND_MS; ; delay = Math.min(delay * 2, LAST_RESEND_MS)) {
         if (managed.get(draftKey) !== attempt) return;
         try {
-          const receipt = await (send?.(captured, submissionId) ??
+          const receipt = await (send?.(captured, submissionId, attached) ??
             sendMessage(target, { text: captured, submissionId }));
           removeValue(unsentKey(draftKey));
           finish(receipt);
@@ -155,7 +162,7 @@ function MessageComposer({
     if (!available || managed.get(draftKey)) return;
     const captured = store.freeze(draftKey);
     if (!captured) return;
-    void deliver({ text: captured.text, submissionId: crypto.randomUUID() });
+    void deliver({ text: captured.text, submissionId: crypto.randomUUID(), attachment });
   }
 
   const sendLabel = "Send to review agent";
@@ -242,9 +249,9 @@ function unsentKey(draftKey: string) {
 function savedUnsent(draftKey: string): Unsent | undefined {
   const value = savedValue(unsentKey(draftKey));
   if (typeof value !== "object" || value === null) return undefined;
-  const { text, submissionId } = value as Record<string, unknown>;
+  const { text, submissionId, attachment } = value as Record<string, unknown>;
   return typeof text === "string" && typeof submissionId === "string"
-    ? { text, submissionId }
+    ? { text, submissionId, attachment: typeof attachment === "string" ? attachment : "" }
     : undefined;
 }
 

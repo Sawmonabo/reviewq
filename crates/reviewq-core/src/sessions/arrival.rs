@@ -147,8 +147,22 @@ pub struct SettleRead {
     pub watching: bool,
     /// Within the first look after the reply: only the latest turn is read.
     pub latest_only: bool,
-    /// The error reply this read follows, read at once.
+    /// What the reads before this one handed on.
+    pub next: NextRead,
+}
+
+/// What a read of a written message hands the next read of it: the error reply the reads
+/// follow, and how far its search of the agent's record got, in the agent's own terms. Kept
+/// with the message until it settles; each new send starts it afresh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NextRead {
     pub reply: Option<ErrorReply>,
+    /// The newest part of the record the search covered.
+    pub head: Option<String>,
+    /// Where the search goes on.
+    pub cursor: Option<String>,
+    /// The search reached the start of what it searches.
+    pub complete: bool,
 }
 
 /// What the request facts and the reply give before any read: the arrival for a success reply

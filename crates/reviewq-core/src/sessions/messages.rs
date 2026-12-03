@@ -178,6 +178,7 @@ pub struct RecordedMessage {
     pub submission_id: SubmissionId,
     pub purpose: RecordedPurpose,
     pub state: DeliveryState,
+    pub outcome_detail: Option<String>,
     /// Still being delivered to an agent that fetches its messages, past its claim time.
     pub held: bool,
     pub followup_batch_id: Option<String>,
@@ -480,8 +481,8 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         || attachment.quote.is_some();
     let purpose: RecordedPurpose = text(row, 2)?.parse().map_err(|_| Error::Internal)?;
     let state: DeliveryState = text(row, 3)?.parse().map_err(|_| Error::Internal)?;
-    let held = state == DeliveryState::Dispatching
-        && row.get::<_, Option<String>>(15)?.as_deref() == Some(HELD);
+    let detail = row.get::<_, Option<String>>(15)?;
+    let held = state == DeliveryState::Dispatching && detail.as_deref() == Some(HELD);
     Ok(RecordedMessage {
         position: MessagePosition {
             created_at_ms: row.get(13)?,
@@ -496,6 +497,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         agent_turn_id: parsed_optional(row, 10)?,
         agent_input_id: parsed_optional(row, 11)?,
         service_admitted: row.get(12)?,
+        outcome_detail: detail.filter(|detail| detail != HELD),
         held,
         followup_batch_id: row.get(16)?,
         updated_at_ms: row.get(14)?,
@@ -528,6 +530,7 @@ fn project_message(
         submission_id: value.submission_id.clone(),
         purpose: value.purpose,
         state: value.state,
+        outcome_detail: value.outcome_detail,
         held: value.held,
         followup_batch_id: value
             .followup_batch_id

@@ -8,7 +8,7 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::identity::SessionTarget;
 use crate::retry::until_recorded;
-use crate::sessions::arrival::{self, Dispatched, SettleRead, Written};
+use crate::sessions::arrival::{self, Dispatched, ErrorReply, NextRead, SettleRead, Written};
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::{self, ReadinessBinding, ReadinessRequirements};
 use crate::sessions::{
@@ -156,7 +156,8 @@ pub struct ReplyWait {
 
 impl ReplyWait {
     /// Waits for the reply, or the connection's end, and records what it gives by the arrival
-    /// rule. An error reply is read at once against the agent's record.
+    /// rule. An error reply is read at once against the agent's record, and kept for every
+    /// later read of the message.
     pub async fn settle(self) -> Result<(), Error> {
         let Self {
             core,
@@ -174,6 +175,12 @@ impl ReplyWait {
                     arrival::AgentReply::Error(error) => Some(error),
                     _ => None,
                 };
+                // Kept before the read, so a read after a restart still follows it. The read
+                // carries it too, and its record keeps it, so a failed write here loses nothing
+                // while the service runs.
+                if let Some(error) = &error {
+                    let _ = keep_reply(&core, &claim, error).await;
+                }
                 host.observe(
                     claim.target.clone(),
                     claim.delivery_id.clone(),
@@ -182,7 +189,10 @@ impl ReplyWait {
                         server: written.server,
                         watching: false,
                         latest_only: false,
-                        reply: error,
+                        next: NextRead {
+                            reply: error,
+                            ..NextRead::default()
+                        },
                     },
                 )
                 .await
@@ -445,6 +455,26 @@ pub async fn deliver_one(
         }
     };
     record(core, claim, result).await
+}
+
+/// Keeps the error reply `reply` with `claim`'s message while the claim holds it.
+async fn keep_reply(core: &Core, claim: &DeliveryClaim, reply: &ErrorReply) -> Result<(), Error> {
+    let data = reply
+        .data
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| Error::Internal)?;
+    let (id, fence, code) = (claim.delivery_id.clone(), claim.fence, reply.code);
+    core.store()
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE outbox SET reply_code=?3, reply_data=?4 WHERE delivery_id=?1 AND fence=?2",
+                rusqlite::params![id.as_str(), fence.as_sqlite_integer(), code, data],
+            )?;
+            Ok::<_, Error>(())
+        })
+        .await
 }
 
 /// Records `observation` for `claim` beside the service's cut of the attempt, so a

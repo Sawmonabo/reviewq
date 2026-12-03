@@ -1,6 +1,9 @@
 //! A restarted Claude plugin session: unknown after a restart, a permission prompt stored
 //! unbound and when a report binds it, a delivery authorized under its offer's fence, when the
-//! process hosting the session is proven dead, and when a link needs the session's proof.
+//! process hosting the session is proven dead, and when a link needs the session's proof. A
+//! hand-over its plugin did not report, past its claim time: the next offer reads the
+//! transcript, and once the process is gone the pass over such leases ends it, whether or not
+//! the transcript can be read.
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
@@ -18,9 +21,10 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::{
-    MessageBody, SessionActivity, SessionState, TurnResult, lead_for_run,
+    LeaseOffer, MessageBody, SessionActivity, SessionState, TurnResult, lead_for_run,
+    settle_unattended,
 };
-use reviewq_core::transcripts::FilePosition;
+use reviewq_core::transcripts::{FilePosition, TranscriptSession};
 use reviewq_core::{Core, Error, Options};
 use reviewq_utils::fs::AbsolutePath;
 
@@ -152,6 +156,105 @@ async fn a_restarted_plugin_session_is_unknown_until_its_host_is_proven_dead() {
     let late = heartbeat(&store, &lead, late).await;
     assert!(matches!(late, Err(Error::StaleRevision)));
     assert!(ended(&store).await);
+}
+
+/// A hand-over left as an earlier plugin's `uncertain` report leaves it, and as the schema step
+/// converts such a message: authorized, the message being delivered, past its claim time. An
+/// offer to the same plugin reads the transcript, here one that cannot be read, so it is drawn
+/// and read again later, and nothing fails.
+#[tokio::test]
+async fn an_unreported_hand_over_past_its_claim_time_is_read_by_the_next_offer() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
+    let (store, lead, session, _) = handed_over(folder.path()).await;
+    sql(&store, "UPDATE outbox SET due_at_ms=0").await;
+    let offered = store.offer(lead, session, "0".repeat(32)).await.unwrap();
+    assert_eq!(offered, None);
+    let read = "SELECT m.state, m.outcome_detail, o.retry_count, o.due_at_ms>0 FROM messages m
+        JOIN outbox o ON o.delivery_id=m.message_id";
+    let read = store.store().read(move |db| {
+        Ok::<_, Error>(db.query_row(read, [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?)
+    });
+    let shown: (String, Option<String>, i64, bool) = read.await.unwrap();
+    assert_eq!(shown, ("dispatching".into(), Some("held".into()), 1, true));
+}
+
+/// A hand-over whose plugin is gone, past its claim time, with its process gone and its
+/// transcript unreadable, ends rejected without proof, and the pass goes on.
+#[tokio::test]
+async fn a_gone_process_whose_transcript_cannot_be_read_ends_its_hand_over() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
+    let (store, ..) = handed_over(folder.path()).await;
+    sql(
+        &store,
+        "UPDATE outbox SET due_at_ms=0;
+         UPDATE session_presence SET seen_at_ms=1000;
+         UPDATE claude_plugin_sessions SET trust_state='trusted', host_boot='an earlier boot';",
+    )
+    .await;
+    let agent = "claude".parse().unwrap();
+    settle_unattended(&store, &agent).await.unwrap();
+    let read = store.store().read(|db| {
+        Ok::<_, Error>(db.query_row("SELECT state FROM messages", [], |row| row.get(0))?)
+    });
+    let state: String = read.await.unwrap();
+    assert_eq!(state, "rejected");
+}
+
+/// A store with the Claude lead's plugin live and idle in generation zero, and one message
+/// handed over to it under an authorized lease.
+async fn handed_over(
+    folder: &std::path::Path,
+) -> (Core, LeadTarget, TranscriptSession, LeaseOffer) {
+    let store = open(folder.join("reviewq.sqlite3")).await;
+    let presence = "INSERT INTO session_presence(session_key,generation,sequence,seen_at_ms,
+        turn_id) VALUES('claude:lead',printf('%032d',0),1,1000,'turn-1');
+        INSERT INTO claude_plugin_sessions(session_key,latest_prompt_manual,proof_sha256)
+        VALUES('claude:lead',0,zeroblob(32))";
+    sql(&store, presence).await;
+    let lead = store
+        .store()
+        .read(|db| Ok::<_, Error>(lead_for_run(db, &"run".parse().unwrap())?.unwrap()));
+    let lead = lead.await.unwrap();
+    let zero = "0".repeat(32);
+    let idle = report(&zero, 2, SessionState::Idle, "turn-1");
+    heartbeat(&store, &lead, idle).await.unwrap();
+    let sessions = store.sessions();
+    let sent = sessions.send_to_lead(
+        Actor::local_operator(),
+        "run".parse().unwrap(),
+        None,
+        "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        MessageBody::new("hello").unwrap(),
+        None,
+    );
+    sent.await.unwrap();
+    let key = lead.session_key().clone();
+    let session = store.store().read(move |db| {
+        reviewq_core::transcripts::session::load(
+            db,
+            &Actor::local_operator(),
+            "run".parse().unwrap(),
+            key,
+        )
+    });
+    let session = session.await.unwrap();
+    let offer = store.offer(lead.clone(), session.clone(), zero);
+    let offer = offer.await.unwrap().unwrap();
+    let anchor = TranscriptAnchor {
+        source_generation: "a".repeat(64),
+        file: FilePosition {
+            offset: 7,
+            high_water: 7,
+            witness: [0; 32],
+        },
+    };
+    let authorized = store.authorize_lease(lead.clone(), offer.clone(), anchor, None);
+    authorized.await.unwrap();
+    (store, lead, session, offer)
 }
 
 /// Opens the store with every agent absent and, on a fresh database, registers one Claude

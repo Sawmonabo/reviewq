@@ -32,34 +32,21 @@ export function useWorkspaceConnection() {
       });
     };
   }, []);
-  const pending = [...entries.values()];
-  const issues = pending.filter((issue) => issue.kind !== "receipt");
+  const issues = [...entries.values()];
   const interrupted = status.state === "reconnecting";
   const hasWarning = interrupted || issues.length > 0;
   const outage = interrupted || issues.some((issue) => issue.kind === "read");
   const recovery = useMemo(() => ({ register, outage }), [register, outage]);
   const canRetry = interrupted || issues.some((issue) => issue.retry);
-  const hasRetryableReads = pending.some((issue) => issue.kind !== "sync" && issue.retry);
+  const hasRetryableReads = issues.some((issue) => issue.kind !== "sync" && issue.retry);
   const retryReads = useEffectEvent(() => {
     for (const issue of entries.values()) {
       if (issue.kind !== "sync") issue.retry?.();
     }
   });
-  const retryReceipts = useEffectEvent(() => {
-    for (const issue of entries.values()) {
-      if (issue.kind === "receipt") issue.retry?.();
-    }
-  });
   if (!hasWarning && delayedWarning) setDelayedWarning(false);
 
-  useEffect(
-    () =>
-      startWorkspaceEvents((next) => {
-        setStatus(next);
-        if (next.state === "ready") retryReceipts();
-      }),
-    [],
-  );
+  useEffect(() => startWorkspaceEvents(setStatus), []);
   useEffect(() => {
     if (!hasWarning) return;
     const timer = window.setTimeout(() => setDelayedWarning(true), WARNING_DELAY_MS);
