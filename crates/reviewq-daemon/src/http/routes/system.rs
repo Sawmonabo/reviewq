@@ -16,12 +16,10 @@ use axum::routing::{MethodRouter, any_service, get, post};
 use axum::{Json, Router};
 use futures_util::future::BoxFuture;
 use percent_encoding::percent_decode_str;
-use reviewq_core::system::{self, SystemRefusal};
 use reviewq_core::{Core, Error};
 use reviewq_protocol::api::system::{self as dto, SystemMode};
 use reviewq_protocol::providers::ProviderLists;
 use reviewq_protocol::reply::Success;
-use reviewq_protocol::timestamp::Timestamp;
 use serde::de::DeserializeOwned;
 use tower_http::services::ServeDir;
 
@@ -30,7 +28,7 @@ use crate::http::error::ApiError;
 use crate::http::extract::{ApiBytes, BrowserRead, BrowserWrite};
 use crate::http::reply::success;
 use crate::http::{INSTALLED_OFF, PROVIDER_LISTS_ELEMENT};
-use crate::system::System;
+use crate::system::{System, SystemRefusal};
 
 /// What the installed service swaps the stopped page's installed marker for.
 const INSTALLED_ON: &str = "data-installed=\"on\"";
@@ -57,32 +55,19 @@ async fn facts(
     BrowserRead(actor): BrowserRead,
 ) -> Result<Json<dto::SystemFactsResponse>, ApiError> {
     let controls = port(&entry)?;
+    let system = entry.core.system();
     // A source that cannot load, such as one with a broken saved token, leaves only the
     // last refresh unknown, so Quit and Uninstall stay on the page.
-    let sync = async {
-        let active = entry.core.settings().connections().await.ok()?;
-        entry
-            .core
-            .queue()
-            .refresh_sync(actor, active.revision)
-            .await
-            .ok()
-    };
-    let (facts, sync) = tokio::join!(controls.facts(), sync);
+    let (facts, sync) = tokio::join!(controls.facts(), system.last_refresh(actor));
     let facts = facts?;
-    let (last_refresh_at, cursor) = match sync {
-        Some(sync) => (
-            sync.value
-                .last_success_at_ms
-                .and_then(Timestamp::from_unix_milliseconds),
-            sync.cursor,
-        ),
+    let (last_refresh, cursor) = match sync {
+        Some(sync) => sync,
         None => (None, entry.committed()?),
     };
-    let data = system::facts(
+    let data = system.facts(
         controls.mode(),
         facts,
-        last_refresh_at,
+        last_refresh,
         entry.auth.origin.clone(),
     )?;
     Ok(Json(success(data, cursor)?))

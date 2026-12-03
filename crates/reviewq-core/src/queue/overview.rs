@@ -6,7 +6,7 @@ use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::item::{ITEM_COLUMNS, ITEM_FROM, QueueItem, queue_item};
-use super::reviews::allow_review;
+use super::reviews::allowed;
 use super::{PageContext, focus, page_context};
 use crate::Error;
 use crate::actor::Actor;
@@ -57,7 +57,7 @@ pub(super) fn overview(
 ) -> Result<ReviewOverview, Error> {
     let access = scope(connection, &actor)?;
     let identity = super::identity(connection, &review_id)?;
-    allow_review(connection, access, &review_id, &identity)?;
+    allowed(connection, access, &review_id, &identity)?;
     let context = page_context(
         connection,
         &actor,

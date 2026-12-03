@@ -76,7 +76,10 @@ pub(crate) fn configured(connection: &Connection, identity: &MrIdentity) -> Resu
         .is_some())
 }
 
-pub(crate) fn allow_review(
+/// Refuses with `NotFound` a review that `scope` does not reach. The local operator reaches a
+/// retained review, or one found in a configured project; an agent reaches a retained or found
+/// review in a configured project; an agent session reaches only its own review.
+pub(crate) fn allowed(
     connection: &Connection,
     scope: ReadScope,
     id: &ReviewId,

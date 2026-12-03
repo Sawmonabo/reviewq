@@ -8,7 +8,7 @@ use reviewq_protocol::ids::numbers::{EventCursor, Revision};
 use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::reviews::allow_review;
+use super::reviews::allowed;
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
@@ -52,7 +52,7 @@ pub(crate) async fn invalidate_discussions(
                 && (change == DiscussionInvalidation::Changed || denied != current.denied)
             {
                 let identity = super::identity(tx, &review)?;
-                allow_review(tx, scope(tx, &Actor::local_operator())?, &review, &identity)?;
+                allowed(tx, scope(tx, &Actor::local_operator())?, &review, &identity)?;
                 let denied = if change == DiscussionInvalidation::Changed {
                     current.denied
                 } else {

@@ -53,6 +53,67 @@ pub struct QueuePage {
 pub type QueuePageResponse = Success<QueuePage>;
 
 labelled!(
+    /// Which sprints the queue page lists: the query's `sprint`.
+    SprintMode {
+        Active => "active",
+        Any => "any",
+        None => "none",
+        Selected => "selected",
+    }
+);
+
+labelled!(
+    /// Whose merge requests the queue page lists: the query's `ownership`.
+    Ownership {
+        Others => "others",
+        Mine => "mine",
+        All => "all",
+    }
+);
+
+labelled!(
+    /// Which merge requests of the queue the page lists: the query's `state`.
+    QueuePhase {
+        AllOpen => "all_open",
+        NeedsReview => "needs_review",
+        Followup => "followup",
+        WaitingAuthor => "waiting_author",
+        Reviewed => "reviewed",
+        Archive => "archive",
+    }
+);
+
+labelled!(
+    /// How the queue page is ordered: the query's `sort`.
+    QueueOrder {
+        Recent => "recent",
+        Oldest => "oldest",
+        Author => "author",
+        Ticket => "ticket",
+    }
+);
+
+/// The queue page's query, as the route reads it from the address.
+pub struct QueueRequest {
+    /// `scope=none`: the page lists nothing the scope would.
+    pub empty_scope: bool,
+    pub board_ids: Vec<BoardId>,
+    pub project_ids: Vec<ProjectId>,
+    pub sprint: SprintMode,
+    pub sprint_pairs: Vec<sprints::SprintPair>,
+    pub ownership: Ownership,
+    pub author_id: Option<UserId>,
+    pub state: QueuePhase,
+    pub hide_reviewed: bool,
+    pub hide_in_progress: bool,
+    /// The search text as the address gives it.
+    pub q: String,
+    pub sort: QueueOrder,
+    pub limit: u16,
+    pub cursor: Option<String>,
+}
+
+labelled!(
     RefreshState {
         Running => "running",
         Succeeded => "succeeded",

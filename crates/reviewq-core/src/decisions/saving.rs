@@ -221,7 +221,7 @@ fn authorized(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<MrIde
     }
     let access = crate::sessions::scope(db, actor)?;
     let identity = queue::identity(db, review)?;
-    queue::allow_review(db, access, review, &identity)?;
+    queue::allowed(db, access, review, &identity)?;
     Ok(identity)
 }
 

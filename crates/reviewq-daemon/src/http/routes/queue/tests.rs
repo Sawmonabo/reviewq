@@ -49,7 +49,7 @@ fn odd_id_texts_are_refused_where_they_were() {
         let value = url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
         let query = super::parse_queue_query(ids, &format!("boardId={value}"))
             .ok()
-            .map(|(filter, _, _)| filter.boards[0].to_string());
+            .map(|request| request.board_ids[0].to_string());
         let pair = serde_json::from_value::<LoadSprintsRequest>(json!({
             "expectedRevision": "1",
             "pairs": [{"boardId": text, "sprintId": "5"}],

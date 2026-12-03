@@ -15,12 +15,14 @@ use reviewq_protocol::ids::{
 use reviewq_protocol::labelled;
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_store::Schema;
+use reviewq_utils::text::bounded_line;
 use rusqlite::{Connection, Row};
 
 pub(crate) use frontier::{capture_frontier, mark_handled};
 
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::queue::resolve::{ResolvedReview, resolve};
 use crate::rows::{parse, stored};
 use crate::{Core, Error};
 use checkpoints::Checkpoints;
@@ -28,6 +30,9 @@ use checkpoints::Checkpoints;
 mod checkpoints;
 mod frontier;
 mod saving;
+
+/// Longest review target a terminal decision names, in bytes.
+const MAX_TARGET_BYTES: usize = 2048;
 
 labelled!(
     /// The save a replay receipt records.
@@ -95,36 +100,58 @@ impl Decisions<'_> {
         .await
     }
 
-    /// Saves one decision against the live merge request, as the API sends the result.
-    pub async fn execute(
+    /// Saves a disposition from the terminal, from the control route's body, for the review its
+    /// target names. A repeat of a saved request answers the saved result at once; otherwise the
+    /// target is resolved and both expected revisions come from the review's page read.
+    pub async fn save_terminal(
         &self,
         actor: Actor,
-        request: DecisionRequest,
+        request: dto::TerminalDecision,
     ) -> Result<Snapshot<dto::DecisionResult>, Error> {
-        let source = self.core.settings().connections().await?.reader;
-        let stored = saving::decide(
-            self.core,
-            source
-                .as_ref()
-                .map(|connection| connection.reviews.as_ref()),
+        if !bounded_line(&request.target, MAX_TARGET_BYTES) {
+            return Err(Error::InvalidRequest);
+        }
+        let dto::TerminalDecision {
+            target,
+            submission_id: submission,
+            source_sha,
+            disposition,
+        } = request;
+        let replay = TerminalDecision {
+            target: target.clone(),
+            submission: submission.clone(),
+            source_sha: source_sha.clone(),
+            disposition,
+        };
+        if let Some(previous) = saving::terminal_replay(self.core, actor.clone(), replay).await? {
+            return Ok(Snapshot {
+                value: project_result(previous.value)?,
+                cursor: previous.cursor,
+            });
+        }
+        let review = match resolve(self.core, &actor, &target).await? {
+            ResolvedReview::Review(id, _) => id,
+            ResolvedReview::Alternatives(_) => return Err(Error::Conflict),
+        };
+        let page = self
+            .core
+            .queue()
+            .overview(actor.clone(), review.clone(), None, 1)
+            .await?;
+        self.execute(
             actor,
-            request,
+            DecisionRequest {
+                review,
+                submission,
+                source_sha,
+                disposition: Some(disposition),
+                checkpoint_id: None,
+                terminal_target: Some(target),
+                expected_revision: page.value.item.decision.revision,
+                expected_settings: page.value.settings_revision,
+            },
         )
-        .await?;
-        Ok(Snapshot {
-            value: project_result(stored.value)?,
-            cursor: stored.cursor,
-        })
-    }
-
-    /// The stored result of a terminal decision sent again with the same submission and content;
-    /// `None` when it was not saved before.
-    pub async fn terminal_decision_replay(
-        &self,
-        actor: Actor,
-        input: TerminalDecision,
-    ) -> Result<Option<Snapshot<DecisionResult>>, Error> {
-        saving::terminal_replay(self.core, actor, input).await
+        .await
     }
 
     /// Keeps what the review page showed for a later checkpoint save by the same actor on the
@@ -147,6 +174,28 @@ impl Decisions<'_> {
             .map_err(|_| Error::Internal)?
             .remember(id.clone(), actor, review, settings, frontier)?;
         CheckpointId::new(&id).map_err(|_| Error::Internal)
+    }
+
+    /// Saves one decision against the live merge request, as the API sends the result.
+    async fn execute(
+        &self,
+        actor: Actor,
+        request: DecisionRequest,
+    ) -> Result<Snapshot<dto::DecisionResult>, Error> {
+        let source = self.core.settings().connections().await?.reader;
+        let stored = saving::decide(
+            self.core,
+            source
+                .as_ref()
+                .map(|connection| connection.reviews.as_ref()),
+            actor,
+            request,
+        )
+        .await?;
+        Ok(Snapshot {
+            value: project_result(stored.value)?,
+            cursor: stored.cursor,
+        })
     }
 }
 
@@ -217,43 +266,30 @@ pub struct Frontier {
 
 /// One save: a disposition, a checkpoint, or both, against the revisions the page read.
 #[derive(Clone)]
-pub struct DecisionRequest {
-    pub review: ReviewId,
-    pub submission: SubmissionId,
-    pub expected_revision: Revision,
-    pub expected_settings: Revision,
-    pub source_sha: GitSha,
-    pub checkpoint_id: Option<String>,
-    pub disposition: Option<Disposition>,
-    pub terminal_target: Option<String>,
+struct DecisionRequest {
+    review: ReviewId,
+    submission: SubmissionId,
+    expected_revision: Revision,
+    expected_settings: Revision,
+    source_sha: GitSha,
+    checkpoint_id: Option<String>,
+    disposition: Option<Disposition>,
+    terminal_target: Option<String>,
 }
 
 /// A disposition saved from the terminal for the review its target names.
-pub struct TerminalDecision {
-    pub target: String,
-    pub submission: SubmissionId,
-    pub source_sha: GitSha,
-    pub disposition: Disposition,
+struct TerminalDecision {
+    target: String,
+    submission: SubmissionId,
+    source_sha: GitSha,
+    disposition: Disposition,
 }
 
 /// The decision a save left, with the checkpoint it used.
-pub struct DecisionResult {
-    pub review: ReviewId,
-    pub decision: Decision,
-    pub checkpoint_id: Option<String>,
-}
-
-/// A save's result as the API sends it.
-pub fn project_result(result: DecisionResult) -> Result<dto::DecisionResult, Error> {
-    Ok(dto::DecisionResult {
-        review_id: result.review,
-        decision_revision: result.decision.revision,
-        decision: project(&result.decision)?,
-        checkpoint_id: result
-            .checkpoint_id
-            .map(|value| CheckpointId::new(&value).map_err(|_| Error::Internal))
-            .transpose()?,
-    })
+struct DecisionResult {
+    review: ReviewId,
+    decision: Decision,
+    checkpoint_id: Option<String>,
 }
 
 /// A decision as the API sends it.
@@ -363,5 +399,18 @@ pub(crate) fn decode(row: &Row<'_>, column: usize) -> Result<Decision, Error> {
             .map(parse)
             .transpose()?,
         reviewed_at_ms: row.get(column + 3)?,
+    })
+}
+
+/// A save's result as the API sends it.
+fn project_result(result: DecisionResult) -> Result<dto::DecisionResult, Error> {
+    Ok(dto::DecisionResult {
+        review_id: result.review,
+        decision_revision: result.decision.revision,
+        decision: project(&result.decision)?,
+        checkpoint_id: result
+            .checkpoint_id
+            .map(|value| CheckpointId::new(&value).map_err(|_| Error::Internal))
+            .transpose()?,
     })
 }

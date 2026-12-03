@@ -90,11 +90,36 @@ pub struct ArchiveMetadata {
     pub membership: BTreeMap<ReviewId, ArchiveMembership>,
 }
 
-pub struct ArchiveFilter {
-    pub search: String,
-    pub from: Option<i64>,
-    pub until: Option<i64>,
-    pub pairs: Vec<SprintPair>,
+/// The archive page's filter: the request's values with the sprint pairs sorted and without
+/// repeats, and the search text folded.
+struct ArchiveFilter {
+    search: String,
+    from: Option<i64>,
+    until: Option<i64>,
+    pairs: Vec<SprintPair>,
+}
+
+impl ArchiveFilter {
+    /// The filter of `request`, with its page size and cursor.
+    fn new(request: dto::archive::ArchiveRequest) -> (Self, u16, Option<String>) {
+        let mut pairs = request
+            .sprint_pairs
+            .into_iter()
+            .map(|pair| SprintPair {
+                board: pair.board_id,
+                sprint: pair.sprint_id,
+            })
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        pairs.dedup();
+        let filter = Self {
+            search: request.q.to_lowercase(),
+            from: request.from_inclusive_ms,
+            until: request.until_exclusive_ms,
+            pairs,
+        };
+        (filter, request.limit, request.cursor)
+    }
 }
 
 pub struct ArchivePosition {
@@ -124,14 +149,14 @@ pub struct ArchivePage {
 }
 
 impl Queue<'_> {
-    /// The archive page under `query`, after the position `cursor` holds.
+    /// The archive page under the request's filter, after the position its cursor holds.
     pub async fn archive(
         &self,
         actor: Actor,
-        query: ArchiveFilter,
-        limit: u16,
-        cursor: Option<&str>,
+        request: dto::archive::ArchiveRequest,
     ) -> Result<dto::archive::ArchivePageResponse, Error> {
+        let (query, limit, cursor) = ArchiveFilter::new(request);
+        let cursor = cursor.as_deref();
         let fingerprint = signature(&(
             &query.search,
             query.from,

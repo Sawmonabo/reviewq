@@ -43,3 +43,16 @@ pub struct ArchivePage {
 }
 
 pub type ArchivePageResponse = Success<ArchivePage>;
+
+/// The archive page's query, as the route reads it from the address.
+pub struct ArchiveRequest {
+    /// The search text as the address gives it.
+    pub q: String,
+    /// `fromInclusive`, in Unix milliseconds.
+    pub from_inclusive_ms: Option<i64>,
+    /// `untilExclusive`, in Unix milliseconds.
+    pub until_exclusive_ms: Option<i64>,
+    pub sprint_pairs: Vec<SprintPair>,
+    pub limit: u16,
+    pub cursor: Option<String>,
+}

@@ -176,7 +176,7 @@ fn read(
     let access = scope(connection, &actor)?;
     let lead = lead_for_run(connection, &run_id)?.ok_or(Error::NotFound)?;
     let source = queue::identity(connection, lead.review_id())?;
-    queue::allow_review(connection, access, lead.review_id(), &source)?;
+    queue::allowed(connection, access, lead.review_id(), &source)?;
     let context = queue::page_context(
         connection,
         &actor,

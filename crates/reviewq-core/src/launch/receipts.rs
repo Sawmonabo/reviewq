@@ -251,7 +251,7 @@ pub(super) fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Re
         return Err(Error::Forbidden);
     }
     let identity = crate::queue::identity(db, review)?;
-    crate::queue::allow_review(db, crate::sessions::scope(db, actor)?, review, &identity)
+    crate::queue::allowed(db, crate::sessions::scope(db, actor)?, review, &identity)
 }
 
 pub(super) fn receipt_by_id(db: &Connection, id: &DeliveryId) -> Result<LaunchReceipt, Error> {

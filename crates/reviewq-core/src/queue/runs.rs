@@ -31,11 +31,12 @@ pub(super) const MR_SEARCH: &str = "(:search='' OR instr(reviewq_fold(r.title),:
 pub(super) const RUN_IDS: &str = "(SELECT json_group_array(run_id) FROM (
     SELECT run_id FROM runs WHERE review_id=r.review_id ORDER BY started_at_ms DESC,run_id DESC LIMIT 25))";
 
-pub struct RunCardsFilter {
-    pub stage: Option<RunStage>,
-    pub reason: Option<String>,
-    pub has_questions: Option<bool>,
-    pub search: String,
+/// The run cards page's filter, from the request.
+struct RunCardsFilter {
+    stage: Option<RunStage>,
+    reason: Option<String>,
+    has_questions: Option<bool>,
+    search: String,
 }
 
 pub struct RunCardsPosition {
@@ -74,14 +75,20 @@ struct RunPosition {
 }
 
 impl Queue<'_> {
-    /// The run cards page under `filter`, after the position `cursor` holds.
+    /// The run cards page under the request's filter, after the position its cursor holds.
     pub async fn runs(
         &self,
         actor: Actor,
-        filter: RunCardsFilter,
-        limit: u16,
-        cursor: Option<&str>,
+        request: dto::runs::RunCardsRequest,
     ) -> Result<dto::runs::RunCardsResponse, Error> {
+        let filter = RunCardsFilter {
+            stage: request.stage,
+            reason: request.reason_kind,
+            has_questions: request.has_agent_questions,
+            search: request.q.unwrap_or_default(),
+        };
+        let limit = request.limit.unwrap_or(50);
+        let cursor = request.cursor.as_deref();
         if filter.search.chars().count() > 200 {
             return Err(Error::InvalidRequest);
         }

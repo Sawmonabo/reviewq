@@ -214,7 +214,7 @@ impl Preparer {
         let stored = self
             .core
             .queue()
-            .read_review(actor.clone(), review.clone(), None, 1)
+            .overview(actor.clone(), review.clone(), None, 1)
             .await
             .on(WaitCause::ReviewQ)?;
         if stored.value.settings_revision != active.revision {
@@ -288,7 +288,7 @@ impl Preparer {
         let current = self
             .core
             .queue()
-            .read_review(actor, review.clone(), None, 1)
+            .overview(actor, review.clone(), None, 1)
             .await
             .on(WaitCause::ReviewQ)?;
         if current.value.settings_revision != active.revision

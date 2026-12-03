@@ -228,7 +228,7 @@ impl Sessions<'_> {
                 };
                 let review = parse(&review)?;
                 let mr = queue::identity(db, &review)?;
-                queue::allow_review(db, scope(db, &actor)?, &review, &mr)?;
+                queue::allowed(db, scope(db, &actor)?, &review, &mr)?;
                 Ok(Some(SessionTarget::new(review, parse(&run)?, session)))
             })
             .await
@@ -243,7 +243,7 @@ impl Sessions<'_> {
         self.core.store().read(move |connection| {
             let access = scope(connection, &actor)?;
             let mr = queue::identity(connection, &review)?;
-            queue::allow_review(connection, access, &review, &mr)?;
+            queue::allowed(connection, access, &review, &mr)?;
             let id = connection.query_row(
                 "SELECT r.run_id FROM runs r JOIN sessions s USING(run_id) WHERE r.review_id=?1 AND s.session_key=?2",
                 params![review.as_str(), session.as_str()],
@@ -263,7 +263,7 @@ impl Sessions<'_> {
         self.core.store().read(move |tx| {
             let access = scope(tx, &actor)?;
             let identity = queue::identity(tx, &review_id)?;
-            queue::allow_review(tx, access, &review_id, &identity)?;
+            queue::allowed(tx, access, &review_id, &identity)?;
             let chosen = match run_id {
                 Some(id) => {
                     let lead = lead_for_run(tx, &id)?.ok_or(Error::NotFound)?;
@@ -658,7 +658,7 @@ pub(crate) fn authorize_run(
             .ok_or(Error::NotFound)?;
         parse(&review)?
     };
-    queue::allow_review(
+    queue::allowed(
         connection,
         access,
         &review,
@@ -711,7 +711,7 @@ pub(in crate::sessions) fn allow_target(
 ) -> Result<(), Error> {
     let access = scope(connection, actor)?;
     let source = queue::identity(connection, target.review_id())?;
-    queue::allow_review(connection, access, target.review_id(), &source)?;
+    queue::allowed(connection, access, target.review_id(), &source)?;
     if let ActorScope::AgentSession(identity) = actor.scope()
         && identity != target.binding().identity()
     {

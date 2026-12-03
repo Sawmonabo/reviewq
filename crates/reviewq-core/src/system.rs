@@ -1,13 +1,12 @@
-//! Control of the running ReviewQ service from its System page: what is running, whether it
-//! starts at login, quitting it and handing off its uninstall.
-
-use std::fmt::{self, Display, Formatter};
+//! What the System page shows about the running ReviewQ service: its facts and the queue's
+//! last successful refresh.
 
 use reviewq_protocol::api::system::{self as dto, SystemMode};
-use reviewq_protocol::ids::numbers::SafeCount;
+use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
 use reviewq_protocol::timestamp::Timestamp;
 
-use crate::Error;
+use crate::actor::Actor;
+use crate::{Core, Error};
 
 /// What only the running process knows about itself, apart from its mode. The System page's
 /// reply adds the version, the dashboard address and the last refresh.
@@ -22,48 +21,52 @@ pub struct SystemFacts {
     pub start_at_login: Option<bool>,
 }
 
-/// Why a System page change was refused before anything changed. Its text is the sentence the
-/// page shows.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SystemRefusal {
-    /// The process is not the installed service.
-    NotInstalled,
-    /// An install, update or uninstall holds the install lock.
-    InstallRunning,
-    /// An uninstall check failed; the text says what to do.
-    Blocked(String),
+/// What the System page reads from core: the last refresh, and the page's facts.
+pub struct System<'a> {
+    core: &'a Core,
 }
 
-impl Display for SystemRefusal {
-    fn fmt(&self, output: &mut Formatter<'_>) -> fmt::Result {
-        output.write_str(match self {
-            Self::NotInstalled => "Available in the installed app.",
-            Self::InstallRunning => {
-                "An install or uninstall is running. Try again when it finishes."
-            }
-            Self::Blocked(message) => message,
+impl System<'_> {
+    /// The queue's last successful refresh for the current settings revision, in Unix
+    /// milliseconds, with the event head of the read. `None` when the connections or the
+    /// refresh state cannot be read, such as for a source with a broken saved token.
+    pub async fn last_refresh(&self, actor: Actor) -> Option<(Option<i64>, EventCursor)> {
+        let active = self.core.settings().connections().await.ok()?;
+        let sync = self
+            .core
+            .queue()
+            .refresh_sync(actor, active.revision)
+            .await
+            .ok()?;
+        Some((sync.value.last_success_at_ms, sync.cursor))
+    }
+
+    /// The System page's facts: the process's own `facts` and `mode`, the dashboard `address`
+    /// and the queue's last successful refresh in Unix milliseconds, with this build's version.
+    pub fn facts(
+        &self,
+        mode: SystemMode,
+        facts: SystemFacts,
+        last_refresh: Option<i64>,
+        address: String,
+    ) -> Result<dto::SystemFacts, Error> {
+        Ok(dto::SystemFacts {
+            version: env!("CARGO_PKG_VERSION").into(),
+            mode,
+            address,
+            data_folder: facts.data_folder,
+            data_bytes: facts
+                .data_bytes
+                .map(|bytes| SafeCount::new(bytes).ok_or(Error::Internal))
+                .transpose()?,
+            last_refresh_at: last_refresh.and_then(Timestamp::from_unix_milliseconds),
+            start_at_login: facts.start_at_login,
         })
     }
 }
 
-/// The System page's facts: the process's own `facts` and `mode`, the dashboard `address` and
-/// the queue's last successful refresh, with this build's version.
-pub fn facts(
-    mode: SystemMode,
-    facts: SystemFacts,
-    last_refresh_at: Option<Timestamp>,
-    address: String,
-) -> Result<dto::SystemFacts, Error> {
-    Ok(dto::SystemFacts {
-        version: env!("CARGO_PKG_VERSION").into(),
-        mode,
-        address,
-        data_folder: facts.data_folder,
-        data_bytes: facts
-            .data_bytes
-            .map(|bytes| SafeCount::new(bytes).ok_or(Error::Internal))
-            .transpose()?,
-        last_refresh_at,
-        start_at_login: facts.start_at_login,
-    })
+impl Core {
+    pub fn system(&self) -> System<'_> {
+        System { core: self }
+    }
 }

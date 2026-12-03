@@ -11,7 +11,7 @@ use super::item::{
 use super::overview::RunSummary;
 use super::projection;
 use super::refresh::{SourceSync, read_sync};
-use super::reviews::allow_review;
+use super::reviews::allowed;
 use super::runs::MR_SEARCH;
 use crate::Error;
 use crate::actor::Actor;
@@ -180,7 +180,7 @@ pub(super) fn runs(
 ) -> Result<ManagementRuns, Error> {
     let access = scope(tx, &actor)?;
     let mr = super::identity(tx, &review)?;
-    allow_review(tx, access, &review, &mr)?;
+    allowed(tx, access, &review, &mr)?;
     let sql = format!("SELECT {ITEM_COLUMNS} {ITEM_FROM} WHERE r.review_id=?1");
     let mut statement = tx.prepare_cached(&sql)?;
     let mut found = statement.query([review.as_str()])?;

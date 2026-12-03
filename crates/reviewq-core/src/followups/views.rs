@@ -370,7 +370,7 @@ pub fn project_preferences(value: Preferences) -> Result<dto::FollowupPreference
 pub(crate) fn authorize(db: &Connection, actor: &Actor, review: &ReviewId) -> Result<(), Error> {
     let access = crate::sessions::scope(db, actor)?;
     let identity = queue::identity(db, review)?;
-    queue::allow_review(db, access, review, &identity)
+    queue::allowed(db, access, review, &identity)
 }
 
 /// The stored preferences, or today's defaults before the first save.

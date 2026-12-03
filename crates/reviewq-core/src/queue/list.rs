@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 
-use reviewq_protocol::api::queue as dto;
+use reviewq_protocol::api::queue::{self as dto, Ownership, QueueOrder, QueuePhase, SprintMode};
 use reviewq_protocol::ids::PageCursor;
 use reviewq_protocol::ids::numbers::{Revision, SafeCount};
 use reviewq_protocol::ids::provider::{BoardId, ProjectId, SprintId, UserId};
@@ -63,67 +63,57 @@ pub struct SprintPair {
     pub sprint: SprintId,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SprintFilter {
-    #[default]
-    Active,
-    Any,
-    None,
-    Selected,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum QueueOwnership {
-    #[default]
-    Others,
-    Mine,
-    All,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum QueuePhase {
-    AllOpen,
-    #[default]
-    NeedsReview,
-    Followup,
-    WaitingAuthor,
-    Reviewed,
-    Archive,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum QueueOrder {
-    #[default]
-    Recent,
-    Oldest,
-    Author,
-    Ticket,
-}
-
-#[derive(Default)]
-pub struct QueueFilter {
-    pub empty_scope: bool,
-    pub boards: Vec<BoardId>,
-    pub projects: Vec<ProjectId>,
-    pub sprint: SprintFilter,
-    pub pairs: Vec<SprintPair>,
-    pub ownership: QueueOwnership,
-    pub author: Option<UserId>,
-    pub phase: QueuePhase,
-    pub hide_reviewed: bool,
-    pub hide_in_progress: bool,
-    pub search: String,
-    pub order: QueueOrder,
+/// The queue page's filter: the request's values with each ID list sorted and without repeats,
+/// and the search text folded.
+pub(super) struct QueueFilter {
+    empty_scope: bool,
+    boards: Vec<BoardId>,
+    projects: Vec<ProjectId>,
+    sprint: SprintMode,
+    pairs: Vec<SprintPair>,
+    ownership: Ownership,
+    author: Option<UserId>,
+    phase: QueuePhase,
+    hide_reviewed: bool,
+    hide_in_progress: bool,
+    search: String,
+    order: QueueOrder,
 }
 
 impl QueueFilter {
-    pub fn all_open() -> Self {
-        Self {
-            sprint: SprintFilter::Any,
-            ownership: QueueOwnership::All,
-            phase: QueuePhase::AllOpen,
-            ..Self::default()
-        }
+    /// The filter of `request`, with its page size and cursor.
+    fn new(request: dto::QueueRequest) -> (Self, u16, Option<String>) {
+        let mut boards = request.board_ids;
+        boards.sort_unstable();
+        boards.dedup();
+        let mut projects = request.project_ids;
+        projects.sort_unstable();
+        projects.dedup();
+        let mut pairs = request
+            .sprint_pairs
+            .into_iter()
+            .map(|pair| SprintPair {
+                board: pair.board_id,
+                sprint: pair.sprint_id,
+            })
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        pairs.dedup();
+        let filter = Self {
+            empty_scope: request.empty_scope,
+            boards,
+            projects,
+            sprint: request.sprint,
+            pairs,
+            ownership: request.ownership,
+            author: request.author_id,
+            phase: request.state,
+            hide_reviewed: request.hide_reviewed,
+            hide_in_progress: request.hide_in_progress,
+            search: request.q.to_lowercase(),
+            order: request.sort,
+        };
+        (filter, request.limit, request.cursor)
     }
 }
 
@@ -162,14 +152,14 @@ struct Position {
 }
 
 impl Queue<'_> {
-    /// The queue page under `query`, after the position `cursor` holds.
+    /// The queue page under the request's filter, after the position its cursor holds.
     pub async fn list(
         &self,
         actor: Actor,
-        query: QueueFilter,
-        limit: u16,
-        cursor: Option<&str>,
+        request: dto::QueueRequest,
     ) -> Result<dto::QueuePageResponse, Error> {
+        let (query, limit, cursor) = QueueFilter::new(request);
+        let cursor = cursor.as_deref();
         let filter = signature(&(
             query.empty_scope,
             &query.boards,
@@ -318,31 +308,10 @@ pub(super) fn queue(
     let default_scope = filter.boards.is_empty();
     let author = filter.author.as_ref().map(UserId::as_str);
     let search = filter.search.to_lowercase();
-    let sprint = match filter.sprint {
-        SprintFilter::Active => "active",
-        SprintFilter::Any => "any",
-        SprintFilter::None => "none",
-        SprintFilter::Selected => "selected",
-    };
-    let owner = match filter.ownership {
-        QueueOwnership::All => "all",
-        QueueOwnership::Mine => "mine",
-        QueueOwnership::Others => "others",
-    };
-    let phase = match filter.phase {
-        QueuePhase::AllOpen => "all_open",
-        QueuePhase::NeedsReview => "needs_review",
-        QueuePhase::Followup => "followup",
-        QueuePhase::WaitingAuthor => "waiting_author",
-        QueuePhase::Reviewed => "reviewed",
-        QueuePhase::Archive => "archive",
-    };
-    let order = match filter.order {
-        QueueOrder::Recent => "recent",
-        QueueOrder::Oldest => "oldest",
-        QueueOrder::Author => "author",
-        QueueOrder::Ticket => "ticket",
-    };
+    let sprint = filter.sprint.as_str();
+    let owner = filter.ownership.as_str();
+    let phase = filter.phase.as_str();
+    let order = filter.order.as_str();
     let shape = include_str!("list.sql")
         .replace(
             "__SCOPE__",

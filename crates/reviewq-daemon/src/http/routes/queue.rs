@@ -17,15 +17,14 @@ use reviewq_core::providers::git_hosting::provider::GitHostingIdKind;
 use reviewq_core::providers::ids::ProviderIds;
 use reviewq_core::providers::issue_trackers::provider::IssueTrackerIdKind;
 use reviewq_core::queue::{
-    ArchiveFilter, Context, MAX_QUEUE_PAGE, QueueFilter, QueueOrder, QueueOwnership, QueuePhase,
-    RunCardsFilter, RunPosition, SprintFilter, SprintPair, TicketQuery, TicketReply,
-    project_review,
+    Context, MAX_QUEUE_PAGE, RunPosition, TicketQuery, TicketReply, project_review,
 };
 use reviewq_core::settings::provider_ids;
 use reviewq_core::settings::workspace::{MAX_CONFIGURED_BOARDS, MAX_CONFIGURED_REPOSITORIES};
+use reviewq_protocol::api::queue::sprints::SprintPair;
 use reviewq_protocol::api::queue::{
-    self as dto, ReviewOverview, ReviewOverviewResponse, ReviewSelection, ReviewSelectionResponse,
-    RunSummary,
+    self as dto, Ownership, QueueOrder, QueuePhase, ReviewOverview, ReviewOverviewResponse,
+    ReviewSelection, ReviewSelectionResponse, RunSummary, SprintMode,
 };
 use reviewq_protocol::api::sessions::RunDetailResponse;
 use reviewq_protocol::ids::{PageCursor, ReviewId, TicketKey};
@@ -83,17 +82,6 @@ impl PageQuery {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RunQuery {
-    stage: Option<dto::RunStage>,
-    reason_kind: Option<String>,
-    has_agent_questions: Option<bool>,
-    q: Option<String>,
-    limit: Option<u16>,
-    cursor: Option<String>,
-}
-
 pub(crate) async fn overview(
     State(entry): State<Arc<ApiState>>,
     BrowserRead(actor): BrowserRead,
@@ -120,7 +108,7 @@ pub(crate) async fn overview(
     let Snapshot { value, cursor } = entry
         .core
         .queue()
-        .read_review(actor.clone(), id.clone(), after, limit)
+        .overview(actor.clone(), id.clone(), after, limit)
         .await?;
     let runs = value
         .runs
@@ -301,26 +289,9 @@ pub(crate) async fn ticket(
 pub(crate) async fn runs(
     State(entry): State<Arc<ApiState>>,
     BrowserRead(actor): BrowserRead,
-    Query(query): Query<RunQuery>,
+    Query(request): Query<dto::runs::RunCardsRequest>,
 ) -> Result<Json<dto::runs::RunCardsResponse>, ApiError> {
-    let filter = RunCardsFilter {
-        stage: query.stage,
-        reason: query.reason_kind,
-        has_questions: query.has_agent_questions,
-        search: query.q.unwrap_or_default(),
-    };
-    Ok(Json(
-        entry
-            .core
-            .queue()
-            .runs(
-                actor,
-                filter,
-                query.limit.unwrap_or(50),
-                query.cursor.as_deref(),
-            )
-            .await?,
-    ))
+    Ok(Json(entry.core.queue().runs(actor, request).await?))
 }
 
 pub(crate) async fn archive(
@@ -328,59 +299,57 @@ pub(crate) async fn archive(
     BrowserRead(actor): BrowserRead,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Json<dto::archive::ArchivePageResponse>, ApiError> {
-    let (query, limit, cursor) =
-        parse_archive_query(provider_ids(&entry.core)?, uri.query().unwrap_or_default())?;
-    Ok(Json(
-        entry
-            .core
-            .queue()
-            .archive(actor, query, limit, cursor.as_deref())
-            .await?,
-    ))
+    let request = parse_archive_query(provider_ids(&entry.core)?, uri.query().unwrap_or_default())?;
+    Ok(Json(entry.core.queue().archive(actor, request).await?))
 }
 
 fn parse_archive_query(
     ids: ProviderIds<'_>,
     raw: &str,
-) -> Result<(ArchiveFilter, u16, Option<String>), Error> {
+) -> Result<dto::archive::ArchiveRequest, Error> {
     if raw.len() > 8192 {
         return Err(Error::InvalidRequest);
     }
-    let mut query = ArchiveFilter {
-        search: String::new(),
-        from: None,
-        until: None,
-        pairs: Vec::new(),
+    let mut request = dto::archive::ArchiveRequest {
+        q: String::new(),
+        from_inclusive_ms: None,
+        until_exclusive_ms: None,
+        sprint_pairs: Vec::new(),
+        limit: 50,
+        cursor: None,
     };
-    let mut limit = 50;
-    let mut cursor = None;
     let mut seen = BTreeSet::new();
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         if name != "sprintPair" && !seen.insert(name.to_string()) {
             return Err(Error::InvalidRequest);
         }
         match name.as_ref() {
-            "q" if value.chars().count() <= 200 => query.search = value.to_lowercase(),
+            "q" if value.chars().count() <= 200 => request.q = value.into_owned(),
             "fromInclusive" => {
-                query.from = Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
+                request.from_inclusive_ms =
+                    Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
             }
             "untilExclusive" => {
-                query.until = Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
+                request.until_exclusive_ms =
+                    Some(parse_archive_bound(&value).ok_or(Error::InvalidRequest)?)
             }
-            "sprintPair" if query.pairs.len() < 32 => query.pairs.push(pair(ids, &value)?),
-            "limit" => limit = value.parse().map_err(|_| Error::InvalidRequest)?,
-            "cursor" => cursor = Some(value.to_string()),
+            "sprintPair" if request.sprint_pairs.len() < 32 => {
+                request.sprint_pairs.push(pair(ids, &value)?)
+            }
+            "limit" => request.limit = value.parse().map_err(|_| Error::InvalidRequest)?,
+            "cursor" => request.cursor = Some(value.into_owned()),
             _ => return Err(Error::InvalidRequest),
         }
     }
-    if !(1..=MAX_QUEUE_PAGE).contains(&limit)
-        || matches!((query.from,query.until),(Some(a),Some(b)) if a>=b)
+    if !(1..=MAX_QUEUE_PAGE).contains(&request.limit)
+        || matches!(
+            (request.from_inclusive_ms, request.until_exclusive_ms),
+            (Some(a), Some(b)) if a >= b
+        )
     {
         return Err(Error::InvalidRequest);
     }
-    query.pairs.sort_unstable();
-    query.pairs.dedup();
-    Ok((query, limit, cursor))
+    Ok(request)
 }
 
 /// Compares a caller's timestamp with evidence stored at millisecond precision.
@@ -399,28 +368,31 @@ pub(crate) async fn queue(
     BrowserRead(actor): BrowserRead,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Json<dto::QueuePageResponse>, ApiError> {
-    let (query, limit, cursor) =
-        parse_queue_query(provider_ids(&entry.core)?, uri.query().unwrap_or_default())?;
-    Ok(Json(
-        entry
-            .core
-            .queue()
-            .list(actor, query, limit, cursor.as_deref())
-            .await?,
-    ))
+    let request = parse_queue_query(provider_ids(&entry.core)?, uri.query().unwrap_or_default())?;
+    Ok(Json(entry.core.queue().list(actor, request).await?))
 }
 
-fn parse_queue_query(
-    ids: ProviderIds<'_>,
-    raw: &str,
-) -> Result<(QueueFilter, u16, Option<String>), Error> {
+fn parse_queue_query(ids: ProviderIds<'_>, raw: &str) -> Result<dto::QueueRequest, Error> {
     // Permit every configured ID, the encoded search and a full-length page cursor together.
     if raw.len() > 24 * 1024 {
         return Err(Error::InvalidRequest);
     }
-    let mut filter = QueueFilter::default();
-    let mut limit = 50;
-    let mut cursor = None;
+    let mut request = dto::QueueRequest {
+        empty_scope: false,
+        board_ids: Vec::new(),
+        project_ids: Vec::new(),
+        sprint: SprintMode::Active,
+        sprint_pairs: Vec::new(),
+        ownership: Ownership::Others,
+        author_id: None,
+        state: QueuePhase::NeedsReview,
+        hide_reviewed: false,
+        hide_in_progress: false,
+        q: String::new(),
+        sort: QueueOrder::Recent,
+        limit: 50,
+        cursor: None,
+    };
     let mut seen = BTreeSet::new();
     for (field, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         let value = value.as_ref();
@@ -430,86 +402,49 @@ fn parse_queue_query(
             return Err(Error::InvalidRequest);
         }
         match field.as_ref() {
-            "boardId" if filter.boards.len() < MAX_CONFIGURED_BOARDS => filter
-                .boards
+            "boardId" if request.board_ids.len() < MAX_CONFIGURED_BOARDS => request
+                .board_ids
                 .push(tracker_id(ids, IssueTrackerIdKind::Board, value)?),
-            "projectId" if filter.projects.len() < MAX_CONFIGURED_REPOSITORIES => filter
-                .projects
+            "projectId" if request.project_ids.len() < MAX_CONFIGURED_REPOSITORIES => request
+                .project_ids
                 .push(hosting_id(ids, GitHostingIdKind::Project, value)?),
-            "sprintPair" if filter.pairs.len() < 32 => filter.pairs.push(pair(ids, value)?),
-            "scope" if value == "none" => filter.empty_scope = true,
-            "sprint" => {
-                filter.sprint = match value {
-                    "any" => SprintFilter::Any,
-                    "active" => SprintFilter::Active,
-                    "none" => SprintFilter::None,
-                    "selected" => SprintFilter::Selected,
-                    _ => return Err(Error::InvalidRequest),
-                }
+            "sprintPair" if request.sprint_pairs.len() < 32 => {
+                request.sprint_pairs.push(pair(ids, value)?)
             }
-            "ownership" => {
-                filter.ownership = match value {
-                    "all" => QueueOwnership::All,
-                    "others" => QueueOwnership::Others,
-                    "mine" => QueueOwnership::Mine,
-                    _ => return Err(Error::InvalidRequest),
-                }
-            }
-            "state" => {
-                filter.phase = match value {
-                    "all_open" => QueuePhase::AllOpen,
-                    "needs_review" => QueuePhase::NeedsReview,
-                    "followup" => QueuePhase::Followup,
-                    "waiting_author" => QueuePhase::WaitingAuthor,
-                    "reviewed" => QueuePhase::Reviewed,
-                    "archive" => QueuePhase::Archive,
-                    _ => return Err(Error::InvalidRequest),
-                }
-            }
-            "sort" => {
-                filter.order = match value {
-                    "recent" => QueueOrder::Recent,
-                    "oldest" => QueueOrder::Oldest,
-                    "author" => QueueOrder::Author,
-                    "ticket" => QueueOrder::Ticket,
-                    _ => return Err(Error::InvalidRequest),
-                }
-            }
-            "authorId" => filter.author = Some(hosting_id(ids, GitHostingIdKind::User, value)?),
+            "scope" if value == "none" => request.empty_scope = true,
+            "sprint" => request.sprint = value.parse().map_err(|_| Error::InvalidRequest)?,
+            "ownership" => request.ownership = value.parse().map_err(|_| Error::InvalidRequest)?,
+            "state" => request.state = value.parse().map_err(|_| Error::InvalidRequest)?,
+            "sort" => request.sort = value.parse().map_err(|_| Error::InvalidRequest)?,
+            "authorId" => request.author_id = Some(hosting_id(ids, GitHostingIdKind::User, value)?),
             "hideReviewed" => {
-                filter.hide_reviewed = value.parse().map_err(|_| Error::InvalidRequest)?
+                request.hide_reviewed = value.parse().map_err(|_| Error::InvalidRequest)?
             }
             "hideInProgress" => {
-                filter.hide_in_progress = value.parse().map_err(|_| Error::InvalidRequest)?
+                request.hide_in_progress = value.parse().map_err(|_| Error::InvalidRequest)?
             }
-            "q" if value.chars().count() <= 200 => filter.search = value.to_lowercase(),
-            "limit" => limit = value.parse().map_err(|_| Error::InvalidRequest)?,
-            "cursor" => cursor = Some(value.to_owned()),
+            "q" if value.chars().count() <= 200 => request.q = value.to_owned(),
+            "limit" => request.limit = value.parse().map_err(|_| Error::InvalidRequest)?,
+            "cursor" => request.cursor = Some(value.to_owned()),
             _ => return Err(Error::InvalidRequest),
         }
     }
-    if !filter.pairs.is_empty() && !seen.contains("sprint") {
-        filter.sprint = SprintFilter::Selected;
+    if !request.sprint_pairs.is_empty() && !seen.contains("sprint") {
+        request.sprint = SprintMode::Selected;
     }
-    if !(1..=MAX_QUEUE_PAGE).contains(&limit)
-        || (filter.sprint == SprintFilter::Selected) != !filter.pairs.is_empty()
+    if !(1..=MAX_QUEUE_PAGE).contains(&request.limit)
+        || (request.sprint == SprintMode::Selected) != !request.sprint_pairs.is_empty()
     {
         return Err(Error::InvalidRequest);
     }
-    filter.boards.sort_unstable();
-    filter.boards.dedup();
-    filter.projects.sort_unstable();
-    filter.projects.dedup();
-    filter.pairs.sort_unstable();
-    filter.pairs.dedup();
-    Ok((filter, limit, cursor))
+    Ok(request)
 }
 
 fn pair(ids: ProviderIds<'_>, value: &str) -> Result<SprintPair, Error> {
     let (board, sprint) = value.split_once(':').ok_or(Error::InvalidRequest)?;
     Ok(SprintPair {
-        board: tracker_id(ids, IssueTrackerIdKind::Board, board)?,
-        sprint: tracker_id(ids, IssueTrackerIdKind::Sprint, sprint)?,
+        board_id: tracker_id(ids, IssueTrackerIdKind::Board, board)?,
+        sprint_id: tracker_id(ids, IssueTrackerIdKind::Sprint, sprint)?,
     })
 }
 

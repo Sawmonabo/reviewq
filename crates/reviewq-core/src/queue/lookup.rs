@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 
 use super::management::{self, ManagementFilter, ManagementReviews, ManagementRuns};
 use super::refresh::read_sync;
-use super::reviews::{allow_review, find_review_id};
+use super::reviews::{allowed, find_review_id};
 use super::{Queue, check_limit, source};
 use crate::Error;
 use crate::actor::Actor;
@@ -30,7 +30,7 @@ impl Queue<'_> {
             .read(move |connection| {
                 let access = scope(connection, &actor)?;
                 let id = find_review_id(connection, &mr)?.ok_or(Error::NotFound)?;
-                allow_review(connection, access, &id, &mr)?;
+                allowed(connection, access, &id, &mr)?;
                 Ok(id)
             })
             .await
@@ -60,7 +60,7 @@ impl Queue<'_> {
             .store()
             .read(move |db| {
                 let source = source(db, &review)?;
-                allow_review(db, scope(db, &actor)?, &review, &source.identity)?;
+                allowed(db, scope(db, &actor)?, &review, &source.identity)?;
                 snapshot(db, (settings::revision(db)?, source))
             })
             .await

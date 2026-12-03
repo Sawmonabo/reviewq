@@ -50,7 +50,7 @@ pub fn load(
     let row = rows.next()?.ok_or(Error::NotFound)?;
     let review = parse(text(row, 0)?)?;
     let source = queue::identity(connection, &review)?;
-    queue::allow_review(connection, access, &review, &source)?;
+    queue::allowed(connection, access, &review, &source)?;
     let identity = AgentIdentity::new(parsed(row, 1)?, path(row.get(2)?)?, parse(text(row, 3)?)?);
     if matches!(actor.scope(), ActorScope::AgentSession(owner) if *owner != identity) {
         return Err(Error::NotFound);
