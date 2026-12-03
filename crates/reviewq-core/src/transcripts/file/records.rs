@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 
 use reviewq_protocol::api::transcripts::TranscriptToolState;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
@@ -12,12 +12,16 @@ use crate::transcripts::page::{VisibleKind, VisiblePartKind};
 use crate::transcripts::tools::{self, MAX_PARTS};
 
 pub const MAX_CONTENT_BLOCKS: u16 = 16_384;
+/// The bytes taken from a row's input per read. Struson asks for one byte at a time; the
+/// block lets the input, with its cancel check, be read once per block instead of per byte.
+/// An input holds one row, so the block never reads past the row.
+const ROW_BLOCK: usize = 8 * 1024;
 
 /// A projected row: its fields, its kind, its time and its turn.
 pub type Projection = Option<(Message, VisibleKind, Option<i64>, Option<String>)>;
 
 /// The JSON reader a projection reads one row with.
-pub type RowReader<'a> = JsonStreamReader<NameBudget<&'a mut dyn Read>>;
+pub type RowReader<'a> = JsonStreamReader<NameBudget<BufReader<&'a mut dyn Read>>>;
 
 pub struct Record {
     pub id: InputId,
@@ -203,8 +207,9 @@ fn read_into(
     output: &mut BodySink<'_>,
 ) -> Result<Option<Record>, Error> {
     let mut input = input;
-    let mut reader: RowReader<'_> =
-        JsonStreamReader::new(NameBudget::new(&mut input as &mut dyn Read));
+    let mut reader: RowReader<'_> = JsonStreamReader::new(NameBudget::new(
+        BufReader::with_capacity(ROW_BLOCK, &mut input as &mut dyn Read),
+    ));
     let result = format.project(&mut reader, native, root_session, window, output);
     let Some((mut item, kind, at_ms, turn)) = result? else {
         return Ok(None);

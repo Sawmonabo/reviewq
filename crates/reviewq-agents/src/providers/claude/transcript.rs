@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -78,7 +78,9 @@ impl TranscriptFormat for ClaudeFormat {
     }
 
     fn read_identity(&self, input: &mut dyn Read) -> Result<IdentityRecord, Error> {
-        read_identity(input)
+        // The JSON reader asks for one byte at a time: the block keeps those reads on this side
+        // of the trait object. The input holds one row, so nothing past it is read.
+        read_identity(BufReader::new(input))
     }
 
     fn identity_matches(
