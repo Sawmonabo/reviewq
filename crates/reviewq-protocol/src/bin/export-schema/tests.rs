@@ -172,6 +172,7 @@ fn transcript_page() -> TranscriptPage {
         parts_cursor: Some(TranscriptCursor::new("parts").unwrap()),
         content_ref: Some(TranscriptCursor::new("content").unwrap()),
         text_bytes: Some(SafeCount::new(19).unwrap()),
+        pending_locator: None,
     };
     TranscriptPage {
         run_id: RunId::new("run-1").unwrap(),

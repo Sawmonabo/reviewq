@@ -202,6 +202,11 @@ pub struct TranscriptItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "SafeCount")]
     pub text_bytes: Option<SafeCount>,
+    /// The entry's locator while a tool result it holds waits for its call's position: a page
+    /// read around the entry with it shows the result once the position is stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "TranscriptCursor")]
+    pub pending_locator: Option<TranscriptCursor>,
 }
 
 #[derive(Debug, Serialize)]
@@ -363,6 +368,20 @@ pub enum TranscriptPart {
         state: TranscriptToolState,
         text: TranscriptText,
         content_ref: Option<TranscriptCursor>,
+        /// The call's tool, label, kind and detail, sent only when the call's own part is not
+        /// on the same page.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        label: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "ToolKind")]
+        tool_kind: Option<ToolKind>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        detail: Option<String>,
     },
     Plan {
         #[serde(skip_serializing_if = "Option::is_none")]

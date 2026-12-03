@@ -28,6 +28,8 @@ export type TranscriptStreamHandlers = {
   readonly notice: (kind: string, value: Record<string, unknown>) => void;
   /** A provisional text delta for this conversation. */
   readonly delta: (value: TranscriptDelta) => void;
+  /** The conversation's stored history changed, such as a far tool result now placed. */
+  readonly invalidated: () => void;
 };
 
 export type TranscriptStream = {
@@ -114,6 +116,7 @@ export function openTranscriptStream(
   open();
   const subscription = watchResources([{ kind: "history", id: sessionKey }], (reason) => {
     if (reason === "visible" || reason === "reset") open();
+    else if (reason === "invalidate" && initialized) handlers.invalidated();
   });
   document.addEventListener("visibilitychange", open);
   window.addEventListener("online", open);

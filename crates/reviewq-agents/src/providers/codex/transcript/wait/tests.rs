@@ -12,6 +12,7 @@ use reviewq_utils::fs::AbsolutePath;
 use serde_json::{Value, json};
 
 use reviewq_core::transcripts::file::FileTranscripts;
+use reviewq_core::transcripts::file::content::Streamed;
 
 use super::super::CODEX;
 use crate::providers::codex::descriptor::DESCRIPTOR;
@@ -94,7 +95,8 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         .page(session.clone(), Position::default(), 10)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
     let [sender, namespace, wrong_turn, pending] = page.entries.as_slice() else {
         panic!("one entry per completed item");
     };
@@ -118,7 +120,8 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
         .page(session.clone(), Position::default(), 10)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
     let valid = page.entries.last().unwrap();
     assert_eq!(valid.id.as_str(), "valid");
     let result = r#"{"message":"Wait timed out.","timed_out":true}"#;
@@ -145,10 +148,13 @@ async fn wait_details_require_exact_records_and_follow_the_existing_content_loca
     };
     assert_eq!(hit.reference.entry, valid.id);
     assert_eq!(hit.tool_call.as_ref(), Some(&valid.id));
-    let chunk = reader
-        .content(session, hit.reference.clone(), 0, 64)
+    let Streamed::Content(chunk) = reader
+        .content(session, hit.reference.clone(), (0, 64), None)
         .await
-        .unwrap();
+        .unwrap()
+    else {
+        panic!("a wait's result is not held")
+    };
     assert_eq!(chunk.text, result);
     assert_eq!(chunk.next_offset, None);
 }

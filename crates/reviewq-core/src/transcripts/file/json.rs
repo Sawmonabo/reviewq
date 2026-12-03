@@ -173,6 +173,30 @@ pub fn string<R: Read>(
     String::from_utf8(bytes).map(Some).map_err(invalid)
 }
 
+/// A string value of at most `limit` bytes, or `None` for a longer string or another value,
+/// which is passed over; only a row that is not JSON fails.
+pub fn bounded<R: Read>(
+    reader: &mut JsonStreamReader<R>,
+    limit: u64,
+) -> Result<Option<String>, Error> {
+    if reader.peek().map_err(invalid)? != ValueType::String {
+        reader.skip_value().map_err(invalid)?;
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    let mut stream = reader.next_string_reader().map_err(invalid)?;
+    (&mut stream)
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(invalid)?;
+    if bytes.len() as u64 > limit {
+        io::copy(&mut stream, &mut io::sink()).map_err(invalid)?;
+        return Ok(None);
+    }
+    drop(stream);
+    Ok(String::from_utf8(bytes).ok())
+}
+
 pub fn object<R: Read>(
     reader: &mut JsonStreamReader<R>,
     mut field: impl FnMut(&str, &mut JsonStreamReader<R>) -> Result<(), Error>,

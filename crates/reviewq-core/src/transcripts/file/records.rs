@@ -4,7 +4,7 @@ use reviewq_protocol::api::transcripts::TranscriptToolState;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
-use super::json::{ID_BYTES, NameBudget, capture, display_id, invalid, object, string};
+use super::json::{ID_BYTES, NameBudget, bounded, capture, display_id, invalid, object, string};
 use crate::Error;
 use crate::providers::agents::transcript::TranscriptFormat;
 use crate::sessions::Question;
@@ -42,12 +42,44 @@ pub struct Record {
     pub next_part: Option<u16>,
     pub question_opening: bool,
     pub agent_wait: bool,
+    /// The calls past the part window whose IDs the read asked for.
+    pub late_calls: Vec<LateCall>,
+    /// The newest plan call past the part window, when the read looked for one.
+    pub late_plan: Option<u16>,
+    /// The tool results the proof kept aside because its walk stopped before their call.
+    pub held: Vec<HeldResult>,
+    /// The call each shown tool result answers, as the proof read it.
+    pub proven: Vec<ProvenCall>,
 }
 
 pub struct Part {
     pub index: u16,
     pub kind: VisiblePartKind,
     pub body: Text,
+}
+
+/// A call past the part window: its ID, its tool and the start of its input.
+pub struct LateCall {
+    pub id: InputId,
+    pub name: String,
+    pub input: Vec<u8>,
+}
+
+/// A tool result the proof could not place yet: its part, its call, the row that holds its call
+/// and where the walk back stopped. The call's row lies before `at`.
+pub struct HeldResult {
+    pub part: Part,
+    pub call: InputId,
+    pub parent: InputId,
+    pub at: u64,
+}
+
+/// The call a shown tool result answers: its tool and its detail.
+#[derive(Clone, Debug)]
+pub struct ProvenCall {
+    pub call: InputId,
+    pub name: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +107,10 @@ pub struct BodySink<'a> {
     pub parts_from: u16,
     pub parts_limit: u16,
     pub document: bool,
+    /// The calls whose ID and tool are read past the part window.
+    pub wanted_calls: &'a [InputId],
+    /// Whether the tool of each call past the part window is read for a plan.
+    pub plan_blocks: bool,
 }
 
 impl BodySink<'_> {
@@ -138,6 +174,8 @@ pub struct Message {
     pub question_opening: bool,
     pub sender_thread: Option<String>,
     pub agent_wait: bool,
+    pub late_calls: Vec<LateCall>,
+    pub late_plan: Option<u16>,
 }
 
 /// How `read_record` reads one row, and what it keeps of the row's body.
@@ -159,6 +197,11 @@ pub enum ReadMode<'a> {
     /// Only original Markdown strings. A structured tool body can share this JSONL record
     /// without ever being decoded as a display body here.
     Document { part: Option<u16> },
+    /// A row that may hold a result's call: each call's input starts as a 256-byte preview,
+    /// and past the part window the ID, tool and input start of each call in `wanted`.
+    Parent { wanted: &'a [InputId] },
+    /// As `Window`, with the newest plan call past the part window noted.
+    Plan(Window),
 }
 
 /// The session whose rows a read takes, and the root session a child's rows also name, when
@@ -197,6 +240,26 @@ pub fn read_record(
         ),
         ReadMode::Search => (whole(None), text_sink(0, 16_384, false), false),
         ReadMode::Document { part } => (whole(part), text_sink(0, 16_384, true), false),
+        ReadMode::Parent { wanted } => (
+            Window {
+                start: 0,
+                limit: 256,
+                part: None,
+            },
+            BodySink {
+                wanted_calls: wanted,
+                ..text_sink(0, MAX_PARTS, false)
+            },
+            true,
+        ),
+        ReadMode::Plan(window) => (
+            window,
+            BodySink {
+                plan_blocks: true,
+                ..text_sink(0, MAX_PARTS, false)
+            },
+            true,
+        ),
     };
     let record = read_into(format, input, scope, window, &mut sink);
     if lenient {
@@ -298,6 +361,10 @@ fn read_into(
         next_part: item.next_part,
         question_opening: item.question_opening,
         agent_wait: item.agent_wait,
+        late_calls: item.late_calls,
+        late_plan: item.late_plan,
+        held: Vec::new(),
+        proven: Vec::new(),
     }))
 }
 
@@ -322,10 +389,26 @@ fn block<R: Read>(
         || window.part == Some(index)
         || matches!(output.field,BodyField::TextBlock(at)|BodyField::InputBlock(at)|BodyField::ResultBlock(at) if index==at);
     let preview_window = tools::part_window(window, index);
+    // Past the window only the calls a read asks for are read, and a value over its limit
+    // counts as no call.
+    let late = !retained && (!output.wanted_calls.is_empty() || output.plan_blocks);
+    let wanted_calls = output.wanted_calls;
+    let wanted = |id: &Option<String>| {
+        id.as_deref()
+            .is_some_and(|id| wanted_calls.iter().any(|wanted| wanted.as_str() == id))
+    };
+    let mut late_input = Text::default();
     object(reader, |field, reader| match field {
         "type" => string(reader, ID_BYTES).map(|value| kind = value),
         "name" if retained => string(reader, 128).map(|value| name = value),
+        "name" if late => bounded(reader, 128).map(|value| name = value),
         "id" | "tool_use_id" if retained => string(reader, 128).map(|value| call = value),
+        "id" if late && !output.wanted_calls.is_empty() => {
+            bounded(reader, 128).map(|value| call = value)
+        }
+        "input" if late && wanted(&call) => {
+            tools::body(reader, preview_window, None).map(|value| late_input = value)
+        }
         "is_error" if reader.peek().map_err(invalid)? == ValueType::Boolean => {
             error = reader.next_bool().map_err(invalid)?;
             Ok(())
@@ -374,6 +457,24 @@ fn block<R: Read>(
         )
     {
         item.next_part = Some(index);
+    }
+    if late && kind.as_deref() == Some("tool_use") {
+        if let Some(tool) = name.filter(|value| display_id(value)) {
+            if output.plan_blocks && tools::label(&tool) == "Plan" {
+                item.late_plan = Some(index);
+            }
+            if wanted(&call)
+                && let Some(id) = call.as_deref().and_then(|id| id.parse().ok())
+            {
+                late_input.picked.truncate(preview_window.limit);
+                item.late_calls.push(LateCall {
+                    id,
+                    name: tool,
+                    input: late_input.picked,
+                });
+            }
+        }
+        return Ok(());
     }
     let part = match kind.as_deref() {
         Some("Text" | "text" | "input_text" | "output_text") => {
@@ -461,6 +562,8 @@ fn read_body(
         parts_from: 0,
         parts_limit: MAX_PARTS,
         document: false,
+        wanted_calls: &[],
+        plan_blocks: false,
     };
     let record = read_into(
         format,
@@ -483,12 +586,14 @@ fn read_body(
     Some(record)
 }
 
-fn text_sink(parts_from: u16, parts_limit: u16, document: bool) -> BodySink<'static> {
+fn text_sink<'a>(parts_from: u16, parts_limit: u16, document: bool) -> BodySink<'a> {
     BodySink {
         field: BodyField::Text,
         target: None,
         parts_from,
         parts_limit,
         document,
+        wanted_calls: &[],
+        plan_blocks: false,
     }
 }

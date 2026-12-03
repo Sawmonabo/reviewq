@@ -15,6 +15,7 @@ use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
 use reviewq_core::transcripts::file::locate::{self, IdentityRecord, fs_error, same_cwd};
 use reviewq_core::transcripts::file::position;
+use reviewq_core::transcripts::file::positions::RowMarks;
 use reviewq_core::transcripts::file::reader::Lines;
 use reviewq_core::transcripts::file::records::{
     BodyField, BodySink, Part, Projection, Record, RecordScope, RowReader, Window,
@@ -33,6 +34,7 @@ use crate::providers::codex::descriptor::DESCRIPTOR;
 
 mod envelope;
 mod failure;
+mod marks;
 pub(crate) mod proof;
 pub(crate) mod questions;
 pub(crate) mod turns;
@@ -180,6 +182,11 @@ impl TranscriptFormat for CodexFormat {
         cancel: &AtomicBool,
     ) -> Option<TerminalFailure> {
         failure::terminal_failure(source, complete, cancel)
+    }
+
+    fn marks(&self, input: &mut dyn Read) -> RowMarks {
+        // As for the identity row, the block keeps the reader's one-byte reads on this side.
+        marks::read(BufReader::new(input))
     }
 }
 

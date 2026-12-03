@@ -7,6 +7,7 @@ import type {
 import { historyKey } from "./timeline-window";
 
 type CallPart = Extract<TranscriptPart, { kind: "tool_call" }>;
+type ResultPart = Extract<TranscriptPart, { kind: "tool_result" }>;
 type ToolPart = Extract<TranscriptPart, { kind: "tool_call" | "tool_result" }>;
 
 export type ToolCall = {
@@ -73,6 +74,15 @@ export function toolCatalog(entries: readonly TranscriptItem[]) {
   for (const entry of entries) {
     for (const part of entry.parts) {
       if (part.kind === "tool_call") known.set(callKey(entry, part.callId), describeCall(part));
+    }
+  }
+  // A result whose call is outside the window carries the call's description itself.
+  for (const entry of entries) {
+    for (const part of entry.parts) {
+      if (part.kind !== "tool_result") continue;
+      const key = callKey(entry, part.callId);
+      const call = resultCall(part);
+      if (call && !known.has(key)) known.set(key, call);
     }
   }
   return known;
@@ -207,7 +217,7 @@ function expandedRows(
       const files = new Map<string, ReadTarget & { readonly label: string }>();
       for (const entry of reads) {
         for (const item of entry.parts) {
-          if (item.kind !== "tool_call") continue;
+          if (!isTool(item)) continue;
           const label = known.get(callKey(entry, item.callId))?.detail;
           if (label && !files.has(label))
             files.set(label, { entryId: entry.entryId, callId: item.callId, label });
@@ -289,7 +299,14 @@ function callKey(entry: TranscriptItem, callId: string) {
   return JSON.stringify([entry.turnId, callId]);
 }
 
-function describeCall(part: CallPart): ToolCall {
+/** The call a result describes when its call is not on its page. */
+function resultCall(part: ResultPart): ToolCall | undefined {
+  const { name, label, toolKind, detail } = part;
+  if (name === undefined || label === undefined || toolKind === undefined) return undefined;
+  return describeCall({ name, label, toolKind, ...(detail === undefined ? {} : { detail }) });
+}
+
+function describeCall(part: Pick<CallPart, "name" | "label" | "toolKind" | "detail">): ToolCall {
   const label = part.label || "ToolCall";
   const toolName = part.name === label ? undefined : part.name;
   return {

@@ -2,12 +2,14 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use reviewq_protocol::ids::SessionKey;
+use reviewq_protocol::ids::{InputId, SessionKey};
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::idle_cache::{Boundary, IdleCache};
 use reviewq_utils::wait;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 
+use super::positions::HeldCall;
+use super::read::Prepared;
 use super::records::{self, ReadMode, RecordScope};
 use super::{Cancel, FileSource, position, read, reader};
 use crate::Error;
@@ -19,6 +21,12 @@ const RETAIN_FOR: Duration = Duration::from_secs(20);
 
 type Key = (SessionKey, FileContentRef);
 type Slot = Arc<AsyncMutex<Option<Read>>>;
+
+/// A full-output read: its text, or the call of the held result it names, for step 2.
+pub enum Streamed {
+    Content(Content),
+    Held(HeldCall),
+}
 
 pub struct Streams {
     /// A stream is kept while it was used within `RETAIN_FOR` or while a reader holds it.
@@ -34,9 +42,9 @@ impl Streams {
         session: SessionKey,
         reference: FileContentRef,
         source: FileSource,
-        offset: u64,
-        limit: usize,
-    ) -> Result<Content, Error> {
+        (offset, limit): (u64, usize),
+        restored: Option<InputId>,
+    ) -> Result<Streamed, Error> {
         let _reader =
             wait::owned_until(self.readers.clone(), tokio::time::Instant::now() + LONG).await?;
         let key = (session, reference.clone());
@@ -51,14 +59,17 @@ impl Streams {
         });
         if !can_continue {
             current.take();
-            *current = Some(Read::start(source, reference, offset).await?);
+            match Read::start(source, reference, offset, restored).await? {
+                Started::Read(read) => *current = Some(read),
+                Started::Held(held) => return Ok(Streamed::Held(held)),
+            }
         }
         let read = current.as_mut().ok_or(Error::Internal)?;
         let result = read.next(offset, limit).await;
         if result.is_err() {
             current.take();
         }
-        result
+        result.map(Streamed::Content)
     }
 
     fn slot(&self, key: Key) -> Result<Slot, Error> {
@@ -85,6 +96,12 @@ impl Default for Streams {
     }
 }
 
+/// A stream begun, or the held result its part is.
+enum Started {
+    Read(Read),
+    Held(HeldCall),
+}
+
 struct Read {
     generation: String,
     at: u64,
@@ -101,7 +118,8 @@ impl Read {
         source: FileSource,
         reference: FileContentRef,
         offset: u64,
-    ) -> Result<Self, Error> {
+        restored: Option<InputId>,
+    ) -> Result<Started, Error> {
         let generation = reference.generation.clone();
         let (metadata, ready) = oneshot::channel();
         let (publish, output) = mpsc::channel(2);
@@ -109,18 +127,23 @@ impl Read {
         let cancel = stop.flag();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            let prepared = match read::content_source(&source, &reference, &cancel) {
-                Ok(prepared) if offset <= prepared.bytes => prepared,
-                Ok(_) => {
-                    let _ = metadata.send(Err(Error::InvalidRequest));
-                    return;
-                }
-                Err(error) => {
-                    let _ = metadata.send(Err(error));
-                    return;
-                }
-            };
-            if metadata.send(Ok(prepared.bytes)).is_err() {
+            let prepared =
+                match read::content_source(&source, &reference, restored.as_ref(), &cancel) {
+                    Ok(Prepared::Source(prepared)) if offset <= prepared.bytes => prepared,
+                    Ok(Prepared::Source(_)) => {
+                        let _ = metadata.send(Err(Error::InvalidRequest));
+                        return;
+                    }
+                    Ok(Prepared::Held(held)) => {
+                        let _ = metadata.send(Ok(Err(held)));
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = metadata.send(Err(error));
+                        return;
+                    }
+                };
+            if metadata.send(Ok(Ok(prepared.bytes))).is_err() {
                 return;
             }
             let mut write = Writer {
@@ -159,8 +182,11 @@ impl Read {
                 let _ = write.send(Err(Error::CursorExpired));
             }
         });
-        let length = ready.await.map_err(|_| Error::Unavailable)??;
-        Ok(Self {
+        let length = match ready.await.map_err(|_| Error::Unavailable)?? {
+            Ok(length) => length,
+            Err(held) => return Ok(Started::Held(held)),
+        };
+        Ok(Started::Read(Self {
             generation,
             at: offset,
             length,
@@ -168,7 +194,7 @@ impl Read {
             output,
             previous: None,
             _cancel: stop,
-        })
+        }))
     }
 
     async fn next(&mut self, offset: u64, limit: usize) -> Result<Content, Error> {

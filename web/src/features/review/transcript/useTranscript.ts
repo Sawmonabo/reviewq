@@ -1,6 +1,10 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef } from "react";
 import { observeSnapshot } from "../../../api/events";
-import type { TranscriptPage, TranscriptPageResponse } from "../../../api/generated/transcripts";
+import type {
+  TranscriptItem,
+  TranscriptPage,
+  TranscriptPageResponse,
+} from "../../../api/generated/transcripts";
 import { openTranscriptStream } from "../../../api/transcript-stream";
 import type { TranscriptDelta } from "../../../api/transcript-stream";
 import { transcriptPage } from "../../../api/transcripts";
@@ -14,6 +18,13 @@ import { deliveryRowKey, historyKey, PAGE_LIMIT, readBookmark } from "./timeline
 type ReadPosition = "older" | "newer" | "latest" | "around";
 type ReadMode = "manual" | "refresh" | "prefill";
 type Anchor = { readonly entryId: string; readonly locator?: string; readonly rowId?: string };
+/** The in-place refill of items whose tool results wait for their call's position. */
+type Refill = {
+  running: boolean;
+  again: boolean;
+  held: boolean;
+  controller: AbortController | undefined;
+};
 
 const utf8 = new TextEncoder();
 
@@ -32,10 +43,30 @@ export function useTranscript(
   const active = useRef<
     { controller: AbortController; position: ReadPosition; mode: ReadMode } | undefined
   >(undefined);
-  const currentView = useRef({ beforeUpdate, following, pinned, focusedDiagram, isDiagramVisible });
+  const currentView = useRef({
+    beforeUpdate,
+    following,
+    pinned,
+    focusedDiagram,
+    isDiagramVisible,
+    pages,
+  });
   useLayoutEffect(() => {
-    currentView.current = { beforeUpdate, following, pinned, focusedDiagram, isDiagramVisible };
-  }, [beforeUpdate, following, pinned, focusedDiagram, isDiagramVisible]);
+    currentView.current = {
+      beforeUpdate,
+      following,
+      pinned,
+      focusedDiagram,
+      isDiagramVisible,
+      pages,
+    };
+  }, [beforeUpdate, following, pinned, focusedDiagram, isDiagramVisible, pages]);
+  const refill = useRef<Refill>({
+    running: false,
+    again: false,
+    held: false,
+    controller: undefined,
+  });
   const pending = useRef(false);
   const reopen = useRef<(() => void) | undefined>(undefined);
   const resetWhileFocused = useRef(false);
@@ -205,6 +236,67 @@ export function useTranscript(
     }
   }
 
+  /**
+   * Reads around the newest waiting item of the window's generation and swaps in, by entry ID,
+   * every waiting item the reply holds, then repeats for those it did not hold: at most one read
+   * per page in the window. A pinned item is left until the pins clear, and a failed read, a
+   * reset or another generation leaves the items as they are.
+   */
+  async function refillRound(controller: AbortController) {
+    const tried = new Set<string>();
+    for (let round = 0; round < PAGE_LIMIT; round += 1) {
+      const shown = currentView.current.pages;
+      const current = shown.at(-1)?.generation;
+      const newest = shown
+        .filter((page) => page.generation === current)
+        .flatMap((page) => page.items)
+        .filter((item) => item.pendingLocator && !tried.has(item.entryId))
+        .at(-1);
+      if (!newest?.pendingLocator || current === undefined) return;
+      tried.add(newest.entryId);
+      let response: TranscriptPageResponse;
+      try {
+        response = await transcriptPage(
+          target,
+          { aroundId: newest.entryId, locator: newest.pendingLocator },
+          controller.signal,
+        );
+      } catch {
+        return;
+      }
+      if (controller.signal.aborted || response.data.reset) return;
+      if (response.data.generation !== current) return;
+      const items = new Map<string, TranscriptItem>();
+      for (const item of response.data.items) {
+        tried.add(item.entryId);
+        if (currentView.current.pinned.has(historyKey(item))) refill.current.held = true;
+        else items.set(item.entryId, item);
+      }
+      currentView.current.beforeUpdate("older", undefined, true);
+      dispatch({ type: "itemsRefilled", generation: current, items });
+    }
+  }
+
+  const refillWaiting = useEffectEvent(async () => {
+    const run = refill.current;
+    if (run.running) {
+      run.again = true;
+      return;
+    }
+    run.running = true;
+    const controller = new AbortController();
+    run.controller = controller;
+    try {
+      do {
+        run.again = false;
+        await refillRound(controller);
+      } while (run.again && !controller.signal.aborted);
+    } finally {
+      run.running = false;
+      run.controller = undefined;
+    }
+  });
+
   const initialize = useEffectEvent(() => {
     if (active.current) return;
     const saved = readBookmark(bookmark);
@@ -267,17 +359,26 @@ export function useTranscript(
         resumed: () => resumeAfterInterruption(),
         notice: (kind, value) => notice(kind, value),
         delta: (value) => delta(value),
+        invalidated: () => void refillWaiting(),
       },
     );
     reopen.current = stream.reopen;
+    const run = refill.current;
     return () => {
       const controller = active.current?.controller;
       active.current = undefined;
       controller?.abort();
+      run.controller?.abort();
       stream.close();
       reopen.current = undefined;
     };
   }, [runId, sessionKey, bookmark]);
+
+  useEffect(() => {
+    if (pinned.size || !refill.current.held) return;
+    refill.current.held = false;
+    void refillWaiting();
+  }, [pinned.size]);
 
   useEffect(() => {
     if (!waiting || loading) return;

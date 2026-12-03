@@ -181,7 +181,8 @@ mod tests {
             root_session: None,
             path: file.path().to_path_buf(),
         };
-        let page = read::page(&source, Position::default(), 12, &AtomicBool::new(false)).unwrap();
+        let (page, _) =
+            read::page(&source, Position::default(), 12, &AtomicBool::new(false)).unwrap();
         let mut forms = Vec::new();
         for entry in &page.entries {
             for part in &entry.parts {

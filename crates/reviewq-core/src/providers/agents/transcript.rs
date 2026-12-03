@@ -9,15 +9,16 @@ use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::transcripts::ToolKind;
-use reviewq_protocol::ids::{AgentSessionId, TranscriptItemId};
+use reviewq_protocol::ids::{AgentSessionId, InputId, TranscriptItemId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::broadcast;
 
 use super::identity::AgentBinding;
 use crate::sessions::{ObservedAgentQuestion, QuestionForm};
 use crate::transcripts::file::locate::{FileSource, IdentityRecord};
+use crate::transcripts::file::positions::RowMarks;
 use crate::transcripts::file::records::{
-    BodyField, BodySink, Part, Projection, Record, RecordScope, RowReader, Window,
+    BodyField, BodySink, Part, Projection, ProvenCall, Record, RecordScope, RowReader, Window,
 };
 use crate::transcripts::search::{LiveSearchPage, LiveSearchQuery};
 use crate::transcripts::session::TranscriptParent;
@@ -223,6 +224,13 @@ pub trait TranscriptFormat: Send + Sync {
         None
     }
 
+    /// The marks one row gives the stored positions, read from its named fields only: the key
+    /// of a row that holds a tool call, and whether it is a plan row. None for an agent that
+    /// marks nothing.
+    fn marks(&self, _input: &mut dyn Read) -> RowMarks {
+        RowMarks::default()
+    }
+
     /// The session's task list, when the agent keeps one beside its transcript.
     fn plan_tasks(
         &self,
@@ -260,6 +268,20 @@ pub trait ToolProof {
         record: &mut Record,
     );
 
-    /// Drops the tool results this row may not show.
+    /// Drops the tool results this row may not show, and keeps aside in `record.held` those
+    /// whose call lies further back than the walk reached.
     fn redact(&mut self, source: &FileSource, start: u64, record: &mut Record);
+
+    /// Tests the row at `span` as the parent of held results that answer `calls`, as the walk
+    /// tests a row it reaches: `None` when the row is not their parent, else for each call the
+    /// call its result shows under, or `None` for a result that stays hidden.
+    fn prove_at(
+        &mut self,
+        _source: &FileSource,
+        _span: Range<u64>,
+        _parent: &InputId,
+        _calls: &[InputId],
+    ) -> Option<Vec<Option<ProvenCall>>> {
+        None
+    }
 }

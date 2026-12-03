@@ -99,7 +99,7 @@ impl ResponseType {
 /// The `type` of a completed item. A tool's two spellings read as one kind; a message is
 /// read only in its one spelling.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum ItemKind {
+pub(super) enum ItemKind {
     UserMessage,
     AgentMessage,
     Plan,
@@ -114,7 +114,7 @@ enum ItemKind {
 }
 
 impl ItemKind {
-    fn of(text: Option<&str>) -> Self {
+    pub(super) fn of(text: Option<&str>) -> Self {
         match text {
             Some("UserMessage") => Self::UserMessage,
             Some("AgentMessage") => Self::AgentMessage,

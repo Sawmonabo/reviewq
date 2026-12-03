@@ -1,4 +1,4 @@
-import type { TranscriptPage } from "../../../api/generated/transcripts";
+import type { TranscriptItem, TranscriptPage } from "../../../api/generated/transcripts";
 import type { TranscriptDelta } from "../../../api/transcript-stream";
 import { PAGE_LIMIT } from "./timeline-window";
 
@@ -54,6 +54,12 @@ type TranscriptLoadMove =
       readonly error: { readonly message: string; readonly connection: boolean };
     }
   | { readonly type: "readEnded"; readonly held: boolean }
+  | {
+      /** Read again around them: the items of `generation` that waited for a tool's call. */
+      readonly type: "itemsRefilled";
+      readonly generation: string;
+      readonly items: ReadonlyMap<string, TranscriptItem>;
+    }
   | { readonly type: "liveText"; readonly delta: TranscriptDelta; readonly bytes: number }
   | { readonly type: "availabilityChanged"; readonly availability: string }
   | { readonly type: "streamOpened" }
@@ -103,6 +109,8 @@ export function transcriptLoad(
       return withValues(state, { error: move.error });
     case "readEnded":
       return withValues(state, { loading: false, waiting: move.held || state.waiting });
+    case "itemsRefilled":
+      return withValues(state, { pages: refilled(state.pages, move.generation, move.items) });
     case "liveText":
       return withValues(state, { live: withDelta(state.live, move.delta, move.bytes) });
     case "availabilityChanged":
@@ -141,6 +149,29 @@ function placePage(
     current.entryId === placement.keepLiveFor &&
     !page.items.some((item) => item.entryId === current.entryId);
   return { pages: placement.pages, live: keep ? current : undefined };
+}
+
+/** The pages with each waiting item of `generation` that `items` holds replaced in place. */
+function refilled(
+  pages: readonly TranscriptPage[],
+  generation: string,
+  items: ReadonlyMap<string, TranscriptItem>,
+) {
+  let changed = false;
+  const next = pages.map((page) => {
+    if (page.generation !== generation) return page;
+    let replaced = false;
+    const kept = page.items.map((item) => {
+      const fresh = item.pendingLocator ? items.get(item.entryId) : undefined;
+      if (!fresh) return item;
+      replaced = true;
+      return fresh;
+    });
+    if (!replaced) return page;
+    changed = true;
+    return { ...page, items: kept };
+  });
+  return changed ? next : pages;
 }
 
 function withDelta(current: Provisional | undefined, value: TranscriptDelta, bytes: number) {

@@ -14,6 +14,23 @@ pub const MAX_RECORDS: usize = 100_000;
 /// The most bytes one read scans.
 pub const READ_BUDGET: u64 = 512 * 1024 * 1024;
 
+/// How a bounded walk back through a file ended. `at` is the start of the last row it read:
+/// what it looks for, when it exists, lies before `at`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WalkBack<T> {
+    Found(T),
+    /// The walk reached the file's start.
+    NotFound,
+    /// The walk read its most rows.
+    StepsUsed {
+        at: u64,
+    },
+    /// The walk read its most bytes.
+    OutOfBudget {
+        at: u64,
+    },
+}
+
 /// Reuse a file byte buffer between adjacent short records without retaining decoded bodies.
 pub struct Lines<'a> {
     file: &'a File,

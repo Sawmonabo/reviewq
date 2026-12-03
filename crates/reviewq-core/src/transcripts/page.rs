@@ -3,12 +3,16 @@
 
 use reviewq_protocol::api::transcripts::{Direction, TranscriptToolState};
 use reviewq_protocol::ids::{DeliveryId, InputId, RunId, SessionKey, TranscriptItemId, TurnId};
+use reviewq_protocol::tools::deadlines::LONG;
+use tokio::time::Instant;
 
 use super::Transcripts;
 use super::content::ContentReference;
 use super::cursors::{Cursor, DEFAULT_JUMP_LIMIT, DEFAULT_PAGE_LIMIT, PAGE_CURSOR, parse};
+use super::file::positions::Held;
 use super::navigation::open_anchor;
 use super::output::{self, InlineDisplay, Projection, Trim};
+use super::positions::Lookback;
 use super::questions::QuestionOutcome;
 use super::session::TranscriptSession;
 use super::source::{Bookmark, Position, SourceAnchor};
@@ -63,6 +67,8 @@ pub enum VisiblePartKind {
 pub struct VisibleParts {
     pub parts: Vec<VisiblePart>,
     pub next: Option<u16>,
+    /// The tool results the read kept aside, and the calls its shown results answer.
+    pub held: Held,
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +171,7 @@ impl Transcripts<'_> {
         byte_limit: usize,
         display: Option<&dyn InlineDisplay>,
     ) -> Result<Vec<u8>, Error> {
+        let deadline = Instant::now() + LONG;
         let limit = query.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
         if !(1..=100).contains(&limit) {
             return Err(Error::InvalidRequest);
@@ -246,7 +253,7 @@ impl Transcripts<'_> {
                 jump_limit,
             )
             .await;
-            let (mut result, reset) = match current {
+            let ((mut result, held), reset) = match current {
                 Ok(current) => (current, false),
                 Err(Error::CursorExpired) if anchor.is_some() && exact_turn.is_none() => (
                     around_page(self, lead.value.clone(), &around, None, jump_limit).await?,
@@ -266,24 +273,25 @@ impl Transcripts<'_> {
             {
                 return Err(Error::CursorExpired);
             }
+            let lookback = self.fill(&lead.value, &mut result, held, deadline).await;
             self.bind_observed_turns(actor.clone(), lead.value, &mut result)
                 .await?;
             return output::encode(
                 &projection,
                 lead.cursor,
                 (limit, byte_limit),
-                result,
+                (result, &lookback),
                 reset,
                 Trim::Around(&around),
             );
         }
         let mut reset = false;
         let history = page_at(self, lead.value.clone(), position, limit).await;
-        let mut history = match history {
+        let (mut history, held) = match history {
             Ok(page)
                 if cursor
                     .as_ref()
-                    .is_none_or(|cursor| cursor.generation == page.generation) =>
+                    .is_none_or(|cursor| cursor.generation == page.0.generation) =>
             {
                 page
             }
@@ -294,13 +302,14 @@ impl Transcripts<'_> {
             Err(error) => return Err(error),
             Ok(page) => page,
         };
+        let lookback = self.fill(&lead.value, &mut history, held, deadline).await;
         self.bind_observed_turns(actor.clone(), lead.value, &mut history)
             .await?;
         output::encode(
             &projection,
             lead.cursor,
             (limit, byte_limit),
-            history,
+            (history, &lookback),
             reset,
             if newer {
                 Trim::FromStart
@@ -308,6 +317,35 @@ impl Transcripts<'_> {
                 Trim::FromEnd
             },
         )
+    }
+
+    /// Step 2 for the results the page's read kept aside: puts back those whose stored call
+    /// proves them, in their entry's part order.
+    async fn fill(
+        &self,
+        session: &TranscriptSession,
+        page: &mut VisiblePage,
+        held: Held,
+        deadline: Instant,
+    ) -> Lookback {
+        let (shown, lookback) = self
+            .restore(session, &page.generation, held, deadline)
+            .await;
+        for (start, part) in shown {
+            if let Some(entry) = page.entries.iter_mut().find(|entry| {
+                entry
+                    .content
+                    .as_ref()
+                    .and_then(ContentReference::file)
+                    .is_some_and(|file| file.position.offset == start)
+            }) {
+                let at = entry
+                    .parts
+                    .partition_point(|other| other.index < part.index);
+                entry.parts.insert(at, part);
+            }
+        }
+        lookback
     }
 
     /// Gives each user item the service delivered the turn it started, or checks the session
@@ -353,7 +391,7 @@ pub(super) async fn page_at(
     session: TranscriptSession,
     position: Position,
     limit: u16,
-) -> Result<VisiblePage, Error> {
+) -> Result<(VisiblePage, Held), Error> {
     if let Some(page) = transcripts
         .files()
         .page(session.clone(), position.clone(), limit)
@@ -362,7 +400,7 @@ pub(super) async fn page_at(
         return Ok(page);
     }
     let live = transcripts.live()?.ok_or(Error::Unavailable)?;
-    live.page(session, position, limit).await
+    Ok((live.page(session, position, limit).await?, Held::default()))
 }
 
 /// A page around one item, from the bookmark the caller holds when it holds one. A live
@@ -373,7 +411,7 @@ async fn around_page(
     id: &InputId,
     anchor: Option<(String, Bookmark)>,
     limit: u16,
-) -> Result<VisiblePage, Error> {
+) -> Result<(VisiblePage, Held), Error> {
     // The agent's live reader names items by their visible identity.
     let item = TranscriptItemId::new(id.as_str()).map_err(|_| Error::Internal)?;
     if let Some((generation, Bookmark::Live(position))) = anchor.as_ref() {
@@ -385,7 +423,7 @@ async fn around_page(
         {
             return Err(Error::CursorExpired);
         }
-        return transcripts
+        let page = transcripts
             .live()?
             .ok_or(Error::Unavailable)?
             .around(
@@ -394,7 +432,8 @@ async fn around_page(
                 Some((position.clone(), generation.clone())),
                 limit,
             )
-            .await;
+            .await?;
+        return Ok((page, Held::default()));
     }
     let file = anchor
         .map(|(generation, bookmark)| {
@@ -414,9 +453,10 @@ async fn around_page(
     if file.is_some() {
         return Err(Error::CursorExpired);
     }
-    transcripts
+    let page = transcripts
         .live()?
         .ok_or(Error::Unavailable)?
         .around(session, item, None, limit)
-        .await
+        .await?;
+    Ok((page, Held::default()))
 }

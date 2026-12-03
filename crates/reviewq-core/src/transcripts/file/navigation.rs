@@ -2,6 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use reviewq_protocol::ids::InputId;
 
+use super::positions::{Covered, Held, Tested};
 use super::reader::{Lines, MAX_RECORDS, READ_BUDGET};
 use super::records::{self, ReadMode, RecordScope, Window};
 use super::{FileSource, position, read, reader};
@@ -9,10 +10,21 @@ use crate::Error;
 use crate::transcripts::{
     Bookmark, ContentReference, FileContentRef, FilePosition, Head, Navigation, NavigationQuery,
     Plan, Position, PromptGroup, PromptOverviewCheckpoint, PromptPosition, PromptPreview,
-    SourceAnchor, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind,
+    SourceAnchor, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind, tools,
 };
 
 const MAX_CHECKPOINTS: usize = 4096;
+
+/// How the plan walk ended: the plan it found, or where it stopped and the error today's
+/// read gives there.
+pub enum PlanWalk {
+    Found(Plan),
+    Stopped {
+        generation: String,
+        at: u64,
+        error: Error,
+    },
+}
 
 pub fn around(
     source: &FileSource,
@@ -20,7 +32,7 @@ pub fn around(
     anchor: Option<SourceAnchor>,
     limit: u16,
     cancel: &AtomicBool,
-) -> Result<VisiblePage, Error> {
+) -> Result<(VisiblePage, Held), Error> {
     if !(1..=100).contains(&limit) {
         return Err(Error::InvalidRequest);
     }
@@ -85,8 +97,8 @@ pub fn around(
             cancel,
         )?)
     };
-    let count = older.as_ref().map_or(0, |page| page.entries.len() as u16);
-    let mut newer = read::page(
+    let count = older.as_ref().map_or(0, |page| page.0.entries.len() as u16);
+    let (mut newer, mut held) = read::page(
         source,
         Position {
             file: Some(at),
@@ -99,12 +111,13 @@ pub fn around(
     if !newer.entries.iter().any(|record| record.id == *entry) {
         return Err(Error::CursorExpired);
     }
-    if let Some(mut older) = older {
+    if let Some((mut older, earlier)) = older {
         older.entries.append(&mut newer.entries);
         newer.entries = older.entries;
         newer.older = older.older;
+        held.join(earlier);
     }
-    Ok(newer)
+    Ok((newer, held))
 }
 
 pub fn head(
@@ -268,58 +281,147 @@ pub fn extend(
     Ok(checkpoint)
 }
 
-pub fn plan(source: &FileSource, cancel: &AtomicBool) -> Result<Plan, Error> {
+/// The newest plan entry, read back from the complete end within today's bounds.
+pub fn plan(source: &FileSource, cancel: &AtomicBool) -> Result<PlanWalk, Error> {
     let anchor = head(source, None, cancel)?.anchor;
     let complete = anchor.file.high_water;
     let mut offset = complete;
     let mut budget = READ_BUDGET;
+    let stop = |at, error| {
+        Ok(PlanWalk::Stopped {
+            generation: anchor.generation.clone(),
+            at,
+            error,
+        })
+    };
     for _ in 0..MAX_RECORDS {
-        if offset == 0 || budget == 0 {
+        if offset == 0 {
             break;
         }
-        let start = reader::end_of_line(&source.file, offset - 1, &mut budget, cancel)?;
-        if let Some(record) = record(source, start, offset, 2048, cancel)
-            && let Some(part) = record
-                .parts
-                .into_iter()
-                .rev()
-                .find(|part| matches!(part.kind, VisiblePartKind::Plan))
+        if budget == 0 {
+            return stop(offset, Error::Unavailable);
+        }
+        let start = match reader::end_of_line(&source.file, offset - 1, &mut budget, cancel) {
+            Ok(start) => start,
+            Err(Error::PayloadTooLarge) => return stop(offset, Error::PayloadTooLarge),
+            Err(error) => return Err(error),
+        };
+        if let Some(entry) =
+            plan_entry(source, start..offset, complete, &anchor.generation, cancel)?
         {
-            let position = position::file_position(&source.file, start, complete)?;
-            let text = position::readable_prefix(&part.body.picked)?.to_owned();
-            let content = (part.body.bytes > text.len() as u64).then(|| {
-                ContentReference::File(FileContentRef {
-                    entry: record.id.clone(),
-                    part: Some(part.index),
-                    generation: anchor.generation.clone(),
-                    position,
-                })
-            });
-            return Ok(Plan {
+            return Ok(PlanWalk::Found(Plan {
                 generation: anchor.generation,
                 tasks: None,
-                entry: Some((
-                    record.id,
-                    VisiblePart {
-                        index: part.index,
-                        kind: part.kind,
-                        text_bytes: part.body.bytes,
-                        text,
-                        content,
-                    },
-                )),
-            });
+                entry: Some(entry),
+            }));
         }
         offset = start;
     }
     if offset != 0 {
-        return Err(Error::Unavailable);
+        return stop(offset, Error::Unavailable);
     }
-    Ok(Plan {
+    Ok(PlanWalk::Found(Plan {
         generation: anchor.generation,
         entry: None,
         tasks: None,
-    })
+    }))
+}
+
+/// Tests the stored plan rows at `offsets`, newest first, inside `range` with today's plan
+/// test.
+pub fn plan_at(
+    source: &FileSource,
+    generation: &str,
+    range: &Covered,
+    offsets: &[u64],
+    cancel: &AtomicBool,
+) -> Result<Tested<(InputId, VisiblePart)>, Error> {
+    let anchor = head(source, None, cancel)?.anchor;
+    if anchor.generation != generation || !range.holds(source) {
+        return Ok(Tested::Changed);
+    }
+    let complete = anchor.file.high_water;
+    for &start in offsets {
+        if !(range.start..range.end).contains(&start) || !position::boundary(&source.file, start)? {
+            continue;
+        }
+        let mut budget = READ_BUDGET;
+        let end = reader::next_line(&source.file, start, range.end, &mut budget, cancel)?;
+        if let Some(entry) = plan_entry(source, start..end, complete, generation, cancel)? {
+            return Ok(Tested::Found(entry));
+        }
+    }
+    Ok(Tested::Refused)
+}
+
+/// The newest plan part of the row at `span`, at any block index: past the part window, the
+/// newest plan call is read again on its own.
+fn plan_entry(
+    source: &FileSource,
+    span: std::ops::Range<u64>,
+    complete: u64,
+    generation: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<(InputId, VisiblePart)>, Error> {
+    let window = Window {
+        start: 0,
+        limit: 2048,
+        part: None,
+    };
+    let read = |window| {
+        records::read_record(
+            source.format,
+            reader::input(&source.file, span.start, span.end, cancel),
+            RecordScope {
+                session: &source.session_id,
+                root: source.root_session.as_ref(),
+            },
+            ReadMode::Plan(window),
+        )
+        .ok()
+        .flatten()
+    };
+    let Some(mut record) = read(window) else {
+        return Ok(None);
+    };
+    if let Some(index) = record.late_plan {
+        let Some(late) = read(Window {
+            part: Some(index),
+            ..tools::part_window(window, index)
+        }) else {
+            return Ok(None);
+        };
+        record = late;
+        record.parts.retain(|part| part.index == index);
+    }
+    let Some(part) = record
+        .parts
+        .into_iter()
+        .rev()
+        .find(|part| matches!(part.kind, VisiblePartKind::Plan))
+    else {
+        return Ok(None);
+    };
+    let position = position::file_position(&source.file, span.start, complete)?;
+    let text = position::readable_prefix(&part.body.picked)?.to_owned();
+    let content = (part.body.bytes > text.len() as u64).then(|| {
+        ContentReference::File(FileContentRef {
+            entry: record.id.clone(),
+            part: Some(part.index),
+            generation: generation.to_owned(),
+            position,
+        })
+    });
+    Ok(Some((
+        record.id,
+        VisiblePart {
+            index: part.index,
+            kind: part.kind,
+            text_bytes: part.body.bytes,
+            text,
+            content,
+        },
+    )))
 }
 
 fn overview(

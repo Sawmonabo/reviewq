@@ -5,12 +5,18 @@ use reviewq_protocol::api::transcripts::navigation::{self as wire, PlanItem, Tra
 use reviewq_protocol::api::transcripts::{PlanTaskStatus, TranscriptAvailability, TranscriptPart};
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TranscriptGeneration, TranscriptItemId};
 use reviewq_protocol::reply::Success;
+use reviewq_protocol::tools::deadlines::LONG;
 use struson::reader::{JsonReader, JsonStreamReader, ReaderError, ValueType};
+use tokio::time::Instant;
 
 use super::Transcripts;
 use super::browser_json::{self, js_trim, js_trim_start, longer_than_utf16};
+use super::file::FilePlan;
+use super::file::positions::{Mark, Targets, Tested};
 use super::output::visible_part;
 use super::page::VisiblePart;
+use super::positions::Lookup;
+use super::session::TranscriptSession;
 use crate::Error;
 use crate::actor::Actor;
 
@@ -54,11 +60,21 @@ impl Transcripts<'_> {
         run: RunId,
         session: SessionKey,
     ) -> Result<Success<TranscriptPlan>, Error> {
+        let deadline = Instant::now() + LONG;
         let source = self
             .session(actor.clone(), run.clone(), session.clone())
             .await?;
         let loaded = match self.files().plan(source.value.clone()).await? {
-            Some(plan) => plan,
+            Some(FilePlan::Found(plan)) => plan,
+            Some(FilePlan::Stopped {
+                generation,
+                at,
+                tasks,
+                error,
+            }) => {
+                self.far_plan(&source.value, (generation, at), tasks, error, deadline)
+                    .await?
+            }
             None => {
                 self.live()?
                     .ok_or(Error::Unavailable)?
@@ -126,6 +142,74 @@ impl Transcripts<'_> {
             },
             cursor: source.cursor,
         })
+    }
+
+    /// The plan after today's walk stopped at `at`: the newest stored plan row before it that
+    /// today's plan test accepts, or "no plan entry" when none is down to byte 0. While the
+    /// rows are not stored, today's answer, and a build is asked for.
+    async fn far_plan(
+        &self,
+        session: &TranscriptSession,
+        (generation, mut before): (String, u64),
+        tasks: Option<Vec<PlanTask>>,
+        error: Error,
+        deadline: Instant,
+    ) -> Result<Plan, Error> {
+        let from = loop {
+            let lookup = self
+                .positions(session, &generation, (Mark::Plan, ""), before)
+                .await;
+            let (range, offsets) = match lookup {
+                Ok(Lookup::Rows { range, offsets }) => (range, offsets),
+                Ok(Lookup::None) => {
+                    return Ok(Plan {
+                        generation,
+                        entry: None,
+                        tasks,
+                    });
+                }
+                Ok(Lookup::NotKnown { from }) => break from,
+                Err(_) => break before,
+            };
+            let lowest = offsets.last().copied().unwrap_or(range.start);
+            let tested = self
+                .files()
+                .plan_at(
+                    session.clone(),
+                    (generation.clone(), range, offsets),
+                    deadline,
+                )
+                .await;
+            match tested {
+                Ok(Some(Tested::Found(entry))) => {
+                    return Ok(Plan {
+                        generation,
+                        entry: Some(entry),
+                        tasks,
+                    });
+                }
+                Ok(Some(Tested::Refused)) => before = lowest,
+                _ => break before,
+            }
+        };
+        self.request_positions(
+            session.clone(),
+            generation.clone(),
+            from,
+            Targets {
+                plan: true,
+                ..Targets::default()
+            },
+        );
+        if tasks.is_some() && error == Error::Unavailable {
+            Ok(Plan {
+                generation,
+                entry: None,
+                tasks,
+            })
+        } else {
+            Err(error)
+        }
     }
 }
 

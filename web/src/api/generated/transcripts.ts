@@ -64,10 +64,18 @@ export type TranscriptPart =
   | {
       callId: TranscriptItemId;
       contentRef: TranscriptCursor | null;
+      detail?: string;
       index?: SafeCount;
       kind: "tool_result";
+      label?: string;
+      /**
+       * The call's tool, label, kind and detail, sent only when the call's own part is not
+       * on the same page.
+       */
+      name?: string;
       state: TranscriptToolState;
       text: TranscriptText;
+      toolKind?: ToolKind;
       [k: string]: unknown;
     }
   | {
@@ -318,6 +326,11 @@ export interface TranscriptItem {
   messageId?: ResourceId;
   parts: TranscriptPart[];
   partsCursor?: TranscriptCursor;
+  /**
+   * The entry's locator while a tool result it holds waits for its call's position: a page
+   * read around the entry with it shows the result once the position is stored.
+   */
+  pendingLocator?: TranscriptCursor;
   textBytes?: SafeCount;
   timestamp: Timestamp | null;
   turnId: TurnId | null;

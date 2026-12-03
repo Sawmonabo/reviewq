@@ -10,17 +10,18 @@ use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 pub use locate::{FileSource, OpenKind, open, open_root, open_under, verify};
 
 use reviewq_protocol::ids::ProviderId;
 
-use super::content::{Content, FileContentRef};
+use super::content::FileContentRef;
 use super::document;
 use super::navigation::{Navigation, NavigationQuery};
 use super::overview::PromptOverviewCheckpoint;
-use super::page::{VisiblePage, VisibleParts};
-use super::plan::Plan;
+use super::page::{VisiblePage, VisiblePart, VisibleParts};
+use super::plan::{Plan, PlanTask};
 use super::result::FinalResponse;
 use super::search::{SearchPage, SearchQuery, SourceObservation, index, large, scan};
 use super::session::TranscriptSession;
@@ -36,6 +37,7 @@ pub mod json_string;
 pub mod locate;
 pub mod navigation;
 pub mod position;
+pub mod positions;
 pub mod read;
 pub mod reader;
 pub mod records;
@@ -120,7 +122,7 @@ impl FileTranscripts {
         id: InputId,
         anchor: Option<SourceAnchor>,
         limit: u16,
-    ) -> BoxFuture<'_, Result<Option<VisiblePage>, Error>> {
+    ) -> BoxFuture<'_, Result<Option<(VisiblePage, positions::Held)>, Error>> {
         self.inspect(session, move |source, cancel| {
             navigation::around(&source, &id, anchor, limit, cancel)
         })
@@ -147,23 +149,62 @@ impl FileTranscripts {
         })
     }
 
-    pub fn plan(&self, session: TranscriptSession) -> BoxFuture<'_, Result<Option<Plan>, Error>> {
+    pub fn plan(
+        &self,
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<Option<FilePlan>, Error>> {
         let binding = session.binding.clone();
         self.inspect(session, move |source, cancel| {
             let tasks = source.format.plan_tasks(&binding, &source, cancel)?;
-            let mut plan = navigation::plan(&source, cancel).or_else(|error| {
-                if tasks.is_some() && error == Error::Unavailable {
-                    Ok(Plan {
-                        generation: position::generation(&source)?,
-                        entry: None,
-                        tasks: None,
-                    })
-                } else {
-                    Err(error)
+            Ok(match navigation::plan(&source, cancel)? {
+                navigation::PlanWalk::Found(mut plan) => {
+                    plan.tasks = tasks;
+                    FilePlan::Found(plan)
                 }
-            })?;
-            plan.tasks = tasks;
-            Ok(plan)
+                navigation::PlanWalk::Stopped {
+                    generation,
+                    at,
+                    error,
+                } => FilePlan::Stopped {
+                    generation,
+                    at,
+                    tasks,
+                    error,
+                },
+            })
+        })
+    }
+
+    /// Tests the stored plan rows at `offsets` in a read slot taken by `deadline`.
+    pub fn plan_at(
+        &self,
+        session: TranscriptSession,
+        (generation, range, offsets): (String, positions::Covered, Vec<u64>),
+        deadline: Instant,
+    ) -> BoxFuture<'_, Result<Option<positions::Tested<PlanEntry>>, Error>> {
+        Box::pin(async move {
+            let permit = reviewq_utils::wait::owned_until(self.reads.clone(), deadline).await?;
+            self.inspect_in(permit, session, move |source, cancel| {
+                navigation::plan_at(&source, &generation, &range, &offsets, cancel)
+            })
+            .await
+        })
+    }
+
+    /// Tests the stored rows of each held parent in a read slot taken by `deadline`.
+    pub fn prove(
+        &self,
+        session: TranscriptSession,
+        generation: String,
+        asks: Vec<positions::Ask>,
+        deadline: Instant,
+    ) -> BoxFuture<'_, Result<Option<Vec<positions::Proved>>, Error>> {
+        Box::pin(async move {
+            let permit = reviewq_utils::wait::owned_until(self.reads.clone(), deadline).await?;
+            self.inspect_in(permit, session, move |source, cancel| {
+                positions::prove(&source, &generation, &asks, cancel)
+            })
+            .await
         })
     }
 
@@ -255,7 +296,7 @@ impl FileTranscripts {
         session: TranscriptSession,
         position: Position,
         limit: u16,
-    ) -> BoxFuture<'_, Result<Option<VisiblePage>, Error>> {
+    ) -> BoxFuture<'_, Result<Option<(VisiblePage, positions::Held)>, Error>> {
         if !(1..=100).contains(&limit) {
             return Box::pin(async { Err(Error::InvalidRequest) });
         }
@@ -279,13 +320,15 @@ impl FileTranscripts {
         })
     }
 
+    /// At most `limit` bytes of the full text `reference` names, from `offset`; a held result
+    /// is read once step 2 proved its call `restored`.
     pub fn content(
         &self,
         session: TranscriptSession,
         reference: FileContentRef,
-        offset: u64,
-        limit: u32,
-    ) -> BoxFuture<'_, Result<Content, Error>> {
+        (offset, limit): (u64, u32),
+        restored: Option<InputId>,
+    ) -> BoxFuture<'_, Result<content::Streamed, Error>> {
         Box::pin(async move {
             if !(4..=65_536).contains(&limit) {
                 return Err(Error::InvalidRequest);
@@ -300,7 +343,7 @@ impl FileTranscripts {
                 .await?
                 .ok_or(Error::NotFound)?;
             self.streams
-                .read(key, reference, source, offset, limit as usize)
+                .read(key, reference, source, (offset, limit as usize), restored)
                 .await
         })
     }
@@ -432,6 +475,21 @@ impl FileTranscripts {
             .map_err(|_| Error::Unavailable)?
         })
     }
+}
+
+/// A plan entry: the item and its plan part.
+pub type PlanEntry = (InputId, VisiblePart);
+
+/// The plan read from the agent's file: found, or stopped where today's walk stops, with the
+/// tasks and the error today's read gives there.
+pub enum FilePlan {
+    Found(Plan),
+    Stopped {
+        generation: String,
+        at: u64,
+        tasks: Option<Vec<PlanTask>>,
+        error: Error,
+    },
 }
 
 /// Where the file reads find each agent's format: a fixed list, or core's agent registry.

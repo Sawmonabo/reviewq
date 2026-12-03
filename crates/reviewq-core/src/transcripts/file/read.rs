@@ -6,6 +6,7 @@ use reviewq_protocol::ids::InputId;
 
 use super::locate::FileSource;
 use super::position::{boundary, file_position, generation, readable_prefix, verify_position};
+use super::positions::{Held, HeldCall};
 use super::reader::{Lines, MAX_RECORDS, READ_BUDGET, end_of_line, input, io_error, next_line};
 use super::records::{self, ReadMode, RecordScope, Window};
 use crate::Error;
@@ -22,6 +23,12 @@ pub struct ContentSource {
     pub field: records::BodyField,
 }
 
+/// Where a full-output read takes its text from, or the call of the held result it names.
+pub enum Prepared {
+    Source(ContentSource),
+    Held(HeldCall),
+}
+
 /// A document's row end, its body length and where each of its strings lies.
 pub type DocumentSource = (u64, u64, Vec<(u64, records::StringSpan)>);
 
@@ -30,7 +37,7 @@ pub fn page(
     position: Position,
     limit: u16,
     cancelled: &AtomicBool,
-) -> Result<VisiblePage, Error> {
+) -> Result<(VisiblePage, Held), Error> {
     if position.cursor.is_some() || position.within.is_some() || position.skip_turn.is_some() {
         return Err(Error::CursorExpired);
     }
@@ -50,6 +57,7 @@ pub fn page(
     };
     let mut offset = initial;
     let mut entries = Vec::with_capacity(usize::from(limit));
+    let mut held = Held::default();
     let mut tool_proof = source.format.tool_proof(file, cancelled);
     let mut question_budget = source.format.question_turn_bytes();
     let mut lines = Lines::new(file, cancelled);
@@ -93,6 +101,7 @@ pub fn page(
                 .take(512)
                 .collect::<String>();
             let pointer = file_position(file, start, complete)?;
+            held.keep(&mut record, &generation, &pointer)?;
             let parts = visible_parts(record.parts, &generation, &record.id, &pointer)?;
             entries.push(VisibleItem {
                 id: record.id.clone(),
@@ -130,7 +139,7 @@ pub fn page(
             ..Position::default()
         })
     };
-    Ok(VisiblePage {
+    let page = VisiblePage {
         generation,
         entries,
         older: (older_offset > 0)
@@ -140,7 +149,8 @@ pub fn page(
             .then(|| seek(newer_offset, true))
             .transpose()?,
         within: None,
-    })
+    };
+    Ok((page, held))
 }
 
 pub fn final_response(source: &FileSource, cancelled: &AtomicBool) -> Result<FinalResponse, Error> {
@@ -242,6 +252,8 @@ pub fn parts(
     if record.agent_wait {
         record.parts.retain(|part| part.index >= first);
     }
+    let mut held = Held::default();
+    held.keep(&mut record, &reference.generation, &reference.position)?;
     let parts = visible_parts(
         record.parts,
         &reference.generation,
@@ -252,6 +264,7 @@ pub fn parts(
     Ok(VisibleParts {
         parts,
         next: record.next_part,
+        held,
     })
 }
 
@@ -266,11 +279,14 @@ pub fn verify_content(source: &FileSource, reference: &FileContentRef) -> Result
     )
 }
 
+/// Where the full text `reference` names lies. A tool result its proof keeps aside is read only
+/// when step 2 proved its call `restored`; otherwise its call is given back for step 2.
 pub fn content_source(
     source: &FileSource,
     reference: &FileContentRef,
+    restored: Option<&InputId>,
     cancelled: &AtomicBool,
-) -> Result<ContentSource, Error> {
+) -> Result<Prepared, Error> {
     verify_content(source, reference)?;
     let file = &source.file;
     let start = reference.position.offset;
@@ -307,6 +323,19 @@ pub fn content_source(
         &mut record,
     );
     let (bytes, field) = if let Some(index) = reference.part {
+        if !record.parts.iter().any(|part| part.index == index)
+            && let Some(at) = record.held.iter().position(|held| held.part.index == index)
+        {
+            let held = record.held.swap_remove(at);
+            if restored != Some(&held.call) {
+                return Ok(Prepared::Held(HeldCall {
+                    parent: held.parent,
+                    call: held.call,
+                    at: held.at,
+                }));
+            }
+            record.parts.push(held.part);
+        }
         let part = record
             .parts
             .iter()
@@ -319,7 +348,7 @@ pub fn content_source(
             records::BodyField::CombinedText(record.text_blocks),
         )
     };
-    Ok(ContentSource { end, bytes, field })
+    Ok(Prepared::Source(ContentSource { end, bytes, field }))
 }
 
 pub fn document_source(
@@ -401,7 +430,7 @@ pub fn part_field(
     source.format.body_field(record, part)
 }
 
-fn visible_parts(
+pub(super) fn visible_parts(
     parts: Vec<records::Part>,
     generation: &str,
     id: &InputId,

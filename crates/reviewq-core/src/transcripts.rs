@@ -46,6 +46,7 @@ mod output;
 pub mod overview;
 pub mod page;
 pub mod plan;
+pub mod positions;
 pub mod questions;
 pub mod result;
 pub mod search;
@@ -54,9 +55,15 @@ pub mod source;
 pub mod stream;
 pub mod tools;
 
-/// The transcripts' own tables: the prompt overview checkpoints and their groups.
-pub(crate) const SCHEMA: Schema =
-    Schema::new("transcripts", &[include_str!("transcripts/tables.sql")]);
+/// The transcripts' own tables: the prompt overview checkpoints and their groups, then the
+/// stored positions of far records.
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "transcripts",
+    &[
+        include_str!("transcripts/tables.sql"),
+        include_str!("transcripts/positions/tables.sql"),
+    ],
+);
 
 /// What transcripts does for a caller.
 pub struct Transcripts<'a> {
@@ -150,6 +157,7 @@ impl<'a> Transcripts<'a> {
 pub(crate) struct State {
     files: Arc<FileTranscripts>,
     watchers: Watchers,
+    positions: positions::Builds,
 }
 
 impl State {
@@ -159,6 +167,7 @@ impl State {
         Self {
             files: Arc::new(FileTranscripts::registered(core, directory)),
             watchers: Watchers::default(),
+            positions: positions::Builds::new(),
         }
     }
 }

@@ -108,7 +108,8 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
         .around(session.clone(), form.item.clone(), Some(locator), 2)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
     let [opening, reply] = around.entries.as_slice() else {
         panic!("opening and reply")
     };
@@ -225,7 +226,8 @@ async fn question_opening_is_located_without_showing_tool_payloads() {
         .around(session, target.1, Some(locator), 1)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
     let [row] = page.entries.as_slice() else {
         panic!("one exact question opening")
     };

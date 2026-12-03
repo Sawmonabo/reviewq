@@ -1,6 +1,8 @@
 //! Items and parts of a transcript put on the wire: the byte budget of a page and its cuts,
 //! the parts of one item, and the inline displays the service adds to them.
 
+use std::collections::HashSet;
+
 use reviewq_protocol::api::transcripts::{
     TranscriptAvailability, TranscriptItem, TranscriptPage, TranscriptPageEncodeError,
     TranscriptPageResponse, TranscriptPart, TranscriptPartPage, TranscriptPartPageResponse,
@@ -10,12 +12,17 @@ use reviewq_protocol::ids::numbers::{EventCursor, SafeCount};
 use reviewq_protocol::ids::{InputId, RunId, SessionKey, TranscriptGeneration, TranscriptItemId};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::timestamp::Timestamp;
+use reviewq_protocol::tools::deadlines::LONG;
+use tokio::time::Instant;
 
 use super::content::{self, ContentReference, FileContentRef};
 use super::cursors::{self, Address, Cursor, PAGE_CURSOR, parse, parts_cursor};
+use super::file::records::ProvenCall;
+use super::navigation::item_reference;
 use super::page::{VisibleItem, VisibleKind, VisiblePage, VisiblePart, VisiblePartKind};
-use super::source::Position;
-use super::{Transcripts, questions};
+use super::positions::Lookback;
+use super::source::{Bookmark, Position};
+use super::{Transcripts, questions, tools};
 use crate::actor::Actor;
 use crate::providers::agents::transcript::TranscriptFormat;
 use crate::sessions::display_message_id;
@@ -60,6 +67,7 @@ impl Transcripts<'_> {
         cursor: &str,
         display: Option<&dyn InlineDisplay>,
     ) -> Result<TranscriptPartPageResponse, Error> {
+        let deadline = Instant::now() + LONG;
         let core = self.core;
         let address: Address = core.decode_cursor(cursors::PARTS_CURSOR, cursor)?;
         if address.run != run.as_str() || address.session != session.as_str() {
@@ -74,10 +82,20 @@ impl Transcripts<'_> {
             part: None,
             position: address.point.into(),
         };
-        let viewed = self
+        let mut viewed = self
             .files()
             .parts(source.value.clone(), reference.clone(), address.first)
             .await?;
+        let held = std::mem::take(&mut viewed.held);
+        let (shown, lookback) = self
+            .restore(&source.value, &reference.generation, held, deadline)
+            .await;
+        for (_, part) in shown {
+            let at = viewed
+                .parts
+                .partition_point(|other| other.index < part.index);
+            viewed.parts.insert(at, part);
+        }
         if self
             .session(actor.clone(), run.clone(), session.clone())
             .await?
@@ -93,6 +111,7 @@ impl Transcripts<'_> {
         let format = self
             .files()
             .format(source.value.binding.identity().provider())?;
+        let calls = page_calls(viewed.parts.iter());
         let parts = viewed
             .parts
             .iter()
@@ -101,6 +120,7 @@ impl Transcripts<'_> {
                 if let Some(display) = display {
                     display.add_part(&mut projected, &reference, part);
                 }
+                add_call(format, &mut projected, &calls, &lookback.proven);
                 Ok::<_, Error>(projected)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -117,12 +137,14 @@ impl Transcripts<'_> {
 }
 
 /// A page on the wire within `budget`'s byte limit: items leave from the end `trim` names,
-/// then the parts of a single item, until the page fits.
+/// then the parts of a single item, until the page fits. An item whose results wait for
+/// their call's position carries its locator, and a result whose call is not on the page
+/// carries the call's tool and detail.
 pub(super) fn encode(
     projection: &Projection<'_>,
     event: EventCursor,
     budget: (u16, usize),
-    history: VisiblePage,
+    (history, lookback): (VisiblePage, &Lookback),
     reset: bool,
     trim: Trim<'_>,
 ) -> Result<Vec<u8>, Error> {
@@ -143,6 +165,8 @@ pub(super) fn encode(
         _ => None,
     };
     loop {
+        let kept = || history.entries[first..last].iter();
+        let calls = page_calls(kept().flat_map(|entry| entry.parts.iter().take(part_limit)));
         let data = TranscriptPage {
             run_id: run.clone(),
             session_key: session.clone(),
@@ -152,12 +176,17 @@ pub(super) fn encode(
             reset,
             retry_after_ms: None,
             window: TranscriptWindow::new(
-                history
-                    .entries
-                    .iter()
-                    .skip(first)
-                    .take(last - first)
-                    .map(|entry| encode_item(projection, entry, &history.generation, part_limit))
+                kept()
+                    .map(|entry| {
+                        let mut item =
+                            encode_item(projection, entry, &history.generation, part_limit)?;
+                        for part in &mut item.parts {
+                            add_call(projection.format, part, &calls, &lookback.proven);
+                        }
+                        item.pending_locator =
+                            pending_locator(projection, entry, &history.generation, lookback)?;
+                        Ok::<_, Error>(item)
+                    })
                     .collect::<Result<Vec<_>, _>>()?,
                 cursor(history.older_after_trim(first))?,
                 cursor(history.newer_after_trim(last))?,
@@ -287,6 +316,7 @@ pub(super) fn encode_item(
             .map(|source| content::reference(core, run, session, source))
             .transpose()?,
         text_bytes: entry.text_bytes.and_then(SafeCount::new),
+        pending_locator: None,
     })
 }
 
@@ -352,6 +382,10 @@ pub(super) fn visible_part(
             state: *state,
             text,
             content_ref,
+            name: None,
+            label: None,
+            tool_kind: None,
+            detail: None,
         },
         VisiblePartKind::Plan => TranscriptPart::Plan {
             index: SafeCount::new(u64::from(part.index)),
@@ -364,4 +398,77 @@ pub(super) fn visible_part(
                 .and_then(|_| SafeCount::new(part.text_bytes)),
         },
     })
+}
+
+/// The IDs of the tool calls among `parts`.
+fn page_calls<'a>(parts: impl Iterator<Item = &'a VisiblePart>) -> HashSet<&'a str> {
+    parts
+        .filter_map(|part| match &part.kind {
+            VisiblePartKind::ToolCall { call, .. } => Some(call.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Gives a tool result whose call is not among `calls` the call's tool, label, kind and
+/// detail, from the call its proof read. A call drawn as a plan has no ID on the page, so its
+/// result is left as it is.
+fn add_call(
+    format: &dyn TranscriptFormat,
+    part: &mut TranscriptPart,
+    calls: &HashSet<&str>,
+    proven: &[ProvenCall],
+) {
+    let TranscriptPart::ToolResult {
+        call_id,
+        name,
+        label,
+        tool_kind,
+        detail,
+        ..
+    } = part
+    else {
+        return;
+    };
+    if calls.contains(call_id.as_str()) {
+        return;
+    }
+    let Some(call) = proven
+        .iter()
+        .find(|call| call.call.as_str() == call_id.as_str())
+        .filter(|call| tools::label(&call.name) != "Plan")
+    else {
+        return;
+    };
+    *label = Some(tools::label(&call.name));
+    *tool_kind = Some(format.tool_kind(&call.name));
+    *name = Some(call.name.clone());
+    detail.clone_from(&call.detail);
+}
+
+/// The locator of an entry whose held results wait for their call's position.
+fn pending_locator(
+    projection: &Projection<'_>,
+    entry: &VisibleItem,
+    generation: &str,
+    lookback: &Lookback,
+) -> Result<Option<reviewq_protocol::ids::TranscriptCursor>, Error> {
+    let Some(file) = entry
+        .content
+        .as_ref()
+        .and_then(ContentReference::file)
+        .filter(|file| lookback.pending.contains(&file.position.offset))
+    else {
+        return Ok(None);
+    };
+    item_reference(
+        projection.core,
+        projection.run,
+        projection.session,
+        generation,
+        &entry.id,
+        &Bookmark::File(file.position.clone()),
+        None,
+    )
+    .map(Some)
 }

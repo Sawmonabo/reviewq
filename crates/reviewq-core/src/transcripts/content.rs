@@ -9,8 +9,11 @@ use reviewq_protocol::ids::{
     TranscriptItemId, TurnId,
 };
 use reviewq_protocol::reply::Success;
+use reviewq_protocol::tools::deadlines::LONG;
+use tokio::time::Instant;
 
 use super::cursors::{self, CONTENT_CURSOR, ContentPosition, Locator};
+use super::file::content::Streamed;
 use super::source::{FilePosition, Position};
 use super::{Transcripts, page};
 use crate::actor::Actor;
@@ -72,6 +75,7 @@ impl Transcripts<'_> {
         input: ContentRequest,
         limit: u32,
     ) -> Result<TranscriptContentResponse, Error> {
+        let deadline = Instant::now() + LONG;
         let core = self.core;
         let reference = Locator::decode(core, &input.reference, &run, &session)?;
         let offset = if let Some(cursor) = input.cursor {
@@ -90,9 +94,38 @@ impl Transcripts<'_> {
             .await?;
         let result = match reference.source()? {
             ContentReference::File(verified) => {
-                self.files()
-                    .content(source.value.clone(), verified, offset, limit)
-                    .await
+                let read = |restored| {
+                    self.files().content(
+                        source.value.clone(),
+                        verified.clone(),
+                        (offset, limit),
+                        restored,
+                    )
+                };
+                match read(None).await {
+                    Ok(Streamed::Held(held)) => {
+                        // Step 2 for a result its proof keeps aside: read once its stored call
+                        // proves it, else answered as today.
+                        let proven = self
+                            .restore_call(
+                                &source.value,
+                                &verified.generation,
+                                (held.parent, held.call, held.at),
+                                deadline,
+                            )
+                            .await;
+                        match proven {
+                            Some(proven) => match read(Some(proven.call)).await {
+                                Ok(Streamed::Content(content)) => Ok(content),
+                                Ok(Streamed::Held(_)) => Err(Error::CursorExpired),
+                                Err(error) => Err(error),
+                            },
+                            None => Err(Error::CursorExpired),
+                        }
+                    }
+                    Ok(Streamed::Content(content)) => Ok(content),
+                    Err(error) => Err(error),
+                }
             }
             ContentReference::Live(verified) => {
                 self.live()?
@@ -104,7 +137,7 @@ impl Transcripts<'_> {
         let (generation, text, next, reset) = match result {
             Ok(result) => (result.generation, result.text, result.next_offset, false),
             Err(Error::CursorExpired) => {
-                let current =
+                let (current, _) =
                     page::page_at(self, source.value.clone(), Position::default(), 1).await?;
                 (current.generation, String::new(), None, true)
             }
