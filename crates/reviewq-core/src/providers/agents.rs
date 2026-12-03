@@ -8,5 +8,6 @@ pub mod identity;
 pub mod installer;
 pub mod provider;
 pub mod registry;
+pub mod routes;
 pub mod services;
 pub mod transcript;

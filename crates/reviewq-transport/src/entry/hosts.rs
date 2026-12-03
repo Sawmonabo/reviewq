@@ -1,20 +1,15 @@
-use std::borrow::Cow;
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
-use reviewq_agents::link::{HooksNotice, Linked, protocol};
+use reviewq_agents::link::{Linked, protocol};
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
-use reviewq_core::providers::agents::provider::{AgentProvider, HookApproval};
-use reviewq_core::reports::reminder::standing_rule;
-use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
-use reviewq_core::sessions::{ClaudeContext, LiveHooks, link_proven};
+use reviewq_core::sessions::identity::LeadTarget;
+use reviewq_core::sessions::{ClaudeContext, link_proven};
 use reviewq_protocol::api::queue::ReviewSelection;
-use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::Success;
 use reviewq_utils::fs::AbsolutePath;
 use serde::{Deserialize, Serialize};
@@ -25,63 +20,6 @@ use super::{ApiError, Entry};
 
 pub(super) mod claude;
 pub(super) mod register;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct LinkCommand {
-    protocol_version: u16,
-    thread_id: String,
-    target: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CodexAddress {
-    protocol_version: u16,
-    thread_id: String,
-}
-
-pub(super) async fn link(
-    State(entry): State<Arc<Entry>>,
-    bridge: Bridge,
-    ApiBytes(bytes): ApiBytes,
-) -> Result<Response, ApiError> {
-    let command: LinkCommand = bridge.command(&bytes, 4_096)?;
-    protocol(command.protocol_version)?;
-    let source = entry.source.reader().await?;
-    let codex = present_codex(&entry)?;
-    let thread: AgentSessionId = command
-        .thread_id
-        .parse()
-        .map_err(|_| Error::InvalidRequest)?;
-    let proof = codex.sessions().prove(thread.clone()).await?;
-    if proof.binding.identity().provider() != HostProvider::Codex {
-        return Err(Error::Forbidden.into());
-    }
-    let linked = link_proven(&entry.core, source.as_ref(), proof, command.target).await?;
-    let notice = codex_hooks_notice(&entry, codex, thread).await;
-    link_response(linked, notice)
-}
-
-pub(super) async fn codex_registration(
-    State(entry): State<Arc<Entry>>,
-    bridge: Bridge,
-    ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<ReviewSelection>>, ApiError> {
-    let input: CodexAddress = bridge.command(&bytes, 4096)?;
-    protocol(input.protocol_version)?;
-    let codex = present_codex(&entry)?;
-    let proof = codex
-        .sessions()
-        .prove(input.thread_id.parse().map_err(|_| Error::InvalidRequest)?)
-        .await?;
-    let registered = entry.core.sessions().lead(proof.binding).await?;
-    let lead = registered.value.ok_or(Error::NotFound)?;
-    Ok(Json(super::pages::success(
-        selection(&lead)?,
-        registered.cursor,
-    )?))
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -170,116 +108,17 @@ pub(super) async fn claude_link(
     let target = command.target.ok_or(Error::InvalidRequest)?;
     claude::require_companion_to_link(&entry, &headers, &proof.binding).await?;
     let linked = link_proven(&entry.core, source.as_ref(), proof, target).await?;
-    link_response(linked, None)
+    link_response(linked)
 }
 
 /// Answers a link to one review. A target that named several failed before this with
 /// `Error::Ambiguous`, which the error reply writes as `409` with the candidates.
-fn link_response(
-    registered: Snapshot<LeadTarget>,
-    hooks_notice: Option<HooksNotice>,
-) -> Result<Response, ApiError> {
-    let lead = &registered.value;
+fn link_response(registered: Snapshot<LeadTarget>) -> Result<Response, ApiError> {
     let response = Success {
-        data: Linked {
-            review_id: lead.review_id().clone(),
-            run_id: lead.run_id().clone(),
-            lead_session_key: lead.session_key().clone(),
-            rule: Some(Cow::Borrowed(standing_rule())),
-            hooks_notice,
-        },
+        data: Linked::new(&registered.value, None),
         cursor: registered.cursor,
     };
     Ok(Json(response).into_response())
-}
-
-/// What a Codex link tells the person about ReviewQ's hooks in the conversation `thread`,
-/// after asking `codex` to trust them: `Pending` when Codex does not trust them. When it does,
-/// `Restart` only when ReviewQ has a reason to believe the conversation lacks them and no
-/// ReviewQ hook has reported from it: its daemon holds it without them even after a reload
-/// and a look after a pause, or the daemon cannot show it and Codex created it before
-/// ReviewQ last wrote that trust. Otherwise nothing, also whenever a time is unknown. A hook
-/// that reported shows the hooks run there, whatever a list says. Codex does not say
-/// when it opened a conversation, so one created before that write but opened again since in
-/// a Codex process of its own gets the notice until one of its hooks reports. Asks Codex
-/// nothing more when the hooks are not trusted, and in the common case one hook list.
-async fn codex_hooks_notice(
-    entry: &Entry,
-    codex: &dyn AgentProvider,
-    thread: AgentSessionId,
-) -> Option<HooksNotice> {
-    let trusted = match codex.hook_trust() {
-        Some(trust) => matches!(
-            trust.approve_hooks().await,
-            Ok(HookApproval::Approved(_) | HookApproval::AlreadyTrusted)
-        ),
-        None => false,
-    };
-    if !trusted {
-        return Some(HooksNotice::Pending);
-    }
-    // A hook that reported from the conversation shows that the hooks run there, so the
-    // daemon is not asked.
-    if entry.codex_hook_reports.contains(&thread) {
-        return None;
-    }
-    let shown = match entry.host.as_deref() {
-        Some(host) => host.hooks_live(thread).await,
-        None => Err(Error::Unavailable),
-    };
-    restart_owed(shown).then_some(HooksNotice::Restart)
-}
-
-/// Codex from the registry, when it is set up here; `Unavailable` otherwise.
-fn present_codex(entry: &Entry) -> Result<&dyn AgentProvider, Error> {
-    let codex = &entry
-        .core
-        .providers()?
-        .agents()
-        .get(HostProvider::Codex)?
-        .provider;
-    if !codex.present() {
-        return Err(Error::Unavailable);
-    }
-    Ok(codex.as_ref())
-}
-
-/// Whether trusted hooks call for the restart notice in a conversation the daemon showed as
-/// `shown`, from which no hook has reported.
-fn restart_owed(shown: Result<LiveHooks, Error>) -> bool {
-    match shown {
-        Ok(LiveHooks::NotRunning) => true,
-        Ok(LiveHooks::Unconfirmed { predates_trust }) => predates_trust,
-        Ok(LiveHooks::Running) | Err(_) => false,
-    }
-}
-
-/// The Codex conversations a ReviewQ hook has reported from since the service started, so a
-/// link can tell that a conversation the daemon cannot show, such as one Codex runs in its own
-/// process, runs the hooks. Kept in memory: after a restart a conversation counts again from
-/// its next hook. Past `LIMIT` conversations the record starts over, which can bring back a
-/// notice only for a conversation created before the hooks were last trusted.
-#[derive(Default)]
-pub(super) struct CodexHookReports(Mutex<HashSet<AgentSessionId>>);
-
-impl CodexHookReports {
-    const LIMIT: usize = 4096;
-
-    /// Notes that a ReviewQ hook ran in `thread`.
-    pub(super) fn record(&self, thread: &AgentSessionId) {
-        if let Ok(mut threads) = self.0.lock()
-            && !threads.contains(thread)
-        {
-            if threads.len() >= Self::LIMIT {
-                threads.clear();
-            }
-            threads.insert(thread.clone());
-        }
-    }
-
-    fn contains(&self, thread: &AgentSessionId) -> bool {
-        self.0.lock().is_ok_and(|threads| threads.contains(thread))
-    }
 }
 
 fn selection(target: &LeadTarget) -> Result<ReviewSelection, Error> {

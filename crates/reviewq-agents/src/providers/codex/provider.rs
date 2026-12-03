@@ -1,34 +1,36 @@
 //! Codex as core asks for an agent: each part is Codex itself, and each call goes to the file
 //! that does the work.
 
+use std::sync::{Arc, Weak};
+
 use futures_util::future::BoxFuture;
-use reviewq_core::Error;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
     Attention, AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
     LostSessionRecovery, SessionProof, TrackedSession,
 };
+use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
-use reviewq_core::sessions::{
-    DeliveryObservation, DispatchGuard, LiveHooks, MessageBody, NativeHost, ReportRef,
-};
+use reviewq_core::sessions::{DeliveryObservation, DispatchGuard, MessageBody, ReportRef};
 use reviewq_core::transcripts::TranscriptSession;
+use reviewq_core::{Core, Error, settings};
 use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 
 use super::Codex;
 use super::caller::CodexSessions;
 use super::descriptor::DESCRIPTOR;
+use super::routes::routes;
 use crate::providers::absent::AbsentAgent;
 
 /// Codex when this installation lacks its program or its home folder. It fills the parts
 /// Codex fills below, so the registry still reads it as sent to directly and resuming a lost
-/// session.
+/// session. `absent` gives it Codex's routes.
 pub const ABSENT: AbsentAgent = AbsentAgent {
     descriptor: &DESCRIPTOR,
     sessions: &CodexSessions,
@@ -38,6 +40,7 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
     attention: true,
     recovery: true,
     live_transcript: true,
+    routes: Vec::new(),
 };
 
 /// Codex is built only with its program and its home folder, so it has both.
@@ -88,6 +91,10 @@ impl AgentProvider for Codex {
 
     fn live_transcript(&self) -> Option<&dyn LiveTranscript> {
         Some(self)
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        self.routes.clone()
     }
 }
 
@@ -142,12 +149,6 @@ impl AgentSessions for Codex {
                 .hand_off(DESCRIPTOR.home.variable, "resume", thread, open)
                 .await
         })
-    }
-}
-
-impl NativeHost for Codex {
-    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
-        Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
     }
 }
 
@@ -225,5 +226,14 @@ impl LostSessionRecovery for Codex {
             self.prepare_continuation(&lead, id, turn, kind, (account, provider), false)
                 .await
         })
+    }
+}
+
+/// Codex when this installation lacks its program or its home folder, serving Codex's routes
+/// over `core` and the review sources `sources`.
+pub fn absent(core: &Core, sources: Arc<settings::State>) -> AbsentAgent {
+    AbsentAgent {
+        routes: routes(core, sources, Weak::new()),
+        ..ABSENT
     }
 }

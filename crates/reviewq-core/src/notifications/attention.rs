@@ -25,7 +25,7 @@ use crate::sessions::session_state::{
     MetadataUpdate, activity_columns, record_metadata, record_session_state,
 };
 use crate::sessions::subagents::record_discovered_subagents;
-use crate::sqlite::notifications::native::{record_failed_turn, tracked};
+use crate::sqlite::notifications::native::tracked;
 use crate::transcripts::{TranscriptSession, session};
 use crate::{Error, events, queue};
 
@@ -128,7 +128,7 @@ pub(crate) fn record_agent_attention(
 }
 
 /// Records what one poll of `session` found: the session's state and metadata, its subagents,
-/// the failed turn, the agent's questions and events as notifications, and the failure that
+/// the agent's own record of the poll, the agent's questions and events as notifications, and the failure that
 /// recovery should see, then publishes the new notifications.
 fn record(
     tx: &mut WriteTransaction<'_>,
@@ -181,9 +181,7 @@ fn record(
         Some(page) => record_discovered_subagents(db, &session, page)?,
         None => Vec::new(),
     };
-    if let Some(failure) = observed.terminal_failure {
-        record_failed_turn(db, target.session_key(), &failure)?;
-    }
+    (observed.record)(db)?;
     let started: i64 = db.query_row(
         "SELECT started_at_ms FROM runs WHERE run_id=?1",
         [target.run_id().as_str()],

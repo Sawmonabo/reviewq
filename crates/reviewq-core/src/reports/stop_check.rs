@@ -18,7 +18,6 @@ use super::records::active_findings;
 use super::rules::{self, GateDecision, GateFacts};
 use crate::Error;
 use crate::sessions::HookSession;
-use crate::sqlite::report_drafts::passes::{codex_report_pending, record_codex_report};
 
 /// The answer for a conversation that leads no run.
 const RELEASE: Checked = Checked {
@@ -50,9 +49,7 @@ pub async fn stop_check(
 
 /// Applies `rules::gate` to the stored facts and stores the decision's block count for the
 /// turn on the pass. A run's lead is checked in one write; any other conversation, including
-/// one in no run, is released by the read before it. A Codex request also stores that Codex's
-/// stop hook has reported, once; the hook runs for every Codex conversation, so a released
-/// request writes nothing once that is stored.
+/// one in no run, is released by the read before it.
 async fn check(
     reports: &Reports<'_>,
     session: HookSession,
@@ -71,12 +68,8 @@ async fn check(
 }
 
 /// The release of a stop request that needs no write: one from a conversation that is not a
-/// run's lead, once a Codex request has nothing to store. `None` when the request needs
-/// `answer`.
+/// run's lead. `None` when the request needs `answer`.
 fn released(db: &Connection, session: &HookSession) -> Result<Option<Checked>, Error> {
-    if codex_report_pending(db, session)? {
-        return Ok(None);
-    }
     Ok(match crate::sessions::session_in_run(db, session)? {
         Some((_, _, true)) => None,
         _ => Some(RELEASE),
@@ -90,7 +83,6 @@ fn answer(
     turn: Option<&TurnId>,
     stop_hook_active: bool,
 ) -> Result<Checked, Error> {
-    record_codex_report(db, session)?;
     let Some((run, session, true)) = crate::sessions::session_in_run(db, session)? else {
         return Ok(RELEASE);
     };

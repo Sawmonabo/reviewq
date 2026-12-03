@@ -1,9 +1,10 @@
 //! What every agent's hidden commands share: reading the hook or plugin input within a limit,
-//! and reading ReviewQ's answer to a forwarded hook.
+//! forwarding a hook to ReviewQ, and reading ReviewQ's answer to it.
 
 use std::io::Read;
 use std::time::Duration;
 
+use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::{CompactionReply, StopCheckReply};
 
@@ -50,6 +51,34 @@ impl Answer {
             }
         })
     }
+}
+
+/// Posts a hook's `body` to the route `path` once, after the status check, and returns the
+/// reply's body. Fails when the service is not running, the listener is not this
+/// installation's ready service, either request takes longer than `REQUEST_TIMEOUT` or both
+/// together longer than `TOTAL_TIMEOUT`, or ReviewQ refuses the hook; a hook command then
+/// prints nothing.
+pub async fn forward(
+    daemon: &dyn DaemonClient,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, Failure> {
+    let reply = tokio::time::timeout(
+        TOTAL_TIMEOUT,
+        daemon.post(DaemonRequest {
+            path: path.to_owned(),
+            body,
+            proof: None,
+            reply_limit: REPLY_LIMIT,
+            per_try: Some(REQUEST_TIMEOUT),
+        }),
+    )
+    .await
+    .map_err(|_| "ReviewQ did not answer the hook in time.")??;
+    if !(200..300).contains(&reply.status) {
+        return Err("ReviewQ refused the hook.".into());
+    }
+    Ok(reply.body)
 }
 
 /// Reads all of stdin, refusing more than `limit` bytes.

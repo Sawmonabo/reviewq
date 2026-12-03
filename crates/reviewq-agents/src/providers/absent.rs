@@ -13,6 +13,7 @@ use reviewq_core::providers::agents::provider::{
     AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model, PolledSend,
     SkillOption, TrackedSession, TranscriptAnchor,
 };
+use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
@@ -45,6 +46,9 @@ pub struct AbsentAgent {
     pub(crate) attention: bool,
     pub(crate) recovery: bool,
     pub(crate) live_transcript: bool,
+    /// The agent's routes: each answers as it does without the agent, `Unavailable` where it
+    /// needs it.
+    pub(crate) routes: Vec<Route>,
 }
 
 /// Every part of an agent this installation does not have, and the launcher and interrupt of
@@ -103,6 +107,10 @@ impl AgentProvider for AbsentAgent {
 
     fn live_transcript(&self) -> Option<&dyn LiveTranscript> {
         self.live_transcript.then_some(&AbsentPart)
+    }
+
+    fn routes(&self) -> Vec<Route> {
+        self.routes.clone()
     }
 }
 

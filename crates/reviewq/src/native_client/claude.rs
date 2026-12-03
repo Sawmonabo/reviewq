@@ -21,7 +21,7 @@ use reviewq_transport::ServiceEndpoint;
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 
-use super::hook::{GateHost, forward};
+use super::hook::forward;
 use super::{Failure, bounded, bridge_as, client, client_with_timeout};
 use crate::runtime;
 
@@ -498,12 +498,5 @@ pub(crate) async fn claude_hook(profile: &Path) -> Result<(), Failure> {
         },
         "classic": event,
     }))?;
-    forward(
-        profile,
-        "/api/v1/native/claude/hook",
-        body,
-        answer,
-        GateHost::Claude,
-    )
-    .await
+    forward(profile, "/native/claude/hook", body, answer).await
 }

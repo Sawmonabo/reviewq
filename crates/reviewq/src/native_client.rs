@@ -4,12 +4,10 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
 use reviewq_agents::commands::read_input;
-use reviewq_agents::link::{HooksNotice, Linked, link_result, link_text};
+use reviewq_agents::link::{Linked, link_result, link_text};
 use reviewq_agents::providers::claude::commands::home as claude_home;
 use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
-use reviewq_agents::providers::codex;
-use reviewq_agents::providers::codex::commands::{HOOKS_PENDING, HOOKS_RESTART};
-use reviewq_core::providers::agents::commands::DaemonClient;
+use reviewq_core::providers::agents::commands::{DaemonClient, DaemonReply, DaemonRequest};
 use reviewq_platform::browser;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -20,11 +18,9 @@ use crate::cli::Open;
 use crate::runtime;
 
 mod claude;
-mod codex_hook;
 mod connect;
 mod hook;
 pub(crate) use claude::{ClaudeBridgeOperation, claude_bridge, claude_hook};
-pub(crate) use codex_hook::codex_hook;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -49,45 +45,6 @@ struct Ready {
 pub(crate) struct Readiness {
     pub(crate) ready: bool,
     pub(crate) recovery_complete: bool,
-}
-
-pub(crate) async fn link(profile: &Path, target: String) -> Result<(), Failure> {
-    let native: AgentSessionId = std::env::var("CODEX_THREAD_ID")
-        .ok()
-        .and_then(|id| id.parse().ok())
-        .ok_or("Run reviewq link from inside the Codex conversation you want to link.")?;
-    let endpoint = runtime::read_native_endpoint(profile)?;
-    let client = client()?;
-    let body = serde_json::to_vec(&serde_json::json!({
-        "protocolVersion": 1, "threadId": native.as_str(), "target": target
-    }))?;
-    let linked = read_link(
-        bridge(
-            &client,
-            &endpoint,
-            &format!("/api/v1{}", codex::routes::LINK),
-            body,
-        )
-        .await?,
-    )
-    .await?;
-    println!(
-        "{}",
-        link_text(
-            &endpoint.browser().to_string(),
-            &linked,
-            codex::descriptor::DESCRIPTOR.name
-        )?
-    );
-    if let Some(rule) = &linked.rule {
-        println!("\n{rule}");
-    }
-    match linked.hooks_notice {
-        Some(HooksNotice::Pending) => println!("\n{HOOKS_PENDING}"),
-        Some(HooksNotice::Restart) => println!("\n{HOOKS_RESTART}"),
-        None => {}
-    }
-    Ok(())
 }
 
 /// `path` under the Claude profile's real folder. Claude Code names its files under the
@@ -332,10 +289,56 @@ pub(crate) async fn open(profile: &Path, options: Open) -> Result<(), Failure> {
 pub(crate) struct Daemon(pub(crate) ServiceEndpoint);
 
 impl DaemonClient for Daemon {
+    fn post(&self, request: DaemonRequest) -> BoxFuture<'_, Result<DaemonReply, Failure>> {
+        Box::pin(async move {
+            let client = match request.per_try {
+                Some(per_try) => client_with_timeout(Some(per_try))?,
+                None => client()?,
+            };
+            let headers = match &request.proof {
+                Some(proof) => self.0.companion_headers(proof)?,
+                None => self.0.bridge_headers()?,
+            };
+            let path = format!("/api/v1{}", request.path);
+            let response = bridge_as(&client, &self.0, &path, request.body, headers).await?;
+            let status = response.status().as_u16();
+            let body = bounded(response, request.reply_limit).await?;
+            Ok(DaemonReply { status, body })
+        })
+    }
+
     fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
         Box::pin(
             async move { signed(&client()?, &self.0, "GET", &format!("/api/v1{path}"), b"").await },
         )
+    }
+
+    fn browser_address(&self) -> Result<String, Failure> {
+        Ok(self.0.browser().to_string())
+    }
+}
+
+/// The service of the data directory `0`, as an agent's commands reach it: each call finds
+/// the service again, so a command reads its own input and environment before it looks.
+pub(crate) struct DataDir(pub(crate) PathBuf);
+
+impl DataDir {
+    fn daemon(&self) -> Result<Daemon, Failure> {
+        Ok(Daemon(runtime::read_native_endpoint(&self.0)?))
+    }
+}
+
+impl DaemonClient for DataDir {
+    fn post(&self, request: DaemonRequest) -> BoxFuture<'_, Result<DaemonReply, Failure>> {
+        Box::pin(async move { self.daemon()?.post(request).await })
+    }
+
+    fn control_get(&self, path: &'static str) -> BoxFuture<'_, Result<Vec<u8>, Failure>> {
+        Box::pin(async move { self.daemon()?.control_get(path).await })
+    }
+
+    fn browser_address(&self) -> Result<String, Failure> {
+        self.daemon()?.browser_address()
     }
 }
 

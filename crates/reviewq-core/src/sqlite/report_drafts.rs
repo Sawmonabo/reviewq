@@ -12,8 +12,6 @@ use crate::reports::{
 };
 use crate::sessions::identity::HostProvider;
 
-pub(crate) mod passes;
-
 impl Reports<'_> {
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
     /// returns `None` with no pass open. A child is refused. A known call returns its
@@ -87,14 +85,5 @@ impl Reports<'_> {
     /// leaves the version readable, so callers may ignore it.
     pub(crate) async fn index_version(self, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
         publishing::index(self.core, run, receipt).await
-    }
-
-    /// Whether Codex's stop hook has ever reported on this installation. Until it has, the
-    /// hook most likely still awaits the user's trust.
-    pub async fn codex_stop_hook_reported(self) -> Result<bool, Error> {
-        self.core
-            .store()
-            .read(|db| passes::stop_hook_reported(db))
-            .await
     }
 }

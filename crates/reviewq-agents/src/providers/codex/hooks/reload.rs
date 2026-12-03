@@ -13,7 +13,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reviewq_core::sessions::LiveHooks;
 use reviewq_protocol::ids::AgentSessionId;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -21,6 +20,7 @@ use tokio::time::{sleep, timeout};
 use crate::providers::codex::Codex;
 use crate::providers::codex::connection::{Served, request_once, rpc_result};
 use crate::providers::codex::hooks::{Hook, Listed, TrustStatus, is_own};
+use crate::providers::codex::routes::LiveHooks;
 
 /// How long the reload after a trust change may take, discovery and handshake included.
 const RELOAD_DEADLINE: Duration = Duration::from_secs(2);
@@ -106,7 +106,7 @@ impl Codex {
     /// a few times. When the deadline ends the lists, the last one after a pause stands.
     /// `Unconfirmed` whenever it cannot show either, saying whether the conversation was
     /// created before ReviewQ last wrote Codex's trust in them.
-    pub(in crate::providers::codex) async fn own_hooks_live(
+    pub(in crate::providers::codex) async fn hooks_live(
         &self,
         thread: &AgentSessionId,
     ) -> LiveHooks {

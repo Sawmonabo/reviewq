@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use reviewq_agents::providers::codex;
 use reviewq_agents::providers::codex::commands::LINK_ABOUT;
 use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
@@ -197,7 +198,8 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         Some(Command::Status) => native_client::status(&runtime::profile(options.profile)?).await,
         Some(Command::Refresh) => native_client::refresh(&runtime::profile(options.profile)?).await,
         Some(Command::Link { target }) => {
-            native_client::link(&runtime::profile(options.profile)?, target).await
+            let daemon = native_client::DataDir(runtime::profile(options.profile)?);
+            codex::commands::link(&daemon, target).await
         }
         Some(Command::Review {
             target,
@@ -229,7 +231,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         }
         Some(Command::Internal(Internal::CodexHook)) => {
             if let Ok(profile) = runtime::profile(options.profile) {
-                let _ = native_client::codex_hook(&profile).await;
+                let _ = codex::commands::codex_hook(&native_client::DataDir(profile)).await;
             }
             Ok(())
         }

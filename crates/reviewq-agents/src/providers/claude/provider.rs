@@ -43,6 +43,7 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
     attention: false,
     recovery: false,
     live_transcript: false,
+    routes: Vec::new(),
 };
 
 /// Claude Code as one agent: the transcript side answers the questions and hands messages

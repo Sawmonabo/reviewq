@@ -1,10 +1,19 @@
-//! What Codex's commands read and print: the session a command runs in, the help of
-//! `reviewq link`, and the two notices about ReviewQ's hooks.
+//! Codex's commands: `reviewq link`, which links the conversation it runs in to a review, and
+//! the hidden `codex-hook`, which carries Codex's `Stop` and post-compaction `SessionStart`
+//! hooks to ReviewQ; with the session a command runs in and the two notices about ReviewQ's
+//! hooks.
 
-use reviewq_core::providers::agents::commands::TerminalClaim;
-use reviewq_protocol::ids::{AgentSessionId, ResourceId};
+use std::io::Write;
 
-use crate::providers::codex::routes::REGISTRATION;
+use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, TerminalClaim};
+use reviewq_protocol::ids::{AgentSessionId, ResourceId, TurnId};
+use reviewq_protocol::tools::calls::{CompactionRequest, StopCheckRequest};
+use serde::Deserialize;
+
+use crate::commands::{Answer, Failure, INPUT_LIMIT, forward, read_input};
+use crate::link::{HooksNotice, link_result, link_text};
+use crate::providers::codex::descriptor::DESCRIPTOR;
+use crate::providers::codex::routes::{LINK, REGISTRATION, REMINDER, STOP_CHECK};
 
 /// The help line of `reviewq link`, as printed: a command's help line ends without a full
 /// stop.
@@ -22,6 +31,93 @@ pub const HOOKS_PENDING: &str = "The ReviewQ hooks have not run in Codex yet: op
 /// last wrote that trust and the daemon cannot show it. A Codex conversation loads its hooks when
 /// Codex opens it, and ReviewQ reloads them only in the conversations the daemon holds.
 pub const HOOKS_RESTART: &str = "ReviewQ's hooks may not run in this Codex conversation yet. Codex loads a conversation's hooks when it opens the conversation, and this one may have been opened before they were approved; it runs them once Codex opens it again, for example after Codex restarts. Until then it misses the end-of-turn reminder and the reminder after compaction.";
+
+/// The longest reply to a link read.
+const LINK_REPLY_LIMIT: usize = 16 * 1024;
+
+/// The fields ReviewQ reads from a Codex hook input; Codex sends more.
+#[derive(Deserialize)]
+struct HookInput {
+    session_id: String,
+    hook_event_name: String,
+    turn_id: Option<String>,
+    #[serde(default)]
+    stop_hook_active: bool,
+    source: Option<String>,
+}
+
+/// `reviewq link <target>`: links the Codex conversation named by `CODEX_THREAD_ID` to the
+/// review `target` names, then prints where to continue, the rule and what the person needs to
+/// know about ReviewQ's hooks.
+pub async fn link(daemon: &dyn DaemonClient, target: String) -> Result<(), Failure> {
+    let thread: AgentSessionId = std::env::var("CODEX_THREAD_ID")
+        .ok()
+        .and_then(|id| id.parse().ok())
+        .ok_or("Run reviewq link from inside the Codex conversation you want to link.")?;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "protocolVersion": 1, "threadId": thread.as_str(), "target": target
+    }))?;
+    let reply = daemon
+        .post(DaemonRequest {
+            path: LINK.to_owned(),
+            body,
+            proof: None,
+            reply_limit: LINK_REPLY_LIMIT,
+            per_try: None,
+        })
+        .await?;
+    let linked = link_result(reply.status, &reply.body)?;
+    println!(
+        "{}",
+        link_text(&daemon.browser_address()?, &linked, DESCRIPTOR.name)?
+    );
+    if let Some(rule) = &linked.rule {
+        println!("\n{rule}");
+    }
+    match linked.hooks_notice {
+        Some(HooksNotice::Pending) => println!("\n{HOOKS_PENDING}"),
+        Some(HooksNotice::Restart) => println!("\n{HOOKS_RESTART}"),
+        None => {}
+    }
+    Ok(())
+}
+
+/// `codex-hook`: sends `Stop` to the stop check and a `SessionStart` whose source is `compact`
+/// to the reminder, one request each, and prints the answer: a held stop as
+/// `{"decision":"block","reason":…}` on one line, a reminder as its text. Any other event is not
+/// forwarded. Fails on unreadable input or when ReviewQ does not answer; the caller ignores the
+/// failure so the Codex session is never broken by this hook.
+pub async fn codex_hook(daemon: &dyn DaemonClient) -> Result<(), Failure> {
+    let input: HookInput = serde_json::from_slice(&read_input(INPUT_LIMIT)?)?;
+    let thread_id = ResourceId::new(&input.session_id).map_err(|_| "Invalid Codex thread.")?;
+    let (path, body, answer) = match (input.hook_event_name.as_str(), input.source.as_deref()) {
+        ("Stop", _) => (
+            STOP_CHECK,
+            serde_json::to_vec(&StopCheckRequest {
+                thread_id,
+                turn_id: input.turn_id.and_then(|id| TurnId::new(&id).ok()),
+                stop_hook_active: input.stop_hook_active,
+            })?,
+            Answer::Gate,
+        ),
+        ("SessionStart", Some("compact")) => (
+            REMINDER,
+            serde_json::to_vec(&CompactionRequest { thread_id })?,
+            Answer::Readback,
+        ),
+        _ => return Ok(()),
+    };
+    let reply = forward(daemon, path, body).await?;
+    if let Some(text) = answer.read(&reply)? {
+        let output = match answer {
+            Answer::Gate => serde_json::json!({"decision": "block", "reason": text}).to_string(),
+            Answer::Readback => text,
+        };
+        // Codex closed stdout: it gets nothing, and the hook still exits 0.
+        let _ = writeln!(std::io::stdout().lock(), "{output}");
+    }
+    Ok(())
+}
 
 /// The Codex conversation and tool call this process runs inside, from `CODEX_THREAD_ID` and
 /// `CODEX_TOOL_CALL_ID`, read in that order.

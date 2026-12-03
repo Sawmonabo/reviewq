@@ -1,6 +1,6 @@
-//! The findings-ledger routes. The Claude plugin's bridge posts the six tool routes and the
-//! Codex hooks post `gate` and `readback`; the tool routes and the MCP server call the one
-//! reviewing handler in the agents crate.
+//! The findings-ledger routes. The Claude plugin's bridge posts the six tool routes, which
+//! with the MCP server call the one reviewing handler in the agents crate; Claude's hook asks
+//! for the reminder here.
 
 use std::sync::Arc;
 
@@ -16,26 +16,19 @@ use reviewq_core::reports;
 use reviewq_core::sessions::HookSession;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::reply::Success;
-use reviewq_protocol::tools::calls::{
-    CompactionReply, CompactionRequest, StopCheckReply, StopCheckRequest, ToolCallRequest,
-};
+use reviewq_protocol::tools::calls::{CompactionReply, ToolCallRequest};
 use reviewq_protocol::tools::{TOOLS, Tool};
 
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
 use crate::entry::hosts::claude::require_companion;
-use crate::entry::pages::{parse, success};
+use crate::entry::pages::success;
 use crate::entry::{ApiError, Entry};
 
-/// Largest `gate` or `readback` body.
-const MAX_HOOK_BODY_BYTES: usize = 4 * 1024;
-
-/// The six tool routes, at `Tool::route()` under `/native/ledger/`, and the two Codex
-/// hook routes. Each requires the bridge credential.
+/// The six tool routes, at `Tool::route()` under `/native/ledger/`. Each requires the bridge
+/// credential.
 pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
-    let router = Router::new()
-        .route("/native/ledger/gate", post(gate))
-        .route("/native/ledger/readback", post(read_back_route));
+    let router = Router::new();
     let tools = TOOLS
         .into_iter()
         .filter_map(|tool| Some((tool, tool.route()?)));
@@ -95,37 +88,4 @@ async fn tool_route(
     )
     .await?;
     Ok(Json(success(result, entry.committed()?)?))
-}
-
-/// `gate`: the Codex `Stop` hook asks whether the thread's turn may end.
-async fn gate(
-    State(entry): State<Arc<Entry>>,
-    bridge: Bridge,
-    ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<StopCheckReply>>, ApiError> {
-    let request: StopCheckRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
-    let thread = parse(request.thread_id.as_str())?;
-    entry.codex_hook_reports.record(&thread);
-    let reply = reports::stop_check(
-        &entry.core.reports(),
-        HookSession::Codex(thread),
-        request.turn_id,
-        request.stop_hook_active,
-    )
-    .await?;
-    Ok(Json(success(reply, entry.committed()?)?))
-}
-
-/// `readback`: the Codex `SessionStart` hook after compaction asks for the read-back.
-async fn read_back_route(
-    State(entry): State<Arc<Entry>>,
-    bridge: Bridge,
-    ApiBytes(bytes): ApiBytes,
-) -> Result<Json<Success<CompactionReply>>, ApiError> {
-    let request: CompactionRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
-    let thread = parse(request.thread_id.as_str())?;
-    entry.codex_hook_reports.record(&thread);
-    let session = HookSession::Codex(thread);
-    let reply = read_back(&entry, Some(session)).await?;
-    Ok(Json(success(reply, entry.committed()?)?))
 }

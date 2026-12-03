@@ -18,6 +18,7 @@ use crate::launch::{
 use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
+use crate::providers::agents::routes::Route;
 use crate::providers::agents::transcript::LiveTranscript;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
@@ -87,6 +88,12 @@ pub trait AgentProvider: Send + Sync {
     /// The reads of an agent that serves its transcript through its own connection.
     fn live_transcript(&self) -> Option<&dyn LiveTranscript> {
         None
+    }
+
+    /// The routes its hooks, plugin and install steps call, which the service mounts once.
+    /// An agent that is not present declares the same routes.
+    fn routes(&self) -> Vec<Route> {
+        Vec::new()
     }
 }
 
@@ -295,6 +302,10 @@ pub struct CallerLookup {
     pub find: CallerFind,
 }
 
+/// An agent's step inside one of core's writes: it writes only the agent's own rows and makes
+/// no network or provider call.
+pub type AgentStep<T> = Box<dyn FnOnce(&Connection) -> Result<T> + Send>;
+
 /// The agent's step that finds a caller's lead and subagent.
 pub type CallerFind =
     Arc<dyn Fn(&Connection) -> Result<(LeadTarget, Option<AgentSessionId>)> + Send + Sync>;
@@ -407,7 +418,9 @@ pub struct Attention {
     pub activity: Option<HostActivity>,
     pub metadata: SessionMetadata,
     pub children: Option<DiscoveredChildren>,
-    pub terminal_failure: Option<TurnId>,
+    /// Writes the agent's own record of the poll, such as the failed turn it reported, in the
+    /// same write that records the notifications.
+    pub record: AgentStep<()>,
     pub recoverable: Option<NativeFailure>,
     pub events: Vec<NativeOccurrence>,
     pub async_questions: Vec<ObservedAgentQuestion>,

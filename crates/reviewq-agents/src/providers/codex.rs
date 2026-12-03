@@ -3,11 +3,13 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_core::providers::agents::registry::AgentRegistration;
+use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::sessions::terminal::TerminalProgram;
+use reviewq_core::{Core, Error, settings};
 use reviewq_utils::fs::AbsolutePath;
 
 pub use self::caller::CodexSessions;
@@ -26,6 +28,7 @@ mod hooks;
 pub mod installer;
 mod launch;
 mod live_transcript;
+mod polls;
 pub mod provider;
 pub mod questions;
 mod readiness;
@@ -68,6 +71,8 @@ pub struct Codex {
     restore_grace: std::time::Duration,
     /// The program and home folder as configured, which reopen a thread in a terminal.
     terminal: TerminalProgram,
+    /// The routes its hooks, `reviewq link`, `reviewq action` and the installer call.
+    routes: Vec<Route>,
 }
 
 impl Codex {
@@ -114,6 +119,7 @@ impl Codex {
             document: Default::default(),
             restore_grace: attention::RESTORE_GRACE,
             terminal,
+            routes: Vec::new(),
         })
     }
 
@@ -143,5 +149,13 @@ impl Codex {
             note: Box::new(note),
         });
         self
+    }
+
+    /// Codex, serving its routes over `core` and the review sources `sources`.
+    pub fn serving(self, core: &Core, sources: Arc<settings::State>) -> Arc<Self> {
+        Arc::new_cyclic(|codex| Self {
+            routes: routes::routes(core, sources, codex.clone()),
+            ..self
+        })
     }
 }

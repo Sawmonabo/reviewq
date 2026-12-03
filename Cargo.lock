@@ -2002,6 +2002,7 @@ name = "reviewq-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "data-encoding",
  "futures-util",
  "getrandom 0.4.3",

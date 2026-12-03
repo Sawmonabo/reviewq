@@ -104,28 +104,6 @@ impl Core {
     }
 }
 
-/// What Codex's link route asks of Codex beyond the agent contract.
-pub trait NativeHost: Send + Sync {
-    /// Whether the open conversation `thread` runs ReviewQ's approved hooks now. A host that
-    /// holds it without them is asked once to reload them first.
-    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>>;
-}
-
-/// What a host shows of ReviewQ's hooks in one open conversation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LiveHooks {
-    /// The host holds the conversation, and it runs each of ReviewQ's hooks.
-    Running,
-    /// The host holds the conversation, and it does not run them even after a reload and a
-    /// look after a pause.
-    NotRunning,
-    /// The host cannot show it: it does not hold the conversation, cannot be reached or
-    /// cannot list one conversation's hooks. `predates_trust` when the conversation was
-    /// created before ReviewQ last wrote the host's trust in its hooks, so it may have loaded
-    /// them untrusted; false whenever either time is unknown.
-    Unconfirmed { predates_trust: bool },
-}
-
 /// Resolves the companion's identity against the service-selected Claude profile.
 pub trait ClaudeCompanion: AgentQuestions + PolledSend + Send + Sync {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool;

@@ -1,8 +1,8 @@
-//! What the attention poll reads and writes of Codex's own until each moves to its owner: the
-//! page of tracked Codex sessions, and the failed turn a poll already reported.
+//! What the attention poll reads of Codex's own until it moves to its owner: the page of
+//! tracked Codex sessions.
 
-use reviewq_protocol::ids::{SessionKey, TurnId};
-use rusqlite::{Connection, params};
+use reviewq_protocol::ids::SessionKey;
+use rusqlite::Connection;
 
 use crate::Error;
 use crate::actor::Actor;
@@ -56,19 +56,4 @@ pub(crate) fn tracked(
         });
     }
     Ok(output)
-}
-
-/// Stores `turn` as the failed turn of `session` that a poll already reported.
-pub(crate) fn record_failed_turn(
-    db: &Connection,
-    session: &SessionKey,
-    turn: &TurnId,
-) -> Result<(), Error> {
-    db.execute(
-        "INSERT INTO notification_native_failures VALUES(?1,?2)
-             ON CONFLICT(session_key) DO UPDATE SET native_turn_id=excluded.native_turn_id
-             WHERE native_turn_id<>excluded.native_turn_id",
-        params![session.as_str(), turn.as_str()],
-    )?;
-    Ok(())
 }

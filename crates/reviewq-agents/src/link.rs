@@ -5,6 +5,8 @@
 use std::borrow::Cow;
 
 use reviewq_core::Error;
+use reviewq_core::reports::reminder::standing_rule;
+use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::reply::{self, Success};
 use serde::{Deserialize, Serialize};
@@ -35,6 +37,19 @@ pub struct Linked {
     pub rule: Option<Cow<'static, str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_notice: Option<HooksNotice>,
+}
+
+impl Linked {
+    /// The reply to linking `lead`, with the rule and, when anything, `hooks_notice`.
+    pub fn new(lead: &LeadTarget, hooks_notice: Option<HooksNotice>) -> Self {
+        Self {
+            review_id: lead.review_id().clone(),
+            run_id: lead.run_id().clone(),
+            lead_session_key: lead.session_key().clone(),
+            rule: Some(Cow::Borrowed(standing_rule())),
+            hooks_notice,
+        }
+    }
 }
 
 /// Refuses a link or registration request of a protocol version other than 1.

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use reviewq_agents::providers::codex::routes::HookReports;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::decisions::{DecisionRequest, TerminalDecision, project_result};
@@ -117,22 +116,6 @@ pub(super) async fn ack(
             .update(Actor::local_operator(), request)
             .await?;
         success(changed.value, changed.cursor)
-    }
-    .await;
-    signed(&entry, &proof, StatusCode::OK, result)
-}
-
-/// Codex's `HOOKS` route: the signed `HookReports` reply for the installer.
-pub(super) async fn codex_hooks(
-    State(entry): State<Arc<Entry>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let target = uri.path_and_query().ok_or(Error::InvalidRequest)?.as_str();
-    let proof = entry.auth.control("GET", target, &headers, b"")?;
-    let result = async {
-        let stop_hook_reported = entry.core.reports().codex_stop_hook_reported().await?;
-        super::pages::success(HookReports { stop_hook_reported }, entry.committed()?)
     }
     .await;
     signed(&entry, &proof, StatusCode::OK, result)

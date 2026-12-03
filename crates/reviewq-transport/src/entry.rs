@@ -9,7 +9,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
-use reviewq_agents::providers::codex;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
 use reviewq_core::providers::agents::provider::AgentSessions;
@@ -17,7 +16,7 @@ use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
-use reviewq_core::sessions::{ClaudeCompanion, NativeHost};
+use reviewq_core::sessions::ClaudeCompanion;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Error};
@@ -30,6 +29,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 pub use diagrams::DrawingRenderer;
 
+mod agent_callbacks;
 mod auth;
 mod browser_desktop;
 mod changes;
@@ -73,8 +73,6 @@ pub(super) struct Entry {
     /// The line of launches and what a launch reads from.
     launch: Arc<reviewq_core::launch::State>,
     refresh_wakeup: Notify,
-    /// Codex, for what its link route asks beyond the agent contract.
-    host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
     /// Who made a Claude Code tool call.
     claude_sessions: Arc<dyn AgentSessions>,
@@ -90,7 +88,6 @@ pub(super) struct Entry {
     startup: watch::Receiver<StartupState>,
     event_slots: Arc<Semaphore>,
     auth: Auth,
-    codex_hook_reports: hosts::CodexHookReports,
     /// The way in for agent tool calls, shared by `/mcp` and the bridge's management route.
     dispatcher: Arc<Dispatcher>,
 }
@@ -151,7 +148,6 @@ pub struct ServiceRuntime<'a> {
 pub fn router(
     store: Arc<dyn Store>,
     source: Arc<reviewq_core::settings::State>,
-    host: Option<Arc<dyn NativeHost>>,
     file_transcripts: Arc<FileTranscripts>,
     live_transcript: Option<Arc<dyn LiveTranscript>>,
     runtime: ServiceRuntime<'_>,
@@ -180,7 +176,6 @@ pub fn router(
         launch,
         source,
         refresh_wakeup: Notify::new(),
-        host,
         claude: runtime.claude,
         claude_sessions: runtime.claude_sessions,
         transcripts,
@@ -194,7 +189,6 @@ pub fn router(
         startup: runtime.startup.clone(),
         event_slots: Arc::new(Semaphore::new(32)),
         auth: Auth::new(runtime.endpoint)?,
-        codex_hook_reports: hosts::CodexHookReports::default(),
         dispatcher,
     });
     let web = runtime.web;
@@ -213,7 +207,6 @@ pub fn router(
         .route("/status", get(status))
         .route("/drawings/{reference}", get(diagrams::read))
         .route("/control/review", post(control_ops::review))
-        .route(codex::routes::HOOKS, get(control_ops::codex_hooks))
         .route(
             "/control/ack",
             post(control_ops::ack).layer(DefaultBodyLimit::max(160 * 1024)),
@@ -298,8 +291,6 @@ pub fn router(
             post(questions::answer),
         )
         .route("/sessions/register", post(hosts::register::register))
-        .route(codex::routes::LINK, post(hosts::link))
-        .route(codex::routes::REGISTRATION, post(hosts::codex_registration))
         .route("/native/claude/link", post(hosts::claude_link))
         .merge(hosts::claude::routes())
         .route(
@@ -310,6 +301,7 @@ pub fn router(
         .merge(mcp::manage_routes())
         .merge(system::routes())
         .merge(history::routes())
+        .merge(agent_callbacks::routes(&entry.core)?)
         .route(
             "/runs/{run_id}/sessions/{session_key}/history/page",
             get(history::page),

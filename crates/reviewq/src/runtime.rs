@@ -23,7 +23,7 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, NativeHost, deliver_one};
+use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, deliver_one};
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
@@ -213,16 +213,16 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 install::agents::context(paths, &codex::descriptor::DESCRIPTOR, None, None, None)
             });
             let hook_command = cx.as_ref().and_then(codex::installer::hook_command);
-            Some(Arc::new(
+            Some(
                 codex::Codex::new(executable.clone(), home.clone(), None)?
                     .with_hook_command(hook_command)
                     .with_trust_record(cx.as_ref().map(codex::installer::trust_record))
-                    .with_wsl_distribution(distribution.clone()),
-            ))
+                    .with_wsl_distribution(distribution.clone())
+                    .serving(&store, source.clone()),
+            )
         }
         _ => None,
     };
-    let host = codex.clone().map(|host| host as Arc<dyn NativeHost>);
     // Each agent's program for its repair after the start, when its home folder is there too.
     let repair_commands = AGENT_PROVIDERS
         .iter()
@@ -247,7 +247,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(claude::Claude::new)
         .transpose()?
         .map(Arc::new);
-    let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
+    let sends_allowed = !options.validation && (codex.is_some() || claude.is_some());
     let claude_transcripts = claude.clone();
     let claude = claude.map(|native| native as Arc<dyn ClaudeCompanion>);
     let claude_executable = default_executable(
@@ -271,7 +271,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let built: [Arc<dyn AgentProvider>; 2] = [
         match codex.clone() {
             Some(codex) => codex,
-            None => Arc::new(codex::provider::ABSENT),
+            None => Arc::new(codex::provider::absent(&store, source.clone())),
         },
         match claude_transcripts {
             Some(claude) => Arc::new(claude::provider::ClaudeCode::new(
@@ -342,7 +342,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let router = reviewq_transport::router(
         store.clone(),
         source.clone(),
-        host.clone(),
         file_transcripts,
         live_transcript,
         reviewq_transport::ServiceRuntime {
