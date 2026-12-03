@@ -5,7 +5,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use reviewq_core::providers::agents::installer::files::{
     conflict, ensure_dir, exists, parent, sync,
@@ -14,7 +13,7 @@ use reviewq_daemon::runtime_settings;
 use reviewq_platform::systemd;
 use reviewq_utils::fs::write_atomic;
 
-use super::{Failure, files, paths::Paths};
+use super::{Failure, files, folders::Folders, unit};
 use crate::service;
 
 /// The first line of both door files, which marks them as ReviewQ's. Its text must never
@@ -23,8 +22,8 @@ use crate::service;
 const MARKER: &str = "# ReviewQ start door. ReviewQ rewrites this file; edits are lost.";
 
 /// Each door file's path with the bytes the current `runtime.json` and profile want there.
-fn wanted(paths: &Paths) -> Result<[(&Path, Vec<u8>); 2], Failure> {
-    let port = runtime_settings::Settings::load(&paths.profile, false)?.port;
+fn wanted(paths: &Folders) -> Result<[(&Path, Vec<u8>); 2], Failure> {
+    let port = runtime_settings::Settings::load(&paths.data_dir, false)?.port;
     let start = runtime_settings::start_port(port)
         .ok_or("The browser port leaves no room for the start port.")?;
     // With no trigger limit, a burst of connections cannot put the socket in a failed state,
@@ -36,11 +35,11 @@ fn wanted(paths: &Paths) -> Result<[(&Path, Vec<u8>); 2], Failure> {
     // The reply goes out over standard input, the connection, so output cannot corrupt it.
     let door = format!(
         "{MARKER}\n[Unit]\nDescription=ReviewQ start door connection\nCollectMode=inactive-or-failed\n\n[Service]\nType=exec\nExecStart=:{} start-door\nStandardInput=socket\nStandardOutput=journal\nStandardError=journal\nRuntimeMaxSec=10\nUMask=0077\n",
-        service::executable(paths)?
+        unit::executable(paths)?
     );
     Ok([
         (paths.start_socket.as_path(), socket.into_bytes()),
-        (paths.start_door.as_path(), door.into_bytes()),
+        (paths.start_service.as_path(), door.into_bytes()),
     ])
 }
 
@@ -50,8 +49,8 @@ fn owned(unit: &[u8]) -> bool {
 }
 
 /// Fails when either door path holds a file that is not ReviewQ's. A missing file is fine.
-pub(super) fn check(paths: &Paths) -> Result<(), Failure> {
-    for path in [&paths.start_socket, &paths.start_door] {
+pub(super) fn check(paths: &Folders) -> Result<(), Failure> {
+    for path in [&paths.start_socket, &paths.start_service] {
         if files::read_unit(path)?.is_some_and(|unit| !owned(&unit)) {
             return Err(conflict(path));
         }
@@ -60,7 +59,7 @@ pub(super) fn check(paths: &Paths) -> Result<(), Failure> {
 }
 
 /// Whether either door file differs from what the current settings want.
-fn differs(paths: &Paths) -> Result<bool, Failure> {
+fn differs(paths: &Folders) -> Result<bool, Failure> {
     for (path, wanted) in wanted(paths)? {
         if files::read_unit(path)?.as_ref() != Some(&wanted) {
             return Ok(true);
@@ -71,7 +70,7 @@ fn differs(paths: &Paths) -> Result<bool, Failure> {
 
 /// Writes each door file that differs from what the current settings want, after checking
 /// that both are ReviewQ's. Returns whether it wrote. The caller reloads the user manager.
-pub(super) fn write(paths: &Paths) -> Result<bool, Failure> {
+pub(super) fn write(paths: &Folders) -> Result<bool, Failure> {
     check(paths)?;
     let mut written = false;
     for (path, wanted) in wanted(paths)? {
@@ -131,32 +130,10 @@ pub(super) async fn retire() -> Result<(), Failure> {
     Ok(())
 }
 
-/// How long a release's program may take to answer whether it has the door.
-const PROBE_WAIT: Duration = Duration::from_secs(5);
-
-/// Whether the release whose program is `binary` has the start door, asked of that program:
-/// `start-door --help` exits 0 only where the command exists, and help never runs it. A probe
-/// and not a record, because a release from before the door reads the install record during
-/// the rollback that needs the answer and refuses any field it does not know. Anything that
-/// stops the program from answering counts as no door, which leaves nothing behind.
-pub(super) async fn supported(binary: &Path) -> bool {
-    let mut command = tokio::process::Command::new(binary);
-    command
-        .args(["start-door", "--help"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    matches!(
-        tokio::time::timeout(PROBE_WAIT, command.status()).await,
-        Ok(Ok(status)) if status.success()
-    )
-}
-
 /// Removes ReviewQ's two door files. The caller reloads the user manager.
-pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
+pub(super) fn remove(paths: &Folders) -> Result<(), Failure> {
     check(paths)?;
-    for path in [&paths.start_socket, &paths.start_door] {
+    for path in [&paths.start_socket, &paths.start_service] {
         if exists(path)? {
             fs::remove_file(path)?;
             sync(parent(path)?)?;
@@ -170,7 +147,7 @@ pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
 /// starts it listening. Works while `reviewq.service` runs. Fails without changing anything
 /// when either file is not ReviewQ's. A failure after it stopped the socket still tries to
 /// start it again, so a failed repair does not leave the door shut.
-pub(crate) async fn repair(paths: &Paths) -> Result<(), Failure> {
+pub(crate) async fn repair(paths: &Folders) -> Result<(), Failure> {
     check(paths)?;
     let rewrite = differs(paths)?;
     if rewrite {
@@ -204,7 +181,7 @@ pub(crate) async fn repair(paths: &Paths) -> Result<(), Failure> {
 /// installation lock, so a sound door never holds the lock; then repairs under it. An install
 /// or rollback starts this service while it still holds the lock, so the repair asks again
 /// for up to two minutes; after that the next start repairs.
-pub(crate) async fn repair_after_start(paths: Paths) {
+pub(crate) async fn repair_after_start(paths: Folders) {
     let repaired = async {
         let (enabled, active) = systemd::unit_state(service::START_SOCKET).await?;
         if enabled && active && !differs(&paths)? {

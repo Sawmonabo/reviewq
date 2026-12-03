@@ -29,6 +29,13 @@ pub(crate) mod reply;
 pub(crate) mod router;
 mod routes;
 
+/// The stopped page's one installed marker, as the web build writes it. Only the installed
+/// service turns the Start button on, by swapping it.
+pub const INSTALLED_OFF: &str = "data-installed=\"off\"";
+/// The one empty element of `index.html` that the provider lists are written into.
+pub const PROVIDER_LISTS_ELEMENT: &str =
+    r#"<script type="application/json" id="provider-lists"></script>"#;
+
 /// What every route reads: core, the browser and control checks, the drawing service, the
 /// desktop channel, the System page's controls and the service's own signals.
 pub(crate) struct ApiState {

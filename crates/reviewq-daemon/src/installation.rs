@@ -21,9 +21,8 @@ pub trait Installation: Send + Sync {
     /// What the System page says this service is.
     fn mode(&self) -> SystemMode;
 
-    /// Fails when the store the service opened, of format `format`, is not the one the
-    /// installation expects.
-    fn check_store(&self, store_id: &str, format: i64) -> Result<(), Error>;
+    /// Fails when the store the service opened is not the one the installation expects.
+    fn check_store(&self, store_id: &str) -> Result<(), Error>;
 
     /// Waits until the installer allows `permission` for the store `store_id`. `false` when
     /// the service is to stop instead.

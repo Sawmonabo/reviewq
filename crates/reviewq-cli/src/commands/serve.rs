@@ -14,7 +14,8 @@ use reviewq_platform::process;
 use reviewq_utils::fs::{DirRefusal, create_private_dirs};
 
 use crate::cli::Serve;
-use crate::{install, runtime};
+use crate::install;
+use crate::install::folders::data_dir;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -27,7 +28,7 @@ pub(crate) async fn serve(profile: Option<PathBuf>, options: Serve) -> Result<()
     let profile = match (profile, options.runtime_root.as_ref()) {
         (Some(_), Some(_)) => return Err("use either --profile or --runtime-root".into()),
         (None, Some(root)) => root.clone(),
-        (profile, None) => runtime::profile(profile)?,
+        (profile, None) => data_dir(profile)?,
     };
     raise_open_files();
     let settings = Settings::load(&profile, options.validation)?;
@@ -49,7 +50,7 @@ pub(crate) async fn serve(profile: Option<PathBuf>, options: Serve) -> Result<()
     if !web.join("index.html").is_file() {
         return Err("build the browser assets before serving".into());
     }
-    if options.validation && profile == runtime::profile(None)? {
+    if options.validation && profile == data_dir(None)? {
         return Err("validation requires a separate private runtime".into());
     }
     create_data_dir(&profile)?;
@@ -58,10 +59,10 @@ pub(crate) async fn serve(profile: Option<PathBuf>, options: Serve) -> Result<()
     let installation: Arc<dyn Installation> = if options.managed {
         Arc::new(install::Managed::verify(&profile, &build_digest).await?)
     } else {
-        if runtime::profile(None)
+        if data_dir(None)
             .as_ref()
             .is_ok_and(|installed| *installed == profile)
-            && install::installed(&install::paths::Paths::resolve()?)?.is_some()
+            && install::journal::installed(&install::folders::Folders::resolve()?)?.is_some()
         {
             return Err("Use reviewq start for the installed profile.".into());
         }

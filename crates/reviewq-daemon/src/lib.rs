@@ -157,7 +157,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
     );
     let identity = store.store().identity();
     let store_id = identity.store_id.to_string();
-    installation.check_store(&store_id, STORE_FORMAT)?;
+    installation.check_store(&store_id)?;
     let endpoint = ServiceEndpoint::new(
         browser,
         native,

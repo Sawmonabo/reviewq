@@ -10,8 +10,7 @@ Environment=@home@
 Environment=@data@
 Environment=@config@
 Environment=@state@
-Environment=@codex@
-Environment=@claude@
+@agents@
 UMask=0077
 Restart=on-failure
 RestartSec=5

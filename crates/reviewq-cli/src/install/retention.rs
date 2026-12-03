@@ -12,12 +12,10 @@ use reviewq_utils::fs::open_regular;
 use reviewq_utils::hash::sha256_reader;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Failure, Release,
-    bundle::{self, Bundle, Entry},
-    files,
-    paths::Paths,
-};
+use super::bundle::{self, Bundle, Entry};
+use super::folders::Folders;
+use super::journal::Release;
+use super::{Failure, files};
 
 pub(crate) const PREVIOUS_ASSETS: &str = "previous-assets";
 const JOURNAL: &str = "release-retention.json";
@@ -47,16 +45,88 @@ struct Journal {
     retirement: Option<String>,
 }
 
+impl Journal {
+    fn load(paths: &Folders) -> Result<Self, Failure> {
+        let path = paths.state.join(JOURNAL);
+        let journal = read_json_with_limit::<Self>(&path, JOURNAL_LIMIT)?.unwrap_or_default();
+        if journal
+            .planned
+            .as_ref()
+            .and_then(|plan| plan.source.as_ref())
+            .is_some_and(|id| !bundle::hash_string(id, 64))
+        {
+            return Err(conflict(&path));
+        }
+        for record in journal
+            .retained
+            .iter()
+            .chain(journal.planned.iter().map(|plan| &plan.assets))
+        {
+            if !bundle::hash_string(&record.release, 64) {
+                return Err(conflict(&path));
+            }
+            for entry in &record.entries {
+                asset_name(entry)?;
+            }
+        }
+        Ok(journal)
+    }
+
+    fn save(&self, paths: &Folders) -> Result<(), Failure> {
+        let path = paths.state.join(JOURNAL);
+        if self.retained.is_none() && self.planned.is_none() && self.retirement.is_none() {
+            return remove_file(&path);
+        }
+        write_json(&path, self)
+    }
+
+    fn quarantine<'a>(
+        &mut self,
+        paths: &Folders,
+        bundles: impl IntoIterator<Item = &'a Bundle>,
+        conflicts: &mut Vec<PathBuf>,
+    ) -> Result<(), Failure> {
+        let mut bundles = bundles.into_iter().peekable();
+        if bundles.peek().is_none() {
+            return Ok(());
+        }
+        let operation = files::reserve_operation(paths, RETIRE_PREFIX)?;
+        let stage = files::operation_path(paths, RETIRE_PREFIX, &operation)?;
+        self.retirement = Some(operation);
+        self.save(paths)?;
+        ensure_dir(&stage, true)?;
+        for bundle in bundles {
+            if ensure_dir(&bundle.root, true).is_ok() && bundle.verify().is_ok() {
+                files::quarantine(&stage, &bundle.id, &bundle.root)?;
+            } else {
+                conflicts.push(bundle.root.clone());
+            }
+        }
+        self.finish_retirement(paths)
+    }
+
+    fn finish_retirement(&mut self, paths: &Folders) -> Result<(), Failure> {
+        if let Some(operation) = self.retirement.take() {
+            let stage = files::operation_path(paths, RETIRE_PREFIX, &operation)?;
+            if exists(&stage)? {
+                ensure_dir(&stage, true)?;
+                fs::remove_dir_all(&stage)?;
+                sync(parent(&stage)?)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Plan {
     journal: Journal,
 }
 
 impl Plan {
     pub(super) fn prepare(
-        paths: &Paths,
+        paths: &Folders,
         old: Option<&Release>,
         next: &Bundle,
-        known: &[String],
         staging: &str,
     ) -> Result<Self, Failure> {
         let mut journal = Journal::load(paths)?;
@@ -77,32 +147,15 @@ impl Plan {
         }
         let before = old.and_then(|release| installed_bundle(paths, &release.id).ok());
         let (entries, source) = match before {
-            Some(previous) if web_files(&previous).eq(web_files(next)) => {
-                let preserved = journal
-                    .retained
-                    .as_ref()
-                    .filter(|record| record.release == previous.id);
-                if let Some(record) = preserved {
-                    (record.entries.clone(), None)
-                } else if !exists(&paths.profile.join("assets"))? {
-                    (Vec::new(), None)
-                } else {
-                    // The historical journal records known bundles, including candidates
-                    // that may never have become active. Use its nearest verified web difference.
-                    let preceding = known
-                        .iter()
-                        .rev()
-                        .filter(|id| **id != next.id && **id != previous.id)
-                        .filter_map(|id| installed_bundle(paths, id).ok())
-                        .find(|bundle| {
-                            !web_files(bundle).eq(web_files(next)) && bundle.verify().is_ok()
-                        });
-                    preceding.map_or_else(
-                        || Ok((Vec::new(), None)),
-                        |bundle| previous_assets(bundle, next),
-                    )?
-                }
-            }
+            // The same web files: the retained record of the previous release carries over.
+            Some(previous) if web_files(&previous).eq(web_files(next)) => journal
+                .retained
+                .as_ref()
+                .filter(|record| record.release == previous.id)
+                .map_or_else(
+                    || (Vec::new(), None),
+                    |record| (record.entries.clone(), None),
+                ),
             Some(previous) => previous_assets(previous, next)?,
             None => (Vec::new(), None),
         };
@@ -119,13 +172,13 @@ impl Plan {
         Ok(plan)
     }
 
-    fn preflight(&self, paths: &Paths) -> Result<(), Failure> {
+    fn preflight(&self, paths: &Folders) -> Result<(), Failure> {
         let planned = self
             .journal
             .planned
             .as_ref()
             .ok_or("Missing retained web plan.")?;
-        let root = paths.profile.join(PREVIOUS_ASSETS);
+        let root = paths.data_dir.join(PREVIOUS_ASSETS);
         if !planned.assets.entries.is_empty() && exists(&root)? {
             ensure_dir(&root, true)?;
         }
@@ -145,12 +198,12 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn record(&self, paths: &Paths) -> Result<(), Failure> {
+    pub(super) fn record(&self, paths: &Folders) -> Result<(), Failure> {
         self.journal.save(paths)
     }
 
-    pub(super) fn publish(&self, paths: &Paths, stage: &Path) -> Result<(), Failure> {
-        let root = paths.profile.join(PREVIOUS_ASSETS);
+    pub(super) fn publish(&self, paths: &Folders, stage: &Path) -> Result<(), Failure> {
+        let root = paths.data_dir.join(PREVIOUS_ASSETS);
         let planned = self
             .journal
             .planned
@@ -192,7 +245,7 @@ impl Plan {
 
     pub(super) fn finish(
         mut self,
-        paths: &Paths,
+        paths: &Folders,
         active: &Release,
         known: &mut Vec<String>,
     ) -> Result<Vec<PathBuf>, Failure> {
@@ -209,16 +262,8 @@ impl Plan {
             .iter()
             .map(asset_name)
             .collect::<Result<BTreeSet<_>, _>>()?;
-
         prune_assets(
-            &paths.profile.join("assets"),
-            &bundles,
-            None,
-            &BTreeSet::new(),
-            &mut conflicts,
-        )?;
-        prune_assets(
-            &paths.profile.join(PREVIOUS_ASSETS),
+            &paths.data_dir.join(PREVIOUS_ASSETS),
             &bundles,
             self.journal.retained.as_ref(),
             &keep,
@@ -240,7 +285,7 @@ impl Plan {
 
     pub(super) fn restore(
         mut self,
-        paths: &Paths,
+        paths: &Folders,
         active: &Release,
         failed: &Release,
         known: &mut Vec<String>,
@@ -256,7 +301,7 @@ impl Plan {
             .collect::<Result<BTreeSet<_>, _>>()?;
         let planned = self.journal.planned.take().map(|plan| plan.assets);
         prune_assets(
-            &paths.profile.join(PREVIOUS_ASSETS),
+            &paths.data_dir.join(PREVIOUS_ASSETS),
             &[],
             planned.as_ref(),
             &keep,
@@ -279,21 +324,14 @@ impl Plan {
     }
 }
 
-pub(super) fn remove_assets(paths: &Paths, known: &[String]) -> Result<Vec<PathBuf>, Failure> {
+pub(super) fn remove_assets(paths: &Folders, known: &[String]) -> Result<Vec<PathBuf>, Failure> {
     let mut journal = Journal::load(paths)?;
     journal.finish_retirement(paths)?;
     journal.save(paths)?;
     let (bundles, mut conflicts) = known_bundles(paths, known)?;
     let keep = BTreeSet::new();
     prune_assets(
-        &paths.profile.join("assets"),
-        &bundles,
-        None,
-        &keep,
-        &mut conflicts,
-    )?;
-    prune_assets(
-        &paths.profile.join(PREVIOUS_ASSETS),
+        &paths.data_dir.join(PREVIOUS_ASSETS),
         &bundles,
         journal.retained.as_ref(),
         &keep,
@@ -302,81 +340,8 @@ pub(super) fn remove_assets(paths: &Paths, known: &[String]) -> Result<Vec<PathB
     Ok(conflicts)
 }
 
-pub(super) fn clear_assets_journal(paths: &Paths) -> Result<(), Failure> {
+pub(super) fn clear_assets_journal(paths: &Folders) -> Result<(), Failure> {
     remove_file(&paths.state.join(JOURNAL))
-}
-
-impl Journal {
-    fn load(paths: &Paths) -> Result<Self, Failure> {
-        let path = paths.state.join(JOURNAL);
-        let journal = read_json_with_limit::<Self>(&path, JOURNAL_LIMIT)?.unwrap_or_default();
-        if journal
-            .planned
-            .as_ref()
-            .and_then(|plan| plan.source.as_ref())
-            .is_some_and(|id| !bundle::hash_string(id, 64))
-        {
-            return Err(conflict(&path));
-        }
-        for record in journal
-            .retained
-            .iter()
-            .chain(journal.planned.iter().map(|plan| &plan.assets))
-        {
-            if !bundle::hash_string(&record.release, 64) {
-                return Err(conflict(&path));
-            }
-            for entry in &record.entries {
-                asset_name(entry)?;
-            }
-        }
-        Ok(journal)
-    }
-
-    fn save(&self, paths: &Paths) -> Result<(), Failure> {
-        let path = paths.state.join(JOURNAL);
-        if self.retained.is_none() && self.planned.is_none() && self.retirement.is_none() {
-            return remove_file(&path);
-        }
-        write_json(&path, self)
-    }
-
-    fn quarantine<'a>(
-        &mut self,
-        paths: &Paths,
-        bundles: impl IntoIterator<Item = &'a Bundle>,
-        conflicts: &mut Vec<PathBuf>,
-    ) -> Result<(), Failure> {
-        let mut bundles = bundles.into_iter().peekable();
-        if bundles.peek().is_none() {
-            return Ok(());
-        }
-        let operation = files::reserve_operation(paths, RETIRE_PREFIX)?;
-        let stage = files::operation_path(paths, RETIRE_PREFIX, &operation)?;
-        self.retirement = Some(operation);
-        self.save(paths)?;
-        ensure_dir(&stage, true)?;
-        for bundle in bundles {
-            if ensure_dir(&bundle.root, true).is_ok() && bundle.verify().is_ok() {
-                files::quarantine(&stage, &bundle.id, &bundle.root)?;
-            } else {
-                conflicts.push(bundle.root.clone());
-            }
-        }
-        self.finish_retirement(paths)
-    }
-
-    fn finish_retirement(&mut self, paths: &Paths) -> Result<(), Failure> {
-        if let Some(operation) = self.retirement.take() {
-            let stage = files::operation_path(paths, RETIRE_PREFIX, &operation)?;
-            if exists(&stage)? {
-                ensure_dir(&stage, true)?;
-                fs::remove_dir_all(&stage)?;
-                sync(parent(&stage)?)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn previous_assets(
@@ -430,11 +395,11 @@ fn web_files(bundle: &Bundle) -> impl Iterator<Item = &Entry> {
         .filter(|entry| entry.path.starts_with("web/"))
 }
 
-fn release_path(paths: &Paths, id: &str) -> PathBuf {
-    paths.profile.join("releases").join(id)
+fn release_path(paths: &Folders, id: &str) -> PathBuf {
+    paths.data_dir.join("releases").join(id)
 }
 
-fn installed_bundle(paths: &Paths, id: &str) -> Result<Bundle, Failure> {
+fn installed_bundle(paths: &Folders, id: &str) -> Result<Bundle, Failure> {
     if !bundle::hash_string(id, 64) {
         return Err("Invalid known release identity.".into());
     }
@@ -447,7 +412,10 @@ fn installed_bundle(paths: &Paths, id: &str) -> Result<Bundle, Failure> {
     }
 }
 
-fn known_bundles(paths: &Paths, known: &[String]) -> Result<(Vec<Bundle>, Vec<PathBuf>), Failure> {
+fn known_bundles(
+    paths: &Folders,
+    known: &[String],
+) -> Result<(Vec<Bundle>, Vec<PathBuf>), Failure> {
     let mut bundles = Vec::new();
     let mut conflicts = Vec::new();
     for id in known {
@@ -549,125 +517,4 @@ fn remove_file(path: &Path) -> Result<(), Failure> {
         sync(parent(path)?)?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::symlink;
-
-    use reviewq_utils::fs::write_atomic;
-    use sha2::{Digest, Sha256};
-
-    use super::*;
-
-    #[test]
-    fn identical_update_adopts_one_legacy_web_build_and_keeps_it_on_retry() -> Result<(), Failure> {
-        let home = tempfile::tempdir()?;
-        let home = home.path().canonicalize()?;
-        let paths = Paths {
-            profile: home.join("profile"),
-            config_home: home.join("config"),
-            state_home: home.join("state"),
-            config: home.join("config/reviewq"),
-            state: home.join("state/reviewq"),
-            launcher: home.join("bin/reviewq"),
-            unit: home.join("config/systemd/user/reviewq.service"),
-            start_socket: home.join("config/systemd/user/reviewq-start.socket"),
-            start_door: home.join("config/systemd/user/reviewq-start@.service"),
-            agent_homes: Vec::new(),
-            home,
-        };
-        paths.prepare()?;
-        let (archived, archived_asset) = fixture(&paths, "a", "old-abcdef12.js")?;
-        let (previous, previous_asset) = fixture(&paths, "b", "new-abcdef12.js")?;
-        let (next, _) = fixture(&paths, "c", "new-abcdef12.js")?;
-        let previous_release = release(&previous);
-        let next_release = release(&next);
-        let unknown = paths.profile.join("releases/notes");
-        ensure_dir(&unknown, true)?;
-        let legacy = paths.profile.join("assets");
-        ensure_dir(&legacy, true)?;
-        for (source, entry) in [(&archived, &archived_asset), (&previous, &previous_asset)] {
-            files::copy(
-                &source.root.join(&entry.path),
-                &legacy.join(asset_name(entry)?),
-                entry.mode,
-            )?;
-        }
-        let user_file = legacy.join("notes.txt");
-        write_atomic(&user_file, b"user notes", false)?;
-        let mut known = vec![archived.id.clone(), previous.id.clone(), next.id.clone()];
-        symlink(
-            Path::new("releases").join(&previous.id),
-            paths.profile.join("current"),
-        )?;
-        let stage = paths.profile.join("releases/test-stage");
-        ensure_dir(&stage, true)?;
-        let planned = Plan::prepare(&paths, Some(&previous_release), &next, &known, "test")?;
-        planned.record(&paths)?;
-
-        // Retry after recording intent but before copying the older lazy chunk.
-        let planned = Plan::prepare(&paths, Some(&previous_release), &next, &known, "test")?;
-        planned.publish(&paths, &stage)?;
-        fs::remove_file(paths.profile.join("current"))?;
-        symlink(
-            Path::new("releases").join(&next.id),
-            paths.profile.join("current"),
-        )?;
-        planned.finish(&paths, &next_release, &mut known)?;
-        assert_eq!(known.as_slice(), std::slice::from_ref(&next.id));
-        assert!(!archived.root.exists() && !previous.root.exists());
-        assert!(next.root.is_dir() && unknown.is_dir());
-        assert!(user_file.is_file());
-        assert!(!legacy.join(asset_name(&previous_asset)?).exists());
-        let compatible = paths.profile.join(PREVIOUS_ASSETS);
-        assert!(matches_asset(
-            &compatible.join(asset_name(&archived_asset)?),
-            &[&archived_asset]
-        ));
-        assert!(!compatible.join(asset_name(&previous_asset)?).exists());
-
-        let repeated = Plan::prepare(&paths, Some(&next_release), &next, &known, "repeat")?;
-        repeated.record(&paths)?;
-        repeated.publish(&paths, &stage)?;
-        repeated.finish(&paths, &next_release, &mut known)?;
-        assert!(matches_asset(
-            &compatible.join(asset_name(&archived_asset)?),
-            &[&archived_asset]
-        ));
-        Ok(())
-    }
-
-    fn fixture(paths: &Paths, label: &str, chunk: &str) -> Result<(Bundle, Entry), Failure> {
-        let path = format!("web/assets/{chunk}");
-        let entry = Entry {
-            path,
-            mode: 0o600,
-            size: chunk.len() as u64,
-            sha256: HEXLOWER.encode(&Sha256::digest(chunk.as_bytes())),
-        };
-        // These historical manifests deliberately omit components now required for install.
-        let files = serde_json::to_string(&[&entry])?;
-        let manifest = format!(
-            "{{\"format\":1,\"version\":\"{label}\",\"target\":\"legacy\",\"source\":\"legacy\",\"protocol\":1,\"store\":1,\"files\":{files}}}\n"
-        );
-        let id = HEXLOWER.encode(&Sha256::digest(manifest.as_bytes()));
-        let root = release_path(paths, &id);
-        let file = root.join(&entry.path);
-        ensure_dir(parent(&file)?, true)?;
-        write_atomic(&file, chunk.as_bytes(), false)?;
-        write_atomic(&root.join("manifest.json"), manifest.as_bytes(), false)?;
-        Ok((installed_bundle(paths, &id)?, entry))
-    }
-
-    fn release(bundle: &Bundle) -> Release {
-        Release {
-            id: bundle.id.clone(),
-            binary: String::new(),
-            unit: String::new(),
-            store: bundle.manifest.store,
-            agents: BTreeMap::new(),
-            windows: None,
-        }
-    }
 }

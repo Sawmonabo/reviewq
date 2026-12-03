@@ -13,6 +13,7 @@ use regex::Regex;
 use reviewq_agents::{AGENT_PROVIDERS, release_files};
 use reviewq_core::providers::agents::installer::ReleaseContext;
 use reviewq_core::providers::tool_names;
+use reviewq_daemon::http::{INSTALLED_OFF, PROVIDER_LISTS_ELEMENT};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::desktop::windows::ICON;
@@ -237,11 +238,20 @@ fn check_web(web: &Path, names: &Regex) -> Result<(), Failure> {
     }
     // The service swaps this one literal to show the stopped page's Start button.
     if fs::read_to_string(web.join("stopped.html"))?
-        .matches(r#"data-installed="off""#)
+        .matches(INSTALLED_OFF)
         .count()
         != 1
     {
         return Err(r#"stopped.html must contain data-installed="off" exactly once"#.into());
+    }
+    // The service fills this one element with the provider lists, and serves the page without
+    // them when it finds none or more than one.
+    if fs::read_to_string(web.join("index.html"))?
+        .matches(PROVIDER_LISTS_ELEMENT)
+        .count()
+        != 1
+    {
+        return Err("index.html must contain the empty provider-lists element exactly once".into());
     }
     for path in inventory.iter().filter(|path| path.ends_with(".js")) {
         let code = fs::read_to_string(web.join(path))?;

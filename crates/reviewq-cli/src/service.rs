@@ -1,8 +1,5 @@
-use std::path::Path;
 use std::time::Duration;
 
-use reviewq_core::providers::agents::installer::UnitSetting;
-use reviewq_core::providers::agents::installer::files::refused;
 use reviewq_daemon::endpoint::{ServiceIdentity, read_endpoint_with_build};
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
@@ -10,138 +7,21 @@ use reviewq_platform::folders::find_executable;
 use reviewq_platform::{process::run_command, systemd};
 use tokio::process::Command;
 
-use crate::install::{self, Failure, paths::Paths};
-use crate::{cli::Open, client, runtime};
+use crate::install::{self, Failure, folders::Folders, unit};
+use crate::{cli::Open, client};
 
 pub(crate) const UNIT: &str = "reviewq.service";
 /// The start door's socket unit. Each connection to it starts one `reviewq start-door`.
 pub(crate) const START_SOCKET: &str = "reviewq-start.socket";
-/// An instance of the start door's per-connection template, named only to ask the user
-/// manager which file the template loads from.
-const START_DOOR_INSTANCE: &str = "reviewq-start@check.service";
 /// Every running start door connection.
 pub(crate) const START_DOOR_INSTANCES: &str = "reviewq-start@*.service";
 /// The transient service the dashboard's uninstall runs in, outside `reviewq.service`.
 pub(crate) const UNINSTALL_JOB: &str = "reviewq-uninstall";
-/// The oldest systemd that loads ReviewQ's units: the `:` their `ExecStart` begins with
-/// arrived in 242, after every other setting they use.
-const OLDEST_SYSTEMD: u32 = 242;
 
 pub(crate) enum StartupCheck {
     Identity,
     Recovered,
     Operational,
-}
-
-/// The service unit from `template`, with each agent's setting in place of its
-/// `Environment=@<agent>@` line, given in the list's order as the agent's ID and setting.
-pub(crate) fn unit(
-    paths: &Paths,
-    template: &Path,
-    agents: &[(&str, UnitSetting)],
-) -> Result<Vec<u8>, Failure> {
-    let mut text = std::fs::read_to_string(template)?;
-    replace_once(&mut text, "@executable@", &executable(paths)?)?;
-    for (placeholder, key, value) in [
-        ("@home@", "HOME=", paths.home.clone()),
-        (
-            "@data@",
-            "XDG_DATA_HOME=",
-            paths
-                .profile
-                .parent()
-                .ok_or("Missing data root.")?
-                .to_path_buf(),
-        ),
-        ("@config@", "XDG_CONFIG_HOME=", paths.config_home.clone()),
-        ("@state@", "XDG_STATE_HOME=", paths.state_home.clone()),
-    ] {
-        replace_once(&mut text, placeholder, &unit_arg(key, &value)?)?;
-    }
-    for (id, setting) in agents {
-        let line = match &setting.value {
-            Some(path) => format!(
-                "Environment={}",
-                unit_arg(&format!("{}=", setting.key), path)?
-            ),
-            None => format!("UnsetEnvironment={}", setting.key),
-        };
-        replace_once(&mut text, &format!("Environment=@{id}@"), &line)?;
-    }
-    Ok(text.into_bytes())
-}
-
-/// Whether `unit` names a home in the agent's variable `key`: no line unsets it.
-pub(crate) fn unit_names(unit: &[u8], key: &str) -> bool {
-    let unset = format!("UnsetEnvironment={key}");
-    !unit
-        .split(|byte| *byte == b'\n')
-        .any(|line| line == unset.as_bytes())
-}
-
-/// The installed launcher's executable as a quoted unit argument, for every `ExecStart`.
-pub(crate) fn executable(paths: &Paths) -> Result<String, Failure> {
-    unit_arg("", &paths.profile.join("current/bin/reviewq"))
-}
-
-fn unit_arg(key: &str, path: &Path) -> Result<String, Failure> {
-    let value = path
-        .to_str()
-        .filter(|text| !text.chars().any(char::is_control))
-        .ok_or("A service path must be UTF-8 without control characters.")?;
-    Ok(format!(
-        "\"{key}{}\"",
-        value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('%', "%%")
-    ))
-}
-
-fn replace_once(text: &mut String, placeholder: &str, value: &str) -> Result<(), Failure> {
-    if text.matches(placeholder).count() != 1 {
-        return Err(format!("Invalid service template placeholder {placeholder}.").into());
-    }
-    *text = text.replace(placeholder, value);
-    Ok(())
-}
-
-/// Fails when the user manager does not answer or is too old to load ReviewQ's units, so an
-/// install there stops before it writes one. A version ReviewQ cannot read passes.
-pub(crate) async fn loads_unit() -> Result<(), Failure> {
-    let digits: String = systemd::manager_version()
-        .await?
-        .trim()
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    match digits.parse::<u32>() {
-        Ok(found) if found < OLDEST_SYSTEMD => Err(format!(
-            "ReviewQ needs systemd {OLDEST_SYSTEMD} or newer, and this machine has {found}."
-        )
-        .into()),
-        _ => Ok(()),
-    }
-}
-
-/// Fails when the user manager loads ReviewQ's service, start socket or start door template
-/// from a file other than the one ReviewQ installs. An instance reports its template's file.
-pub(crate) async fn unit_location(paths: &Paths) -> Result<(), Failure> {
-    for (unit, path) in [
-        (UNIT, &paths.unit),
-        (START_SOCKET, &paths.start_socket),
-        (START_DOOR_INSTANCE, &paths.start_door),
-    ] {
-        if let Some(location) = systemd::fragment_path(unit).await?
-            && location != *path
-        {
-            return Err(refused(format!(
-                "Preserved the unrelated unit at {}",
-                location.display()
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Whether `reviewq.service` starts at login, and whether it is running now.
@@ -154,13 +34,12 @@ pub(crate) async fn switch(verb: &str) -> Result<(), Failure> {
 }
 
 pub(crate) async fn ready(
-    paths: &Paths,
+    paths: &Folders,
     digest: &str,
-    schema: i64,
     check: StartupCheck,
 ) -> Result<ServiceIdentity, Failure> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let executable = paths.profile.join("current/bin/reviewq").canonicalize()?;
+    let executable = paths.data_dir.join("current/bin/reviewq").canonicalize()?;
     let client = client::client()?;
     loop {
         let (found, pid) =
@@ -170,13 +49,13 @@ pub(crate) async fn ready(
             && pid != 0
             && std::fs::read_link(format!("/proc/{pid}/exe"))
                 .is_ok_and(|running| running == executable)
-            && let Ok(endpoint) = read_endpoint_with_build(&paths.profile, digest)
+            && let Ok(endpoint) = read_endpoint_with_build(&paths.data_dir, digest)
         {
             let status = client::signed(&client, &endpoint, "GET", "/api/v1/status", b"");
             if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, status).await {
                 let ready = client::verify_service(&endpoint, &bytes)?;
                 let identity = endpoint.identity().clone();
-                if identity.store_schema != schema || identity.store_application_id != 0x5256_5132 {
+                if identity.store_application_id != 0x5256_5132 {
                     return Err("The service opened an unexpected store format.".into());
                 }
                 let confirmed = match check {
@@ -199,11 +78,11 @@ pub(crate) async fn ready(
 }
 
 pub(crate) async fn operate(start: bool) -> Result<(), Failure> {
-    let paths = Paths::resolve()?;
+    let paths = Folders::resolve()?;
     let _lock = paths.lock()?;
-    let record = install::active(&paths)?;
+    let record = install::journal::active(&paths)?;
     systemd::manager_version().await?;
-    unit_location(&paths).await?;
+    unit::location(&paths).await?;
     if start {
         ensure_running(&paths, &record).await?;
         println!("ReviewQ is running.");
@@ -214,9 +93,12 @@ pub(crate) async fn operate(start: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn ensure_running(paths: &Paths, record: &install::Release) -> Result<(), Failure> {
-    runtime_settings::Settings::load(&paths.profile, false)?;
-    if let Err(error) = install::start_door::repair(paths).await {
+async fn ensure_running(
+    paths: &Folders,
+    record: &install::journal::Release,
+) -> Result<(), Failure> {
+    runtime_settings::Settings::load(&paths.data_dir, false)?;
+    if let Err(error) = install::start_socket::repair(paths).await {
         eprintln!("ReviewQ's Start button may not work: {error}");
     }
     if !state().await?.1 {
@@ -225,13 +107,7 @@ async fn ensure_running(paths: &Paths, record: &install::Release) -> Result<(), 
             .await
             .map_err(|_| "ReviewQ did not start. Run `reviewq logs` to see why.")?;
     }
-    ready(
-        paths,
-        &record.binary,
-        record.store,
-        StartupCheck::Operational,
-    )
-    .await?;
+    ready(paths, &record.binary, StartupCheck::Operational).await?;
     Ok(())
 }
 
@@ -240,17 +116,17 @@ pub(crate) async fn open(
     options: Open,
 ) -> Result<(), Failure> {
     let installed_lookup = profile.is_none();
-    let profile = runtime::profile(profile)?;
+    let profile = install::folders::data_dir(profile)?;
     if installed_lookup {
-        let paths = Paths::resolve()?;
-        if let Some(record) = install::installed(&paths)? {
+        let paths = Folders::resolve()?;
+        if let Some(record) = install::journal::installed(&paths)? {
             let _lock = paths.lock()?;
-            let current = install::active(&paths)?;
+            let current = install::journal::active(&paths)?;
             if current != record {
                 return Err("The active installation changed. Retry opening ReviewQ.".into());
             }
             systemd::manager_version().await?;
-            unit_location(&paths).await?;
+            unit::location(&paths).await?;
             ensure_running(&paths, &current).await?;
         }
     }
@@ -258,9 +134,9 @@ pub(crate) async fn open(
 }
 
 pub(crate) async fn logs() -> Result<(), Failure> {
-    let paths = Paths::resolve()?;
-    install::verify_unit(&paths)?;
-    unit_location(&paths).await?;
+    let paths = Folders::resolve()?;
+    install::journal::verify_unit(&paths)?;
+    unit::location(&paths).await?;
     // The start door's connections are included, so a failed start from the stopped page shows.
     let text = systemd::journal(&[UNIT, "reviewq-start@*"], 100).await?;
     println!("{text}");
@@ -268,18 +144,12 @@ pub(crate) async fn logs() -> Result<(), Failure> {
 }
 
 pub(crate) async fn notify() -> Result<(), Failure> {
-    let paths = Paths::resolve()?;
-    if let Some(release) = install::installed(&paths)?
+    let paths = Folders::resolve()?;
+    if let Some(release) = install::journal::installed(&paths)?
         && let Some(windows) = release.windows_sender()?
     {
-        let identity = ready(
-            &paths,
-            &release.binary,
-            release.store,
-            StartupCheck::Operational,
-        )
-        .await?;
-        let endpoint = read_endpoint_with_build(&paths.profile, &identity.build_digest)?;
+        let identity = ready(&paths, &release.binary, StartupCheck::Operational).await?;
+        let endpoint = read_endpoint_with_build(&paths.data_dir, &identity.build_digest)?;
         match windows.test(endpoint.browser()).await {
             DesktopOutcome::Delivered => {
                 println!("The Windows desktop notification service accepted the test.");

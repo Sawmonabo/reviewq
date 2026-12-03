@@ -10,14 +10,15 @@ use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::installer::files::{
     absolute, ensure_dir, parent, private, sync,
 };
+use reviewq_daemon::endpoint::default_data_dir;
 use reviewq_platform::folders;
 
 use super::Failure;
 
 #[derive(Clone)]
-pub(crate) struct Paths {
+pub(crate) struct Folders {
     pub home: PathBuf,
-    pub profile: PathBuf,
+    pub data_dir: PathBuf,
     pub config_home: PathBuf,
     pub state_home: PathBuf,
     pub config: PathBuf,
@@ -26,17 +27,17 @@ pub(crate) struct Paths {
     pub unit: PathBuf,
     pub start_socket: PathBuf,
     /// `reviewq-start@.service`, the template each start door connection runs.
-    pub start_door: PathBuf,
+    pub start_service: PathBuf,
     /// Each agent's home folder by the agent's ID, in the list's order, and whether its
     /// variable named it.
     pub agent_homes: Vec<(&'static str, PathBuf, bool)>,
 }
 
-impl Paths {
+impl Folders {
     pub(crate) fn resolve() -> Result<Self, Failure> {
         let home = folders::home().ok_or("HOME is not set.")?;
         absolute(&home)?;
-        let profile = crate::runtime::profile(None)?;
+        let data_dir = data_dir(None)?;
         // `HOME` is absolute here, so each folder has its fallback under it.
         let config_home = folders::config_home().ok_or("HOME is not set.")?;
         let state_home = folders::state_home().ok_or("HOME is not set.")?;
@@ -55,25 +56,46 @@ impl Paths {
                 (agent.descriptor.id, path, named.is_some())
             })
             .collect::<Vec<_>>();
-        for path in [&profile, &config_home, &state_home]
+        for path in [&data_dir, &config_home, &state_home]
             .into_iter()
             .chain(agent_homes.iter().map(|(_, path, _)| path))
         {
             absolute(path)?;
         }
         Ok(Self {
-            profile,
+            data_dir,
             launcher: home.join(".local/bin/reviewq"),
             config: config_home.join("reviewq"),
             unit: config_home.join("systemd/user/reviewq.service"),
             start_socket: config_home.join("systemd/user/reviewq-start.socket"),
-            start_door: config_home.join("systemd/user/reviewq-start@.service"),
+            start_service: config_home.join("systemd/user/reviewq-start@.service"),
             state: state_home.join("reviewq"),
             home,
             config_home,
             state_home,
             agent_homes,
         })
+    }
+
+    /// The folders of a user whose home is `home`, each at its default place, with no agent
+    /// home named.
+    #[cfg(test)]
+    pub(crate) fn under(home: PathBuf) -> Self {
+        let config_home = home.join(".config");
+        let state_home = home.join(".local/state");
+        Self {
+            data_dir: home.join(".local/share/reviewq"),
+            launcher: home.join(".local/bin/reviewq"),
+            config: config_home.join("reviewq"),
+            unit: config_home.join("systemd/user/reviewq.service"),
+            start_socket: config_home.join("systemd/user/reviewq-start.socket"),
+            start_service: config_home.join("systemd/user/reviewq-start@.service"),
+            state: state_home.join("reviewq"),
+            home,
+            config_home,
+            state_home,
+            agent_homes: Vec::new(),
+        }
     }
 
     /// An agent's home folder, and whether its variable named it.
@@ -88,10 +110,10 @@ impl Paths {
     }
 
     pub(super) fn prepare(&self) -> Result<(), Failure> {
-        for path in [&self.profile, &self.state, &self.config] {
+        for path in [&self.data_dir, &self.state, &self.config] {
             ensure_dir(path, true)?;
         }
-        ensure_dir(&self.profile.join("releases"), true)?;
+        ensure_dir(&self.data_dir.join("releases"), true)?;
         ensure_dir(parent(&self.launcher)?, false)?;
         ensure_dir(parent(&self.unit)?, false)
     }
@@ -203,6 +225,14 @@ impl Paths {
     }
 }
 
+/// The data directory `override_path` names, or the installed one.
+pub(crate) fn data_dir(override_path: Option<PathBuf>) -> Result<PathBuf, Failure> {
+    if let Some(path) = override_path {
+        return Ok(path);
+    }
+    Ok(default_data_dir().ok_or("cannot resolve a private profile")?)
+}
+
 pub(super) fn link(path: &Path, target: &Path, replace: bool) -> Result<(), Failure> {
     let directory = parent(path)?;
     let stage = tempfile::Builder::new()
@@ -227,25 +257,13 @@ pub(super) fn link(path: &Path, target: &Path, replace: bool) -> Result<(), Fail
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, Paths};
+    use super::{Failure, Folders};
 
     #[test]
     fn a_waiter_relocks_once_an_uninstall_deletes_the_lock_file() -> Result<(), Failure> {
         let home = tempfile::tempdir()?;
         let home = home.path().canonicalize()?;
-        let paths = Paths {
-            profile: home.join("profile"),
-            config_home: home.join("config"),
-            state_home: home.join("state"),
-            config: home.join("config/reviewq"),
-            state: home.join("state/reviewq"),
-            launcher: home.join("bin/reviewq"),
-            unit: home.join("config/systemd/user/reviewq.service"),
-            start_socket: home.join("config/systemd/user/reviewq-start.socket"),
-            start_door: home.join("config/systemd/user/reviewq-start@.service"),
-            agent_homes: Vec::new(),
-            home,
-        };
+        let paths = Folders::under(home);
         let uninstall = paths.lock()?;
         // A waiter opened the file before the uninstall deleted it, and locks it once released.
         let waiter = paths.lock_file()?;

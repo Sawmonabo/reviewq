@@ -10,35 +10,35 @@ use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_protocol::api::system::SystemMode;
 use tokio::sync::watch;
 
-use super::data::Folders;
-use super::{
-    Failure, Release, agents, bridge, files, load, paths::Paths, probe, start_door, uninstall,
-};
+use super::activate::probe;
+use super::folders::Folders;
+use super::journal::{InstallState, Release, load};
+use super::{Failure, agents, bridge, files, owned_data, start_socket, uninstall};
 use crate::service;
 
 /// The installed service: `serve --managed`, started by its user unit.
 pub(crate) struct Managed {
-    paths: Paths,
+    paths: Folders,
     release: Release,
     expected_store: Option<String>,
-    folders: Folders,
+    folders: owned_data::Folders,
 }
 
 impl Managed {
     pub(crate) async fn verify(profile: &Path, digest: &str) -> Result<Self, Failure> {
-        let paths = Paths::resolve()?;
-        if paths.profile != profile {
+        let paths = Folders::resolve()?;
+        if paths.data_dir != profile {
             return Err("The managed service profile does not match the installation.".into());
         }
-        let inventory = load(&paths)?;
-        if inventory.removing {
+        let record = load(&paths)?;
+        if record.state() == InstallState::Removing {
             return Err("Finish uninstalling ReviewQ before starting the user service.".into());
         }
-        let pending = inventory.pending.as_ref();
+        let pending = record.pending.as_ref();
         let release = pending
             .map(|operation| &operation.next)
             .into_iter()
-            .chain(inventory.active.as_ref())
+            .chain(record.active.as_ref())
             .find(|record| record.binary == digest && files::verify_current(&paths, record).is_ok())
             .cloned()
             .ok_or("The managed executable does not match the active or pending release.")?;
@@ -52,13 +52,13 @@ impl Managed {
                         .map(|approval| approval.store_id.clone())
                 })
             })
-            .or(inventory.store_id);
+            .or(record.store_id);
         if (pending.is_none() || expected_store.is_some()) && probe(&paths).await? != expected_store
         {
             return Err("The retained store does not match the installed ReviewQ profile.".into());
         }
         Ok(Self {
-            folders: Folders::installed(&paths),
+            folders: owned_data::Folders::installed(&paths),
             paths,
             release,
             expected_store,
@@ -71,10 +71,8 @@ impl Installation for Managed {
         SystemMode::Installed
     }
 
-    fn check_store(&self, id: &str, format: i64) -> Result<(), Failure> {
-        if self.release.store != format
-            || self.expected_store.as_deref().is_some_and(|old| old != id)
-        {
+    fn check_store(&self, id: &str) -> Result<(), Failure> {
+        if self.expected_store.as_deref().is_some_and(|old| old != id) {
             return Err("The managed daemon opened a different store.".into());
         }
         Ok(())
@@ -93,7 +91,7 @@ impl Installation for Managed {
                     return Ok(false);
                 }
                 let state = load(&self.paths)?;
-                if state.removing {
+                if state.state() == InstallState::Removing {
                     return Ok(false);
                 }
                 if let Some(pending) = state.pending {
@@ -169,7 +167,7 @@ impl Installation for Managed {
     }
 
     fn repair_start_socket(&self) -> BoxFuture<'static, ()> {
-        Box::pin(start_door::repair_after_start(self.paths.clone()))
+        Box::pin(start_socket::repair_after_start(self.paths.clone()))
     }
 
     fn publish_bridge(&self, endpoint: &ServiceEndpoint) -> Result<(), Failure> {
@@ -184,19 +182,19 @@ impl Installation for Managed {
 /// A foreground or validation run, which no installation started.
 pub(crate) struct Unmanaged {
     validation: bool,
-    folders: Folders,
+    folders: owned_data::Folders,
 }
 
 impl Unmanaged {
     /// A run on `profile`. Its data is the installation's when it runs on the installed
     /// profile outside validation.
     pub(crate) fn new(profile: &Path, validation: bool) -> Self {
-        let folders = match Paths::resolve()
+        let folders = match Folders::resolve()
             .ok()
-            .filter(|paths| !validation && paths.profile == profile)
+            .filter(|paths| !validation && paths.data_dir == profile)
         {
-            Some(paths) => Folders::installed(&paths),
-            None => Folders::profile(profile),
+            Some(paths) => owned_data::Folders::installed(&paths),
+            None => owned_data::Folders::profile(profile),
         };
         Self {
             validation,
@@ -214,7 +212,7 @@ impl Installation for Unmanaged {
         }
     }
 
-    fn check_store(&self, _id: &str, _format: i64) -> Result<(), Failure> {
+    fn check_store(&self, _id: &str) -> Result<(), Failure> {
         Ok(())
     }
 

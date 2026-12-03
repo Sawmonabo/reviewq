@@ -13,15 +13,13 @@ use reviewq_platform::wsl;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use sha2::{Digest, Sha256};
 
-use super::{
-    Failure, Release,
-    bundle::Bundle,
-    paths::{self, Paths},
-    retention,
-};
+use super::bundle::Bundle;
+use super::folders::{self, Folders};
+use super::journal::Release;
+use super::{Failure, retention};
 
-fn current(paths: &Paths) -> PathBuf {
-    paths.profile.join("current")
+fn current(paths: &Folders) -> PathBuf {
+    paths.data_dir.join("current")
 }
 
 fn release_target(release: &Release) -> PathBuf {
@@ -30,7 +28,7 @@ fn release_target(release: &Release) -> PathBuf {
 
 /// The link `agent` keeps for `release`, with its target through `current`.
 fn agent_link(
-    paths: &Paths,
+    paths: &Folders,
     agent: &AgentRegistration,
     release: &Release,
 ) -> Option<(PathBuf, PathBuf)> {
@@ -40,7 +38,7 @@ fn agent_link(
     Some((link.path, current(paths).join(link.target)))
 }
 
-fn launcher_target(paths: &Paths) -> PathBuf {
+fn launcher_target(paths: &Folders) -> PathBuf {
     current(paths).join("bin/reviewq")
 }
 
@@ -63,7 +61,7 @@ pub(super) fn read_unit(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     Ok(Some(bytes))
 }
 
-pub(super) fn verify_current(paths: &Paths, release: &Release) -> Result<(), Failure> {
+pub(super) fn verify_current(paths: &Folders, release: &Release) -> Result<(), Failure> {
     let pointer = current(paths);
     if fs::read_link(&pointer).ok().as_ref() != Some(&release_target(release)) {
         return Err(conflict(&pointer));
@@ -72,7 +70,7 @@ pub(super) fn verify_current(paths: &Paths, release: &Release) -> Result<(), Fai
 }
 
 pub(super) fn preflight(
-    paths: &Paths,
+    paths: &Folders,
     old: Option<&Release>,
     next: Option<&Release>,
 ) -> Result<(), Failure> {
@@ -114,7 +112,7 @@ pub(super) fn preflight(
 
 /// Refuses an agent's link that `next` adds where something already is.
 pub(super) fn check_new_links(
-    paths: &Paths,
+    paths: &Folders,
     old: Option<&Release>,
     next: &Release,
 ) -> Result<(), Failure> {
@@ -143,15 +141,15 @@ fn allowed_link(path: &Path, allowed: impl Iterator<Item = PathBuf>) -> Result<(
     Ok(())
 }
 
-pub(super) fn reserve_stage(paths: &Paths) -> Result<String, Failure> {
+pub(super) fn reserve_stage(paths: &Folders) -> Result<String, Failure> {
     reserve_operation(paths, ".stage-")
 }
 
-pub(super) fn reserve_removal(paths: &Paths) -> Result<String, Failure> {
+pub(super) fn reserve_removal(paths: &Folders) -> Result<String, Failure> {
     reserve_operation(paths, ".remove-")
 }
 
-pub(super) fn reserve_operation(paths: &Paths, prefix: &str) -> Result<String, Failure> {
+pub(super) fn reserve_operation(paths: &Folders, prefix: &str) -> Result<String, Failure> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| "Could not reserve release staging.")?;
     let id = HEXLOWER.encode(&random);
@@ -162,20 +160,23 @@ pub(super) fn reserve_operation(paths: &Paths, prefix: &str) -> Result<String, F
     Ok(id)
 }
 
-pub(super) fn operation_path(paths: &Paths, prefix: &str, id: &str) -> Result<PathBuf, Failure> {
+pub(super) fn operation_path(paths: &Folders, prefix: &str, id: &str) -> Result<PathBuf, Failure> {
     if id.len() != 32 || !id.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         return Err("Invalid release staging identity.".into());
     }
-    Ok(paths.profile.join("releases").join(format!("{prefix}{id}")))
+    Ok(paths
+        .data_dir
+        .join("releases")
+        .join(format!("{prefix}{id}")))
 }
 
 pub(super) fn stage(
-    paths: &Paths,
+    paths: &Folders,
     bundle: &Bundle,
     id: &str,
     retained: &retention::Plan,
 ) -> Result<(), Failure> {
-    let releases = paths.profile.join("releases");
+    let releases = paths.data_dir.join("releases");
     let destination = releases.join(&bundle.id);
     let stage = operation_path(paths, ".stage-", id)?;
     if exists(&stage)? {
@@ -234,14 +235,14 @@ pub(super) fn copy(from: &Path, to: &Path, mode: u32) -> Result<(), Failure> {
 }
 
 pub(super) fn set(
-    paths: &Paths,
+    paths: &Folders,
     old: Option<&Release>,
     next: &Release,
     unit: &[u8],
 ) -> Result<(), Failure> {
     preflight(paths, old, Some(next))?;
     ensure_link(&paths.launcher, &launcher_target(paths))?;
-    let config = reviewq_daemon::runtime_settings::config_path(&paths.profile, false);
+    let config = reviewq_daemon::runtime_settings::config_path(&paths.data_dir, false);
     if !exists(&config)? {
         let body = wsl::distribution()
             .filter(|value| !value.is_empty())
@@ -278,7 +279,7 @@ fn ensure_link(path: &Path, target: &Path) -> Result<(), Failure> {
     if exists && fs::read_link(path)? == target {
         return Ok(());
     }
-    paths::link(path, target, exists)
+    folders::link(path, target, exists)
 }
 
 fn remove_link(path: &Path, target: &Path) -> Result<(), Failure> {
@@ -291,7 +292,7 @@ fn remove_link(path: &Path, target: &Path) -> Result<(), Failure> {
 }
 
 pub(super) fn remove(
-    paths: &Paths,
+    paths: &Folders,
     release: &Release,
     known: &[String],
     operation: &str,
@@ -318,7 +319,7 @@ pub(super) fn remove(
     }
     let mut owned_releases = Vec::new();
     for id in known {
-        let directory = paths.profile.join("releases").join(id);
+        let directory = paths.data_dir.join("releases").join(id);
         if !exists(&directory)? {
             continue;
         }

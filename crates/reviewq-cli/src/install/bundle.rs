@@ -28,18 +28,16 @@ pub(super) const FIXED: &[&str] = &[
     "packaging/reviewq.service.in",
     "packaging/notification.png",
 ];
-/// The store format a release's service reads, which its manifest names.
-pub(super) const STORE: i64 = 2;
 
+/// A release's manifest. A key it does not name makes the bytes differ from what it writes, so
+/// `Bundle::inventory` refuses that manifest as noncanonical.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     format: u32,
     pub version: String,
     target: String,
     source: String,
     protocol: u32,
-    pub store: i64,
     pub files: Vec<Entry>,
 }
 
@@ -53,7 +51,6 @@ impl Manifest {
             target: target(),
             source,
             protocol: 1,
-            store: STORE,
             files,
         }
     }
@@ -124,7 +121,6 @@ impl Bundle {
     fn verify_supported(&self) -> Result<(), Failure> {
         let manifest = &self.manifest;
         if manifest.protocol != 1
-            || manifest.store != STORE
             || manifest.target != target()
             || !path_token(&manifest.version)
             || !hash_string(&manifest.source, 40)

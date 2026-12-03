@@ -11,18 +11,7 @@ use std::path::{Path, PathBuf};
 use reviewq_agents::AGENT_PROVIDERS;
 use reviewq_core::providers::agents::installer::OwnedFile;
 
-use super::paths::Paths;
-
-/// How an owned name is matched in its folder.
-#[derive(Clone, Copy)]
-enum Name {
-    /// This exact name, a file or a folder with all it holds.
-    Exact(&'static str),
-    /// Any name with this prefix, a file or a folder with all it holds.
-    Prefix(&'static str),
-    /// This folder, removed only when it is already empty.
-    EmptyFolder(&'static str),
-}
+use super::folders;
 
 /// `$XDG_DATA_HOME/reviewq`: the store and its sidecars, the service descriptor, store and
 /// diagram scratch, the agent key, and the empty `releases/` folder an uninstall leaves. Each
@@ -56,6 +45,26 @@ const TEMPORARY: &[Name] = &[
     Name::Prefix(".reviewq-link."),
 ];
 
+/// How an owned name is matched in its folder.
+#[derive(Clone, Copy)]
+enum Name {
+    /// This exact name, a file or a folder with all it holds.
+    Exact(&'static str),
+    /// Any name with this prefix, a file or a folder with all it holds.
+    Prefix(&'static str),
+    /// This folder, removed only when it is already empty.
+    EmptyFolder(&'static str),
+}
+
+impl Name {
+    fn matches(self, name: &str) -> bool {
+        match self {
+            Self::Exact(exact) | Self::EmptyFolder(exact) => name == exact,
+            Self::Prefix(prefix) => name.len() > prefix.len() && name.starts_with(prefix),
+        }
+    }
+}
+
 /// The folders the owned data lives in.
 #[derive(Clone)]
 pub(crate) struct Folders {
@@ -66,61 +75,11 @@ pub(crate) struct Folders {
     lock: Option<PathBuf>,
 }
 
-/// What a deletion removed and what it left, each kept entry with the reason.
-#[derive(Default)]
-pub(crate) struct Deletion {
-    pub deleted: Vec<PathBuf>,
-    pub kept: Vec<(PathBuf, Kept)>,
-}
-
-/// Why a deletion left an entry in place.
-#[derive(Clone, Copy)]
-pub(crate) enum Kept {
-    Link,
-    OtherUser,
-    NotFolder,
-    NotEmpty,
-    Unreadable,
-    NotRemoved,
-    /// A ReviewQ folder that holds entries ReviewQ does not own.
-    HoldsOthers,
-}
-
-impl Kept {
-    /// The reason, as it completes "Kept <path> because …".
-    pub(crate) fn reason(self) -> &'static str {
-        match self {
-            Self::Link => "it is a symbolic link",
-            Self::OtherUser => "it belongs to another user",
-            Self::NotFolder => "it is not a folder",
-            Self::NotEmpty => "it is not empty",
-            Self::Unreadable => "it cannot be read",
-            Self::NotRemoved => "it could not be removed",
-            Self::HoldsOthers => "it holds files that are not ReviewQ's",
-        }
-    }
-
-    /// Whether removing the entry failed, rather than a rule keeping it.
-    pub(crate) fn failed(self) -> bool {
-        matches!(self, Self::Unreadable | Self::NotRemoved)
-    }
-}
-
-/// One walk over the owned entries: a deletion, or a measure of what a deletion would
-/// remove. Both follow the same rules, so the System page's size never counts a kept entry.
-#[derive(Default)]
-struct Walk {
-    /// Remove entries, rather than only count their bytes.
-    remove: bool,
-    bytes: u64,
-    deletion: Deletion,
-}
-
 impl Folders {
     /// The installed profile's folders.
-    pub(crate) fn installed(paths: &Paths) -> Self {
+    pub(crate) fn installed(paths: &folders::Folders) -> Self {
         Self {
-            data: paths.profile.clone(),
+            data: paths.data_dir.clone(),
             config: paths.config.clone(),
             state: Some(paths.state.clone()),
             lock: Some(paths.lock_path()),
@@ -345,24 +304,54 @@ impl Folders {
     }
 }
 
-impl Name {
-    fn matches(self, name: &str) -> bool {
+/// What a deletion removed and what it left, each kept entry with the reason.
+#[derive(Default)]
+pub(crate) struct Deletion {
+    pub deleted: Vec<PathBuf>,
+    pub kept: Vec<(PathBuf, Kept)>,
+}
+
+/// Why a deletion left an entry in place.
+#[derive(Clone, Copy)]
+pub(crate) enum Kept {
+    Link,
+    OtherUser,
+    NotFolder,
+    NotEmpty,
+    Unreadable,
+    NotRemoved,
+    /// A ReviewQ folder that holds entries ReviewQ does not own.
+    HoldsOthers,
+}
+
+impl Kept {
+    /// The reason, as it completes "Kept <path> because …".
+    pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::Exact(exact) | Self::EmptyFolder(exact) => name == exact,
-            Self::Prefix(prefix) => name.len() > prefix.len() && name.starts_with(prefix),
+            Self::Link => "it is a symbolic link",
+            Self::OtherUser => "it belongs to another user",
+            Self::NotFolder => "it is not a folder",
+            Self::NotEmpty => "it is not empty",
+            Self::Unreadable => "it cannot be read",
+            Self::NotRemoved => "it could not be removed",
+            Self::HoldsOthers => "it holds files that are not ReviewQ's",
         }
+    }
+
+    /// Whether removing the entry failed, rather than a rule keeping it.
+    pub(crate) fn failed(self) -> bool {
+        matches!(self, Self::Unreadable | Self::NotRemoved)
     }
 }
 
-/// Why `path` must stay, or `None` when it is the user's own file or folder.
-fn refusal(metadata: &fs::Metadata) -> Option<Kept> {
-    if metadata.file_type().is_symlink() {
-        Some(Kept::Link)
-    } else if metadata.uid() != rustix::process::getuid().as_raw() {
-        Some(Kept::OtherUser)
-    } else {
-        None
-    }
+/// One walk over the owned entries: a deletion, or a measure of what a deletion would
+/// remove. Both follow the same rules, so the System page's size never counts a kept entry.
+#[derive(Default)]
+struct Walk {
+    /// Remove entries, rather than only count their bytes.
+    remove: bool,
+    bytes: u64,
+    deletion: Deletion,
 }
 
 impl Walk {
@@ -427,6 +416,17 @@ impl Walk {
     }
 }
 
+/// Why `path` must stay, or `None` when it is the user's own file or folder.
+fn refusal(metadata: &fs::Metadata) -> Option<Kept> {
+    if metadata.file_type().is_symlink() {
+        Some(Kept::Link)
+    } else if metadata.uid() != rustix::process::getuid().as_raw() {
+        Some(Kept::OtherUser)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -455,6 +455,15 @@ mod tests {
             fs::create_dir_all(folder).unwrap();
         }
         symlink(&linked_config, &config).unwrap();
+        // The first folder an agent owns in the data directory, which holds a file and a link.
+        let agent_folder = AGENT_PROVIDERS
+            .iter()
+            .flat_map(|agent| agent.installer.owned_files())
+            .find_map(|file| match *file {
+                OwnedFile::Data(name) => Some(data.join(name)),
+                OwnedFile::State(_) => None,
+            })
+            .unwrap();
         let owned = [
             data.join("reviewq.sqlite3"),
             data.join("reviewq.sqlite3-wal"),
@@ -464,7 +473,6 @@ mod tests {
             data.join(".reviewq-stage-abc/owner"),
             data.join("diagram-cache/one.svg"),
             data.join("agent-key"),
-            data.join("codex-marketplace/plugins/reviewq/.mcp.json"),
             data.join(".reviewq-write.x1"),
             state.join("install.json"),
         ]
@@ -473,9 +481,9 @@ mod tests {
             AGENT_PROVIDERS
                 .iter()
                 .flat_map(|agent| agent.installer.owned_files())
-                .filter_map(|file| match *file {
-                    OwnedFile::State(name) => Some(state.join(name)),
-                    OwnedFile::Data(_) => None,
+                .map(|file| match *file {
+                    OwnedFile::State(name) => state.join(name),
+                    OwnedFile::Data(name) => data.join(name).join("inside/one.json"),
                 }),
         )
         .collect::<Vec<_>>();
@@ -496,11 +504,7 @@ mod tests {
         }
         // A link under an owned name, and one inside an owned folder, both to outside files.
         symlink(outside.join("target.json"), data.join("diagram-jobs")).unwrap();
-        symlink(
-            outside.join("target.json"),
-            data.join("codex-marketplace/link"),
-        )
-        .unwrap();
+        symlink(outside.join("target.json"), agent_folder.join("link")).unwrap();
 
         let folders = Folders {
             data: data.clone(),
@@ -524,11 +528,7 @@ mod tests {
             assert_eq!(fs::read(file).unwrap(), b"kept");
         }
         assert!(data.join("diagram-jobs").symlink_metadata().is_ok());
-        assert!(
-            data.join("codex-marketplace/link")
-                .symlink_metadata()
-                .is_ok()
-        );
+        assert!(agent_folder.join("link").symlink_metadata().is_ok());
         // Three links, and the data folder for the files that are not ReviewQ's. The state
         // folder, holding only the lock's file, needs no line.
         let left = deletion
@@ -540,7 +540,7 @@ mod tests {
             left,
             [
                 config,
-                data.join("codex-marketplace/link"),
+                agent_folder.join("link"),
                 data.join("diagram-jobs"),
                 data.clone(),
             ]

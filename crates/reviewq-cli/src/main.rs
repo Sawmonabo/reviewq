@@ -6,13 +6,13 @@ use clap::FromArgMatches;
 use reviewq_core::providers::agents::commands::{AgentCommand, CommandArgs, CommandInput};
 
 use cli::{Command, CommandLine, Internal, Open};
+use install::folders::data_dir;
 
 mod cli;
 mod client;
 mod commands;
 mod install;
 mod internal;
-mod runtime;
 mod service;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -68,7 +68,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         return Err("Managed lifecycle commands use the installed XDG profile.".into());
     }
     match options.command {
-        Some(Command::Install { from }) => install::install(&from).await,
+        Some(Command::Install { from }) => install::activate::install(&from).await,
         Some(Command::Uninstall {
             delete_data,
             expect_store,
@@ -84,8 +84,8 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
         Some(Command::Logs) => service::logs().await,
         Some(Command::NotifyTest) => service::notify().await,
         Some(Command::Serve(serve)) => commands::serve::serve(options.profile, serve).await,
-        Some(Command::Status) => client::status(&runtime::profile(options.profile)?).await,
-        Some(Command::Refresh) => client::refresh(&runtime::profile(options.profile)?).await,
+        Some(Command::Status) => client::status(&data_dir(options.profile)?).await,
+        Some(Command::Refresh) => client::refresh(&data_dir(options.profile)?).await,
         Some(Command::Review {
             target,
             sha,
@@ -93,7 +93,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             submission_id,
         }) => {
             commands::review::review(
-                &runtime::profile(options.profile)?,
+                &data_dir(options.profile)?,
                 target,
                 sha,
                 disposition,
@@ -101,9 +101,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             )
             .await
         }
-        Some(Command::Ack { ids }) => {
-            commands::ack::ack(&runtime::profile(options.profile)?, ids).await
-        }
+        Some(Command::Ack { ids }) => commands::ack::ack(&data_dir(options.profile)?, ids).await,
         Some(Command::Action { scope, command }) => {
             commands::action::execute(options.profile, scope, command).await
         }
@@ -116,7 +114,7 @@ async fn execute(options: CommandLine) -> Result<(), Failure> {
             output,
         })) => install::build::build_release(&web, &source, output.as_deref()).await,
         Some(Command::Internal(Internal::McpHeaders)) => {
-            internal::mcp_headers(&runtime::profile(options.profile)?)
+            internal::mcp_headers(&data_dir(options.profile)?)
         }
         Some(Command::StartDoor) => internal::start_door().await,
         Some(Command::Open(open)) => service::open(options.profile, open).await,
@@ -131,7 +129,7 @@ async fn run_agent(
     args: CommandArgs,
     profile: Option<PathBuf>,
 ) -> Result<(), Failure> {
-    let data_dir = match runtime::profile(profile) {
+    let data_dir = match data_dir(profile) {
         Ok(data_dir) => data_dir,
         Err(_) if command.always_succeeds => return Ok(()),
         Err(error) => return Err(error),

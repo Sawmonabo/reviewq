@@ -29,15 +29,13 @@ use crate::http::ApiState;
 use crate::http::error::ApiError;
 use crate::http::extract::{ApiBytes, BrowserRead, BrowserWrite};
 use crate::http::reply::success;
+use crate::http::{INSTALLED_OFF, PROVIDER_LISTS_ELEMENT};
 use crate::system::System;
 
-/// The page's one installed marker. Only the installed service turns the Start button on.
-const INSTALLED_OFF: &str = "data-installed=\"off\"";
+/// What the installed service swaps the stopped page's installed marker for.
 const INSTALLED_ON: &str = "data-installed=\"on\"";
-/// The one empty element of `index.html` that the lists are written into.
-const EMPTY_ELEMENT: &str = r#"<script type="application/json" id="provider-lists"></script>"#;
 /// Where the element's text goes: after its opening tag, before `</script>`.
-const TEXT_AT: usize = EMPTY_ELEMENT.len() - "</script>".len();
+const TEXT_AT: usize = PROVIDER_LISTS_ELEMENT.len() - "</script>".len();
 
 /// The document's file, and the core whose lists go into it.
 #[derive(Clone)]
@@ -226,7 +224,7 @@ async fn document(State(page): State<Page>) -> Response {
 /// `page` with `lists` as the text of its one empty element, every `<` written as `<` so
 /// the text cannot end the element. `None` when the element is missing or there twice.
 fn filled(page: &str, lists: &ProviderLists) -> Option<String> {
-    let mut elements = page.match_indices(EMPTY_ELEMENT);
+    let mut elements = page.match_indices(PROVIDER_LISTS_ELEMENT);
     let (start, _) = elements.next()?;
     if elements.next().is_some() {
         return None;
@@ -235,7 +233,7 @@ fn filled(page: &str, lists: &ProviderLists) -> Option<String> {
     let escapes = json.matches('<').count();
     let mut text = String::with_capacity(page.len() + json.len() + escapes * 5);
     text.push_str(&page[..start]);
-    text.push_str(&EMPTY_ELEMENT[..TEXT_AT]);
+    text.push_str(&PROVIDER_LISTS_ELEMENT[..TEXT_AT]);
     for (index, part) in json.split('<').enumerate() {
         if index > 0 {
             text.push_str("\\u003c");
@@ -251,7 +249,7 @@ mod tests {
     use reviewq_protocol::ids::ProviderId;
     use reviewq_protocol::providers::{IssueTrackerProviderInfo, ProviderLists};
 
-    use super::{EMPTY_ELEMENT, filled, is_document};
+    use super::{PROVIDER_LISTS_ELEMENT, filled, is_document};
 
     fn lists() -> ProviderLists {
         ProviderLists {
@@ -270,7 +268,7 @@ mod tests {
 
     #[test]
     fn the_lists_cannot_end_their_element() {
-        let page = format!("<head>{EMPTY_ELEMENT}</head><body></body>");
+        let page = format!("<head>{PROVIDER_LISTS_ELEMENT}</head><body></body>");
         let page = filled(&page, &lists()).unwrap();
         let text = page
             .strip_prefix(r#"<head><script type="application/json" id="provider-lists">"#)
@@ -313,7 +311,7 @@ mod tests {
     #[test]
     fn a_page_without_exactly_one_empty_element_is_left_alone() {
         assert_eq!(filled("<head></head>", &lists()), None);
-        let twice = format!("{EMPTY_ELEMENT}{EMPTY_ELEMENT}");
+        let twice = format!("{PROVIDER_LISTS_ELEMENT}{PROVIDER_LISTS_ELEMENT}");
         assert_eq!(filled(&twice, &lists()), None);
     }
 }

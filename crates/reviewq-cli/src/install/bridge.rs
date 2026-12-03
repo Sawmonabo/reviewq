@@ -6,22 +6,22 @@ use reviewq_core::providers::agents::installer::files::{
 };
 use reviewq_daemon::endpoint::{BridgeDescriptor, ServiceEndpoint};
 
-use super::{Failure, paths::Paths};
+use super::{Failure, folders::Folders};
 
 const LOCATOR: &str = "bridge.json";
 
-pub(super) fn check(paths: &Paths, owned_installation: bool) -> Result<(), Failure> {
+pub(super) fn check(paths: &Folders, owned_installation: bool) -> Result<(), Failure> {
     let path = paths.config.join(LOCATOR);
     if let Some(saved) = read_json::<BridgeDescriptor>(&path)?
         && (!owned_installation
-            || saved.installation_id != reviewq_daemon::endpoint::data_dir_id(&paths.profile))
+            || saved.installation_id != reviewq_daemon::endpoint::data_dir_id(&paths.data_dir))
     {
         return Err(conflict(&path));
     }
     Ok(())
 }
 
-pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
+pub(super) fn remove(paths: &Folders) -> Result<(), Failure> {
     check(paths, true)?;
     let path = paths.config.join(LOCATOR);
     if exists(&path)? {
@@ -32,13 +32,13 @@ pub(super) fn remove(paths: &Paths) -> Result<(), Failure> {
 }
 
 pub(crate) fn publish(endpoint: &ServiceEndpoint) -> Result<(), Failure> {
-    let paths = Paths::resolve()?;
+    let paths = Folders::resolve()?;
     check(&paths, true)?;
     write_json(&paths.config.join(LOCATOR), &endpoint.bridge_descriptor())
 }
 
 pub(crate) fn clear(endpoint: &ServiceEndpoint) -> Result<(), Failure> {
-    let paths = Paths::resolve()?;
+    let paths = Folders::resolve()?;
     let path = paths.config.join(LOCATOR);
     if let Some(saved) = read_json::<BridgeDescriptor>(&path)? {
         if saved != endpoint.bridge_descriptor() {
@@ -51,8 +51,8 @@ pub(crate) fn clear(endpoint: &ServiceEndpoint) -> Result<(), Failure> {
 }
 
 pub(crate) fn verify(profile: &Path, endpoint: &ServiceEndpoint) -> Result<(), Failure> {
-    let paths = Paths::resolve()?;
-    if paths.profile != profile || super::installed(&paths)?.is_none() {
+    let paths = Folders::resolve()?;
+    if paths.data_dir != profile || super::journal::installed(&paths)?.is_none() {
         return Ok(());
     }
     let path = paths.config.join(LOCATOR);

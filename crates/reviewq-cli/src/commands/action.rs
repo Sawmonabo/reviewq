@@ -13,7 +13,7 @@ use reviewq_protocol::tools::action::Declaration;
 use serde_json::Value;
 
 use crate::client::{self, Context};
-use crate::runtime;
+use crate::install::folders::data_dir;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -116,7 +116,7 @@ async fn connect(profile: Option<PathBuf>, scope: Scope) -> Result<Context, Fail
     {
         return Err("The isolated runtime root must be absolute.".into());
     }
-    let profile = runtime::profile(scope.runtime_root.or(profile))?;
+    let profile = data_dir(scope.runtime_root.or(profile))?;
     Context::connect(&profile, scope.port, claim).await
 }
 
