@@ -1,4 +1,5 @@
 import type { UnmatchedTicket } from "../../api/generated/queue";
+import { providers } from "../../api/providers";
 import { Icon } from "../../components/Icon";
 import { ReviewPerson } from "./ReviewPerson";
 
@@ -24,7 +25,7 @@ export function UnmatchedReviewRow({
       <div className="review-main">
         <div className="row-top">
           <span className="ticket-key">{row.key}</span>
-          <span>Jira ticket</span>
+          <span>{`${providers().issueTracker.shortName} ticket`}</span>
           <span className="row-tag">{row.status}</span>
         </div>
         <strong className="row-title">{row.title}</strong>

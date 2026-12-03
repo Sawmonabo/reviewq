@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { providers } from "../../api/providers";
 import { pages } from "./settings-pages";
 import type { Page } from "./settings-pages";
 
@@ -14,6 +15,10 @@ export function SettingsPage({
   readonly children: ReactNode;
 }) {
   const heading = pages.find(({ id }) => id === page);
+  const description =
+    typeof heading?.description === "function"
+      ? heading.description(providers())
+      : heading?.description;
   return (
     <section
       className="settings-page"
@@ -26,7 +31,7 @@ export function SettingsPage({
       <header className="settings-page-heading">
         <div>
           <h3>{heading?.title}</h3>
-          <p className="meta">{heading?.description}</p>
+          <p className="meta">{description}</p>
         </div>
         {action}
       </header>

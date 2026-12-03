@@ -9,11 +9,12 @@ import type {
   PatchPath,
   PatchSearchMatch,
 } from "../../../../api/generated/changes";
+import { providers } from "../../../../api/providers";
 import { Icon } from "../../../../components/Icon";
 import { Loading } from "../../../../components/Loading";
 import { Notice } from "../../../../components/Notice";
 import { useResource } from "../../../../hooks/useResource";
-import { NOTE_KIND_LABELS } from "../../note-kinds";
+import { noteKindLabel } from "../../note-kinds";
 import { DiffCount } from "../DiffCount";
 import { fileKind } from "../file-kind";
 import { pathMatch, splitPath } from "../file-search";
@@ -195,7 +196,8 @@ export function FileDialog({
       resultsSummary.push(`${noteHits.length} note ${noteHits.length === 1 ? "match" : "matches"}`);
     if (noMatches) resultsSummary.push("0 matches");
   }
-  if (catalog.data?.partial) resultsSummary.push("Partial GitLab file list");
+  if (catalog.data?.partial)
+    resultsSummary.push(`Partial ${providers().gitHosting.name} file list`);
   function close() {
     if (dialog.current?.open) dialog.current.close();
     onClose();
@@ -417,7 +419,7 @@ export function FileDialog({
             {readingCode && code.error && <Notice retry={code.retry}>{code.error}</Notice>}
             {readingCode && code.data?.coverage === "limited" && (
               <p className="changes-picker-empty">
-                Search coverage is limited by the available GitLab patch.
+                {`Search coverage is limited by the available ${providers().gitHosting.name} patch.`}
               </p>
             )}
             {noMatches && <p className="changes-picker-empty">No matches.</p>}
@@ -459,8 +461,8 @@ export function FileDialog({
                       inline:
                         hit.path && hit.line !== null ? `${hit.path} · ${hit.line}` : "Discussion",
                       general: "General comment",
-                      outdated: NOTE_KIND_LABELS.outdated,
-                      draft: NOTE_KIND_LABELS.draft,
+                      outdated: noteKindLabel("outdated"),
+                      draft: noteKindLabel("draft"),
                     }[hit.kind];
                     return (
                       <li key={hit.hit}>
@@ -494,7 +496,7 @@ export function FileDialog({
             {notes.pending && <Loading label="Searching discussion notes…" />}
             {notes.error && <Notice retry={notes.retry}>{notes.error}</Notice>}
             {notes.data?.draftsUnavailable && (
-              <p className="changes-picker-empty">GitLab drafts are unavailable.</p>
+              <p className="changes-picker-empty">{`${providers().gitHosting.name} drafts are unavailable.`}</p>
             )}
             {notes.data?.coverage === "limited" && !notes.data.draftsUnavailable && (
               <p className="changes-picker-empty">Some discussion notes could not be searched.</p>

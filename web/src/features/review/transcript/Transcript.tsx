@@ -14,7 +14,7 @@ import type { SessionAddress } from "../../../api/transcripts";
 import { Empty } from "../../../components/Empty";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
-import { readable } from "../../../lib/presentation";
+import { agentShortLabel, providers } from "../../../api/providers";
 import { TranscriptFind } from "./find/TranscriptFind";
 import type { FoundOutput, PreparedDestination } from "./find/destination";
 import {
@@ -83,8 +83,9 @@ type OutputSelection = { readonly rowId: string; readonly reference: string };
 const MAX_REOPEN_PAGES = 4;
 
 export function Transcript({ target, provider, child, messages, working, questions }: Props) {
-  const providerName = readable(provider);
-  const receiptFirst = provider === "codex";
+  const providerName = agentShortLabel(provider);
+  const receiptFirst =
+    providers().agentFor(provider)?.capabilities.deliveredMessages === "receipt_first";
   const bookmark = `history.${target.runId}.${target.sessionKey}`;
   const [saved] = useState(() => readBookmark(bookmark));
   const [following, setFollowing] = useState(saved?.following ?? true);

@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { readApprovals } from "../../../api/changes";
 import type { ApprovalView } from "../../../api/generated/changes";
+import { providers } from "../../../api/providers";
 import { Icon } from "../../../components/Icon";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
@@ -103,7 +104,7 @@ export function Approvals({
             )}
             {(stale || status.label === "Unavailable") && source && (
               <a href={source} target="_blank" rel="noreferrer">
-                Check GitLab ↗
+                {`Check ${providers().gitHosting.name} ↗`}
               </a>
             )}
             {value && <ApprovalDetail value={value} source={source} stale={stale} />}
@@ -167,6 +168,8 @@ function ApprovalDetail({
   readonly source: string | undefined;
   readonly stale: boolean;
 }) {
+  const { profileLink } = providers().gitHosting;
+  const usernamePattern = new RegExp(profileLink.usernamePattern);
   return (
     <>
       <p className="meta">
@@ -197,9 +200,13 @@ function ApprovalDetail({
           {value.approvals.approvers.map((approver) => {
             const label = approver.name || approver.username || approver.id;
             const name = approver.isYou === true ? "You" : label;
+            const { username } = approver;
             const href =
-              source && approver.username && /^[\w][\w.-]*$/.test(approver.username)
-                ? safeUrl(`/${encodeURIComponent(approver.username)}`, source)
+              source && username && usernamePattern.test(username)
+                ? safeUrl(
+                    profileLink.path.replace("{username}", () => encodeURIComponent(username)),
+                    source,
+                  )
                 : undefined;
             const title = [
               label,

@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import { readRun } from "../../api/review";
 import type { RunStage } from "../../api/generated/queue";
 import type { RunDetail, SessionSummary } from "../../api/generated/sessions";
-import { providerLabel } from "../../api/providers";
+import { agentShortLabel } from "../../api/providers";
 import { messageHistory } from "../../api/transcripts";
 import { Icon } from "../../components/Icon";
 import { Notice } from "../../components/Notice";
@@ -11,7 +11,7 @@ import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useResource } from "../../hooks/useResource";
 import { messageDraftKey } from "../../lib/draft-keys";
 import type { DraftStore } from "../../lib/drafts";
-import { formatActivityTime, formatTime, readable, reasonLabel } from "../../lib/presentation";
+import { formatActivityTime, formatTime, reasonLabel } from "../../lib/presentation";
 import { sessionStatus } from "./session-status";
 import { deliveryLabels, pendingDelivery, purposeLabel } from "./delivery-labels";
 import { ReportedPlan } from "./ReportedPlan";
@@ -93,7 +93,7 @@ export default function AgentPanel({
           <div className="agent-model">
             <strong className="button-label">
               <AgentMark provider={session.provider} />
-              {readable(session.provider)}
+              {agentShortLabel(session.provider)}
             </strong>
             <span aria-hidden="true">/</span>
             <span>{model ?? "Model not reported"}</span>
@@ -125,7 +125,7 @@ export default function AgentPanel({
                 <div className="spread">
                   <span className="badge">
                     {deliveryLabels[item.state]} ·{" "}
-                    {purposeLabel(item.purpose, providerLabel("codex"))}
+                    {purposeLabel(item.purpose, agentShortLabel(session.provider))}
                   </span>
                   <time className="meta" dateTime={item.updatedAt}>
                     {formatTime(item.updatedAt)}
@@ -295,11 +295,13 @@ function SessionPicker({
               onClick={() => choose(item.sessionKey)}
             >
               <span className="session-menu-name">
-                <strong>{item.metadata.name ?? `${readable(item.provider)} subagent`}</strong>
+                <strong>
+                  {item.metadata.name ?? `${agentShortLabel(item.provider)} subagent`}
+                </strong>
                 <small title={item.agentSessionId}>
                   {item.metadata.startedAt
-                    ? `${readable(item.provider)} · ${formatActivityTime(item.metadata.startedAt)}`
-                    : readable(item.provider)}
+                    ? `${agentShortLabel(item.provider)} · ${formatActivityTime(item.metadata.startedAt)}`
+                    : agentShortLabel(item.provider)}
                 </small>
               </span>
               {item.metadata.status && (

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { AgentProviderInfo } from "../../api/generated/providers";
 import type { CheckoutSkillsRequest, Skill } from "../../api/generated/settings";
 import { checkoutSkills } from "../../api/settings";
 import { Notice } from "../../components/Notice";
@@ -16,16 +17,18 @@ type CheckoutSkillState =
 
 export function CheckoutSkill({
   body,
+  agent,
   selected,
   onSelect,
 }: {
   readonly body: CheckoutSkillsRequest;
+  readonly agent: AgentProviderInfo;
   readonly selected: Skill | null;
   readonly onSelect: (skill: Skill | null) => void;
 }) {
   const [state, setState] = useState<CheckoutSkillState>({ kind: "unread" });
   const request = useRef<AbortController | undefined>(undefined);
-  const provider = body.provider === "claude" ? "Claude Code" : "Codex";
+  const provider = agent.name;
   const canBrowse = Boolean(body.checkout.trim());
   const pending = state.kind === "reading";
   const shown =

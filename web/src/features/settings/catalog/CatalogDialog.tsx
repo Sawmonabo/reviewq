@@ -3,6 +3,7 @@ import type { Selection } from "react-aria-components/ListBox";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { CatalogItem, ProjectView } from "../../../api/generated/settings";
+import { providers } from "../../../api/providers";
 import { Icon } from "../../../components/Icon";
 import { Modal } from "../../../components/Modal";
 import { describeError } from "../../../lib/presentation";
@@ -70,7 +71,7 @@ export function CatalogDialog({
     view: kind === "projects" ? view : undefined,
     enabled: term ? searchable : canBrowse,
   });
-  const text = pickerText[kind];
+  const text = pickerText(providers())[kind];
   const addedIds = new Set(added);
   const remaining = text.limit - addedIds.size;
   const options = new Map<string, Option>();
@@ -401,7 +402,7 @@ export function CatalogDialog({
 function statusLabel(status: CatalogStatus, term: string, page: number, plural: string) {
   switch (status) {
     case "confirming":
-      return "Checking Jira board details…";
+      return `Checking ${providers().issueTracker.shortName} board details…`;
     case "loading":
       return term ? "Searching…" : "Loading choices…";
     case "paged":

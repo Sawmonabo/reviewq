@@ -5,7 +5,7 @@ import type { Disposition } from "../../../api/generated/decisions";
 import type { Enrollment } from "../../../api/generated/followups";
 import type { ReviewOverview } from "../../../api/generated/queue";
 import type { Episode, RunDetail, SessionSummary } from "../../../api/generated/sessions";
-import { providerLabel } from "../../../api/providers";
+import { agentShortLabel, providerLabel } from "../../../api/providers";
 import { describeError, readable } from "../../../lib/presentation";
 import { useBusyAction } from "../useBusyAction";
 import type { AttentionSnapshot } from "./attention";
@@ -69,7 +69,7 @@ export function useReviewActions({
             message: {
               restore_checkout: "Restore the saved working directory to open this session.",
               configure_provider: `Set up ${providerLabel(session.provider)} to open this session.`,
-              foreground_claude: "Bring the existing Claude session to the foreground.",
+              foreground_claude: `Bring the existing ${agentShortLabel(session.provider)} session to the foreground.`,
               inspect_parent: "Open the parent session to inspect this child.",
             }[result.state],
           };

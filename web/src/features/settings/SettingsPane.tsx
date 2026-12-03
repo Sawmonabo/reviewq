@@ -118,9 +118,10 @@ function SettingsEditor({
     credentialEpoch,
     wrongScope,
     origins,
-    hosting,
+    hostingKey,
+    trackerKey,
+    savedHosting,
     savedGitHostingToken,
-    sameGitHostingAccount,
     pageDirty,
     saveArea,
     stale,
@@ -174,7 +175,7 @@ function SettingsEditor({
                 verified={editor.verified}
                 errors={editor.errors}
                 busy={busy}
-                onConnection={editor.setConnection}
+                onField={editor.setField}
                 onToken={editor.setToken}
                 onCheck={(provider) => void editor.check(provider)}
                 onDisconnect={editor.askDisconnect}
@@ -199,15 +200,15 @@ function SettingsEditor({
               }
             >
               <TeamBoards
-                key={`team-boards:${snapshot.settingsRevision}:${credentialEpoch.jira ?? 0}`}
+                key={`team-boards:${snapshot.settingsRevision}:${credentialEpoch[trackerKey] ?? 0}`}
                 boards={draft.boards}
                 browsing={catalog === "scope"}
                 onDismissCatalog={editor.dismissCatalog}
-                active={active === "scope" && !wrongScope.jira}
+                active={active === "scope" && !wrongScope[trackerKey]}
                 repositories={draft.repositories}
-                connection={scoped("jira")}
-                connectionEpoch={credentialEpoch.jira ?? 0}
-                disabled={busy || wrongScope.jira}
+                connection={scoped(trackerKey)}
+                connectionEpoch={credentialEpoch[trackerKey] ?? 0}
+                disabled={busy || Boolean(wrongScope[trackerKey])}
                 showErrors={editor.showScopeErrors}
                 onAdd={editor.addBoards}
                 onChange={editor.changeBoard}
@@ -215,25 +216,18 @@ function SettingsEditor({
                 onRepositories={() => select("repositories")}
               />
               <TeamReviewers
-                key={`reviewers:${credentialEpoch.gitlab ?? 0}`}
+                key={`reviewers:${credentialEpoch[hostingKey] ?? 0}`}
                 active={active === "scope"}
                 browsing={catalog === "reviewers"}
-                connection={scoped("gitlab")}
-                connectionEpoch={credentialEpoch.gitlab ?? 0}
+                connection={scoped(hostingKey)}
+                connectionEpoch={credentialEpoch[hostingKey] ?? 0}
                 suggestReviewers={savedGitHostingToken}
-                savedConnection={
-                  sameGitHostingAccount
-                    ? {
-                        expectedRevision: snapshot.settingsRevision,
-                        provider: "gitlab",
-                        connection: { origin: hosting.origin ?? "" },
-                        token: { action: "keep" },
-                      }
-                    : undefined
-                }
+                savedConnection={savedHosting}
                 savedIds={snapshot.additionalReviewerIds}
                 ids={draft.additionalReviewerIds}
-                canLookUp={Boolean(tokens.gitlab && origins.gitlab) || savedGitHostingToken}
+                canLookUp={
+                  Boolean(tokens[hostingKey] && origins[hostingKey]) || savedGitHostingToken
+                }
                 disabled={busy || stale}
                 onChange={editor.setReviewerIds}
                 onConnections={() => select("connections")}
@@ -260,15 +254,15 @@ function SettingsEditor({
               }
             >
               <Repositories
-                key={`repositories:${snapshot.settingsRevision}:${credentialEpoch.gitlab ?? 0}`}
+                key={`repositories:${snapshot.settingsRevision}:${credentialEpoch[hostingKey] ?? 0}`}
                 boards={draft.boards}
                 repositories={draft.repositories}
                 gitHostingDraft={draft.gitlab}
                 browsing={catalog === "repositories" && active === "repositories"}
                 onDismissCatalog={editor.dismissCatalog}
-                connection={scoped("gitlab")}
-                connectionEpoch={credentialEpoch.gitlab ?? 0}
-                disabled={busy || wrongScope.gitlab}
+                connection={scoped(hostingKey)}
+                connectionEpoch={credentialEpoch[hostingKey] ?? 0}
+                disabled={busy || Boolean(wrongScope[hostingKey])}
                 onAdd={editor.addRepositories}
                 onChange={editor.changeRepository}
                 onRemove={editor.removeRepository}

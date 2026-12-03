@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { MergeRequestRow, ReviewOverview } from "../../api/generated/queue";
 import type { RunDetail } from "../../api/generated/sessions";
+import { providers } from "../../api/providers";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import { Empty } from "../../components/Empty";
 import { Loading } from "../../components/Loading";
@@ -87,7 +88,7 @@ export function ReviewOverviewPane({
             <dt>Our comments</dt>
             <dd>
               {discussions || review.ourComments > 0
-                ? `${review.ourComments} posted on GitLab`
+                ? `${review.ourComments} posted on ${providers().gitHosting.name}`
                 : "Not observed"}
             </dd>
           </div>

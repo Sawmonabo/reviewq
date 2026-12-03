@@ -1,15 +1,21 @@
 import { useState } from "react";
+import { providers, sentenceAgents } from "../../api/providers";
+import type { Providers } from "../../api/providers";
 import { Icon } from "../../components/Icon";
 import { modes, palettes, spacings } from "../../hooks/useAppearance";
 import type { Appearance } from "../../hooks/useAppearance";
 import { readable } from "../../lib/presentation";
 import "./appearance.css";
 
-const sampleQueue = [
-  ["RQ-241 · !184", "Keep the selected run on refresh", "Waiting on author", "1 finding"],
-  ["RQ-236 · !178", "Anchor threads to their changed lines", "Approved", "Claude Code"],
-  ["RQ-224 · !169", "Read the next transcript page", "In review", "Codex"],
-] as const;
+// The preview's rows; the last two name the first two agents in the agents' sentence order.
+function sampleQueue(lists: Providers) {
+  const [first, second] = sentenceAgents(lists);
+  return [
+    ["RQ-241 · !184", "Keep the selected run on refresh", "Waiting on author", "1 finding"],
+    ["RQ-236 · !178", "Anchor threads to their changed lines", "Approved", first?.name ?? ""],
+    ["RQ-224 · !169", "Read the next transcript page", "In review", second?.name ?? ""],
+  ] as const;
+}
 
 export function AppearancePage({
   appearance,
@@ -86,7 +92,7 @@ export function AppearancePage({
           <h3>{preview === "queue" ? "Review queue" : "Findings"}</h3>
         </div>
         {preview === "queue" ? (
-          sampleQueue.map(([ticket, title, status, detail], index) => (
+          sampleQueue(providers()).map(([ticket, title, status, detail], index) => (
             <article
               className="appearance-preview-row"
               data-selected={index === 0 || undefined}

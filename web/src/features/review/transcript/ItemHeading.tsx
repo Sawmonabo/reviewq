@@ -1,5 +1,5 @@
 import type { HostProviderDto } from "../../../api/generated/sessions";
-import { readable } from "../../../lib/presentation";
+import { agentShortLabel } from "../../../api/providers";
 import { deliveryLabels, pendingDelivery } from "../delivery-labels";
 import { AgentMark } from "./AgentMark";
 import { ItemTime } from "./ItemTime";
@@ -20,7 +20,7 @@ export function ItemHeading({
       <span className="timeline-symbol" aria-hidden="true">
         {author?.symbol ?? <AgentMark provider={provider} />}
       </span>
-      <strong>{author?.label ?? readable(provider)}</strong>
+      <strong>{author?.label ?? agentShortLabel(provider)}</strong>
       {timestamp && <ItemTime timestamp={timestamp} delivery={!row.entry?.timestamp} />}
       {row.delivery && (!row.entry || !pendingDelivery(row.delivery.state)) && (
         <span className="delivery-status" data-state={row.delivery.state}>

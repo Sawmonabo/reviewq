@@ -1,7 +1,8 @@
+import type { SettingsFieldInfo } from "../../api/generated/providers";
 import type { Identity, Provider, SettingsDraft, SettingsView } from "../../api/generated/settings";
+import { connectionKey, providers } from "../../api/providers";
 import { Notice } from "../../components/Notice";
-import gitlabLogo from "./gitlab.svg";
-import jiraLogo from "./jira.svg";
+import { connectionInfos, draftFields, draftValues, savedValues } from "./connection-values";
 
 // One card's condition. The badge reads the kind; the line under it reads the account when known.
 type ConnectionCardState =
@@ -17,6 +18,7 @@ const badges: Record<ConnectionCardState["kind"], string> = {
   disconnected: "Disconnected",
 };
 
+/** One card per listed connection, each drawing its declared fields in their declared order. */
 export function ConnectionsPage({
   snapshot,
   draft,
@@ -25,61 +27,100 @@ export function ConnectionsPage({
   verified,
   errors,
   busy,
-  onConnection,
+  onField,
   onToken,
   onCheck,
   onDisconnect,
 }: {
   readonly snapshot: SettingsView;
   readonly draft: SettingsDraft;
-  readonly tokens: Record<Provider, string>;
+  readonly tokens: Partial<Record<Provider, string>>;
   readonly testing: Provider | undefined;
   readonly verified: Partial<Record<Provider, Identity>>;
   readonly errors: Partial<Record<Provider, string>>;
   readonly busy: boolean;
-  readonly onConnection: <P extends Provider>(provider: P, values: SettingsDraft[P]) => void;
+  readonly onField: (provider: Provider, key: string, value: string) => void;
   readonly onToken: (provider: Provider, token: string) => void;
   readonly onCheck: (provider: Provider) => void;
   readonly onDisconnect: (provider: Provider) => void;
 }) {
+  const lists = providers();
   return (
     <div className="settings-connection-grid">
-      {(["gitlab", "jira"] as const).map((provider) => {
-        const isGitLab = provider === "gitlab";
+      {connectionInfos(lists).map((info) => {
+        const provider = connectionKey(info);
+        // An issue tracker is tested by its short name; a Git hosting service has only its name.
+        const testName = info === lists.issueTracker ? lists.issueTracker.shortName : info.name;
         const connection = snapshot.connections[provider];
+        const saved = savedValues(snapshot.connections, provider);
+        const values = draftValues(draft, provider);
         const changed =
           Boolean(tokens[provider]) ||
-          (isGitLab
-            ? draft.gitlab.origin !== (snapshot.connections.gitlab.origin ?? "")
-            : draft.jira.site !== (snapshot.connections.jira.site ?? "") ||
-              draft.jira.email !== (snapshot.connections.jira.email ?? "") ||
-              draft.jira.tokenType !== (snapshot.connections.jira.tokenType ?? "unscoped"));
+          draftFields(info).some(
+            (field) => values[field.key] !== (saved[field.key] ?? field.default ?? ""),
+          );
         const state = cardState(verified[provider]?.label, changed, connection);
-        const token = (
-          <label className="field">
-            {isGitLab ? "Personal access token" : "API token"}
-            <input
-              type="password"
-              value={tokens[provider]}
-              autoComplete="new-password"
-              spellCheck={false}
-              onChange={(event) => onToken(provider, event.currentTarget.value)}
-              placeholder={connection.configured ? "Saved token · leave blank to keep" : undefined}
-            />
-          </label>
-        );
+        const field = (declared: SettingsFieldInfo) => {
+          switch (declared.input) {
+            case "password":
+              return (
+                <label className="field" key={declared.key}>
+                  {declared.label}
+                  <input
+                    type="password"
+                    value={tokens[provider] ?? ""}
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    onChange={(event) => onToken(provider, event.currentTarget.value)}
+                    placeholder={
+                      connection.configured ? "Saved token · leave blank to keep" : undefined
+                    }
+                  />
+                </label>
+              );
+            case "choice":
+              return (
+                <label className="field" key={declared.key}>
+                  {declared.label}
+                  <select
+                    value={values[declared.key] ?? declared.default ?? ""}
+                    onChange={(event) => onField(provider, declared.key, event.currentTarget.value)}
+                  >
+                    {declared.choices.map((choice) => (
+                      <option key={choice.value} value={choice.value}>
+                        {choice.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            default:
+              return (
+                <label className="field" key={declared.key}>
+                  {declared.label}
+                  <input
+                    type={declared.input}
+                    value={values[declared.key] ?? ""}
+                    onChange={(event) => onField(provider, declared.key, event.currentTarget.value)}
+                    placeholder={declared.placeholder ?? undefined}
+                  />
+                </label>
+              );
+          }
+        };
         return (
-          <fieldset className="settings-connection-card" key={provider} disabled={busy}>
-            <legend className="sr-only">{isGitLab ? "GitLab" : "Jira Cloud"}</legend>
+          <fieldset className="settings-connection-card" key={info.id} disabled={busy}>
+            <legend className="sr-only">{info.name}</legend>
             <div className="settings-connection-heading">
-              <img src={isGitLab ? gitlabLogo : jiraLogo} alt="" width={27} height={27} />
+              <img
+                src={`data:image/svg+xml,${encodeURIComponent(info.logo)}`}
+                alt=""
+                width={27}
+                height={27}
+              />
               <div>
-                <h3>{isGitLab ? "GitLab" : "Jira Cloud"}</h3>
-                <p className="meta">
-                  {isGitLab
-                    ? "Merge requests, repository scope and review discussions"
-                    : "Project boards, review statuses and ticket details"}
-                </p>
+                <h3>{info.name}</h3>
+                <p className="meta">{info.summary}</p>
               </div>
               <span
                 className="settings-state"
@@ -88,64 +129,7 @@ export function ConnectionsPage({
                 {badges[state.kind]}
               </span>
             </div>
-            <div className="settings-fields">
-              {isGitLab ? (
-                <>
-                  <label className="field">
-                    GitLab address
-                    <input
-                      type="url"
-                      value={draft.gitlab.origin}
-                      onChange={(event) =>
-                        onConnection("gitlab", { origin: event.currentTarget.value })
-                      }
-                      placeholder="https://gitlab.example.com"
-                    />
-                  </label>
-                  {token}
-                </>
-              ) : (
-                <>
-                  <label className="field">
-                    Jira site
-                    <input
-                      type="url"
-                      value={draft.jira.site}
-                      onChange={(event) =>
-                        onConnection("jira", { ...draft.jira, site: event.currentTarget.value })
-                      }
-                      placeholder="https://team.atlassian.net"
-                    />
-                  </label>
-                  <label className="field">
-                    Account email
-                    <input
-                      type="email"
-                      value={draft.jira.email}
-                      onChange={(event) =>
-                        onConnection("jira", { ...draft.jira, email: event.currentTarget.value })
-                      }
-                    />
-                  </label>
-                  {token}
-                  <label className="field">
-                    Token type
-                    <select
-                      value={draft.jira.tokenType}
-                      onChange={(event) =>
-                        onConnection("jira", {
-                          ...draft.jira,
-                          tokenType: event.currentTarget.value === "scoped" ? "scoped" : "unscoped",
-                        })
-                      }
-                    >
-                      <option value="unscoped">Unscoped</option>
-                      <option value="scoped">Scoped</option>
-                    </select>
-                  </label>
-                </>
-              )}
-            </div>
+            <div className="settings-fields">{info.fields.map(field)}</div>
             {errors[provider] && <Notice>{errors[provider]}</Notice>}
             <div className="settings-connection-footer">
               <p
@@ -167,7 +151,7 @@ export function ConnectionsPage({
                 <button
                   type="button"
                   disabled={Boolean(testing)}
-                  aria-label={isGitLab ? "Test GitLab" : "Test Jira"}
+                  aria-label={`Test ${testName}`}
                   onClick={() => onCheck(provider)}
                 >
                   {testing === provider ? "Checking…" : "Test connection"}

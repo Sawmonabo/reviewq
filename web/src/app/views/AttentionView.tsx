@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { ApiResponseError } from "../../api/client";
 import { lostDiscussionAccess } from "../../api/discussion-search";
+import { providers } from "../../api/providers";
 import type {
   Notification,
   NotificationAction,
@@ -451,10 +452,12 @@ export function AttentionView({
           if (!latest) return null;
           const context = contexts.get(reviewId);
           const unread = items.filter((item) => !item.readAt).map((item) => item.id);
-          const mrUpdates = items.filter((item) => item.source === "gitlab").length;
+          const { gitHosting } = providers();
+          const mrUpdates = items.filter((item) => item.source === gitHosting.id).length;
           const agentUpdates = items.length - mrUpdates;
           const updates = [
-            mrUpdates > 0 && `${mrUpdates} MR ${mrUpdates === 1 ? "update" : "updates"}`,
+            mrUpdates > 0 &&
+              `${mrUpdates} ${mrUpdates === 1 ? gitHosting.updateLabel.one : gitHosting.updateLabel.many}`,
             agentUpdates > 0 &&
               `${agentUpdates} agent ${agentUpdates === 1 ? "update" : "updates"}`,
           ]
@@ -677,9 +680,10 @@ function compareNotifications(left: Notification, right: Notification) {
   );
 }
 
+// An agent's source reads as its short name and a Git hosting service's as its name.
 function notificationSource(source: NotificationSource): string {
-  if (source === "gitlab") return "GitLab";
-  return readable(source);
+  const lists = providers();
+  return lists.agentFor(source)?.shortName ?? lists.nameOf(source) ?? readable(source);
 }
 
 function group(items: readonly Notification[]) {

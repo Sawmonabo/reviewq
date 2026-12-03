@@ -6,6 +6,7 @@ import type {
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
 } from "../../api/generated/settings";
+import { providers } from "../../api/providers";
 import { browseCatalog } from "../../api/settings";
 import { Icon } from "../../components/Icon";
 import { Loading } from "../../components/Loading";
@@ -69,6 +70,7 @@ export function TeamBoards({
   onChange,
   onRemove,
 }: Props) {
+  const tracker = providers().issueTracker.shortName;
   const [metadata, setMetadata] = useState<ReadonlyMap<string, CatalogItem>>(() => new Map());
   const [statusState, setStatusState] = useState<BoardStatusesState>({ kind: "none" });
   const statuses = loadedStatuses(statusState);
@@ -92,7 +94,7 @@ export function TeamBoards({
         const batch = await Promise.all(
           items.slice(start, start + boardReadBatch).map(async (item) => {
             try {
-              return (await readBoard(connection, item.id, signal)).data;
+              return (await readBoard(connection, item.id, tracker, signal)).data;
             } catch (error) {
               signal.throwIfAborted();
               throw new Error(
@@ -126,7 +128,8 @@ export function TeamBoards({
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      if (cursor && data.nextCursor === cursor) throw new Error("Jira repeated a status page.");
+      if (cursor && data.nextCursor === cursor)
+        throw new Error(`${tracker} repeated a status page.`);
       const entries = new Map(more ? statuses?.entries : undefined);
       for (const item of data.items) entries.set(item.id, item);
       setStatusState({ kind: "loaded", entries, next: data.nextCursor });
@@ -193,7 +196,9 @@ export function TeamBoards({
           onRepositories={onRepositories}
         />
       ))}
-      {!boards.length && <p className="meta">Add a Jira board to configure review scope.</p>}
+      {!boards.length && (
+        <p className="meta">{`Add a ${tracker} board to configure review scope.`}</p>
+      )}
     </section>
   );
 }
@@ -229,6 +234,7 @@ function BoardEditor({
   readonly onRemove: () => void;
   readonly onRepositories: Props["onRepositories"];
 }) {
+  const tracker = providers().issueTracker.shortName;
   const [opened, setOpened] = useState(initiallyOpen);
   const statuses = loadedStatuses(statusState);
   const statusError = statusState.kind === "failed" ? statusState.error : undefined;
@@ -238,7 +244,7 @@ function BoardEditor({
   const [filterLabel, setFilterLabel] = useState<string>();
   const boardMetadata = useResource(`board-metadata:${board.boardId}:${choose}`, (signal) =>
     choose && !metadata
-      ? readBoard(connection, board.boardId, signal)
+      ? readBoard(connection, board.boardId, tracker, signal)
       : Promise.resolve({ data: metadata, cursor: "" }),
   );
   const exact = metadata ?? boardMetadata.data;
@@ -298,7 +304,7 @@ function BoardEditor({
               <Notice retry={() => onReadStatuses(Boolean(statuses))}>{statusError}</Notice>
             )}
             {(boardMetadata.pending || readingStatuses) && (
-              <Loading label="Reading Jira statuses…" />
+              <Loading label={`Reading ${tracker} statuses…`} />
             )}
             {exact && statuses && (
               <>
@@ -345,7 +351,7 @@ function BoardEditor({
                   <p className="meta">
                     {statuses.next
                       ? "No board statuses in this page yet."
-                      : "No Jira statuses are available for this board."}
+                      : `No ${tracker} statuses are available for this board.`}
                   </p>
                 )}
                 {statuses.next && (!allowed.size || allowed.size > visible.size) && (
@@ -355,7 +361,7 @@ function BoardEditor({
                     disabled={readingStatuses}
                     onClick={() => onReadStatuses(true)}
                   >
-                    More Jira statuses
+                    {`More ${tracker} statuses`}
                   </button>
                 )}
               </>
@@ -365,7 +371,7 @@ function BoardEditor({
         {blankRepo && (
           <Notice>
             <button type="button" className="quiet-button" onClick={onRepositories}>
-              Manage Jira boards on Repositories
+              {`Manage ${tracker} boards on Repositories`}
             </button>
           </Notice>
         )}
@@ -373,7 +379,7 @@ function BoardEditor({
           <summary>Team restrictions &amp; estimates</summary>
           <div className="stack">
             <label className="field">
-              Jira project keys
+              {`${tracker} project keys`}
               <input
                 value={projectKeys}
                 placeholder="Optional · TEAM, PLATFORM"
@@ -419,7 +425,9 @@ function BoardEditor({
                 </button>
               )}
             </div>
-            <p className="meta">Narrow a shared board to your team with an existing Jira filter.</p>
+            <p className="meta">
+              {`Narrow a shared board to your team with an existing ${tracker} filter.`}
+            </p>
             <SavedFilterPicker
               connectionEpoch={connectionEpoch}
               connection={connection}
@@ -440,13 +448,18 @@ function BoardEditor({
   );
 }
 
-async function readBoard(connection: CatalogConnection, id: string, signal: AbortSignal) {
+async function readBoard(
+  connection: CatalogConnection,
+  id: string,
+  tracker: string,
+  signal: AbortSignal,
+) {
   const result: CatalogResponse = await browseCatalog(
     { ...connection, kind: "board", boardId: id },
     signal,
   );
   const item = result.data.items.find((entry) => entry.id === id && entry.boardId === id);
-  if (!hasBoardType(item)) throw new Error("Jira did not verify this board or its type.");
+  if (!hasBoardType(item)) throw new Error(`${tracker} did not verify this board or its type.`);
   return { data: item, cursor: result.cursor };
 }
 

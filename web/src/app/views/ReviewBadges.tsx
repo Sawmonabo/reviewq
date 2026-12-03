@@ -1,4 +1,5 @@
 import type { MergeRequestRow } from "../../api/generated/queue";
+import { providers } from "../../api/providers";
 
 export function ReviewBadges({
   review,
@@ -16,7 +17,7 @@ export function ReviewBadges({
         <span
           className="row-tag"
           data-review-kind="commented"
-          title={`${review.ourComments} ${review.ourComments === 1 ? "comment" : "comments"} posted on GitLab by your configured review accounts`}
+          title={`${review.ourComments} ${review.ourComments === 1 ? "comment" : "comments"} posted on ${providers().gitHosting.name} by your configured review accounts`}
         >
           Commented · {review.ourComments}
         </span>
@@ -25,7 +26,7 @@ export function ReviewBadges({
         <span
           className="row-tag"
           data-review-kind="thread_reply"
-          title="Unread replies in GitLab discussions you commented on"
+          title={`Unread replies in ${providers().gitHosting.name} discussions you commented on`}
         >
           New {review.unreadReplies === 1 ? "reply" : "replies"} · {review.unreadReplies}
         </span>

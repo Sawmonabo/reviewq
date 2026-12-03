@@ -1,3 +1,6 @@
+import type { Providers } from "../../api/providers";
+
+/** The settings pages in order; a description that names a provider is filled from the lists. */
 export const pages = [
   {
     id: "connections",
@@ -11,15 +14,16 @@ export const pages = [
     title: "Review scope",
     icon: "board",
     group: null,
-    description:
-      "Choose which tickets enter the queue and whose GitLab activity counts as your team’s.",
+    description: ({ gitHosting }: Providers) =>
+      `Choose which tickets enter the queue and whose ${gitHosting.name} activity counts as your team’s.`,
   },
   {
     id: "repositories",
     title: "Repositories",
     icon: "folder",
     group: null,
-    description: "Choose a checkout, review skills and Jira boards for each GitLab project.",
+    description: ({ gitHosting, issueTracker }: Providers) =>
+      `Choose a checkout, review skills and ${issueTracker.shortName} boards for each ${gitHosting.name} project.`,
   },
   {
     id: "agents",

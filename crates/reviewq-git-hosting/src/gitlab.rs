@@ -57,7 +57,7 @@ static DESCRIPTOR: GitHostingDescriptor = GitHostingDescriptor {
     name: "GitLab",
     short_name: "GitLab",
     summary: "Merge requests, repository scope and review discussions",
-    logo: include_str!("../../../web/src/features/settings/gitlab.svg"),
+    logo: include_str!("gitlab/logo.svg"),
     fields: &[
         SettingsField {
             key: "origin",

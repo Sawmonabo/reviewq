@@ -1,4 +1,5 @@
 import type { ReviewOverview } from "../../api/generated/queue";
+import { providers } from "../../api/providers";
 import { Modal } from "../../components/Modal";
 import { Notice } from "../../components/Notice";
 import { formatTime, readable } from "../../lib/presentation";
@@ -52,10 +53,10 @@ export function ReviewAttention({
         {attention.source.length > 0 && (
           <section className="stack">
             <div className="spread">
-              <h3>GitLab changes and discussions</h3>
+              <h3>{`${providers().gitHosting.name} changes and discussions`}</h3>
               {source && (
                 <a href={source} target="_blank" rel="noreferrer">
-                  Open GitLab
+                  {`Open ${providers().gitHosting.name}`}
                 </a>
               )}
             </div>

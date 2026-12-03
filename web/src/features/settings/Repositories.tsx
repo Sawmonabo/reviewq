@@ -4,6 +4,7 @@ import type {
   SaveSettingsBoardScope,
   SaveSettingsRepositoryBinding,
 } from "../../api/generated/settings";
+import { agentKey, providers } from "../../api/providers";
 import { Icon } from "../../components/Icon";
 import { CatalogDialog } from "./catalog/CatalogDialog";
 import { repositoryName } from "./catalog/picker-items";
@@ -38,6 +39,7 @@ export function Repositories({
   readonly onRemove: (id: string) => void;
   readonly onMembership: (scopeId: string, projectId: string, include: boolean) => void;
 }) {
+  const { agents, gitHosting, issueTracker } = providers();
   return (
     <section className="settings-section stack" aria-labelledby="settings-repositories">
       {browsing && (
@@ -76,9 +78,9 @@ export function Repositories({
           </summary>
           <fieldset className="settings-selection-body stack" disabled={disabled}>
             <label className="field">
-              Jira boards
+              {`${issueTracker.shortName} boards`}
               <select
-                aria-label={`Jira boards for ${repo.path}`}
+                aria-label={`${issueTracker.shortName} boards for ${repo.path}`}
                 value={repo.boardSelection}
                 onChange={(event) =>
                   onChange({
@@ -139,10 +141,10 @@ export function Repositories({
               />
             </label>
             <div className="fields settings-default-skills">
-              {(["codex", "claude"] as const).map((provider) => (
+              {agents.map((agent) => (
                 <CheckoutSkill
                   key={JSON.stringify([
-                    provider,
+                    agent.id,
                     repo.projectId,
                     repo.checkout,
                     gitHostingDraft.origin,
@@ -155,13 +157,14 @@ export function Repositories({
                     checkout: repo.checkout ?? "",
                     gitlab: gitHostingDraft,
                     token: connection.token,
-                    provider,
+                    provider: agentKey(agent),
                   }}
-                  selected={repo.defaultSkills[provider] ?? null}
+                  agent={agent}
+                  selected={repo.defaultSkills[agentKey(agent)] ?? null}
                   onSelect={(skill) =>
                     onChange({
                       ...repo,
-                      defaultSkills: { ...repo.defaultSkills, [provider]: skill },
+                      defaultSkills: { ...repo.defaultSkills, [agentKey(agent)]: skill },
                     })
                   }
                 />
@@ -181,7 +184,7 @@ export function Repositories({
         </details>
       ))}
       {!repositories.length && (
-        <p className="meta">Add a GitLab project to configure its checkout.</p>
+        <p className="meta">{`Add a ${gitHosting.name} project to configure its checkout.`}</p>
       )}
     </section>
   );

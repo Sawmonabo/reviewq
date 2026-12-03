@@ -1,8 +1,9 @@
-import type { HostProviderDto } from "../../../api/generated/sessions";
-import { Icon } from "../../../components/Icon";
+import { providers } from "../../../api/providers";
 
-export function AgentMark({ provider }: { readonly provider: HostProviderDto }) {
-  if (provider === "codex") return <Icon name="terminal" size={14} />;
+/** The agent's declared mark; an agent the lists do not name draws nothing. */
+export function AgentMark({ provider }: { readonly provider: string }) {
+  const mark = providers().agentFor(provider)?.mark;
+  if (!mark) return null;
   return (
     <svg
       width="14"
@@ -10,10 +11,12 @@ export function AgentMark({ provider }: { readonly provider: HostProviderDto }) 
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth={mark.strokeWidth}
+      strokeLinecap={mark.roundCaps ? "round" : undefined}
+      strokeLinejoin={mark.roundCaps ? "round" : undefined}
       aria-hidden="true"
     >
-      <path d="m12 2 1.5 6.5L19 5l-3.5 5.5L22 12l-6.5 1.5L19 19l-5.5-3.5L12 22l-1.5-6.5L5 19l3.5-5.5L2 12l6.5-1.5L5 5l5.5 3.5Z" />
+      <path d={mark.path} />
     </svg>
   );
 }

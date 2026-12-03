@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { QueueFacets, QueueRow } from "../../api/generated/queue";
+import { providers } from "../../api/providers";
 import { readSettings } from "../../api/settings";
 import { loadSprints, readQueue, readQueueSync, refreshQueue } from "../../api/workspace";
 import { FilterSelect } from "../../components/FilterSelect";
@@ -222,7 +223,7 @@ export function QueueView({
           <span>
             {currentSync.mode === "disconnected"
               ? "Review checks are paused. Reconnect in Settings."
-              : "Connect GitLab and Jira to choose your team’s reviews."}
+              : `Connect ${providers().gitHosting.name} and ${providers().issueTracker.shortName} to choose your team’s reviews.`}
           </span>
           <button type="button" onClick={onSettings}>
             Open settings

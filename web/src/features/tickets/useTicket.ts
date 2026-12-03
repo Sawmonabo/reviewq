@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiResponseError, ApiTransportError } from "../../api/client";
+import { providers } from "../../api/providers";
 import { watchResources } from "../../api/events";
 import type { TicketDetail } from "../../api/generated/tickets";
 import { readTicket, readTicketComments, ticketChanged } from "../../api/tickets";
@@ -138,7 +139,7 @@ export function useTicket(ticketKey: string) {
     failed?.connection
       ? {
           kind: "read",
-          label: `Jira ticket ${ticketKey}`,
+          label: `${providers().issueTracker.shortName} ticket ${ticketKey}`,
           confirmedAt: result?.ticket.fetchedAt,
           retry: retryConnection,
         }

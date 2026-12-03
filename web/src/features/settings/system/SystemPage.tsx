@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import type { SystemFacts, SystemMode } from "../../../api/generated/system";
+import { agentSentence, providers } from "../../../api/providers";
 import { readSystem, setLoginStart } from "../../../api/system";
 import { Loading } from "../../../components/Loading";
 import { Notice } from "../../../components/Notice";
@@ -128,7 +129,7 @@ export function SystemPage() {
           <div className="settings-agent-policies">
             <Policy
               title="Uninstall ReviewQ"
-              description="Removes the background service and its Claude and Codex add-ons."
+              description={`Removes the background service and its ${agentSentence(providers(), (agent) => agent.shortName)} add-ons.`}
             >
               <button
                 type="button"

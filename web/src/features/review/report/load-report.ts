@@ -1,5 +1,5 @@
 import type { ReportSummary } from "../../../api/generated/reports";
-import { gitHostingColumns } from "../../../api/providers";
+import { providers } from "../../../api/providers";
 import { reportContext, reportView, reportWindow } from "../../../api/reports";
 import { parseSettledMarkdown } from "../../../components/markdown/settled";
 import type { readBookmark } from "./report-position";
@@ -18,6 +18,8 @@ export async function loadReport(
   full: boolean,
   signal: AbortSignal,
 ) {
+  // The Git hosting service's report column, lowercased as the reader compares table headings.
+  const gitHostingColumns = [providers().gitHosting.reportColumn.toLowerCase()];
   const eligible = !full && canWindowReport(report);
   const [outcomes, entry] = await Promise.all([
     report.changeCount

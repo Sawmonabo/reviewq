@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { readPatchDiscussions, readPatchFiles } from "../../../api/changes";
 import { changeFollowup, followupEnrollment, readOverview } from "../../../api/review";
 import type { PatchDiscussion } from "../../../api/generated/changes";
+import { agentShortLabel } from "../../../api/providers";
 import type {
   FollowupConfigureRequest,
   SelectedThread,
@@ -350,7 +351,7 @@ function TargetMonitor({
                   )}
                   {value.runs.map((item) => (
                     <option key={item.runId} value={item.runId}>
-                      {readable(item.provider)} ·{" "}
+                      {agentShortLabel(item.provider)} ·{" "}
                       {item.startedAt ? formatTime(item.startedAt) : item.runId}
                     </option>
                   ))}

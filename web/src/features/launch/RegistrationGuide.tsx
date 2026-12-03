@@ -1,9 +1,9 @@
 import { useState } from "react";
-import type { HostProviderDto } from "../../api/generated/sessions";
+import type { AgentProviderInfo } from "../../api/generated/providers";
 import { submits } from "../../lib/submit-key";
 
 export function RegistrationGuide({
-  provider,
+  agent,
   target,
   selected,
   advanced,
@@ -13,7 +13,7 @@ export function RegistrationGuide({
   onRegister,
   disabled,
 }: {
-  readonly provider: HostProviderDto;
+  readonly agent: AgentProviderInfo;
   readonly target: string | undefined;
   readonly selected: boolean;
   readonly advanced: boolean;
@@ -24,8 +24,7 @@ export function RegistrationGuide({
   readonly disabled: boolean;
 }) {
   const [copy, setCopy] = useState<"copied" | "manual">();
-  const agent = provider === "claude" ? "Claude Code" : "Codex";
-  const command = target ? `${provider === "claude" ? "/reviewq" : "$reviewq"} ${target}` : "";
+  const command = target ? `${agent.commandPrefix} ${target}` : "";
 
   async function copyCommand() {
     try {
@@ -38,7 +37,7 @@ export function RegistrationGuide({
   return (
     <div className="registration-guide stack">
       <label className="field">
-        Run inside {agent}
+        Run inside {agent.name}
         <textarea
           aria-label="Registration command"
           readOnly

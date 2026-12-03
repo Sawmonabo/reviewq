@@ -1,12 +1,17 @@
-/** Whether `value` is a merge request's web address, which the launch form can track. */
-export function isMergeRequestUrl(value: string) {
+import type { LinkRule } from "../../api/generated/providers";
+
+/**
+ * Whether `value` is a merge request's web address by the Git hosting service's `rule`, which the
+ * launch form can track: one of its schemes, no user name or password, and a matching path.
+ */
+export function isMergeRequestUrl(value: string, rule: LinkRule) {
   try {
     const url = new URL(value.trim());
     return (
-      (url.protocol === "https:" || url.protocol === "http:") &&
+      rule.schemes.includes(url.protocol.slice(0, -1)) &&
       !url.username &&
       !url.password &&
-      /^\/[^/]+(?:\/[^/]+)+\/-\/merge_requests\/[1-9]\d*$/.test(url.pathname)
+      new RegExp(rule.pathPattern).test(url.pathname)
     );
   } catch {
     return false;

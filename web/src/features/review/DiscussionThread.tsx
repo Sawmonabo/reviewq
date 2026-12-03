@@ -2,9 +2,10 @@ import { useState } from "react";
 import { Icon } from "../../components/Icon";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
 import type { PatchDiscussion, PatchDiscussionNote } from "../../api/generated/changes";
+import { providers } from "../../api/providers";
 import { initials } from "../../lib/initials";
 import { formatActivityTime, safeUrl } from "../../lib/presentation";
-import { NOTE_KIND_LABELS, RESOLUTION_LABELS, openByDefault } from "./note-kinds";
+import { RESOLUTION_LABELS, noteKindLabel, openByDefault } from "./note-kinds";
 import "./discussion-thread.css";
 
 /** A thread on its own, or a thread drawn in the Changes tab, which alone passes the rest. */
@@ -41,7 +42,7 @@ export function DiscussionThread(props: Props) {
   const path = lineSide === "old" ? anchor?.oldPath : anchor?.newPath;
   const head = anchor?.headSha;
   if (!first) return null;
-  const status = inChanges?.draft ? NOTE_KIND_LABELS.draft : RESOLUTION_LABELS[thread.resolution];
+  const status = inChanges?.draft ? noteKindLabel("draft") : RESOLUTION_LABELS[thread.resolution];
   const subject =
     first.body
       .replace(/<!--[\s\S]*?-->|<[^>]+>/g, "")
@@ -72,7 +73,7 @@ export function DiscussionThread(props: Props) {
             {status}
           </span>
           <strong className="discussion-subject truncate">{subject}</strong>
-          {(changes || !open) && thread.outdated && <small>{NOTE_KIND_LABELS.outdated}</small>}
+          {(changes || !open) && thread.outdated && <small>{noteKindLabel("outdated")}</small>}
           {!open && !thread.outdated && outside && <small>Outside the displayed diff</small>}
           {thread.notes.length > 1 && <small>{thread.notes.length} comments</small>}
         </span>
@@ -104,7 +105,7 @@ export function DiscussionThread(props: Props) {
                 </>
               ) : (
                 <>
-                  <strong>{thread.outdated ? NOTE_KIND_LABELS.outdated : "Code discussion"}</strong>
+                  <strong>{thread.outdated ? noteKindLabel("outdated") : "Code discussion"}</strong>
                   {path && (
                     <code>
                       {path}
@@ -122,10 +123,11 @@ export function DiscussionThread(props: Props) {
             const selected = note.noteId === inChanges?.selectedNote;
             const preview = selected ? undefined : inChanges?.previewNote?.(note);
             const href = safeUrl(note.webUrl);
+            const openNote = `Open note in ${providers().gitHosting.name}`;
             const stamp = note.createdAt ? (
               <time dateTime={note.createdAt}>{formatActivityTime(note.createdAt)}</time>
             ) : (
-              "Open note in GitLab"
+              openNote
             );
             return (
               <article
@@ -150,8 +152,8 @@ export function DiscussionThread(props: Props) {
                       target="_blank"
                       rel="noreferrer"
                       href={href}
-                      aria-label={changes && !note.createdAt ? "Open note in GitLab" : undefined}
-                      title="Open note in GitLab"
+                      aria-label={changes && !note.createdAt ? openNote : undefined}
+                      title={openNote}
                     >
                       {changes && !note.createdAt ? (
                         <Icon name="external" size={11} />

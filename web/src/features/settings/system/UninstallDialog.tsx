@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { agentSentence, providers } from "../../../api/providers";
 import { uninstallReviewQ } from "../../../api/system";
 import { Modal } from "../../../components/Modal";
 import { Notice } from "../../../components/Notice";
@@ -17,6 +18,7 @@ export function UninstallDialog({
   const [deleteData, setDeleteData] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const lists = providers();
 
   async function uninstall() {
     setBusy(true);
@@ -62,8 +64,8 @@ export function UninstallDialog({
     >
       <div className="stack">
         <p>
-          Removes the background service, the <code>reviewq</code> command, and the Claude plugin
-          and Codex hooks.
+          Removes the background service, the <code>reviewq</code> command, and the{" "}
+          {`${agentSentence(lists, (agent) => `${agent.shortName} ${agent.addOn}`)}.`}
         </p>
         <div>
           <label className="settings-check">
@@ -76,13 +78,13 @@ export function UninstallDialog({
             Also delete my data{dataSize && ` (${dataSize})`}
           </label>
           <p className="meta settings-check-hint">
-            Reviews, reports, settings and saved GitLab and Jira tokens.
+            {`Reviews, reports, settings and saved ${lists.gitHosting.name} and ${lists.issueTracker.shortName} tokens.`}
             <br />
             Leave this unticked to reinstall later and keep everything.
           </p>
         </div>
         <p className="meta">
-          Your Claude and Codex conversations and your GitLab merge requests are not touched.
+          {`Your ${agentSentence(lists, (agent) => agent.shortName)} conversations and your ${lists.gitHosting.name} merge requests are not touched.`}
         </p>
         <DraftsLine />
         {error && <Notice>{error}</Notice>}

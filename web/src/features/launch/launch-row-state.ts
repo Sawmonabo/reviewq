@@ -1,5 +1,7 @@
 import { ApiResponseError } from "../../api/client";
 import type { Receipt, Waiting } from "../../api/generated/launch";
+import { providers } from "../../api/providers";
+import { readable } from "../../lib/presentation";
 import type { LaunchTarget } from "./launch-target";
 
 /** Where one launch stands, as its row shows it. */
@@ -36,28 +38,20 @@ export const ROW_STATES: Record<
  * no longer open, its checkout moved, the skill name matches two skills, or the submission was
  * sent with another request or cancelled; a start's `not_found` that the review is not in the
  * queue; and a final `unavailable` that the Git hosting address, the agent or Git answers the
- * same way each time.
+ * same way each time. Each reason is given the Git hosting service's name.
  */
-const REASONS: Readonly<Partial<Record<string, string>>> = {
-  stale_revision: "MR or setup changed since preview",
-  precondition_failed: "Agent or project checkout not set up",
-  not_connected: "GitLab not connected",
-  expired: "Not started within a day",
-  invalid_request: "Options or setup not valid",
-  conflict: "Conflicts with MR, checkout, skills or earlier start",
-  unauthorized: "Session expired, reload the page",
-  forbidden: "Not allowed by ReviewQ or GitLab",
-  not_found: "Review no longer in the queue",
-  unavailable: "GitLab, agent or Git not usable",
-  internal: "ReviewQ hit an error",
-};
-
-/** What a queued row says it waits out, when a passing failure holds it. */
-const WAITING: Readonly<Record<Waiting, string>> = {
-  codex: "Waiting for Codex",
-  claude: "Waiting for Claude Code",
-  gitlab: "Waiting for GitLab",
-  reviewq: "ReviewQ busy",
+const REASONS: Readonly<Partial<Record<string, (gitHosting: string) => string>>> = {
+  stale_revision: () => "MR or setup changed since preview",
+  precondition_failed: () => "Agent or project checkout not set up",
+  not_connected: (gitHosting) => `${gitHosting} not connected`,
+  expired: () => "Not started within a day",
+  invalid_request: () => "Options or setup not valid",
+  conflict: () => "Conflicts with MR, checkout, skills or earlier start",
+  unauthorized: () => "Session expired, reload the page",
+  forbidden: (gitHosting) => `Not allowed by ReviewQ or ${gitHosting}`,
+  not_found: () => "Review no longer in the queue",
+  unavailable: (gitHosting) => `${gitHosting}, agent or Git not usable`,
+  internal: () => "ReviewQ hit an error",
 };
 
 /**
@@ -84,14 +78,17 @@ export function refusalState(error: unknown): LaunchRowState {
     : "rejected";
 }
 
-/** What a queued row says it waits out, if anything holds it. */
+/** What a queued row says it waits out, if anything holds it: a provider by its name, or ReviewQ. */
 export function waitingReason(waiting: Waiting | undefined) {
-  return waiting && WAITING[waiting];
+  if (!waiting) return undefined;
+  if (waiting === "reviewq") return "ReviewQ busy";
+  return `Waiting for ${providers().nameOf(waiting) ?? readable(waiting)}`;
 }
 
 /** What a launch's row says about the final refusal `error`, if anything. */
 export function launchReason(error: unknown): string | undefined {
-  return error instanceof ApiResponseError ? REASONS[error.code] : undefined;
+  if (!(error instanceof ApiResponseError)) return undefined;
+  return REASONS[error.code]?.(providers().gitHosting.name);
 }
 
 /** What a row names its merge request by: its first ticket's key, or else `!iid`. */

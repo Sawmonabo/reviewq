@@ -5,13 +5,16 @@ import type {
   SaveSettingsRepositoryBinding,
   SettingsDraft,
 } from "../../api/generated/settings";
+import { connectionKey } from "../../api/providers";
+import type { Providers } from "../../api/providers";
+import { connectionInfos, draftValues, urlField } from "./connection-values";
 
 export type CatalogConnection = Omit<
   CatalogRequest,
   "kind" | "boardId" | "cursor" | "q" | "view" | "states"
 >;
 
-export type ScopeOrigins = Record<Provider, string | undefined>;
+export type ScopeOrigins = Partial<Record<Provider, string | undefined>>;
 
 export function sourceOrigin(value: string | null) {
   try {
@@ -25,12 +28,27 @@ export function sourceOrigin(value: string | null) {
   return undefined;
 }
 
-export function draftOrigins(draft: SettingsDraft): ScopeOrigins {
-  return { gitlab: sourceOrigin(draft.gitlab.origin), jira: sourceOrigin(draft.jira.site) };
+/** Each connection's origin, read from its address field. */
+export function draftOrigins(draft: SettingsDraft, lists: Providers): ScopeOrigins {
+  return Object.fromEntries(
+    connectionInfos(lists).map((info) => {
+      const provider = connectionKey(info);
+      const address = urlField(info);
+      return [
+        provider,
+        sourceOrigin((address && draftValues(draft, provider)[address.key]) ?? null),
+      ];
+    }),
+  );
 }
 
-export function clearProviderScope(draft: SettingsDraft, provider: Provider): SettingsDraft {
-  if (provider === "jira") return { ...draft, boards: [] };
+/** The draft without the scope that belongs to the connection `provider`. */
+export function clearProviderScope(
+  draft: SettingsDraft,
+  lists: Providers,
+  provider: Provider,
+): SettingsDraft {
+  if (provider === connectionKey(lists.issueTracker)) return { ...draft, boards: [] };
   return {
     ...draft,
     repositories: [],

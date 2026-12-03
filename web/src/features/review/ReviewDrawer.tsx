@@ -5,6 +5,7 @@ import type { ResultSummary } from "../../api/generated/followups";
 import type { Tab } from "../../api/generated/notifications";
 import type { MergeRequestRow, ReviewOverview } from "../../api/generated/queue";
 import type { RunDetail, SessionSummary } from "../../api/generated/sessions";
+import { agentShortLabel, providers } from "../../api/providers";
 import { ActionMenu } from "../../components/ActionMenu";
 import { DiagramCache, DiagramCacheContext } from "../../components/markdown/diagram-cache";
 import { Icon } from "../../components/Icon";
@@ -114,7 +115,7 @@ export default function ReviewDrawer({
   const recovery = useResource(
     `recovery:${scope}`,
     (signal) =>
-      run && session && session.provider === "codex"
+      run && session && providers().agentFor(session.provider)?.capabilities.recoversLostSession
         ? readRecovery(run.runId, session.sessionKey, signal)
         : Promise.resolve({ data: null, cursor: "" }),
     run
@@ -265,7 +266,7 @@ export default function ReviewDrawer({
                   disabled: !selected || !session || busy,
                 },
                 {
-                  label: "Open MR in GitLab",
+                  label: `Open MR in ${providers().gitHosting.name}`,
                   ...(source ? { href: source, target: "_blank", rel: "noreferrer" } : {}),
                   disabled: !source,
                   trailing: <Icon name="external" size={12} />,
@@ -513,7 +514,7 @@ export default function ReviewDrawer({
                 <ChangesMonitor
                   enrollment={follows.data}
                   approved={review.personalApproval}
-                  lead={monitorLead ? readable(monitorLead.provider) : undefined}
+                  lead={monitorLead ? agentShortLabel(monitorLead.provider) : undefined}
                   canChange={canMutate && !busy}
                   onEdit={() => onMonitor([review], false)}
                   onCheck={() => void checkMonitoredChanges()}

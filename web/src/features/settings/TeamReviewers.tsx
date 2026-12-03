@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { browseCatalog } from "../../api/settings";
+import { providers } from "../../api/providers";
 import type { CatalogItem } from "../../api/generated/settings";
 import { Notice } from "../../components/Notice";
 import { useResource } from "../../hooks/useResource";
@@ -39,6 +40,8 @@ export function TeamReviewers({
   readonly onBrowse: () => void;
   readonly onDismissCatalog: () => void;
 }) {
+  const lists = providers();
+  const gitHosting = lists.gitHosting.name;
   const [chosen, setChosen] = useState<ReadonlyMap<string, CatalogItem>>(() => new Map());
   const add = useRef<HTMLButtonElement>(null);
   const saved = useResource(
@@ -54,7 +57,7 @@ export function TeamReviewers({
           signal,
         );
         if (next && next === page.data.nextCursor)
-          throw new Error("GitLab repeated a reviewer page.");
+          throw new Error(`${gitHosting} repeated a reviewer page.`);
         for (const item of page.data.items) if (item.reviewer) people.set(item.id, item);
         next = page.data.nextCursor;
         cursor = page.cursor;
@@ -67,7 +70,7 @@ export function TeamReviewers({
     return (
       (item && catalogChoice("reviewers", item)) || {
         id,
-        label: `${pickerText.reviewers.source} #${id}`,
+        label: `${pickerText(lists).reviewers.source} #${id}`,
         known: false,
       }
     );
@@ -91,12 +94,12 @@ export function TeamReviewers({
         </button>
       </div>
       <p className="meta">
-        Comments and approvals from these GitLab users count as your team’s activity.
+        {`Comments and approvals from these ${gitHosting} users count as your team’s activity.`}
       </p>
       {!canLookUp && (
         <p className="meta">
           <button className="quiet-button" type="button" onClick={onConnections}>
-            Connect GitLab
+            {`Connect ${gitHosting}`}
           </button>{" "}
           to look up reviewers.
         </p>

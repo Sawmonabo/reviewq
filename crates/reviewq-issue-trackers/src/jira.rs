@@ -45,7 +45,7 @@ static DESCRIPTOR: IssueTrackerDescriptor = IssueTrackerDescriptor {
     name: "Jira Cloud",
     short_name: "Jira",
     summary: "Project boards, review statuses and ticket details",
-    logo: include_str!("../../../web/src/features/settings/jira.svg"),
+    logo: include_str!("jira/logo.svg"),
     fields: &[
         SettingsField {
             key: "site",

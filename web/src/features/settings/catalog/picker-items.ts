@@ -1,4 +1,5 @@
 import type { CatalogItem } from "../../../api/generated/settings";
+import type { Providers } from "../../../api/providers";
 import { readable } from "../../../lib/presentation";
 
 // `known` is false for a reviewer the provider has not described, drawn as "source #ID".
@@ -9,40 +10,42 @@ export type PickerChoice = {
   readonly known: boolean;
 };
 
-export const pickerText = {
-  projects: {
-    title: "Add repository",
-    search: "Search GitLab repositories",
-    placeholder: "Name, path, project URL or ID",
-    singular: "repository",
-    plural: "repositories",
-    source: "GitLab project",
-    tracked: "Tracked repositories",
-    limit: 256,
-  },
-  boards: {
-    title: "Add Jira board",
-    search: "Search Jira boards",
-    placeholder: "Board name, project key or board ID",
-    singular: "board",
-    plural: "boards",
-    source: "Jira board",
-    tracked: "Tracked boards",
-    limit: 128,
-  },
-  reviewers: {
-    title: "Add team reviewers",
-    search: "Search GitLab users",
-    placeholder: "Name, @username, user ID or public email",
-    singular: "reviewer",
-    plural: "reviewers",
-    source: "GitLab user",
-    tracked: "Team reviewers",
-    limit: 256,
-  },
-} as const;
+/** Each picker's words, naming the Git hosting service and the issue tracker from the lists. */
+export const pickerText = ({ gitHosting, issueTracker }: Providers) =>
+  ({
+    projects: {
+      title: "Add repository",
+      search: `Search ${gitHosting.name} repositories`,
+      placeholder: "Name, path, project URL or ID",
+      singular: "repository",
+      plural: "repositories",
+      source: `${gitHosting.name} project`,
+      tracked: "Tracked repositories",
+      limit: 256,
+    },
+    boards: {
+      title: `Add ${issueTracker.shortName} board`,
+      search: `Search ${issueTracker.shortName} boards`,
+      placeholder: "Board name, project key or board ID",
+      singular: "board",
+      plural: "boards",
+      source: `${issueTracker.shortName} board`,
+      tracked: "Tracked boards",
+      limit: 128,
+    },
+    reviewers: {
+      title: "Add team reviewers",
+      search: `Search ${gitHosting.name} users`,
+      placeholder: "Name, @username, user ID or public email",
+      singular: "reviewer",
+      plural: "reviewers",
+      source: `${gitHosting.name} user`,
+      tracked: "Team reviewers",
+      limit: 256,
+    },
+  }) as const;
 
-export type PickerKind = keyof typeof pickerText;
+export type PickerKind = keyof ReturnType<typeof pickerText>;
 
 export function catalogChoice(kind: PickerKind, item: CatalogItem): PickerChoice | undefined {
   switch (kind) {

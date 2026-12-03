@@ -1,3 +1,4 @@
+import { providers } from "../../api/providers";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
 import { Policy } from "./Policy";
@@ -19,18 +20,22 @@ export function AgentPreferences({
       {followups.error && <Notice retry={followups.retry}>{followups.error}</Notice>}
       {(recovery.pending || followups.pending) && <Loading label="Reading agent preferences…" />}
       <fieldset className="settings-agent-policies" disabled={disabled}>
-        {resume !== undefined && (
-          <Policy
-            title="Resume interrupted Codex reviews"
-            description="Continue registered reviews after a temporary usage or capacity limit."
-          >
-            <Switch
-              label="Resume interrupted Codex reviews"
-              checked={resume}
-              onChange={(value) => update({ recovery: value })}
-            />
-          </Policy>
-        )}
+        {resume !== undefined &&
+          providers()
+            .agents.filter((agent) => agent.capabilities.recoversLostSession)
+            .map((agent) => (
+              <Policy
+                key={agent.id}
+                title={`Resume interrupted ${agent.name} reviews`}
+                description="Continue registered reviews after a temporary usage or capacity limit."
+              >
+                <Switch
+                  label={`Resume interrupted ${agent.name} reviews`}
+                  checked={resume}
+                  onChange={(value) => update({ recovery: value })}
+                />
+              </Policy>
+            ))}
         {automatic !== undefined && (
           <Policy
             title="Review replies to my comments"

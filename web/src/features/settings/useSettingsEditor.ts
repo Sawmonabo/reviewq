@@ -10,9 +10,20 @@ import type {
   SaveSettingsRepositoryBinding,
   SettingsDraft,
   SettingsView,
-  TokenInput,
 } from "../../api/generated/settings";
+import { connectionKey, providers } from "../../api/providers";
+import type { Providers } from "../../api/providers";
 import { describeError } from "../../lib/presentation";
+import {
+  connectionInfo,
+  savedDraft,
+  savedDrafts,
+  savedValues,
+  tokenChanges,
+  tokenInput,
+  urlField,
+  withField,
+} from "./connection-values";
 import {
   boardIncludesRepository,
   clearProviderScope,
@@ -30,7 +41,7 @@ import { useAgentPreferences } from "./useAgentPreferences";
 type Editor = {
   readonly snapshot: SettingsView;
   readonly draft: SettingsDraft;
-  readonly tokens: Record<Provider, string>;
+  readonly tokens: Partial<Record<Provider, string>>;
   readonly scopeOrigins: ScopeOrigins;
 };
 
@@ -60,7 +71,10 @@ export function useSettingsEditor(
   onClose: () => void,
   { errorSummary, form, scroller }: EditorElements,
 ) {
-  const [editor, setEditor] = useState(() => fromSaved(initial));
+  const lists = providers();
+  const hostingKey = connectionKey(lists.gitHosting);
+  const trackerKey = connectionKey(lists.issueTracker);
+  const [editor, setEditor] = useState(() => fromSaved(initial, lists));
   const page = useSettingsPage();
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<Provider>();
@@ -80,23 +94,42 @@ export function useSettingsEditor(
   const pending = useRef(false);
   const { active } = page;
   const { snapshot, draft, tokens } = editor;
-  const origins = draftOrigins(draft);
-  const wrongScope = {
-    gitlab:
+  const origins = draftOrigins(draft, lists);
+  // A connection's scope is wrong once its address moved away from the one the scope was read from.
+  const wrongScope: Partial<Record<Provider, boolean>> = {
+    [hostingKey]:
       Boolean(draft.repositories.length || draft.additionalReviewerIds.length) &&
-      origins.gitlab !== editor.scopeOrigins.gitlab,
-    jira: Boolean(draft.boards.length) && origins.jira !== editor.scopeOrigins.jira,
+      origins[hostingKey] !== editor.scopeOrigins[hostingKey],
+    [trackerKey]:
+      Boolean(draft.boards.length) && origins[trackerKey] !== editor.scopeOrigins[trackerKey],
   };
-  const hosting = snapshot.connections.gitlab;
+  const hosting = snapshot.connections[hostingKey];
+  const hostingAddress = urlField(lists.gitHosting);
   const savedGitHosting =
-    hosting.configured && !wrongScope.gitlab && origins.gitlab === sourceOrigin(hosting.origin);
-  const savedGitHostingToken = savedGitHosting && !tokens.gitlab;
+    hosting.configured &&
+    !wrongScope[hostingKey] &&
+    origins[hostingKey] ===
+      sourceOrigin(
+        (hostingAddress && savedValues(snapshot.connections, hostingKey)[hostingAddress.key]) ??
+          null,
+      );
+  const savedGitHostingToken = savedGitHosting && !tokens[hostingKey];
   const sameGitHostingAccount =
     savedGitHostingToken ||
-    (savedGitHosting && Boolean(verified.gitlab && verified.gitlab.id === hosting.identity?.id));
+    (savedGitHosting &&
+      Boolean(verified[hostingKey] && verified[hostingKey].id === hosting.identity?.id));
+  // The saved Git hosting connection, for reading the saved reviewers with the saved token.
+  const savedHosting = sameGitHostingAccount
+    ? {
+        expectedRevision: snapshot.settingsRevision,
+        provider: hostingKey,
+        connection: savedDraft(snapshot.connections, lists.gitHosting),
+        token: tokenInput(""),
+      }
+    : undefined;
   const workspaceDirty =
     Object.values(tokens).some(Boolean) ||
-    JSON.stringify(draft) !== JSON.stringify(fromSaved(snapshot).draft);
+    JSON.stringify(draft) !== JSON.stringify(fromSaved(snapshot, lists).draft);
   const dirty = workspaceDirty || preferences.dirty;
   const saveArea: SaveArea =
     active === "appearance" || active === "system"
@@ -138,7 +171,7 @@ export function useSettingsEditor(
   }
 
   function openCatalog(picker: Picker) {
-    const provider = picker === "scope" ? "jira" : "gitlab";
+    const provider = picker === "scope" ? trackerKey : hostingKey;
     if (wrongScope[provider]) askScopeReset(provider, picker);
     else setCatalog(picker);
   }
@@ -146,9 +179,8 @@ export function useSettingsEditor(
   function askScopeReset(provider: Provider, picker?: Picker) {
     if (!origins[provider]) {
       select("connections");
-      setNotice(
-        `Enter a valid ${provider === "jira" ? "Jira site" : "GitLab address"} to configure its scope.`,
-      );
+      const info = connectionInfo(lists, provider);
+      setNotice(`Enter a valid ${urlField(info)?.label ?? info.name} to configure its scope.`);
       requestAnimationFrame(() => errorSummary.current?.focus());
       return;
     }
@@ -160,7 +192,7 @@ export function useSettingsEditor(
       ...previous,
       draft: update(previous.draft),
       scopeOrigins: provider
-        ? { ...previous.scopeOrigins, [provider]: draftOrigins(previous.draft)[provider] }
+        ? { ...previous.scopeOrigins, [provider]: draftOrigins(previous.draft, lists)[provider] }
         : previous.scopeOrigins,
     }));
     setSaved(undefined);
@@ -186,7 +218,7 @@ export function useSettingsEditor(
       expectedRevision: snapshot.settingsRevision,
       provider,
       connection: draft[provider],
-      token: tokenInput(tokens[provider]),
+      token: tokenInput(tokens[provider] ?? ""),
     };
   }
 
@@ -232,7 +264,7 @@ export function useSettingsEditor(
           ),
         ],
       }),
-      "jira",
+      trackerKey,
     );
     if (boards[0]) settingsFocus(`settings-board-${boards[0].boardId}`);
   }
@@ -240,7 +272,8 @@ export function useSettingsEditor(
   function addRepositories(items: readonly CatalogItem[]) {
     const repositories: SaveSettingsRepositoryBinding[] = [];
     for (const item of items) {
-      if (!item.path) throw new Error("GitLab did not return the repository path.");
+      if (!item.path)
+        throw new Error(`${lists.gitHosting.name} did not return the repository path.`);
       repositories.push({
         projectId: item.id,
         path: item.path,
@@ -259,7 +292,7 @@ export function useSettingsEditor(
           ),
         ],
       }),
-      "gitlab",
+      hostingKey,
     );
     if (repositories[0]) settingsFocus(`settings-repository-${repositories[0].projectId}`);
   }
@@ -292,8 +325,9 @@ export function useSettingsEditor(
         requestAnimationFrame(() => invalid.focus());
         return;
       }
-      if (wrongScope.gitlab || wrongScope.jira) {
-        askScopeReset(wrongScope.gitlab ? "gitlab" : "jira");
+      const wrong = [hostingKey, trackerKey].find((provider) => wrongScope[provider]);
+      if (wrong) {
+        askScopeReset(wrong);
         return;
       }
       setShowScopeErrors(true);
@@ -310,7 +344,9 @@ export function useSettingsEditor(
           settingsFocus(`settings-board-${missing.boardId}`);
         } else {
           select("repositories");
-          setNotice(`Include ${missing.name} under Jira boards for at least one repository.`);
+          setNotice(
+            `Include ${missing.name} under ${lists.issueTracker.shortName} boards for at least one repository.`,
+          );
           settingsFocus(
             draft.repositories[0]
               ? `settings-repository-${draft.repositories[0].projectId}`
@@ -328,7 +364,7 @@ export function useSettingsEditor(
           provider: disconnect,
           expectedRevision: snapshot.settingsRevision,
         });
-        const next = fromSaved(data);
+        const next = fromSaved(data, lists);
         setEditor({
           ...next,
           scopeOrigins: editor.scopeOrigins,
@@ -340,9 +376,9 @@ export function useSettingsEditor(
         const { data } = await saveSettings({
           expectedRevision: snapshot.settingsRevision,
           draft,
-          tokens: { gitlab: tokenInput(tokens.gitlab), jira: tokenInput(tokens.jira) },
+          tokens: tokenChanges(lists, tokens),
         });
-        setEditor(fromSaved(data));
+        setEditor(fromSaved(data, lists));
         onSave();
       } else {
         await preferences.save();
@@ -382,7 +418,7 @@ export function useSettingsEditor(
   }
 
   function reloadSaved() {
-    setEditor(fromSaved(newest));
+    setEditor(fromSaved(newest, lists));
     setConflict(undefined);
     setNotice(undefined);
     cancelTests();
@@ -398,14 +434,17 @@ export function useSettingsEditor(
     setSaved(undefined);
   }
 
-  function setConnection<P extends Provider>(provider: P, values: SettingsDraft[P]) {
+  function setField(provider: Provider, key: string, value: string) {
     connectionChanged(provider);
-    edit((current) => ({ ...current, [provider]: values }));
+    edit((current) => withField(current, provider, key, value));
   }
 
   function confirmScopeReset() {
     if (!scopeReset) return;
-    edit((previous) => clearProviderScope(previous, scopeReset.provider), scopeReset.provider);
+    edit(
+      (previous) => clearProviderScope(previous, lists, scopeReset.provider),
+      scopeReset.provider,
+    );
     setCatalog(scopeReset.picker);
     setScopeReset(undefined);
   }
@@ -432,7 +471,7 @@ export function useSettingsEditor(
   function setReviewerIds(ids: string[]) {
     edit(
       (previous) => ({ ...previous, additionalReviewerIds: ids }),
-      catalog === "reviewers" ? "gitlab" : undefined,
+      catalog === "reviewers" ? hostingKey : undefined,
     );
   }
 
@@ -474,9 +513,10 @@ export function useSettingsEditor(
     preferences,
     origins,
     wrongScope,
-    hosting,
+    hostingKey,
+    trackerKey,
+    savedHosting,
     savedGitHostingToken,
-    sameGitHostingAccount,
     workspaceDirty,
     pageDirty,
     saveArea,
@@ -493,7 +533,7 @@ export function useSettingsEditor(
     close,
     reloadSaved,
     setToken,
-    setConnection,
+    setField,
     dismissCatalog: () => setCatalog(undefined),
     confirmScopeReset,
     cancelScopeReset: () => setScopeReset(undefined),
@@ -508,28 +548,13 @@ export function useSettingsEditor(
   };
 }
 
-function fromSaved(snapshot: SettingsView): Editor {
-  return {
-    snapshot,
-    tokens: { gitlab: "", jira: "" },
-    scopeOrigins: {
-      gitlab: sourceOrigin(snapshot.connections.gitlab.origin),
-      jira: sourceOrigin(snapshot.connections.jira.site),
-    },
-    draft: {
-      gitlab: { origin: snapshot.connections.gitlab.origin ?? "" },
-      jira: {
-        site: snapshot.connections.jira.site ?? "",
-        email: snapshot.connections.jira.email ?? "",
-        tokenType: snapshot.connections.jira.tokenType ?? "unscoped",
-      },
-      additionalReviewerIds: snapshot.additionalReviewerIds,
-      boards: snapshot.boards,
-      repositories: snapshot.repositories,
-    },
+// The editor as saved: no token typed, and each connection's fields as the reply holds them.
+function fromSaved(snapshot: SettingsView, lists: Providers): Editor {
+  const draft: SettingsDraft = {
+    ...savedDrafts(snapshot.connections, lists),
+    additionalReviewerIds: snapshot.additionalReviewerIds,
+    boards: snapshot.boards,
+    repositories: snapshot.repositories,
   };
-}
-
-function tokenInput(value: string): TokenInput {
-  return value ? { action: "replace", value } : { action: "keep" };
+  return { snapshot, tokens: {}, scopeOrigins: draftOrigins(draft, lists), draft };
 }

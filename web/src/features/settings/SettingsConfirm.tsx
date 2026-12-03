@@ -1,4 +1,6 @@
+import { connectionKey, providers } from "../../api/providers";
 import { Modal } from "../../components/Modal";
+import { connectionInfo, urlField } from "./connection-values";
 import type { useSettingsEditor } from "./useSettingsEditor";
 
 export function SettingsConfirm({
@@ -7,15 +9,17 @@ export function SettingsConfirm({
   readonly editor: ReturnType<typeof useSettingsEditor>;
 }) {
   const { scopeReset, confirm, busy } = editor;
+  const lists = providers();
+  const { gitHosting, issueTracker } = lists;
+  const resetHosting = scopeReset?.provider === connectionKey(gitHosting);
+  const reset = scopeReset && connectionInfo(lists, scopeReset.provider);
+  const disconnected =
+    confirm?.kind === "disconnect" ? connectionInfo(lists, confirm.provider) : undefined;
   return (
     <>
       {scopeReset && (
         <Modal
-          title={
-            scopeReset.provider === "gitlab"
-              ? "Use a different GitLab address?"
-              : "Use a different Jira site?"
-          }
+          title={`Use a different ${(reset && urlField(reset)?.label) ?? reset?.name}?`}
           className="settings-confirm"
           onClose={editor.cancelScopeReset}
           footer={
@@ -24,14 +28,16 @@ export function SettingsConfirm({
                 Cancel
               </button>
               <button type="button" className="primary" onClick={editor.confirmScopeReset}>
-                {scopeReset.provider === "gitlab" ? "Clear GitLab scope" : "Clear Jira boards"}
+                {resetHosting
+                  ? `Clear ${gitHosting.name} scope`
+                  : `Clear ${issueTracker.shortName} boards`}
               </button>
             </>
           }
         >
           <p className="meta">
-            {scopeReset.provider === "gitlab"
-              ? "This clears tracked repositories and team reviewers from your draft and removes repository links from Jira boards."
+            {resetHosting
+              ? `This clears tracked repositories and team reviewers from your draft and removes repository links from ${issueTracker.shortName} boards.`
               : "This clears tracked boards and their review settings from your draft."}
           </p>
         </Modal>
@@ -41,7 +47,7 @@ export function SettingsConfirm({
           title={
             confirm.kind === "discard"
               ? "Discard workspace changes?"
-              : `Disconnect ${confirm.provider === "gitlab" ? "GitLab" : "Jira Cloud"}?`
+              : `Disconnect ${disconnected?.name}?`
           }
           className="settings-confirm"
           onClose={editor.cancelDialog}

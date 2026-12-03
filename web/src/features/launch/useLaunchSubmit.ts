@@ -8,6 +8,7 @@ import type {
 } from "../../api/generated/launch";
 import type { HostProviderDto } from "../../api/generated/sessions";
 import { prepareRun, registerRun } from "../../api/launch";
+import { providers } from "../../api/providers";
 import { readOverview } from "../../api/review";
 import { trackReview } from "../../api/workspace";
 import { describeError } from "../../lib/presentation";
@@ -122,7 +123,12 @@ export function useLaunchSubmit({
     expectedRevision: string | undefined,
     onTracked: (target: LaunchTarget) => void,
   ) {
-    if (expectedRevision === undefined || !isMergeRequestUrl(url) || busy) return;
+    if (
+      expectedRevision === undefined ||
+      !isMergeRequestUrl(url, providers().gitHosting.mergeRequestLink) ||
+      busy
+    )
+      return;
     setBusy(true);
     setNotice(undefined);
     const controller = new AbortController();

@@ -8,6 +8,7 @@ import {
   readPatch,
 } from "../../../../api/changes";
 import type { PatchDiscussion, PatchFile } from "../../../../api/generated/changes";
+import { providers } from "../../../../api/providers";
 import { Icon } from "../../../../components/Icon";
 import { Empty } from "../../../../components/Empty";
 import { Loading } from "../../../../components/Loading";
@@ -98,11 +99,11 @@ export const FilePatch = memo(function FilePatch({
           )}
           {source && (
             <a
-              href={`${source}/diffs`}
+              href={`${source}${providers().gitHosting.changesSuffix}`}
               target="_blank"
               rel="noreferrer"
-              aria-label="Open changes in GitLab"
-              title="Open changes in GitLab"
+              aria-label={`Open changes in ${providers().gitHosting.name}`}
+              title={`Open changes in ${providers().gitHosting.name}`}
             >
               <Icon name="external" size={13} />
             </a>
@@ -111,7 +112,7 @@ export const FilePatch = memo(function FilePatch({
         <DiffCount file={file} />
       </header>
       {file.availability !== "complete" ? (
-        <Notice>{availability(file.availability)}</Notice>
+        <Notice>{availability(file.availability, providers().gitHosting.name)}</Notice>
       ) : admitted ? (
         <PatchContents
           file={file}
@@ -219,14 +220,14 @@ function RichPatch({
   );
 }
 
-function availability(state: PatchFile["availability"]) {
+function availability(state: PatchFile["availability"], gitHostingName: string) {
   switch (state) {
     case "binary":
       return "This binary file has no text patch.";
     case "provider_limited":
-      return "GitLab omitted the patch for this file.";
+      return `${gitHostingName} omitted the patch for this file.`;
     case "incomplete":
-      return "GitLab returned incomplete patch coverage.";
+      return `${gitHostingName} returned incomplete patch coverage.`;
     default:
       return "The selected patch is unavailable.";
   }

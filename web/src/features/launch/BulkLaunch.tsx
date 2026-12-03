@@ -6,6 +6,7 @@ import type { RunStartRequest } from "../../api/generated/launch";
 import type { ReviewOverview } from "../../api/generated/queue";
 import type { HostProviderDto } from "../../api/generated/sessions";
 import { runCatalog } from "../../api/launch";
+import { agentKey, preselectedAgent, providers } from "../../api/providers";
 import { readQueue } from "../../api/workspace";
 import { Modal } from "../../components/Modal";
 import { Loading } from "../../components/Loading";
@@ -72,10 +73,17 @@ function LaunchEditor({
   draft,
   onEdit,
 }: Props) {
+  const lists = providers();
   const [targets, setTargets] = useState(initialTargets);
-  const [provider, setProvider] = useState<HostProviderDto>(
-    mode === "register" ? "claude" : (draft?.provider ?? "codex"),
+  // A refused start's agent is kept only while the lists still name it.
+  const [provider, setProvider] = useState<HostProviderDto>(() =>
+    mode === "register"
+      ? agentKey(preselectedAgent(lists, "register"))
+      : draft && lists.agentFor(draft.provider)
+        ? draft.provider
+        : agentKey(preselectedAgent(lists, "launch")),
   );
+  const agent = lists.agentFor(provider);
   const form = useLaunchForm(draft);
   const { skill, setSkill, preferredInvocation, editedArgs, prompt, context } = form;
   const { model, setModel, effort, setEffort } = form;
@@ -361,23 +369,27 @@ function LaunchEditor({
               value={provider}
               disabled={busy || attempts.length > 0}
               onChange={(event) => {
-                setProvider(event.currentTarget.value === "claude" ? "claude" : "codex");
+                const chosen = lists.agentFor(event.currentTarget.value);
+                if (chosen) setProvider(agentKey(chosen));
                 setAgentSessionId("");
                 resetOptions();
               }}
             >
-              <option value="codex">Codex</option>
-              <option value="claude">Claude Code</option>
+              {lists.agents.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
             </select>
           </label>
         )}
         {registrationUrl.error && (
           <Notice retry={registrationUrl.retry}>{registrationUrl.error}</Notice>
         )}
-        {register && (
+        {register && agent && (
           <RegistrationGuide
             key={JSON.stringify([provider, active?.reviewId])}
-            provider={provider}
+            agent={agent}
             target={uniqueTicket ?? knownUrl ?? registrationUrl.data}
             selected={Boolean(active)}
             advanced={advanced}

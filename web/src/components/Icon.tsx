@@ -25,7 +25,6 @@ const paths = {
   clearFilters: "M3 4h18l-7 7v1M10 11 3 4m7 7v8l4-2m2-3 5 5m0-5-5 5",
   warning: "m12 3 10 17H2zm0 6v5m0 3h.01",
   send: "M12 20V4m-6 6 6-6 6 6",
-  terminal: "M4 5h16v14H4z m3 4 3 3-3 3m5 0h4",
   system: "M3 4h18v12H3z M8 20h8 M12 16v4",
 } as const;
 

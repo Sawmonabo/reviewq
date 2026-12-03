@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
 import { MarkdownContent } from "../../components/markdown/MarkdownContent";
+import { providers } from "../../api/providers";
 import type { TicketComment } from "../../api/generated/tickets";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
@@ -18,7 +19,7 @@ export default function Tickets({ keys }: { readonly keys: readonly string[] }) 
     <section
       className="ticket-pane"
       data-single={keys.length === 1}
-      aria-label="Linked Jira ticket"
+      aria-label={`Linked ${providers().issueTracker.shortName} ticket`}
     >
       {keys.length > 1 && (
         <label className="field">
@@ -53,6 +54,7 @@ function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
     );
   const url = safeUrl(ticket.url);
   const switching = state.kind === "loading";
+  const tracker = providers().issueTracker.shortName;
   return (
     <>
       <header className="ticket-heading">
@@ -61,7 +63,7 @@ function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
           <span>{ticket.issueType || "Ticket"}</span>
           {url && (
             <a className="ticket-link" href={url} target="_blank" rel="noreferrer">
-              Open in Jira ↗
+              {`Open in ${tracker} ↗`}
             </a>
           )}
         </div>
@@ -130,7 +132,7 @@ function TicketDetail({ ticketKey }: { readonly ticketKey: string }) {
           <p className="meta">This ticket has no description.</p>
         )}
       </section>
-      <section className="ticket-comments stack" aria-label="Jira comments">
+      <section className="ticket-comments stack" aria-label={`${tracker} comments`}>
         <header className="ticket-comments-heading spread">
           <h3>
             Comments <span className="badge">{ticket.commentCount}</span>
@@ -219,6 +221,7 @@ function CommentCard({
   const permalink = safeUrl(comment.url);
   const stamp = <time dateTime={comment.createdAt}>{formatActivityTime(comment.createdAt)}</time>;
   const folded = collapsible && !expanded;
+  const tracker = providers().issueTracker.shortName;
   return (
     <article className="ticket-comment">
       <div className="ticket-comment-meta">
@@ -226,7 +229,7 @@ function CommentCard({
           <TicketPerson name={comment.author} fallback="Unknown author" />
         </strong>
         {permalink ? (
-          <a href={permalink} target="_blank" rel="noreferrer" title="Open comment in Jira">
+          <a href={permalink} target="_blank" rel="noreferrer" title={`Open comment in ${tracker}`}>
             {stamp}
           </a>
         ) : (

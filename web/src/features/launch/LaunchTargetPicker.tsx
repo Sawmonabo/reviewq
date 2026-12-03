@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { providers } from "../../api/providers";
 import type { LaunchTarget } from "./launch-target";
 import { Loading } from "../../components/Loading";
 import { Notice } from "../../components/Notice";
@@ -35,7 +36,8 @@ export function LaunchTargetPicker({
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchField = useRef<HTMLInputElement>(null);
-  const canTrack = !disabled && isMergeRequestUrl(url);
+  const { gitHosting } = providers();
+  const canTrack = !disabled && isMergeRequestUrl(url, gitHosting.mergeRequestLink);
   const options =
     active && !choices.some((choice) => choice.reviewId === active.reviewId)
       ? [active, ...choices]
@@ -121,14 +123,14 @@ export function LaunchTargetPicker({
           }}
         >
           <label className="field">
-            GitLab merge request
+            {`${gitHosting.name} merge request`}
             <input
               type="url"
               disabled={disabled}
               value={url}
               maxLength={2048}
               onChange={(event) => onUrl(event.currentTarget.value)}
-              placeholder="https://gitlab.example.com/team/project/-/merge_requests/42"
+              placeholder={gitHosting.mergeRequestLink.placeholder}
             />
           </label>
           <div className="actions">

@@ -1,5 +1,5 @@
 import type { Preview } from "../../api/generated/launch";
-import { readable } from "../../lib/presentation";
+import { agentShortLabel } from "../../api/providers";
 
 /** One previewed start: its MR, then its checkout, agent and options, then the prompt it sends. */
 export function LaunchPreview({
@@ -18,7 +18,7 @@ export function LaunchPreview({
       </summary>
       <div className="stack">
         <p className="meta">
-          <code>{item.checkout}</code> · {readable(item.provider)}
+          <code>{item.checkout}</code> · {agentShortLabel(item.provider)}
           {item.model && ` · ${item.model}`}
           {item.effort && ` · ${item.effort}`}
         </p>
