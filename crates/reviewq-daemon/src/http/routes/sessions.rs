@@ -136,12 +136,7 @@ async fn interrupt_target(
     let turn = entry
         .core
         .sessions()
-        .interrupt_target(
-            actor,
-            parse(&run)?,
-            parse(&session)?,
-            entry.core.sends_allowed(),
-        )
+        .interrupt_target(actor, parse(&run)?, parse(&session)?)
         .await?;
     Ok(Json(success(
         InterruptTarget {

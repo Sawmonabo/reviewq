@@ -255,10 +255,13 @@ pub(crate) fn agent_command(matches: &ArgMatches) -> Option<(&'static AgentComma
         .iter()
         .filter_map(|arg| match arg.kind {
             ArgKind::Flag => chosen.get_flag(arg.name).then(|| (arg.name, "true".into())),
-            _ => chosen
+            ArgKind::Path => chosen
                 .get_raw(arg.name)
                 .and_then(|mut values| values.next())
                 .map(|value| (arg.name, value.to_os_string())),
+            ArgKind::Positional | ArgKind::Value => chosen
+                .get_one::<String>(arg.name)
+                .map(|text| (arg.name, text.into())),
         })
         .collect();
     Some((command, args))

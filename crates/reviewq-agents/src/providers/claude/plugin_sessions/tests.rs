@@ -17,7 +17,9 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::identity::LeadTarget;
-use reviewq_core::sessions::{HostActivity, MessageBody, SessionState, TurnResult, lead_for_run};
+use reviewq_core::sessions::{
+    MessageBody, SessionActivity, SessionState, TurnResult, lead_for_run,
+};
 use reviewq_core::transcripts::FilePosition;
 use reviewq_core::{Core, Error, Options};
 use reviewq_utils::fs::AbsolutePath;
@@ -229,7 +231,7 @@ fn report(generation: &str, sequence: u64, phase: SessionState, turn: &str) -> C
     ClaudeReport {
         generation: generation.into(),
         sequence,
-        activity: Some(HostActivity {
+        activity: Some(SessionActivity {
             phase,
             has_questions: false,
         }),

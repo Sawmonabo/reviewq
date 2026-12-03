@@ -30,10 +30,8 @@ pub(super) async fn reviewing(
     let session = call.binding.session_key.clone();
     let caller = ClaudeSessions.read_caller(CallerClaim::Bound(call.binding))?;
     routes.proof.require(&request.headers, &session).await?;
-    let tools = routes.dispatcher.upgrade().ok_or(Error::Unavailable)?;
     let result = reviewing::call(
         &routes.core,
-        tools.validators()?,
         HostProvider::Claude,
         caller,
         tool,

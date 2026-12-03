@@ -62,12 +62,12 @@ pub(crate) const BRIDGE: AgentCommand = AgentCommand {
     // The command line requires both and takes only the operations' names.
     run: |input| {
         Box::pin(async move {
-            let name = text(&input.args, "operation")?.unwrap_or_default();
+            let name = text(&input.args, "operation").unwrap_or_default();
             let operation = BridgeOperation::ALL
                 .into_iter()
                 .find_map(|(operation, known)| (known == name).then_some(operation))
                 .ok_or("unknown operation")?;
-            let session_id = text(&input.args, "session_id")?.unwrap_or_default();
+            let session_id = text(&input.args, "session_id").unwrap_or_default();
             run_bridge(&*input.daemon, operation, session_id).await
         })
     },

@@ -7,7 +7,6 @@ use std::sync::Weak;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::tools::Tool;
-use reviewq_protocol::tools::validate::Validators;
 use reviewq_store::WriteTransaction;
 use rusqlite::Transaction;
 use serde_json::value::RawValue;
@@ -24,8 +23,8 @@ use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
     AgentWrite, ClaudeContext, DeliveryClaim, HeldQuestion, LeaseAck, LeaseOffer, LeaseOutcome,
-    LeaseSend, PermissionChange, PermissionPresence, PolledMessage, PresenceEvent, PresenceReply,
-    PresenceReport, PresenceSteps, ProvenSubagent, TurnResult,
+    LeaseSend, PermissionChange, PermissionPresence, PolledMessage, PresenceEvent,
+    PresenceGeneration, PresenceReply, PresenceReport, PresenceSteps, ProvenSubagent, TurnResult,
 };
 use crate::transcripts::TranscriptSession;
 use crate::{Core, Result, WeakCore};
@@ -97,9 +96,6 @@ pub trait ToolDispatch: Send + Sync {
         input: Map<String, Value>,
         arrived: Instant,
     ) -> BoxFuture<'_, Result<Box<RawValue>>>;
-
-    /// The reviewing tools' input validators, compiled once at start-up; `Unavailable` before.
-    fn validators(&self) -> Result<&Validators>;
 }
 
 /// Sessions an agent's own routes report: launches waiting to be claimed and subagents.
@@ -129,6 +125,10 @@ pub trait Presence: Send + Sync {
         actor: Actor,
         target: SessionTarget,
     ) -> BoxFuture<'_, Result<Option<bool>>>;
+
+    /// Stores the presence's generation as ended, as an agent's process that is proven dead
+    /// leaves it, and announces the change. A newer generation stored since stays.
+    fn end(&self, presence: PresenceGeneration) -> BoxFuture<'_, Result<()>>;
 
     fn event(&self, lead: LeadTarget, event: PresenceEvent) -> BoxFuture<'_, Result<()>>;
 

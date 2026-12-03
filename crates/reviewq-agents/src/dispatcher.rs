@@ -9,7 +9,6 @@ use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::services::ToolDispatch;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::tools::deadlines::{NOT_STARTED, ToolDeadline, unknown_tool_deadline};
-use reviewq_protocol::tools::validate::Validators;
 use reviewq_protocol::tools::{Tool, ToolNames};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
@@ -30,8 +29,9 @@ pub struct Dispatcher {
     core: Core,
     /// The browser's address, which every dashboard link names.
     browser: SocketAddr,
-    /// What start-up made from the provider names once the providers were installed.
-    prepared: OnceLock<Prepared>,
+    /// The tools the MCP server lists, which start-up wrote with the provider names once the
+    /// providers were installed.
+    tools: OnceLock<Arc<[rmcp::model::Tool]>>,
 }
 
 impl Dispatcher {
@@ -40,25 +40,22 @@ impl Dispatcher {
             places: Arc::new(Semaphore::new(PLACES)),
             core,
             browser,
-            prepared: OnceLock::new(),
+            tools: OnceLock::new(),
         }
     }
 
-    /// Compiles the reviewing inputs' validators and writes the MCP server's tool list with
-    /// `names`, which core holds. Called once at start-up, after the providers are installed and
-    /// before the first tool call; a second call is `Internal`.
+    /// Writes the MCP server's tool list with `names`, which core holds. Called once at
+    /// start-up, after the providers are installed and before the first tool call; a second
+    /// call is `Internal`.
     pub fn prepare(&self, names: &ToolNames) -> Result<(), Error> {
-        self.prepared
-            .set(Prepared {
-                validators: Validators::new(names),
-                tools: server::tools(names),
-            })
+        self.tools
+            .set(server::tools(names))
             .map_err(|_| Error::Internal)
     }
 
-    /// What `prepare` made; `Unavailable` before it ran.
-    pub(crate) fn prepared(&self) -> Result<&Prepared, Error> {
-        self.prepared.get().ok_or(Error::Unavailable)
+    /// The tools `prepare` wrote; `Unavailable` before it ran.
+    pub(crate) fn tools(&self) -> Result<&Arc<[rmcp::model::Tool]>, Error> {
+        self.tools.get().ok_or(Error::Unavailable)
     }
 
     /// When the tool call `name` that arrived at `arrived` is cut off unanswered.
@@ -103,13 +100,6 @@ impl Dispatcher {
     }
 }
 
-/// What the tools need that is made once from the provider names: the reviewing inputs'
-/// validators and the tools the MCP server lists.
-pub(crate) struct Prepared {
-    pub(crate) validators: Validators,
-    pub(crate) tools: Arc<[rmcp::model::Tool]>,
-}
-
 impl ToolDispatch for Dispatcher {
     /// Runs the managing tool call `tool` from the Claude bridge for `actor`: in its place and
     /// within its deadline from `arrived`, as an MCP call runs, and within the same bound on its
@@ -127,10 +117,6 @@ impl ToolDispatch for Dispatcher {
             let until = Self::cut(tool.name(), arrived);
             managing::call(self.services()?, actor, tool, input, until).await
         }))
-    }
-
-    fn validators(&self) -> Result<&Validators, Error> {
-        Ok(&self.prepared()?.validators)
     }
 }
 

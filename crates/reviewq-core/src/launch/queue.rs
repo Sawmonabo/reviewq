@@ -22,7 +22,7 @@ use self::pending::{LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
 use super::LaunchInput;
 use super::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 use super::circuit_breaker::CircuitBreakers;
-use super::progress::{LaunchStart, NativeLaunchResult};
+use super::progress::{LaunchOutcome, LaunchStart};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
@@ -132,7 +132,7 @@ pub(super) trait LaunchStore: Send + Sync {
     fn finish_launch(
         &self,
         id: DeliveryId,
-        state: NativeLaunchResult,
+        state: LaunchOutcome,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
     /// Removes a pending attempt the host never started, which holds no native ID, so the

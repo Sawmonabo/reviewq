@@ -26,7 +26,7 @@ pub use check::{LaunchCheck, LaunchCheckResult};
 pub use prepare::{
     Invocation, InvocationDraft, LaunchInput, LaunchPreparation, LaunchSelection, selection,
 };
-pub use progress::{LaunchProgress, NativeLaunchResult};
+pub use progress::{LaunchOutcome, LaunchProgress};
 pub use queue::{Entered, InLine, LaunchQueueState, WaitCause};
 pub use receipts::{
     LaunchDetails, RequestEvidence, RequestInput, RequestInputSlot, project_receipt,

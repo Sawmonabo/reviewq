@@ -7,7 +7,7 @@ use reviewq_core::Error;
 use reviewq_core::notifications::NativeOccurrence;
 use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
 use reviewq_core::sessions::recovery::{NativeFailure, RecoveryKind};
-use reviewq_core::sessions::{HostActivity, SessionMetadata, SessionState};
+use reviewq_core::sessions::{SessionActivity, SessionMetadata, SessionState};
 use reviewq_platform::process;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::api::sessions::QuestionState;
@@ -215,7 +215,7 @@ impl Codex {
                 .await
                 .unwrap_or_default();
         Ok(Some(Attention {
-            activity: Some(HostActivity {
+            activity: Some(SessionActivity {
                 phase: SessionState::Idle,
                 has_questions: false,
             }),
@@ -332,14 +332,14 @@ fn daemon_alive(profile: &Path) -> bool {
 async fn saved_turn_activity(
     turn: &Turn,
     writer_gone: impl Future<Output = bool>,
-) -> Option<HostActivity> {
+) -> Option<SessionActivity> {
     let phase = match (&turn.status, turn.completed_at) {
         (TurnState::Failed, _) => SessionState::Failed,
         (_, Some(_)) => SessionState::Idle,
         (_, None) if writer_gone.await => SessionState::Idle,
         (_, None) => return None,
     };
-    Some(HostActivity {
+    Some(SessionActivity {
         phase,
         has_questions: false,
     })

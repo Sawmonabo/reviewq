@@ -8,9 +8,8 @@
 //! in `claude_plugin_sessions`. `ClaudeHost::is_dead` is the one test of death; this module
 //! also decides which stored hosts it may be asked about.
 
-use reviewq_core::Error;
 use reviewq_platform::process;
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::Row;
 
 /// Longest boot ID or pid namespace accepted, in bytes. A boot ID is a 36-byte UUID and a
 /// namespace reads `pid:[<inode>]`.
@@ -122,26 +121,6 @@ pub(super) fn trusted(row: &Row<'_>, first: usize) -> rusqlite::Result<Option<Cl
         start_time,
         boot_id: row.get(first + 3)?,
         pid_namespace: row.get(first + 4)?,
-    }))
-}
-
-/// The generation of `session`'s stored companion when its trusted host is proven dead, which
-/// every report checks first: a report of that generation is refused, since a generation lives
-/// in one process, and a report of another takes the session over at once.
-pub(super) fn dead_generation(db: &Connection, session: &str) -> Result<Option<String>, Error> {
-    let found = db
-        .prepare_cached(&format!(
-            "SELECT p.generation, {COLUMNS} FROM claude_plugin_sessions c
-             JOIN session_presence p USING(session_key)
-             WHERE c.session_key=?1 AND c.trust_state='trusted'"
-        ))?
-        .query_row([session], |row| {
-            Ok((row.get::<_, String>(0)?, trusted(row, 1)?))
-        })
-        .optional()?;
-    Ok(found.and_then(|(generation, host)| {
-        host.is_some_and(|host| host.is_dead())
-            .then_some(generation)
     }))
 }
 

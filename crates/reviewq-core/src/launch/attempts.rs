@@ -23,15 +23,16 @@ use super::queue::pending::{
     self, ACTORS, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch,
 };
 use super::receipts::{authorize, previous, receipt_by_id};
-use super::{Invocation, LaunchCheck, LaunchInput, NativeLaunchResult};
+use super::{Invocation, LaunchCheck, LaunchInput, LaunchOutcome};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
-use crate::providers::agents::capabilities::LaunchConfirmation;
+use crate::providers::agents::capabilities::{LaunchConfirmation, Metadata};
 use crate::providers::agents::provider::SessionProof;
 use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::linking::metadata_told;
 use crate::sessions::{ClaudeContext, ObservedInput, RegisterLead};
 use crate::settings;
 
@@ -359,10 +360,11 @@ impl LaunchStore for Core {
         Box::pin(async move {
             self.record_launch_native(actor.clone(), id.clone(), proof.clone(), None, settings)
                 .await?;
+            let told = metadata_told(self, proof.binding.identity().provider())?;
             self.store()
                 .write(move |tx| {
                     let bound = check(tx, &actor, &id)?;
-                    register_bound(tx, actor, &id, bound, proof)
+                    register_bound(tx, actor, &id, bound, proof, told)
                 })
                 .await
         })
@@ -378,6 +380,7 @@ impl LaunchStore for Core {
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         Box::pin(async move {
             validate_job(&job)?;
+            let told = metadata_told(self, proof.binding.identity().provider())?;
             self.store().write(move |tx| {
                 let stored = previous(tx, &actor, Some(&review), &submission, None)?
                     .ok_or(Error::NotFound)?;
@@ -408,7 +411,7 @@ impl LaunchStore for Core {
                 // The provider already created this job. Reconcile the old attempt even
                 // if its original MR head or settings changed after launch.
                 let settings = settings::revision(tx)?;
-                register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof)?;
+                register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof, told)?;
                 let time = unix_millis().ok_or(Error::Internal)?;
                 tx.execute(
                     "UPDATE launch_attempts SET state='confirmed',agent_home=?2,agent_id=?3,agent_job_id=?4,
@@ -425,17 +428,17 @@ impl LaunchStore for Core {
     fn finish_launch(
         &self,
         id: DeliveryId,
-        state: NativeLaunchResult,
+        state: LaunchOutcome,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
         Box::pin(async move {
             self.store().write(move |tx| {
                 let state = match state {
-                    NativeLaunchResult::Confirmed => "confirmed",
-                    NativeLaunchResult::Rejected => "rejected",
-                    NativeLaunchResult::Uncertain => "uncertain",
-                    NativeLaunchResult::NeverStarted => "never-started",
+                    LaunchOutcome::Confirmed => "confirmed",
+                    LaunchOutcome::Rejected => "rejected",
+                    LaunchOutcome::Uncertain => "uncertain",
+                    LaunchOutcome::NeverStarted => "never-started",
                     // `withdraw_launch` takes an attempt that was never started.
-                    NativeLaunchResult::NotStarted => return Err(Error::InvalidRequest),
+                    LaunchOutcome::NotStarted => return Err(Error::InvalidRequest),
                 };
                 let time = unix_millis().ok_or(Error::Internal)?;
                 let changed = tx.execute(
@@ -635,6 +638,7 @@ fn register_bound(
     id: &DeliveryId,
     bound: Bound,
     proof: SessionProof,
+    metadata_told: Metadata,
 ) -> Result<LeadTarget, Error> {
     let found = tx.query_row(
         "SELECT run_id FROM launch_attempts WHERE id=?1",
@@ -668,6 +672,7 @@ fn register_bound(
             native_source: proof.source,
             activity: proof.activity,
             metadata: proof.metadata,
+            metadata_told,
         },
     )?
     .value;

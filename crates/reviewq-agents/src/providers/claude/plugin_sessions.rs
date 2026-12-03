@@ -11,13 +11,13 @@ use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::provider::{HostExpiry, RequestProof};
 use reviewq_core::providers::agents::routes::HeaderMap;
-use reviewq_core::providers::agents::services::AgentStore;
+use reviewq_core::providers::agents::services::{AgentStore, Presence};
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::readiness::ReadyWorkflow;
 use reviewq_core::sessions::{
-    AgentPresence, AgentWrite, EndingPresence, HostActivity, PermissionChange, PermissionPresence,
-    PresenceCheck, PresenceReport, PresenceRow, PresenceSteps, StoredReport, TurnResult,
-    ensure_lead, fresh,
+    AgentPresence, AgentWrite, PermissionChange, PermissionPresence, PresenceCheck,
+    PresenceGeneration, PresenceReport, PresenceRow, PresenceSteps, SessionActivity,
+    StoredPresence, StoredReport, TurnResult, ensure_lead, fresh, proof_facts, stored_presence,
 };
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_core::transcripts::session;
@@ -40,7 +40,7 @@ pub(crate) type ClaudeQuestionAnswers = BTreeMap<String, String>;
 pub(crate) struct ClaudeReport {
     pub(crate) generation: String,
     pub(crate) sequence: u64,
-    pub(crate) activity: Option<HostActivity>,
+    pub(crate) activity: Option<SessionActivity>,
     pub(crate) turn: Option<TurnId>,
     pub(crate) step: Option<u64>,
     pub(crate) question_id: Option<InputId>,
@@ -86,13 +86,11 @@ impl ClaudeReport {
         let key = session.as_str().to_owned();
         let turn = self.turn.as_ref().map(|value| value.as_str().to_owned());
         let step = self.step.map(|value| value as i64);
-        let (dead, check, proof) = (key.clone(), key.clone(), self.proof);
-        let checked_turn = turn.clone();
+        let (check, proof, names_turn) = (key.clone(), self.proof, turn.is_some());
         let generation = self.generation.clone();
         let (host, manual) = (self.host, self.latest_prompt_manual);
         let steps = PresenceSteps {
-            dead_generation: Box::new(move |tx, ()| host::dead_generation(tx, &dead)),
-            check: Box::new(move |tx, ()| stored(tx, &check, checked_turn.as_deref(), &proof)),
+            check: Box::new(move |tx, stored| checked(tx, &check, stored, names_turn, &proof)),
             write: Box::new(move |tx, stored| {
                 let write = PluginWrite {
                     key: &key,
@@ -137,38 +135,45 @@ pub(crate) struct ClaudeWorkflowContext {
 pub(crate) struct ClaudeExpiry;
 
 impl HostExpiry for ClaudeExpiry {
-    fn ending(&self, db: &Connection) -> Result<Vec<EndingPresence>, Error> {
-        let mut statement = db.prepare_cached(&format!(
-            "SELECT s.run_id, p.session_key, p.generation,
-                       reviewq_presence_gone(p.seen_at_ms), {}
-                     FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
-                     JOIN sessions s USING(session_key)
-                     WHERE p.seen_at_ms<>0
-                       AND (c.trust_state='trusted' OR reviewq_presence_gone(p.seen_at_ms))",
-            host::COLUMNS
-        ))?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, bool>(3)?,
-                host::trusted(row, 4)?,
-            ))
-        })?;
-        let mut ending = Vec::new();
-        for row in rows {
-            let (run, session, generation, silent, host) = row?;
-            if silent || host.is_some_and(|host| host.is_dead()) {
-                ending.push(EndingPresence {
-                    run: parse(&run)?,
-                    session: parse(&session)?,
-                    generation,
-                    silent,
-                });
+    /// Reads the trusted host of each of `not_gone` from Claude Code's own rows, in one read,
+    /// and ends the presence of each host proven dead.
+    fn end_dead_hosts<'a>(
+        &'a self,
+        not_gone: Vec<PresenceGeneration>,
+        store: &'a AgentStore,
+        presence: &'a dyn Presence,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let keys: Vec<&str> = not_gone.iter().map(|open| open.session.as_str()).collect();
+            let keys = serde_json::to_string(&keys).map_err(|_| Error::Internal)?;
+            let dead = store
+                .read(move |db| {
+                    let mut statement = db.prepare_cached(&format!(
+                        "SELECT c.session_key, {} FROM claude_plugin_sessions c
+                         WHERE c.trust_state='trusted'
+                           AND c.session_key IN (SELECT value FROM json_each(?1))",
+                        host::COLUMNS
+                    ))?;
+                    let rows = statement.query_map([keys], |row| {
+                        Ok((row.get::<_, String>(0)?, host::trusted(row, 1)?))
+                    })?;
+                    let mut dead = Vec::new();
+                    for row in rows {
+                        let (session, host) = row?;
+                        if host.is_some_and(|host| host.is_dead()) {
+                            dead.push(session);
+                        }
+                    }
+                    Ok(dead)
+                })
+                .await?;
+            for open in not_gone {
+                if dead.iter().any(|session| session == open.session.as_str()) {
+                    presence.end(open).await?;
+                }
             }
-        }
-        Ok(ending)
+            Ok(())
+        })
     }
 }
 
@@ -287,31 +292,36 @@ impl RequestProof for PluginProof {
 
 /// Whether `proof` is the one `session`'s stored generation registered, or the session may go
 /// without one: before its first report, or once its presence is gone when `admit_gone`.
-/// `Unauthorized` otherwise.
+/// `Unauthorized` otherwise. A matching proof is admitted on Claude Code's own row alone;
+/// otherwise what sessions holds of the session decides, in the same read.
 pub(crate) async fn prove(
     store: &AgentStore,
     session: SessionKey,
     proof: Option<[u8; 32]>,
     admit_gone: bool,
 ) -> Result<(), Error> {
-    store.read(move |db| {
-        let (stored, gone, known): (Option<Vec<u8>>, Option<bool>, bool) = db
-            .prepare_cached(
-                "SELECT (SELECT proof_sha256 FROM claude_plugin_sessions WHERE session_key=?1),
-                           (SELECT reviewq_presence_gone(seen_at_ms) FROM session_presence WHERE session_key=?1),
-                           EXISTS(SELECT 1 FROM sessions WHERE session_key=?1)",
-            )?
-            .query_row([session.as_str()], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-        match stored {
-            Some(stored) if proof.is_some_and(|proof| stored == proof) => Ok(()),
-            Some(_) if admit_gone && gone == Some(true) => Ok(()),
-            None if admit_gone || !known => Ok(()),
-            _ => Err(Error::Unauthorized),
-        }
-    })
-    .await
+    store
+        .read(move |db| {
+            let stored: Option<Vec<u8>> = db
+                .prepare_cached(
+                    "SELECT proof_sha256 FROM claude_plugin_sessions WHERE session_key=?1",
+                )?
+                .query_row([session.as_str()], |row| row.get(0))
+                .optional()?;
+            if stored
+                .as_ref()
+                .is_some_and(|stored| proof.is_some_and(|proof| *stored == proof))
+            {
+                return Ok(());
+            }
+            let facts = proof_facts(db, &session)?;
+            match stored {
+                Some(_) if admit_gone && facts.gone == Some(true) => Ok(()),
+                None if admit_gone || !facts.known => Ok(()),
+                _ => Err(Error::Unauthorized),
+            }
+        })
+        .await
 }
 
 /// Stores a permission prompt the plugin reports in `session`: unbound while its presence is
@@ -332,13 +342,14 @@ pub(crate) fn permission(session: &SessionKey) -> AgentWrite<PermissionChange, P
             });
         }
         let active = presence.running_turn.ok_or(Error::Unavailable)?;
+        if presence.running_turn_ended {
+            return Ok(PermissionChange::None);
+        }
         let changed = db.execute(
-            "UPDATE claude_plugin_sessions SET permission_turn_id=?2,
-                   permission_step=(SELECT turn_step FROM session_presence WHERE session_key=?1),
+            "UPDATE claude_plugin_sessions SET permission_turn_id=?2, permission_step=?3,
                    permission_unbound=0
-                 WHERE session_key=?1 AND permission_turn_id IS NOT ?2
-                   AND NOT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2)",
-            params![key, active],
+                 WHERE session_key=?1 AND permission_turn_id IS NOT ?2",
+            params![key, active, presence.turn_step],
         )?;
         Ok(if changed != 0 {
             PermissionChange::Bound
@@ -393,59 +404,46 @@ pub(super) fn workflow_context(
         lead.run_id().clone(),
         lead.session_key().clone(),
     )?;
-    let key = lead.session_key().as_str();
-    let live = db
-        .query_row(
-            "SELECT p.generation, p.turn_id,
-           CASE WHEN s.state='working' AND p.turn_id=p.latest_user_turn_id
-                     AND (c.latest_prompt_manual=1 OR EXISTS (
-                           SELECT 1 FROM messages m WHERE m.session_key=p.session_key AND m.run_id=s.run_id
-                             AND m.agent_turn_id=p.latest_user_turn_id AND m.agent_input_id=p.latest_user_item_id
-                             AND m.state='started' AND m.actor_key IS NOT NULL AND m.purpose IN ('user','report_feedback')
-                     )) THEN p.latest_user_item_id END,
-           coalesce(s.state='working',0),
-           coalesce(s.state='idle' AND s.questions_pending=0 AND c.permission_turn_id IS NULL,0)
-         FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
-         JOIN sessions s USING(session_key)
-         WHERE p.session_key=?1 AND reviewq_presence_live(p.seen_at_ms)",
-            [key],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, bool>(3)?,
-                    row.get::<_, bool>(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    let (active_turn, request, ready, idle) =
-        if let Some((generation, seen, request, working, idle)) = live {
-            (
-                seen.filter(|_| working).as_deref().map(parse).transpose()?,
-                request.as_deref().map(parse).transpose()?,
-                fresh(db, &lead, &generation)?.1,
-                idle,
-            )
-        } else {
-            (None, None, None, false)
-        };
-    let terminal = if let Some(turn) = turn {
-        db.query_row(
-            "SELECT generation,normal FROM session_turns WHERE session_key=?1 AND turn_id=?2",
-            params![key, turn.as_str()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .optional()?
-        .map(|(generation, normal)| TurnResult {
-            turn,
-            generation,
-            normal,
+    // Whether the latest prompt was typed, and whether no permission prompt is bound.
+    let own: Option<(bool, bool)> = db
+        .prepare_cached(
+            "SELECT latest_prompt_manual=1, permission_turn_id IS NULL
+             FROM claude_plugin_sessions WHERE session_key=?1",
+        )?
+        .query_row([lead.session_key().as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
         })
-    } else {
-        None
-    };
+        .optional()?;
+    let stored = stored_presence(
+        db,
+        lead.session_key(),
+        turn.as_ref(),
+        own.map(|(typed, _)| typed),
+    )?;
+    let (mut active_turn, mut request, mut ready, mut idle) = (None, None, None, false);
+    let mut terminal = None;
+    if let Some(stored) = stored {
+        if let Some((_, no_permission)) = own
+            && stored.live
+        {
+            active_turn = stored
+                .turn_id
+                .filter(|_| stored.working)
+                .as_deref()
+                .map(parse)
+                .transpose()?;
+            request = stored.request.as_deref().map(parse).transpose()?;
+            ready = fresh(db, &lead, &stored.generation)?.1;
+            idle = stored.idle && no_permission;
+        }
+        if let (Some(turn), Some((generation, normal))) = (turn, stored.turn_end) {
+            terminal = Some(TurnResult {
+                turn,
+                generation,
+                normal,
+            });
+        }
+    }
     Ok(ClaudeWorkflowContext {
         session,
         active_turn,
@@ -456,50 +454,50 @@ pub(super) fn workflow_context(
     })
 }
 
-/// The stored presence and Claude's row of `session` as a report reads them, before the
-/// presence is written: whether the queue showed it, and whether this report binds a
-/// permission prompt that arrived while the presence was unknown: to the turn it names when
-/// that turn is still running, whatever its generation, since a newer generation that takes
-/// over mid-turn was refused while the stored one was unknown and its prompt landed there. A
-/// report with no turn or an ended one drops the prompt: a newer generation's first report
-/// names none, so a prompt of the process it replaced is dropped. The stored generation, turn
-/// and proof are read here because the plugin's own columns are kept or reset by comparing the
-/// report with them.
-fn stored(
+/// The stored presence, as core read it, and Claude's row of `session` as a report reads
+/// them, before the presence is written: whether the stored presence's trusted host is proven
+/// dead, as every report checks first, since a generation lives in one process; whether the
+/// queue showed it; and whether this report binds a permission prompt that arrived while the
+/// presence was unknown: to the turn it names when that turn is still running, whatever its
+/// generation, since a newer generation that takes over mid-turn was refused while the stored
+/// one was unknown and its prompt landed there. A report with no turn or an ended one drops the
+/// prompt: a newer generation's first report names none, so a prompt of the process it
+/// replaced is dropped. The stored generation, turn and proof are read here because the
+/// plugin's own columns are kept or reset by comparing the report with them.
+fn checked(
     db: &Connection,
     key: &str,
-    turn: Option<&str>,
+    stored: Option<StoredPresence>,
+    names_turn: bool,
     proof: &[u8; 32],
 ) -> Result<PresenceCheck, Error> {
-    let stored = db
-        .prepare_cached(
-            "SELECT NOT reviewq_presence_gone(p.seen_at_ms), c.permission_unbound=1 AND ?2 IS NOT NULL
-               AND NOT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2),
-               p.generation, p.turn_id, c.proof_sha256=?3
-             FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
-             WHERE p.session_key=?1",
-        )?
-        .query_row(params![key, turn, proof.as_slice()], |row| {
+    let own = db
+        .prepare_cached(&format!(
+            "SELECT {}, c.permission_unbound=1, c.proof_sha256=?2
+             FROM claude_plugin_sessions c WHERE c.session_key=?1",
+            host::COLUMNS
+        ))?
+        .query_row(params![key, proof.as_slice()], |row| {
             Ok((
-                row.get::<_, bool>(0)?,
-                row.get::<_, bool>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, bool>(4)?,
+                host::trusted(row, 0)?,
+                row.get::<_, bool>(5)?,
+                row.get::<_, bool>(6)?,
             ))
         })
         .optional()?;
-    Ok(match stored {
-        Some((connected, binds_permission, generation, turn_id, proof_matches)) => PresenceCheck {
-            connected,
+    Ok(match (stored, own) {
+        (Some(stored), Some((host, unbound, proof_matches))) => PresenceCheck {
+            dead: host.is_some_and(|host| host.is_dead()),
+            connected: !stored.gone,
             proof_matches,
-            binds_permission,
+            binds_permission: unbound && names_turn && stored.turn_end.is_none(),
             stored: Some(PresenceRow {
-                generation,
-                turn_id,
+                generation: stored.generation,
+                turn_id: stored.turn_id,
             }),
         },
-        None => PresenceCheck {
+        _ => PresenceCheck {
+            dead: false,
             connected: false,
             proof_matches: false,
             binds_permission: false,

@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use reviewq_protocol::tools::ToolNames;
 use reviewq_protocol::tools::deadlines::LONG;
+use reviewq_protocol::tools::validate::Validators;
 use reviewq_store::events::{Subscription, Topic};
 use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
 use reviewq_utils::fs::AbsolutePath;
@@ -67,6 +68,7 @@ impl Core {
             store,
             providers: OnceLock::new(),
             tool_names: OnceLock::new(),
+            validators: OnceLock::new(),
             cursor_key: options.cursor_key,
             sends_allowed: options.sends_allowed,
             sessions,
@@ -105,10 +107,15 @@ impl Core {
 
     /// Holds the provider names every text an agent reads from a tool gives, which
     /// `Registries::tool_names` builds once from the installed providers, and writes the
-    /// reports' rules with them. Called once at start-up, after `install_providers`; a second
-    /// call is `Internal`.
+    /// reports' rules and compiles the reviewing tools' input validators with them. Called once
+    /// at start-up, after `install_providers` and before the first tool call; a second call is
+    /// `Internal`.
     pub fn install_tool_names(&self, names: ToolNames) -> Result<(), Error> {
         self.0.reports.install_rules(&names)?;
+        self.0
+            .validators
+            .set(Validators::new(&names))
+            .map_err(|_| Error::Internal)?;
         self.0.tool_names.set(names).map_err(|_| Error::Internal)
     }
 
@@ -126,6 +133,12 @@ impl Core {
         self.0.tool_names.get().ok_or(Error::Unavailable)
     }
 
+    /// The reviewing tools' input validators; `Unavailable` before start-up installed the
+    /// provider names.
+    pub fn validators(&self) -> Result<&Validators, Error> {
+        self.0.validators.get().ok_or(Error::Unavailable)
+    }
+
     /// Whether this service may send to agents and post: not in a validation run, and only
     /// with an agent set up here.
     pub fn sends_allowed(&self) -> bool {
@@ -136,7 +149,7 @@ impl Core {
         markdown::Markdown { core: self }
     }
 
-    /// Wakes after each commit that touched one of `topics`, such as `hosts::DELIVERY`.
+    /// Wakes after each commit that touched one of `topics`, such as `sessions::DELIVERY`.
     pub fn subscribe(&self, topics: &[Topic]) -> Subscription {
         self.0.store.subscribe(topics)
     }
@@ -159,6 +172,8 @@ struct Inner {
     providers: OnceLock<providers::Registries>,
     /// The provider names the tool texts give, built once from the registries at start-up.
     tool_names: OnceLock<ToolNames>,
+    /// The reviewing tools' input validators, compiled once with the provider names.
+    validators: OnceLock<Validators>,
     /// Seals page cursors.
     cursor_key: [u8; 32],
     /// Whether this service may send to agents and post.

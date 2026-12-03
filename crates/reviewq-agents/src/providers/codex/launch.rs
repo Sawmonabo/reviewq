@@ -4,7 +4,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchProgress, NativeLaunchResult,
+    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress,
     ObservedLaunchSettings,
 };
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SkillOption};
@@ -75,11 +75,7 @@ impl AgentLauncher for Codex {
         args.unwrap_or_default().to_owned()
     }
 
-    fn launch(
-        &self,
-        input: LaunchInput,
-        progress: LaunchProgress,
-    ) -> BoxFuture<'_, NativeLaunchResult> {
+    fn launch(&self, input: LaunchInput, progress: LaunchProgress) -> BoxFuture<'_, LaunchOutcome> {
         Box::pin(self.start_review(input, progress))
     }
 
@@ -103,18 +99,14 @@ impl AgentLauncher for Codex {
 }
 
 impl Codex {
-    async fn start_review(
-        &self,
-        input: LaunchInput,
-        progress: LaunchProgress,
-    ) -> NativeLaunchResult {
+    async fn start_review(&self, input: LaunchInput, progress: LaunchProgress) -> LaunchOutcome {
         if canonical_cwd(input.checkout.root.as_path().to_owned())
             .await
             .as_ref()
             .ok()
             != Some(&input.checkout.root)
         {
-            return NativeLaunchResult::Rejected;
+            return LaunchOutcome::Rejected;
         }
         // A new thread reads Codex's config from disk, so ReviewQ's hooks are trusted first.
         let _ = self.approve_own_hooks().await;
@@ -133,20 +125,20 @@ impl Codex {
             Err(result) => return result,
         };
         let Ok(native) = thread.id.parse() else {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         };
         let Ok(proof) = self.proof(thread, native).await else {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         };
         if proof.binding.cwd() != &input.checkout.root || cwd != input.checkout.root.as_path() {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         }
         let observed = ObservedLaunchSettings {
             model: model.clone(),
             effort: reasoning_effort.clone(),
         };
         let Ok(lead) = progress.register(proof, Some(observed)).await else {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         };
         if model.is_empty()
             || input
@@ -158,7 +150,7 @@ impl Codex {
                 .as_ref()
                 .is_some_and(|expected| reasoning_effort.as_ref() != Some(expected))
         {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         }
         let native = lead.binding().identity().native_id();
         let name: String = format!(
@@ -186,14 +178,14 @@ impl Codex {
             .await
             .is_ok_and(|thread| matches!(thread.status, ThreadState::Idle))
         {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         }
         if !self
             .turns(native.as_str(), None, true, 1, false)
             .await
             .is_ok_and(|page| page.data.is_empty())
         {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         }
         let delivery = progress.id();
         let mut items = vec![json!({"type":"text","text":input.prompt(self),"text_elements":[]})];
@@ -212,20 +204,20 @@ impl Codex {
         }
         let started = self.start_turn(params, &progress).await;
         if started == TurnStart::Unsent {
-            return NativeLaunchResult::NeverStarted;
+            return LaunchOutcome::NeverStarted;
         }
         match self.launch_input(lead, delivery).await {
             Ok(Some(input)) => {
                 if progress.record_observed_input(input).await.is_ok() {
-                    NativeLaunchResult::Confirmed
+                    LaunchOutcome::Confirmed
                 } else {
-                    NativeLaunchResult::Uncertain
+                    LaunchOutcome::Uncertain
                 }
             }
             // Codex answered the start with an error and the conversation shows no turn of it,
             // so the review did not start.
-            Ok(None) if started == TurnStart::Refused => NativeLaunchResult::NeverStarted,
-            _ => NativeLaunchResult::Uncertain,
+            Ok(None) if started == TurnStart::Refused => LaunchOutcome::NeverStarted,
+            _ => LaunchOutcome::Uncertain,
         }
     }
 
@@ -242,7 +234,7 @@ impl Codex {
         &self,
         input: &LaunchInput,
         progress: &LaunchProgress,
-    ) -> Result<StartedThread, NativeLaunchResult> {
+    ) -> Result<StartedThread, LaunchOutcome> {
         let mut params = json!({"cwd":input.checkout.root.as_path(),"ephemeral":false});
         if let Some(model) = &input.model {
             params["model"] = json!(model);
@@ -265,13 +257,13 @@ impl Codex {
                     CallError::BeforeSend(Error::Busy | Error::Unavailable)
                     | CallError::Denied(Error::Busy),
                 ) => {
-                    return Err(NativeLaunchResult::NotStarted);
+                    return Err(LaunchOutcome::NotStarted);
                 }
                 Err(CallError::BeforeSend(_) | CallError::Denied(_)) => {
-                    return Err(NativeLaunchResult::Rejected);
+                    return Err(LaunchOutcome::Rejected);
                 }
                 Err(CallError::Remote(_) | CallError::Uncertain) => {
-                    return Err(NativeLaunchResult::NeverStarted);
+                    return Err(LaunchOutcome::NeverStarted);
                 }
             };
             let thread = started.thread.id.clone();
@@ -295,7 +287,7 @@ impl Codex {
             // has subscribed to it for its unload delay.
             self.connection.let_go(&thread).await;
             if tries == TOOL_TRIES {
-                return Err(NativeLaunchResult::NeverStarted);
+                return Err(LaunchOutcome::NeverStarted);
             }
             sleep(TOOL_RETRY_PAUSE * tries).await;
         }

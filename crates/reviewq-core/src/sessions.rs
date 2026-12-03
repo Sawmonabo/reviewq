@@ -29,16 +29,16 @@ pub use polling::{
     LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend, PolledMessage, PollingLeaseState, fresh,
 };
 pub use presence::{
-    AgentPresence, AgentWrite, EndingPresence, PermissionChange, PermissionPresence, PresenceCheck,
-    PresenceEvent, PresenceReply, PresenceReport, PresenceRow, PresenceSteps, StoredReport,
-    WATCH_TICK,
+    AgentPresence, AgentWrite, PermissionChange, PermissionPresence, PresenceCheck, PresenceEvent,
+    PresenceGeneration, PresenceReply, PresenceReport, PresenceRow, PresenceSteps, ProofFacts,
+    StoredPresence, StoredReport, WATCH_TICK, proof_facts, stored_presence,
 };
 pub use questions::{
     AsyncQuestionDispatch, ObservedAgentQuestion, Question, QuestionAccess, QuestionAdmission,
     QuestionAnchor, QuestionAnswer, QuestionForm, QuestionKey, QuestionOption, QuestionReceipt,
     Submission, answer_digest, request_id, visible,
 };
-pub use session_state::{HostActivity, SessionMetadata, SessionState};
+pub use session_state::{SessionActivity, SessionMetadata, SessionState};
 pub use subagents::ProvenSubagent;
 pub use turns::{HeldQuestion, TurnResult};
 

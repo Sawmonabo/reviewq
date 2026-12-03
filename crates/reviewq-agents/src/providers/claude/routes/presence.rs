@@ -2,7 +2,7 @@
 
 use reviewq_core::providers::agents::routes::{RouteRequest, reply};
 use reviewq_core::providers::agents::services::{Polling, Presence};
-use reviewq_core::sessions::{HostActivity, SessionState};
+use reviewq_core::sessions::{SessionActivity, SessionState};
 use reviewq_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -68,7 +68,7 @@ pub(super) async fn heartbeat(
     let command: Heartbeat = request.decode()?;
     let proof = session_proof(&request.headers)?.ok_or(Error::Unauthorized)?;
     let (lead, _) = routes.verified_context(command.context).await?;
-    let activity = command.phase.map(|phase| HostActivity {
+    let activity = command.phase.map(|phase| SessionActivity {
         phase: match phase {
             Phase::Idle => SessionState::Idle,
             Phase::Working => SessionState::Working,

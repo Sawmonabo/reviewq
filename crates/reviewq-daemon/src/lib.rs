@@ -217,7 +217,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
     )?;
     store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
     // The provider names every text an agent reads from a tool gives, built once and held by
-    // core; the dispatcher makes the validators and the MCP tool list from them.
+    // core with the validators made from them; the dispatcher makes the MCP tool list from them.
     store.install_tool_names(store.providers()?.tool_names()?)?;
     dispatcher.prepare(store.tool_names()?)?;
     // One send loop for each agent ReviewQ sends to itself, while sends are allowed and the

@@ -4,7 +4,7 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::SessionProof;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
-use reviewq_core::sessions::{FollowupResume, HostActivity, SessionMetadata, SessionState};
+use reviewq_core::sessions::{FollowupResume, SessionActivity, SessionMetadata, SessionState};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
@@ -394,7 +394,7 @@ impl ThreadState {
         }
     }
 
-    pub(super) fn activity(&self) -> Option<HostActivity> {
+    pub(super) fn activity(&self) -> Option<SessionActivity> {
         let (phase, has_questions) = match self {
             Self::Idle => (SessionState::Idle, false),
             Self::SystemError => (SessionState::Failed, false),
@@ -411,7 +411,7 @@ impl ThreadState {
                 )
             }
         };
-        Some(HostActivity {
+        Some(SessionActivity {
             phase,
             has_questions,
         })

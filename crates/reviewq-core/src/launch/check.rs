@@ -11,7 +11,7 @@ use reviewq_utils::fs::AbsolutePath;
 use tokio::time::Instant;
 
 use super::attempts::{LaunchLocator, LaunchReceipt};
-use super::progress::NativeLaunchResult;
+use super::progress::LaunchOutcome;
 use super::queue::LaunchStore;
 use crate::actor::Actor;
 use crate::events::Snapshot;
@@ -162,12 +162,12 @@ async fn prove(
     // never reached the agent.
     if value.run.is_none() {
         return core
-            .finish_launch(value.id.clone(), NativeLaunchResult::NeverStarted)
+            .finish_launch(value.id.clone(), LaunchOutcome::NeverStarted)
             .await;
     }
     if value.observed_input.is_some() {
         return core
-            .finish_launch(value.id.clone(), NativeLaunchResult::Confirmed)
+            .finish_launch(value.id.clone(), LaunchOutcome::Confirmed)
             .await;
     }
     if !agent.has_program() {
@@ -197,7 +197,7 @@ async fn prove(
         // rejected and the review can be launched again. After the first, it stays uncertain.
         Ok(LaunchCheckResult::NoTurn) => {
             return core
-                .finish_launch(value.id.clone(), NativeLaunchResult::NeverStarted)
+                .finish_launch(value.id.clone(), LaunchOutcome::NeverStarted)
                 .await;
         }
         Ok(LaunchCheckResult::JobFound { .. } | LaunchCheckResult::Unknown) | Err(_) => {
@@ -217,7 +217,7 @@ async fn prove(
         return Ok(current);
     }
     core.record_launch_input(value.id.clone(), input).await?;
-    core.finish_launch(value.id.clone(), NativeLaunchResult::Confirmed)
+    core.finish_launch(value.id.clone(), LaunchOutcome::Confirmed)
         .await
 }
 
@@ -232,7 +232,7 @@ mod tests {
 
     use super::{LaunchCheck, LaunchCheckResult, NeverStartedReads};
     use crate::Error;
-    use crate::launch::{LaunchInput, LaunchProgress, NativeLaunchResult};
+    use crate::launch::{LaunchInput, LaunchOutcome, LaunchProgress};
     use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
     use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
     use crate::sessions::ObservedInput;
@@ -256,7 +256,7 @@ mod tests {
             unreachable!()
         }
 
-        fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
+        fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, LaunchOutcome> {
             unreachable!()
         }
 

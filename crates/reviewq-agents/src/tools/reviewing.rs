@@ -10,7 +10,6 @@ use reviewq_protocol::tools::reviewing::ReviewingInput;
 use reviewq_protocol::tools::reviewing::results::{
     FindingReceipt, HeldReceipt, NoteReceipt, ReadDraftReply, SubmitReceipt,
 };
-use reviewq_protocol::tools::validate::Validators;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -32,21 +31,22 @@ pub enum ReviewingResult {
 }
 
 /// Runs one reviewing tool call from `caller`, an agent of `provider`: checks `input` with
-/// `validators` and makes core's call. A `read_draft` cursor is opened before the call
+/// core's validators and makes core's call. A `read_draft` cursor is opened before the call
 /// and the next page's position sealed after it.
 ///
-/// Fails with `InvalidFields` listing every refused field, from the validator or from core,
-/// uncapped: the reply writer caps the list. A call core cannot tie to a run's lead or a
-/// verified child fails with core's error for it, and core's other errors pass through.
+/// Fails with `Unavailable` before start-up installed the provider names, with
+/// `InvalidFields` listing every refused field, from the validator or from core, uncapped: the
+/// reply writer caps the list. A call core cannot tie to a run's lead or a verified child
+/// fails with core's error for it, and core's other errors pass through.
 pub async fn call(
     core: &Core,
-    validators: &Validators,
     provider: HostProvider,
     caller: CallerLookup,
     tool: Tool,
     input: &Value,
 ) -> Result<ReviewingResult, Error> {
-    let input = validators
+    let input = core
+        .validators()?
         .validate(tool, input)
         .map_err(Error::InvalidFields)?;
     let reports = core.reports();

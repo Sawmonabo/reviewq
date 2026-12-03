@@ -57,7 +57,6 @@ impl Sessions<'_> {
         actor: Actor,
         run: RunId,
         session: SessionKey,
-        sends_allowed: bool,
     ) -> Result<Snapshot<Option<TurnId>>, Error> {
         actor.require_operator()?;
         let Snapshot { value, cursor } = self
@@ -66,7 +65,7 @@ impl Sessions<'_> {
             .read(move |db| snapshot(db, target(db, &actor, &run, &session)?))
             .await?;
         let turn = match value {
-            Some((lead, running)) if sends_allowed => {
+            Some((lead, running)) if self.core.sends_allowed() => {
                 let agent = &self
                     .core
                     .providers()?

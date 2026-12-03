@@ -5,7 +5,7 @@ use reviewq_core::providers::agents::routes::{RouteRequest, reply};
 use reviewq_core::providers::agents::services::{Polling, Presence, SessionCallbacks};
 use reviewq_core::reports;
 use reviewq_core::sessions::{
-    HookSession, HostActivity, LeaseAck, LeaseOffer, LeaseOutcome, ObservedInput, PresenceEvent,
+    HookSession, LeaseAck, LeaseOffer, LeaseOutcome, ObservedInput, PresenceEvent, SessionActivity,
     SessionMetadata, SessionState, TurnResult,
 };
 use reviewq_core::{Error, Result};
@@ -272,7 +272,7 @@ pub(super) async fn hook(
                         parent: child.parent_id.as_deref().map(parse).transpose()?,
                         cwd: AbsolutePath::from_canonical(child.child_cwd)
                             .map_err(|_| Error::InvalidRequest)?,
-                        activity: HostActivity {
+                        activity: SessionActivity {
                             phase,
                             has_questions: false,
                         },

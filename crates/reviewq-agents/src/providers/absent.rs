@@ -4,7 +4,7 @@
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    LaunchCheck, LaunchCheckResult, LaunchInput, LaunchProgress, NativeLaunchResult,
+    LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress,
 };
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::AgentIdentity;
@@ -144,8 +144,8 @@ impl AgentLauncher for AbsentPart {
 
     /// A caller asks `has_program` before it saves an attempt, so that this is not reached.
     /// If it is, `NotStarted` deletes the fresh attempt's row and nothing is sent.
-    fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
-        Box::pin(async { NativeLaunchResult::NotStarted })
+    fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, LaunchOutcome> {
+        Box::pin(async { LaunchOutcome::NotStarted })
     }
 
     /// A caller asks `has_program` before it checks an attempt, so that this is not reached.

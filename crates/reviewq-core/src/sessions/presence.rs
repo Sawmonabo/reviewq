@@ -34,18 +34,23 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use facts::{PresenceGeneration, ProofFacts, StoredPresence, proof_facts, stored_presence};
+
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::AgentProvider;
-use crate::providers::agents::services::Presence;
+use crate::providers::agents::services::{AgentStore, Presence};
 use crate::queue;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::{allow_target, ensure_lead};
 use crate::sessions::session_state::{activity_columns, record_session_state};
 use crate::sessions::turns::record_turn;
-use crate::sessions::{HostActivity, SessionState, Sessions, TurnResult};
+use crate::sessions::{SessionActivity, SessionState, Sessions, TurnResult};
 use crate::{Core, Error};
+use facts::{OpenPresences, open_presences};
+
+mod facts;
 
 /// How long a presence may stay silent before it counts as gone.
 pub(crate) const SILENCE: Duration = Duration::from_secs(30);
@@ -92,6 +97,25 @@ impl PresenceWatch {
         (millis(wall), established)
     }
 
+    /// As if ReviewQ had watched without a break for as long as silence needs to count.
+    #[cfg(test)]
+    pub(crate) fn watched_long_enough(&self) {
+        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        watch.since = now
+            .checked_sub(WATCH_BEFORE_SILENCE_COUNTS)
+            .unwrap_or(watch.since);
+        watch.read = (now, SystemTime::now());
+    }
+
+    /// As if ReviewQ had been stopped for `gap` since the last reading, which moves both clocks.
+    #[cfg(test)]
+    pub(crate) fn stopped_for(&self, gap: Duration) {
+        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (elapsed, wall) = watch.read;
+        watch.read = (elapsed.checked_sub(gap).unwrap_or(elapsed), wall - gap);
+    }
+
     /// The state of a presence that last reported at `seen`, now.
     fn state(&self, seen: i64) -> PresenceState {
         let (wall, established) = self.now();
@@ -131,7 +155,7 @@ pub enum PresenceEvent {
 pub struct PresenceReport {
     pub generation: String,
     pub sequence: u64,
-    pub activity: Option<HostActivity>,
+    pub activity: Option<SessionActivity>,
     pub turn: Option<TurnId>,
     pub step: Option<u64>,
     pub question_id: Option<InputId>,
@@ -146,18 +170,18 @@ pub struct PresenceReply {
 }
 
 /// The agent's own steps of a presence report, which core runs inside the report's write in
-/// this order: `dead_generation` first, `check` after a dead presence is ended, and `write`
-/// after the presence is stored.
+/// this order: `check` over the stored presence core read by the session's key, before a dead
+/// presence is ended, and `write` after the report is stored.
 pub struct PresenceSteps {
-    /// The generation of the stored presence whose process is proven dead, if any.
-    pub dead_generation: AgentWrite<Option<String>>,
-    pub check: AgentWrite<PresenceCheck>,
+    pub check: AgentWrite<PresenceCheck, Option<StoredPresence>>,
     pub write: AgentWrite<AgentPresence, StoredReport>,
 }
 
 /// What the agent's own row says of a report, beside the stored presence. All false and no
 /// row before the session's first report.
 pub struct PresenceCheck {
+    /// The stored presence's process is proven dead, so it ends before the report is stored.
+    pub dead: bool,
     /// The stored presence is not gone, so the queue shows it.
     pub connected: bool,
     /// The report carries the proof the stored generation registered.
@@ -192,6 +216,10 @@ pub struct PermissionPresence {
     pub live: bool,
     /// The turn the session is running, while it is working or blocked.
     pub running_turn: Option<String>,
+    /// The step of the turn the presence last reported.
+    pub turn_step: Option<i64>,
+    /// The running turn already ended.
+    pub running_turn_ended: bool,
 }
 
 /// What the agent's permission write changed: only the mark of a prompt that arrived while
@@ -202,21 +230,13 @@ pub enum PermissionChange {
     Bound,
 }
 
-/// A presence to end, as an agent's read of the tick found it: gone by silence, or whose
-/// process is proven dead.
-pub struct EndingPresence {
-    pub run: RunId,
-    pub session: SessionKey,
-    pub generation: String,
-    pub silent: bool,
-}
-
 impl Sessions<'_> {
-    /// Stores each presence that counts as gone by silence, or whose agent's process is proven
-    /// dead, as ended, as an agent that reports disconnecting is, and announces each change.
-    /// Reads first, and opens a write only when one is to end. The runtime calls it at
-    /// startup and every `WATCH_TICK`, and it reads the watch each time even with no presence
-    /// stored, so a longer gap between readings means ReviewQ was not running.
+    /// Stores each presence that counts as gone by silence as ended, as an agent that reports
+    /// disconnecting is, and announces each change; then each agent that reports presence
+    /// ends those of the rest whose process it proves dead. Reads first, and opens a write
+    /// only when one is to end. The runtime calls it at startup and every `WATCH_TICK`, and it
+    /// reads the watch each time even with no presence stored, so a longer gap between
+    /// readings means ReviewQ was not running.
     pub async fn end_presences(&self) -> Result<(), Error> {
         let core = self.core;
         core.0.sessions.presence.now();
@@ -227,35 +247,35 @@ impl Sessions<'_> {
             .filter(|agent| agent.provider.sessions().host_expiry().is_some())
             .map(|agent| Arc::clone(&agent.provider))
             .collect();
-        let ending = core
-            .store()
-            .read(move |db| {
-                let mut ending = Vec::new();
-                for agent in &agents {
-                    if let Some(expiry) = agent.sessions().host_expiry() {
-                        ending.extend(expiry.ending(db)?);
+        let OpenPresences { silent, not_gone } = core.store().read(|db| open_presences(db)).await?;
+        if !silent.is_empty() {
+            core.store()
+                .write(move |tx| {
+                    for presence in &silent {
+                        store_ended(
+                            tx,
+                            &presence.run,
+                            &presence.session,
+                            &presence.generation,
+                            true,
+                        )?;
                     }
-                }
-                Ok::<_, Error>(ending)
-            })
-            .await?;
-        if ending.is_empty() {
+                    Ok::<_, Error>(())
+                })
+                .await?;
+        }
+        if not_gone.is_empty() {
             return Ok(());
         }
-        core.store()
-            .write(move |tx| {
-                for presence in &ending {
-                    store_ended(
-                        tx,
-                        &presence.run,
-                        &presence.session,
-                        &presence.generation,
-                        presence.silent,
-                    )?;
-                }
-                Ok(())
-            })
-            .await
+        let store = AgentStore::new(core);
+        for agent in &agents {
+            if let Some(expiry) = agent.sessions().host_expiry() {
+                expiry
+                    .end_dead_hosts(not_gone.clone(), &store, core)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -279,6 +299,12 @@ impl Presence for Core {
         target: SessionTarget,
     ) -> BoxFuture<'_, Result<Option<bool>, Error>> {
         Box::pin(async move {
+            let reporting: Vec<&'static str> = self
+                .providers()?
+                .agents()
+                .with(|capabilities| capabilities.reports_presence)
+                .map(|agent| agent.provider.descriptor().id)
+                .collect();
             self.store()
                 .read(move |db| {
                     let lead = crate::sessions::lead_for_run(db, target.run_id())?
@@ -287,7 +313,8 @@ impl Presence for Core {
                         return Err(Error::NotFound);
                     }
                     allow_target(db, &actor, &lead)?;
-                    if lead.binding().identity().provider() != HostProvider::Claude {
+                    let provider = lead.binding().identity().provider();
+                    if !reporting.contains(&provider.as_str()) {
                         return Ok(None);
                     }
                     // It tells the model the session is there, so it needs a live presence.
@@ -298,6 +325,22 @@ impl Presence for Core {
                         )?
                         .query_row([target.session_key().as_str()], |row| row.get(0))?;
                     Ok(Some(fresh))
+                })
+                .await
+        })
+    }
+
+    fn end(&self, presence: PresenceGeneration) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| {
+                    store_ended(
+                        tx,
+                        &presence.run,
+                        &presence.session,
+                        &presence.generation,
+                        false,
+                    )
                 })
                 .await
         })
@@ -330,8 +373,16 @@ impl Presence for Core {
         steps: PresenceSteps,
     ) -> BoxFuture<'_, Result<Snapshot<PresenceReply>, Error>> {
         Box::pin(async move {
+            let reports_presence = self
+                .providers()?
+                .agents()
+                .get(lead.binding().identity().provider())?
+                .provider
+                .descriptor()
+                .capabilities
+                .reports_presence;
             self.store()
-                .write(move |tx| heartbeat(tx, lead, report, steps))
+                .write(move |tx| heartbeat(tx, lead, reports_presence, report, steps))
                 .await?
         })
     }
@@ -404,12 +455,13 @@ pub(crate) fn set_permission_pending(
 fn heartbeat(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
+    reports_presence: bool,
     report: PresenceReport,
     steps: PresenceSteps,
 ) -> Result<Result<Snapshot<PresenceReply>, Error>, Error> {
     let db = &**tx;
     let native = lead.binding().identity();
-    if native.provider() != HostProvider::Claude
+    if !reports_presence
         || crate::sessions::lead_for_run(db, lead.run_id())?.as_ref() != Some(&lead)
     {
         return Err(Error::NotFound);
@@ -417,22 +469,29 @@ fn heartbeat(
     allow_target(db, &Actor::agent_session(native.clone()), &lead)?;
     let key = lead.session_key().as_str();
     let now = unix_millis().ok_or(Error::Internal)?;
-    // A stored presence whose process is proven dead ends now. A report of its own
-    // generation, as from a helper that outlived the process, is refused; another generation
-    // takes the session over at once.
-    if let Some(generation) = (steps.dead_generation)(tx, ())? {
+    // Whether the stored presence's process is proven dead, whether the queue showed the
+    // presence, whether the report carries the stored proof and whether it binds a permission
+    // prompt, read before the presence is written, because the agent's own row is kept or
+    // reset by comparing the report with the stored presence.
+    let stored = stored_presence(db, lead.session_key(), report.turn.as_ref(), None)?;
+    let generation = stored.as_ref().map(|stored| stored.generation.clone());
+    let check = (steps.check)(tx, stored)?;
+    // A stored presence whose process is proven dead ends now, and no longer shows. A report
+    // of its own generation, as from a helper that outlived the process, is refused; another
+    // generation takes the session over at once.
+    if check.dead
+        && let Some(generation) = generation
+    {
         store_ended(tx, lead.run_id(), lead.session_key(), &generation, false)?;
         if generation == report.generation {
             return Ok(Err(Error::StaleRevision));
         }
     }
-    // Whether the queue showed the presence, whether the report carries the stored proof and
-    // whether it binds a permission prompt, read after the end above and before the presence
-    // is written, because the agent's own row is kept or reset by comparing the report with
-    // the stored presence.
-    let check = (steps.check)(tx, ())?;
-    let (was_connected, binds, proven) =
-        (check.connected, check.binds_permission, check.proof_matches);
+    let (was_connected, binds, proven) = (
+        check.connected && !check.dead,
+        check.binds_permission,
+        check.proof_matches,
+    );
     let db = &**tx;
     let turn = report.turn.as_ref().map(|value| value.as_str());
     let step = report.step.map(|value| value as i64);
@@ -545,7 +604,7 @@ fn record_event(
     // The agent runs this hook as a command from the running session, and a hook that fails
     // is not sent again, so the event shows the session present and is accepted until the
     // presence counts as gone.
-    if presence_now(tx, &lead)?.is_none() {
+    if presence_now(tx, &lead, false)?.is_none() {
         return Err(Error::Unavailable);
     }
     // A message the agent began or finished displaying shows in the session's history.
@@ -567,14 +626,10 @@ fn record_permission(
 ) -> Result<(), Error> {
     ensure_lead(tx, &lead)?;
     let key = lead.session_key().as_str();
-    let Some((live, active)) = presence_now(tx, &lead)? else {
+    let Some(presence) = presence_now(tx, &lead, true)? else {
         return Err(Error::Unavailable);
     };
-    if !live {
-        let presence = PermissionPresence {
-            live,
-            running_turn: active,
-        };
+    if !presence.live {
         if let PermissionChange::Unbound = write(tx, presence)? {
             set_permission_pending(tx, key, true)?;
             record_session_state(tx, key, Some("blocked"), true)?;
@@ -582,12 +637,8 @@ fn record_permission(
         }
         return Ok(());
     }
-    let Some(active) = active else {
+    let Some(active) = presence.running_turn.clone() else {
         return Err(Error::Unavailable);
-    };
-    let presence = PermissionPresence {
-        live,
-        running_turn: Some(active.clone()),
     };
     if let PermissionChange::Bound = write(tx, presence)? {
         set_permission_pending(tx, key, true)?;
@@ -600,20 +651,32 @@ fn record_permission(
     Ok(())
 }
 
-/// Whether `lead`'s presence that is not gone is live, and the turn it runs while the session
-/// is working or blocked; `None` when it is gone or was never stored.
+/// Whether `lead`'s presence that is not gone is live, the turn it runs while the session is
+/// working or blocked and the step it last reported, and, with `turn_end`, whether that turn
+/// already ended; `None` when it is gone or was never stored.
 fn presence_now(
     db: &Connection,
     lead: &LeadTarget,
-) -> Result<Option<(bool, Option<String>)>, Error> {
+    turn_end: bool,
+) -> Result<Option<PermissionPresence>, Error> {
     Ok(db
         .query_row(
             "SELECT reviewq_presence_live(p.seen_at_ms),
-               CASE WHEN s.state IN ('working','blocked') THEN p.turn_id END
+               CASE WHEN s.state IN ('working','blocked') THEN p.turn_id END, p.turn_step,
+               CASE WHEN ?2 AND s.state IN ('working','blocked') THEN EXISTS(SELECT 1
+                 FROM session_turns t WHERE t.session_key=p.session_key AND t.turn_id=p.turn_id)
+               END
              FROM session_presence p JOIN sessions s USING(session_key)
              WHERE p.session_key=?1 AND NOT reviewq_presence_gone(p.seen_at_ms)",
-            [lead.session_key().as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            params![lead.session_key().as_str(), turn_end],
+            |row| {
+                Ok(PermissionPresence {
+                    live: row.get(0)?,
+                    running_turn: row.get(1)?,
+                    turn_step: row.get(2)?,
+                    running_turn_ended: row.get::<_, Option<bool>>(3)?.unwrap_or(false),
+                })
+            },
         )
         .optional()?)
 }

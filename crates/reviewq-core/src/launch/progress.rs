@@ -75,7 +75,7 @@ impl LaunchProgress {
 }
 
 #[derive(Clone, Copy)]
-pub enum NativeLaunchResult {
+pub enum LaunchOutcome {
     Confirmed,
     Rejected,
     Uncertain,
@@ -129,14 +129,14 @@ pub(super) async fn run_launch(
 async fn record(
     store: &dyn LaunchStore,
     id: DeliveryId,
-    result: NativeLaunchResult,
+    result: LaunchOutcome,
 ) -> Result<Option<Snapshot<LaunchReceipt>>, Error> {
     let result = match result {
-        NativeLaunchResult::NotStarted if store.withdraw_launch(id.clone()).await? => {
+        LaunchOutcome::NotStarted if store.withdraw_launch(id.clone()).await? => {
             return Ok(None);
         }
         // An attempt that holds a native ID may have started after all.
-        NativeLaunchResult::NotStarted => NativeLaunchResult::Uncertain,
+        LaunchOutcome::NotStarted => LaunchOutcome::Uncertain,
         result => result,
     };
     store.finish_launch(id, result).await.map(Some)

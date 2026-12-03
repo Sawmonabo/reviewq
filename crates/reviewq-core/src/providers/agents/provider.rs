@@ -12,22 +12,20 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::Result;
-use crate::launch::{
-    LaunchCheck, LaunchCheckResult, LaunchInput, LaunchProgress, NativeLaunchResult,
-};
+use crate::launch::{LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress};
 use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
 use crate::providers::agents::routes::{HeaderMap, Route};
+use crate::providers::agents::services::{AgentStore, Presence};
 use crate::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
 use crate::sessions::{
-    DeliveryObservation, DispatchGuard, EndingPresence, HostActivity, MessageBody,
-    ObservedAgentQuestion, QuestionAccess, QuestionAnswer, QuestionForm, ReportRef,
-    SessionMetadata,
+    DeliveryObservation, DispatchGuard, MessageBody, ObservedAgentQuestion, PresenceGeneration,
+    QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionActivity, SessionMetadata,
 };
 use crate::settings::NativeSkill;
 use crate::transcripts::{FilePosition, TranscriptSession};
@@ -167,11 +165,7 @@ pub trait AgentLauncher: Send + Sync {
     fn skill_prompt(&self, skill: &str, args: Option<&str>) -> String;
 
     /// Starts a session, checking `progress` at each step that cannot be undone.
-    fn launch(
-        &self,
-        input: LaunchInput,
-        progress: LaunchProgress,
-    ) -> BoxFuture<'_, NativeLaunchResult>;
+    fn launch(&self, input: LaunchInput, progress: LaunchProgress) -> BoxFuture<'_, LaunchOutcome>;
 
     /// What the agent's own record shows of an attempt whose outcome ReviewQ does not know.
     fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult>>;
@@ -285,11 +279,16 @@ pub trait RequestProof: Send + Sync {
     ) -> BoxFuture<'a, Result<()>>;
 }
 
-/// The presences an agent's plugin reported that are to end now.
+/// The end of presences an agent's plugin reported whose process died.
 pub trait HostExpiry: Send + Sync {
-    /// Each presence that went silent or whose trusted process is proven dead, read on the
-    /// tick's one read of the store; core ends them all in one write.
-    fn ending(&self, db: &Connection) -> Result<Vec<EndingPresence>>;
+    /// Ends, through `presence`, each of `not_gone` whose trusted process is proven dead, as the
+    /// agent's own rows in `store` name it. Core ended the presences gone by silence first.
+    fn end_dead_hosts<'a>(
+        &'a self,
+        not_gone: Vec<PresenceGeneration>,
+        store: &'a AgentStore,
+        presence: &'a dyn Presence,
+    ) -> BoxFuture<'a, Result<()>>;
 }
 
 /// What the agent proves of one session: who it is, where its transcript is, and what it is
@@ -298,7 +297,7 @@ pub trait HostExpiry: Send + Sync {
 pub struct SessionProof {
     pub binding: AgentBinding,
     pub source: Option<AbsolutePath>,
-    pub activity: Option<HostActivity>,
+    pub activity: Option<SessionActivity>,
     pub metadata: SessionMetadata,
 }
 
@@ -448,7 +447,7 @@ pub struct DiscoveredChildren {
 
 /// What one attention poll found in a session.
 pub struct Attention {
-    pub activity: Option<HostActivity>,
+    pub activity: Option<SessionActivity>,
     pub metadata: SessionMetadata,
     pub children: Option<DiscoveredChildren>,
     /// Writes the agent's own record of the poll, such as the failed turn it reported, in the

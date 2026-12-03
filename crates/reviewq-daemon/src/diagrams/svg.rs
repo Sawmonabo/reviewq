@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
 const SVG: &str = "http://www.w3.org/2000/svg";
+/// The saved drawing's root ID. `SAVED_DIAGRAM_ID` in
+/// web/src/components/markdown/saved-diagram.ts is the browser's twin.
 const ID: &str = "reviewq-saved-drawing";
 
 pub(super) fn valid(source: &str) -> bool {

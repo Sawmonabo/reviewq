@@ -15,15 +15,14 @@ use sha2::{Digest, Sha256};
 
 use super::{Notifications, Observation, publish, record_notification};
 use crate::actor::Actor;
+use crate::providers::agents::capabilities::Metadata;
 use crate::providers::agents::identity::SessionTarget;
 use crate::providers::agents::provider::Attention;
 use crate::sessions::SessionMetadata;
 use crate::sessions::identity::HostProvider;
 use crate::sessions::questions::remember_async;
 use crate::sessions::recovery::observe_failure;
-use crate::sessions::session_state::{
-    MetadataUpdate, activity_columns, record_metadata, record_session_state,
-};
+use crate::sessions::session_state::{activity_columns, record_metadata, record_session_state};
 use crate::sessions::subagents::record_discovered_subagents;
 use crate::sqlite::notifications::native::tracked;
 use crate::transcripts::{TranscriptSession, session};
@@ -175,7 +174,7 @@ fn record(
         db,
         target.session_key().as_str(),
         &observed.metadata,
-        MetadataUpdate::Full,
+        Metadata::Full,
     )?;
     let children = match observed.children {
         Some(page) => record_discovered_subagents(db, &session, page)?,

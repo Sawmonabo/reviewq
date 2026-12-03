@@ -6,10 +6,12 @@ use std::io;
 use std::sync::Arc;
 
 use http::request::Parts;
-use reviewq_core::Error;
 use reviewq_core::actor::Actor;
+use reviewq_core::providers::agents::capabilities::ToolTransport;
 use reviewq_core::providers::agents::provider::CallerClaim;
+use reviewq_core::providers::agents::registry::RegisteredAgent;
 use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::{Core, Error};
 use reviewq_protocol::tools::managing::MAX_MANAGEMENT_RESULT_BYTES;
 use reviewq_protocol::tools::{self, MAX_TOOL_RESULT_BYTES, TOOLS, ToolGroup, ToolNames};
 use rmcp::model::{
@@ -40,9 +42,9 @@ impl Server {
     }
 
     /// Runs one tool call. A reviewing tool binds its caller from the request's `_meta`. A
-    /// name the server does not list gets Codex's sentence asking for the current tools, which
-    /// a Codex session still holding an older tool list needs after an update. A managing
-    /// tool's text, measured once, is sent as it is.
+    /// name the server does not list gets the sentence asking for the current tools of the
+    /// agent that reaches its tools here, which a session still holding an older tool list
+    /// needs after an update. A managing tool's text, measured once, is sent as it is.
     async fn call(
         &self,
         request: CallToolRequestParams,
@@ -56,16 +58,9 @@ impl Server {
             return self.review(tool, meta, input).await;
         }
         let Some(tool) = tool.filter(|tool| tool.group() == ToolGroup::Managing) else {
-            let codex = self
-                .dispatcher
-                .core()
-                .providers()?
-                .agents()
-                .get(HostProvider::Codex)?
-                .provider
-                .descriptor();
+            let agent = mcp_agent(self.dispatcher.core())?.provider.descriptor();
             return Ok(CallToolResult::error(vec![ContentBlock::text(
-                codex.texts.outdated_tool_reply,
+                agent.texts.outdated_tool_reply,
             )]));
         };
         let text = managing::call(self.dispatcher.services()?, actor, tool, input, until).await?;
@@ -74,13 +69,14 @@ impl Server {
         )]))
     }
 
-    /// Runs one reviewing tool call from Codex through the handler the Claude routes use and
-    /// returns its result as JSON text. Codex reads the caller from `meta`.
+    /// Runs one reviewing tool call from the agent that reaches its tools here, through the
+    /// handler the Claude routes use, and returns its result as JSON text. The agent reads the
+    /// caller from `meta`.
     ///
-    /// Fails as Codex's reader does when `_meta` names no thread or no call (`Forbidden`) or
-    /// holds a malformed thread or turn ID (`InvalidRequest`), and with `PayloadTooLarge` for a
-    /// result text above `MAX_TOOL_RESULT_BYTES`, the limit the Claude bridge applies too.
-    /// Otherwise fails as the handler does.
+    /// Fails as the agent's reader does (Codex's: `Forbidden` when `_meta` names no thread or
+    /// no call, `InvalidRequest` for a malformed thread or turn ID), and with
+    /// `PayloadTooLarge` for a result text above `MAX_TOOL_RESULT_BYTES`, the limit the Claude
+    /// bridge applies too. Otherwise fails as the handler does.
     async fn review(
         &self,
         tool: tools::Tool,
@@ -88,24 +84,30 @@ impl Server {
         input: JsonObject,
     ) -> Result<CallToolResult, Error> {
         let core = self.dispatcher.core();
-        let caller = core
-            .providers()?
-            .agents()
-            .get(HostProvider::Codex)?
+        let agent = mcp_agent(core)?;
+        let provider = agent
+            .provider
+            .descriptor()
+            .id
+            .parse::<HostProvider>()
+            .map_err(|_| Error::Internal)?;
+        let caller = agent
             .provider
             .sessions()
             .read_caller(CallerClaim::Mcp(meta.0.0))?;
-        let result = reviewing::call(
-            core,
-            &self.dispatcher.prepared()?.validators,
-            HostProvider::Codex,
-            caller,
-            tool,
-            &Value::Object(input),
-        )
-        .await?;
+        let result = reviewing::call(core, provider, caller, tool, &Value::Object(input)).await?;
         reviewing_result(&result)
     }
+}
+
+/// The agent whose tools reach ReviewQ through this server: the first in list order that
+/// declares it. `InvalidRequest` when none does, as for an agent the registry does not hold.
+fn mcp_agent(core: &Core) -> Result<&RegisteredAgent, Error> {
+    core.providers()?
+        .agents()
+        .with(|capabilities| capabilities.tools_reached_by == ToolTransport::Mcp)
+        .next()
+        .ok_or(Error::InvalidRequest)
 }
 
 impl ServerHandler for Server {
@@ -123,17 +125,17 @@ impl ServerHandler for Server {
         if request.is_some_and(|page| page.cursor.is_some()) {
             return Err(ErrorData::invalid_params("Invalid tool cursor.", None));
         }
-        let prepared = self
+        let tools = self
             .dispatcher
-            .prepared()
+            .tools()
             .map_err(|error| ErrorData::internal_error(tool_error_text(error), None))?;
-        Ok(ListToolsResult::with_all_items(prepared.tools.to_vec()))
+        Ok(ListToolsResult::with_all_items(tools.to_vec()))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        let prepared = self.dispatcher.prepared().ok()?;
-        prepared
-            .tools
+        self.dispatcher
+            .tools()
+            .ok()?
             .iter()
             .find(|tool| tool.name == name)
             .cloned()

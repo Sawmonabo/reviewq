@@ -19,7 +19,7 @@ use super::{Blocked, LaunchQueue, LaunchQueueState, LaunchStore, SLOTS, WaitCaus
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::launch::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
-use crate::launch::progress::{LaunchProgress, LaunchStart, NativeLaunchResult};
+use crate::launch::progress::{LaunchOutcome, LaunchProgress, LaunchStart};
 use crate::launch::{Invocation, LaunchCheck, LaunchCheckResult, LaunchInput};
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::provider::{
@@ -72,9 +72,9 @@ impl LaunchStore for Store {
     fn finish_launch(
         &self,
         id: DeliveryId,
-        state: NativeLaunchResult,
+        state: LaunchOutcome,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
-        assert!(matches!(state, NativeLaunchResult::Confirmed));
+        assert!(matches!(state, LaunchOutcome::Confirmed));
         Box::pin(async move {
             Ok(Snapshot {
                 value: LaunchReceipt {
@@ -244,13 +244,13 @@ impl AgentLauncher for Host {
         unreachable!()
     }
 
-    fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
+    fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, LaunchOutcome> {
         Box::pin(async move {
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
             tokio::time::sleep(TAKES).await;
             self.running.fetch_sub(1, Ordering::SeqCst);
-            NativeLaunchResult::Confirmed
+            LaunchOutcome::Confirmed
         })
     }
 }

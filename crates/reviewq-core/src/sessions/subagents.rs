@@ -10,15 +10,14 @@ use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
+use crate::providers::agents::capabilities::Metadata;
 use crate::providers::agents::identity::AgentBinding;
 use crate::providers::agents::provider::DiscoveredChildren;
 use crate::queue;
 use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::{bytes, ensure_lead};
-use crate::sessions::session_state::{
-    MetadataUpdate, activity_columns, record_metadata, session_facts,
-};
+use crate::sessions::session_state::{activity_columns, record_metadata, session_facts};
 use crate::sqlite::hosts::children::child_session_key;
 use crate::transcripts::TranscriptSession;
 
@@ -31,7 +30,7 @@ pub struct ProvenSubagent {
     pub binding: AgentBinding,
     pub parent: Option<AgentSessionId>,
     pub source: AbsolutePath,
-    pub activity: super::HostActivity,
+    pub activity: super::SessionActivity,
     pub metadata: super::SessionMetadata,
 }
 
@@ -84,7 +83,7 @@ pub(crate) fn record_discovered_subagents(
             )
             .optional()?;
         if let Some(key) = bound {
-            record_metadata(db, &key, &child.metadata, MetadataUpdate::Partial)?;
+            record_metadata(db, &key, &child.metadata, Metadata::Partial)?;
             updates.push(parse(&key)?);
         }
     }
@@ -171,7 +170,7 @@ pub(in crate::sessions) fn record_reported_subagent(
         params![bound, child.generation, sequence],
     )?;
     let metadata_changed =
-        accepted != 0 && record_metadata(db, &bound, &child.metadata, MetadataUpdate::Partial)?;
+        accepted != 0 && record_metadata(db, &bound, &child.metadata, Metadata::Partial)?;
     if changed != 0 {
         queue::advance(db)?;
     }

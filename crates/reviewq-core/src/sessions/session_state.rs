@@ -5,6 +5,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::Error;
+use crate::providers::agents::capabilities::Metadata;
 use crate::reports::passes::{lead_started, mark_started};
 use crate::sessions::identity::HostProvider;
 
@@ -19,7 +20,7 @@ pub struct SessionMetadata {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HostActivity {
+pub struct SessionActivity {
     pub phase: SessionState,
     pub has_questions: bool,
 }
@@ -30,11 +31,6 @@ pub enum SessionState {
     Working,
     Blocked,
     Failed,
-}
-
-pub(crate) enum MetadataUpdate {
-    Full,
-    Partial,
 }
 
 /// What a lead's change of state means for its run's open pass.
@@ -129,7 +125,7 @@ pub(crate) fn pass_event(previous: Option<&str>, next: Option<&str>) -> Option<P
 }
 
 /// The stored state and questions flag of an observed activity, or none.
-pub(crate) fn activity_columns(activity: Option<HostActivity>) -> (Option<&'static str>, bool) {
+pub(crate) fn activity_columns(activity: Option<SessionActivity>) -> (Option<&'static str>, bool) {
     let Some(value) = activity else {
         return (None, false);
     };
@@ -170,7 +166,7 @@ pub(crate) fn record_metadata(
     db: &Connection,
     session: &str,
     value: &SessionMetadata,
-    update: MetadataUpdate,
+    update: Metadata,
 ) -> Result<bool, Error> {
     let observed = (
         value.name.as_deref(),
@@ -203,7 +199,7 @@ pub(crate) fn record_metadata(
             observed.2,
             observed.3,
             observed.4,
-            matches!(update, MetadataUpdate::Full) && *value != SessionMetadata::default()
+            matches!(update, Metadata::Full) && *value != SessionMetadata::default()
         ],
     )?;
     Ok(changed != 0)

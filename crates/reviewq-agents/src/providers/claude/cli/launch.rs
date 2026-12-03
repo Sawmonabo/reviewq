@@ -5,8 +5,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchLocator, LaunchProgress,
-    NativeLaunchResult,
+    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchLocator, LaunchOutcome,
+    LaunchProgress,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
@@ -85,17 +85,13 @@ impl AgentLauncher for Cli {
         }
     }
 
-    fn launch(
-        &self,
-        input: LaunchInput,
-        progress: LaunchProgress,
-    ) -> BoxFuture<'_, NativeLaunchResult> {
+    fn launch(&self, input: LaunchInput, progress: LaunchProgress) -> BoxFuture<'_, LaunchOutcome> {
         Box::pin(async move {
             // Nothing is started before the spawn: a busy ReviewQ leaves the launch to be
             // started again, and any other refusal ends it.
             let unstarted = |error| match error {
-                Error::Busy => NativeLaunchResult::NotStarted,
-                _ => NativeLaunchResult::Rejected,
+                Error::Busy => LaunchOutcome::NotStarted,
+                _ => LaunchOutcome::Rejected,
             };
             if let Err(error) = self.launch_ready(&input, &progress).await {
                 return unstarted(error);
@@ -127,7 +123,7 @@ impl AgentLauncher for Cli {
                 return unstarted(error);
             }
             let Ok(mut child) = command.spawn() else {
-                return NativeLaunchResult::Rejected;
+                return LaunchOutcome::Rejected;
             };
             let acknowledgement = if let Some(out) = child.stdout.take() {
                 tokio::time::timeout(Duration::from_secs(10), async {
@@ -155,10 +151,10 @@ impl AgentLauncher for Cli {
             };
             if let Some(job) = acknowledged {
                 let Ok(saved) = self.saved_locator(&name, Some(job)) else {
-                    return NativeLaunchResult::Uncertain;
+                    return LaunchOutcome::Uncertain;
                 };
                 if progress.record_locator(saved).await.is_err() {
-                    return NativeLaunchResult::Uncertain;
+                    return LaunchOutcome::Uncertain;
                 }
             }
             let mut observed_job = None;
@@ -174,24 +170,24 @@ impl AgentLauncher for Cli {
                         observed_job = Some(found);
                         break;
                     }
-                    Err(Error::Conflict) => return NativeLaunchResult::Uncertain,
+                    Err(Error::Conflict) => return LaunchOutcome::Uncertain,
                     _ => {}
                 }
             }
             let Some((proof, job)) = observed_job else {
-                return NativeLaunchResult::Uncertain;
+                return LaunchOutcome::Uncertain;
             };
             if progress
                 .record_observed_native(proof.clone(), Some(job))
                 .await
                 .is_err()
             {
-                return NativeLaunchResult::Uncertain;
+                return LaunchOutcome::Uncertain;
             }
             if progress.register(proof, None).await.is_ok() && acknowledged.is_some() {
-                NativeLaunchResult::Confirmed
+                LaunchOutcome::Confirmed
             } else {
-                NativeLaunchResult::Uncertain
+                LaunchOutcome::Uncertain
             }
         })
     }

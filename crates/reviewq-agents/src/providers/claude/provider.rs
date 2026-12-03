@@ -18,7 +18,7 @@ use reviewq_core::providers::agents::transcript::TranscriptFormat;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{
-    ClaudeContext, HostActivity, MessageBody, ProvenSubagent, SessionMetadata, run_lead,
+    ClaudeContext, MessageBody, ProvenSubagent, SessionActivity, SessionMetadata, run_lead,
 };
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::api::sessions::TerminalHandoff;
@@ -267,7 +267,7 @@ pub(crate) struct ClaudeChild {
     pub(crate) id: AgentSessionId,
     pub(crate) parent: Option<AgentSessionId>,
     pub(crate) cwd: AbsolutePath,
-    pub(crate) activity: HostActivity,
+    pub(crate) activity: SessionActivity,
     pub(crate) metadata: SessionMetadata,
 }
 

@@ -18,7 +18,7 @@ use reviewq_protocol::tools::reviewing::results::SubmitReceipt as SubmitReply;
 use reviewq_utils::fs::AbsolutePath;
 use sha2::{Digest, Sha256};
 
-use super::{SHA, activity, call, fields, file_notes, lead, lead_idle, open, run, short};
+use super::{SHA, activity, call, fields, file_notes, lead, lead_idle, open, presence, run, short};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
@@ -170,6 +170,7 @@ fn publish_is_conditional() {
         // The idle lead has not started the delivered batch, so the run does not settle yet.
         select_thread(&store, receipt.as_str()).await;
         assert_eq!(lead_idle(&store).await, [false]);
+        presence::restarted_presence(&store).await;
         let selected = closing(&store, "finish-thread").await;
         let kind = selected.snapshot.pass.as_ref().map(|pass| pass.kind);
         assert_eq!(kind, Some(PassKind::SelectedThreads));

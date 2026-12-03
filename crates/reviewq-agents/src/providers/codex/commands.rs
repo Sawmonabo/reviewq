@@ -35,7 +35,7 @@ pub(crate) const LINK: AgentCommand = AgentCommand {
     // The command line requires the target.
     run: |input| {
         Box::pin(async move {
-            let target = text(&input.args, "target")?.unwrap_or_default();
+            let target = text(&input.args, "target").unwrap_or_default();
             link(&*input.daemon, target).await
         })
     },

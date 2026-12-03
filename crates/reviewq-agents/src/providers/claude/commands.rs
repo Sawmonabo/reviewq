@@ -84,8 +84,8 @@ pub(crate) const REGISTER: AgentCommand = AgentCommand {
         Box::pin(async move {
             register(
                 &*input.daemon,
-                text(&input.args, "session_id")?.unwrap_or_default(),
-                text(&input.args, "target")?,
+                text(&input.args, "session_id").unwrap_or_default(),
+                text(&input.args, "target"),
                 input.args.flag("proof_stdin"),
                 input.args.one("transcript").map(PathBuf::from),
             )

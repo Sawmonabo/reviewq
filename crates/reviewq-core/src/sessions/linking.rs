@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::actor::{Actor, ActorScope};
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::capabilities::Metadata;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
 use crate::providers::agents::provider::SessionProof;
 use crate::providers::git_hosting::provider::ReviewListing;
@@ -24,8 +25,8 @@ use crate::rows::{parse, parsed, path, text};
 use crate::sessions::Sessions;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::session_state::{
-    HostActivity, MetadataUpdate, SessionMetadata, activity_columns, record_metadata,
-    record_session_state, session_facts,
+    SessionActivity, SessionMetadata, activity_columns, record_metadata, record_session_state,
+    session_facts,
 };
 use crate::{Core, Error};
 
@@ -40,8 +41,10 @@ pub struct RegisterLead {
     pub session_key: SessionKey,
     pub cwd: AbsolutePath,
     pub native_source: Option<AbsolutePath>,
-    pub activity: Option<HostActivity>,
+    pub activity: Option<SessionActivity>,
     pub metadata: SessionMetadata,
+    /// How much of `metadata` the session's agent tells, as its capabilities declare.
+    pub metadata_told: Metadata,
 }
 
 /// The session a host hook names: the stop gate and the read-back after compaction. A hook
@@ -318,6 +321,7 @@ async fn register_proven(
         .provider()
         .session_key(identity.native_id())
         .map_err(|_| Error::InvalidRequest)?;
+    let metadata_told = metadata_told(core, identity.provider())?;
     core.sessions()
         .register_lead(
             Actor::agent_session(identity.clone()),
@@ -332,9 +336,23 @@ async fn register_proven(
                 native_source: proof.source,
                 activity: proof.activity,
                 metadata: proof.metadata,
+                metadata_told,
             },
         )
         .await
+}
+
+/// How much of a session's metadata the agent `provider` tells, as its capabilities declare.
+/// Every listed agent is registered, an absent one with its own descriptor.
+pub(crate) fn metadata_told(core: &Core, provider: HostProvider) -> Result<Metadata, Error> {
+    Ok(core
+        .providers()?
+        .agents()
+        .get(provider)?
+        .provider
+        .descriptor()
+        .capabilities
+        .metadata)
 }
 
 /// Links either provider using its independently verified native identity, to the review the
@@ -383,10 +401,6 @@ pub(crate) fn register(
     }
 
     let native = binding.identity();
-    let metadata_update = match native.provider() {
-        HostProvider::Codex => MetadataUpdate::Full,
-        HostProvider::Claude => MetadataUpdate::Partial,
-    };
     if let Some(target) = lead_for_agent_session(tx, native)? {
         if target.binding() != &binding
             || queue::identity(tx, target.review_id())? != input.review.identity
@@ -403,7 +417,7 @@ pub(crate) fn register(
             tx,
             target.session_key().as_str(),
             &input.metadata,
-            metadata_update,
+            input.metadata_told,
         )?;
         if metadata_changed {
             crate::events::record(
@@ -469,7 +483,7 @@ pub(crate) fn register(
         tx,
         input.session_key.as_str(),
         &input.metadata,
-        metadata_update,
+        input.metadata_told,
     )?;
     queue::advance(tx)?;
     crate::events::record(

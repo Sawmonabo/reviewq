@@ -1,6 +1,7 @@
 //! What every agent's hidden commands share: reading the hook or plugin input within a limit,
 //! forwarding a hook to ReviewQ, and reading ReviewQ's answer to it.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::time::Duration;
 
@@ -84,16 +85,9 @@ pub(crate) async fn forward(
 }
 
 /// The value of the text argument `name`, when it was given. The command line reads a
-/// positional argument or a flag's value as text, so only a value that is not one fails.
-pub(crate) fn text(args: &CommandArgs, name: &str) -> Result<Option<String>, Failure> {
-    args.one(name)
-        .map(|value| {
-            value
-                .to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("The argument {name} is not text.").into())
-        })
-        .transpose()
+/// positional argument or a flag's value as text.
+pub(crate) fn text(args: &CommandArgs, name: &str) -> Option<String> {
+    args.one(name).and_then(OsStr::to_str).map(str::to_owned)
 }
 
 /// Reads all of stdin, refusing more than `limit` bytes.

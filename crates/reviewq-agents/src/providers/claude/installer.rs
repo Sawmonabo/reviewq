@@ -622,6 +622,7 @@ async fn check_release(marketplace: &Path) -> Result<(), InstallFailure> {
     let executable = std::path::absolute(executable)?;
     let config = tempfile::Builder::new()
         .prefix("reviewq-claude-validate.")
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let verify = async |args: &[&std::ffi::OsStr]| -> Result<String, InstallFailure> {
         let mut command = Command::new(&executable);
