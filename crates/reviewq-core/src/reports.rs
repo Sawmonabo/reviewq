@@ -67,7 +67,7 @@ pub(crate) mod publishing;
 mod quotes;
 pub(crate) mod record_rows;
 pub(crate) mod records;
-pub(crate) mod refusals;
+pub mod refusals;
 pub mod reminder;
 mod revision;
 pub mod rules;

@@ -2,6 +2,7 @@
 //! every built agent.
 
 pub mod capabilities;
+pub mod commands;
 pub mod descriptor;
 pub mod identity;
 pub mod provider;

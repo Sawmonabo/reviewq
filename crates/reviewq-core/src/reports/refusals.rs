@@ -11,6 +11,13 @@ use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::reports::rules::may_call;
 use crate::sessions::identity::HostProvider;
 
+/// Claude Code's refusal of a reviewing call from a conversation tied to no review; `{tool}`
+/// stands for the tool's name. Claude Code's descriptor carries it as its `not_linked` text.
+pub const CLAUDE_NOT_LINKED: &str = "This conversation is not linked to a ReviewQ review, so ReviewQ did nothing with this call. Ask the user to link it by running /reviewq <merge request or ticket> in this conversation, then call {tool} again.";
+/// Codex's refusal of a reviewing call from a conversation tied to no review; `{tool}` stands
+/// for the tool's name. Codex's descriptor carries it as its `not_linked` text.
+pub const CODEX_NOT_LINKED: &str = "ReviewQ cannot tie this conversation to a review: it is not linked to one, and it is not a subagent of a linked lead that ReviewQ knows, so ReviewQ did nothing with this call. If this is the lead's conversation, ask the user to link it by running $reviewq <merge request or ticket> in it, then call {tool} again. If you are a subagent, report what you found to the lead agent instead.";
+
 /// The caller `lookup` finds on `db`, when it may call `tool`. One check comes first: whether
 /// the call comes from a subagent of a linked review, which is `find` succeeding with a child.
 /// A lead-only tool called from such a subagent is refused with the subagent sentence; a caller
@@ -48,13 +55,9 @@ pub(super) fn root(message: &str) -> Error {
 /// What a caller tied to no review does next, with the link command the user types in that
 /// agent.
 fn not_linked(provider: HostProvider, tool: Tool) -> String {
-    let tool = tool.as_str();
-    match provider {
-        HostProvider::Claude => format!(
-            "This conversation is not linked to a ReviewQ review, so ReviewQ did nothing with this call. Ask the user to link it by running /reviewq <merge request or ticket> in this conversation, then call {tool} again."
-        ),
-        HostProvider::Codex => format!(
-            "ReviewQ cannot tie this conversation to a review: it is not linked to one, and it is not a subagent of a linked lead that ReviewQ knows, so ReviewQ did nothing with this call. If this is the lead's conversation, ask the user to link it by running $reviewq <merge request or ticket> in it, then call {tool} again. If you are a subagent, report what you found to the lead agent instead."
-        ),
-    }
+    let sentence = match provider {
+        HostProvider::Claude => CLAUDE_NOT_LINKED,
+        HostProvider::Codex => CODEX_NOT_LINKED,
+    };
+    sentence.replace("{tool}", tool.as_str())
 }

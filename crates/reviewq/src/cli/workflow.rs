@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use reqwest::{Client, StatusCode};
-use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey};
+use reviewq_agents::providers::AGENT_PROVIDERS;
+use reviewq_core::providers::agents::commands::TerminalClaim;
+use reviewq_protocol::ids::{ResourceId, SessionKey};
 use reviewq_protocol::reply::Success;
 use reviewq_transport::ServiceEndpoint;
 use rustix::fs::{Mode, OFlags};
@@ -26,7 +28,7 @@ pub(super) struct Context {
     client: Client,
     endpoint: ServiceEndpoint,
     pub session: SessionKey,
-    pub call: Option<ResourceId>,
+    pub call: ResourceId,
 }
 
 pub(super) enum ReplyError {
@@ -35,25 +37,10 @@ pub(super) enum ReplyError {
 }
 
 impl Context {
-    pub(super) async fn connect(
-        profile: Option<PathBuf>,
-        scope: Profile,
-        needs_call: bool,
-    ) -> Result<Self, Failure> {
-        let thread: AgentSessionId = std::env::var("CODEX_THREAD_ID")
-            .ok()
-            .and_then(|id| id.parse().ok())
-            .ok_or("Run this command from the registered Codex conversation.")?;
-        let call = if needs_call {
-            Some(
-                std::env::var("CODEX_TOOL_CALL_ID")
-                    .ok()
-                    .and_then(|id| ResourceId::new(&id).ok())
-                    .ok_or("Run this command inside the original Codex tool call.")?,
-            )
-        } else {
-            None
-        };
+    /// Connects to the active service as the registered lead of the agent session this
+    /// process runs in, which the first agent that finds its session names.
+    pub(super) async fn connect(profile: Option<PathBuf>, scope: Profile) -> Result<Self, Failure> {
+        let claim = current_session()?;
         if scope
             .runtime_root
             .as_ref()
@@ -70,18 +57,16 @@ impl Context {
             return Err("The active service does not match the requested isolated port.".into());
         }
         let client = native_client::client()?;
-        let body = serde_json::to_vec(
-            &serde_json::json!({"protocolVersion":1,"threadId":thread.as_str()}),
-        )?;
+        let body = serde_json::to_vec(&claim.body)?;
         let registered = native_client::bridge(
             &client,
             &endpoint,
-            "/api/v1/native/codex/registration",
+            &format!("/api/v1{}", claim.registration_route),
             body,
         )
         .await?;
         if !registered.status().is_success() {
-            return Err("This Codex conversation has no verified ReviewQ lead. Use reviewq link with the review target.".into());
+            return Err(claim.unregistered.into());
         }
         let body = native_client::bounded(registered, 8192).await?;
         #[derive(serde::Deserialize)]
@@ -96,7 +81,7 @@ impl Context {
             client,
             endpoint,
             session,
-            call,
+            call: claim.call,
         })
     }
 
@@ -119,12 +104,6 @@ impl Context {
             .map(|result| result.data)
             .map_err(|_| ReplyError::ReplyLost)
     }
-
-    pub(super) fn call(&self) -> Result<ResourceId, Failure> {
-        self.call
-            .clone()
-            .ok_or_else(|| "Missing original native call identity.".into())
-    }
 }
 
 impl ReplyError {
@@ -134,6 +113,24 @@ impl ReplyError {
             Self::ReplyLost => format!("ReviewQ could not confirm {operation} for lead {}. Read the saved state before retrying.", session.as_str()).into(),
         }
     }
+}
+
+/// The session the first agent in list order finds this process running in. When none does,
+/// the sentence of the first agent that looked.
+fn current_session() -> Result<TerminalClaim, &'static str> {
+    let mut refusal = None;
+    for read in AGENT_PROVIDERS
+        .iter()
+        .filter_map(|agent| agent.current_session)
+    {
+        match read() {
+            Ok(claim) => return Ok(claim),
+            Err(sentence) => {
+                refusal.get_or_insert(sentence);
+            }
+        }
+    }
+    Err(refusal.unwrap_or("Run this command from an agent's conversation."))
 }
 
 pub(super) fn regular_file(path: &Path) -> Result<File, Failure> {

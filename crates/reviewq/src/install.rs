@@ -1,6 +1,9 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
+use reviewq_agents::providers::codex::commands::HOOKS_PENDING;
+use reviewq_agents::providers::codex::descriptor::DESCRIPTOR as CODEX;
 use reviewq_core::Core;
 use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_platform::desktop::windows::WindowsDesktop;
@@ -446,9 +449,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         runtime_settings::config_path(&paths.profile, false).display(),
     );
     if next.skill.is_none() {
-        println!(
-            "Codex unavailable. Set codexCommand in runtime.json and retry install to enable its skill."
-        );
+        println!("{}", CODEX.texts.install_unavailable);
     }
     let hooks_installed = match (next.skill.is_some(), codex_hooks) {
         (has_codex, Ok(codex_hook::Reconciled::Done)) => has_codex,
@@ -497,7 +498,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
             // Codex lists none of the entries just written when it will not run them.
             Ok(HookApproval::NotListed | HookApproval::Unsupported) | Err(_) => {
                 if native_client::codex_stop_hook_unreported(&endpoint).await {
-                    println!("{}", native_client::CODEX_HOOKS_PENDING);
+                    println!("{HOOKS_PENDING}");
                 }
             }
         }
@@ -508,7 +509,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
         );
     }
     if next.claude.is_none() {
-        println!("Claude Code unavailable. Set claudeCommand in runtime.json and retry install.");
+        println!("{}", CLAUDE.texts.install_unavailable);
     } else {
         println!("Use /reload-plugins in open Claude Code sessions to load this release.");
     }

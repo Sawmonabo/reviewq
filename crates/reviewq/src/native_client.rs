@@ -3,11 +3,15 @@ use std::time::Duration;
 
 use reqwest::Client;
 use reviewq_agents::commands::read_input;
-use reviewq_core::sessions::identity::HostProvider;
+use reviewq_agents::link::{HooksNotice, Linked, link_result, link_text};
+use reviewq_agents::providers::claude::commands::home as claude_home;
+use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
+use reviewq_agents::providers::codex;
+use reviewq_agents::providers::codex::commands::{HOOKS_PENDING, HOOKS_RESTART};
+use reviewq_agents::providers::codex::routes::HookReports;
 use reviewq_platform::browser;
+use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::ids::numbers::EventCursor;
-use reviewq_protocol::ids::{AgentSessionId, ReviewId, RunId, SessionKey};
-use reviewq_protocol::reply;
 use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
 use serde::Deserialize;
 
@@ -46,28 +50,6 @@ pub(crate) struct Readiness {
     pub(crate) recovery_complete: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Linked {
-    review_id: String,
-    run_id: String,
-    lead_session_key: String,
-    /// The rule the model reads after linking, absent from a reply that carries none.
-    #[serde(default)]
-    rule: Option<String>,
-    /// What to tell the person about ReviewQ's Codex hooks; only a Codex link reply carries
-    /// it, and only when there is something to say.
-    #[serde(default)]
-    hooks_notice: Option<HooksNotice>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum HooksNotice {
-    Pending,
-    Restart,
-}
-
 pub(crate) async fn link(profile: &Path, target: String) -> Result<(), Failure> {
     let native: AgentSessionId = std::env::var("CODEX_THREAD_ID")
         .ok()
@@ -78,51 +60,49 @@ pub(crate) async fn link(profile: &Path, target: String) -> Result<(), Failure> 
     let body = serde_json::to_vec(&serde_json::json!({
         "protocolVersion": 1, "threadId": native.as_str(), "target": target
     }))?;
-    let linked =
-        link_result(bridge(&client, &endpoint, "/api/v1/native/codex/link", body).await?).await?;
-    println!("{}", link_text(&endpoint, &linked, HostProvider::Codex)?);
+    let linked = read_link(
+        bridge(
+            &client,
+            &endpoint,
+            &format!("/api/v1{}", codex::routes::LINK),
+            body,
+        )
+        .await?,
+    )
+    .await?;
+    println!(
+        "{}",
+        link_text(
+            &endpoint.browser().to_string(),
+            &linked,
+            codex::descriptor::DESCRIPTOR.name
+        )?
+    );
     if let Some(rule) = &linked.rule {
         println!("\n{rule}");
     }
     match linked.hooks_notice {
-        Some(HooksNotice::Pending) => println!("\n{CODEX_HOOKS_PENDING}"),
-        Some(HooksNotice::Restart) => println!("\n{CODEX_HOOKS_RESTART}"),
+        Some(HooksNotice::Pending) => println!("\n{HOOKS_PENDING}"),
+        Some(HooksNotice::Restart) => println!("\n{HOOKS_RESTART}"),
         None => {}
     }
     Ok(())
 }
 
-/// Shown by `reviewq link` when Codex does not trust ReviewQ's hooks and could not be made
-/// to, and by the installer when it could not make Codex trust them while no Codex `Stop`
-/// hook has reported on this installation.
-pub(crate) const CODEX_HOOKS_PENDING: &str = "The ReviewQ hooks have not run in Codex yet: open /hooks in Codex to review and trust them. Until then ReviewQ still saves a review's findings and sections, the lead can still submit it, and a review that is not submitted still shows as unfinished; only the end-of-turn reminder and the reminder after compaction are missing.";
-
-/// Shown by `reviewq link` when Codex trusts ReviewQ's hooks but ReviewQ has a reason to
-/// believe the linked conversation does not run them and no hook has reported from it:
-/// Codex's daemon holds it without them even after a reload, or it was created before ReviewQ
-/// last wrote that trust and the daemon cannot show it. A Codex conversation loads its hooks when
-/// Codex opens it, and ReviewQ reloads them only in the conversations the daemon holds.
-const CODEX_HOOKS_RESTART: &str = "ReviewQ's hooks may not run in this Codex conversation yet. Codex loads a conversation's hooks when it opens the conversation, and this one may have been opened before they were approved; it runs them once Codex opens it again, for example after Codex restarts. Until then it misses the end-of-turn reminder and the reminder after compaction.";
-
 /// Whether the service behind `endpoint` has never had a Codex `Stop` hook report. A service
 /// that cannot say counts as never.
 pub(crate) async fn codex_stop_hook_unreported(endpoint: &ServiceEndpoint) -> bool {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct CodexHooks {
-        stop_hook_reported: bool,
-    }
     let reported = async {
         let body = signed(
             &client()?,
             endpoint,
             "GET",
-            "/api/v1/control/codex-hooks",
+            &format!("/api/v1{}", codex::routes::HOOKS),
             b"",
         )
         .await?;
         Ok::<_, Failure>(
-            serde_json::from_slice::<Envelope<CodexHooks>>(&body)?
+            serde_json::from_slice::<Envelope<HookReports>>(&body)?
                 .data
                 .stop_hook_reported,
         )
@@ -134,7 +114,7 @@ pub(crate) async fn codex_stop_hook_unreported(endpoint: &ServiceEndpoint) -> bo
 /// profile as it is configured, which may be a symlink, and the service knows the profile by
 /// its real path.
 pub(crate) fn in_claude_home(path: PathBuf) -> Result<PathBuf, Failure> {
-    let home = runtime::claude_home()?;
+    let home = claude_home()?;
     Ok(match path.strip_prefix(&home) {
         Ok(rest) => home.canonicalize()?.join(rest),
         Err(_) => path,
@@ -162,7 +142,7 @@ pub(crate) async fn claude(
     let endpoint = runtime::read_native_endpoint(profile)?;
     let client = client()?;
     let cwd = std::env::current_dir()?.canonicalize()?;
-    let home = runtime::claude_home()?.canonicalize()?;
+    let home = claude_home()?.canonicalize()?;
     let transcript = transcript.map(in_claude_home).transpose()?;
     let body = serde_json::to_vec(&serde_json::json!({
         "protocolVersion": 1,
@@ -178,7 +158,7 @@ pub(crate) async fn claude(
             Some(proof) => endpoint.companion_headers(proof)?,
             None => endpoint.bridge_headers()?,
         };
-        let linked = link_result(
+        let linked = read_link(
             bridge_as(
                 &client,
                 &endpoint,
@@ -192,7 +172,7 @@ pub(crate) async fn claude(
         (
             true,
             false,
-            link_text(&endpoint, &linked, HostProvider::Claude)?,
+            link_text(&endpoint.browser().to_string(), &linked, CLAUDE.name)?,
             linked.rule,
         )
     } else {
@@ -219,7 +199,7 @@ pub(crate) async fn claude(
             (
                 true,
                 false,
-                format!("ReviewQ · linked to {}", linked.review_id),
+                format!("ReviewQ · linked to {}", linked.review_id.as_str()),
                 None,
             )
         } else if data.pending_launch {
@@ -280,55 +260,11 @@ pub(crate) async fn bridge_as(
     connect::send(client, endpoint, request).await
 }
 
-async fn link_result(response: reqwest::Response) -> Result<Linked, Failure> {
+/// The link a link route answered with `response`, or the sentence for its refusal.
+async fn read_link(response: reqwest::Response) -> Result<Linked, Failure> {
     let status = response.status();
     let bytes = bounded(response, 16 * 1024).await?;
-    if !status.is_success() {
-        let message = match status.as_u16() {
-            401 => "ReviewQ did not accept the credential for this link.",
-            404 => "The native conversation or requested review could not be verified.",
-            409 => {
-                if let Ok(reply::Failure {
-                    candidates: Some(candidates),
-                    ..
-                }) = serde_json::from_slice(&bytes)
-                {
-                    return Err(format!(
-                        "Choose one of these reviews and link its URL.\n{}",
-                        candidates.join("\n")
-                    )
-                    .into());
-                }
-                "This conversation is already linked to a different review."
-            }
-            412 => "Reload the ReviewQ integration in this native client and try again.",
-            _ => "The service could not link the current native conversation.",
-        };
-        return Err(message.into());
-    }
-    Ok(serde_json::from_slice::<Envelope<Linked>>(&bytes)?.data)
-}
-
-fn link_text(
-    endpoint: &ServiceEndpoint,
-    linked: &Linked,
-    provider: HostProvider,
-) -> Result<String, Failure> {
-    let review: ReviewId = linked.review_id.parse()?;
-    let run: RunId = linked.run_id.parse()?;
-    let _: SessionKey = linked.lead_session_key.parse()?;
-    let mut url = reqwest::Url::parse(&format!("http://{}/", endpoint.browser()))?;
-    url.query_pairs_mut()
-        .append_pair("reviewId", review.as_str())
-        .append_pair("runId", run.as_str())
-        .append_pair("tab", "agent");
-    let name = match provider {
-        HostProvider::Claude => "Claude Code",
-        HostProvider::Codex => "Codex",
-    };
-    Ok(format!(
-        "Linked this {name} conversation.\n{url}\nContinue the review in this terminal or open it with ReviewQ."
-    ))
+    link_result(status.as_u16(), &bytes)
 }
 
 pub(crate) async fn status(profile: &Path) -> Result<(), Failure> {

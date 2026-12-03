@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
+use reviewq_agents::providers::codex::descriptor::DESCRIPTOR as CODEX;
 use reviewq_core::Error;
 use reviewq_core::sessions::NativeTerminal;
 use reviewq_core::sessions::identity::HostProvider;
@@ -63,8 +65,8 @@ impl NativeTerminal for Terminal {
                 return Err(Error::Conflict);
             }
             let (provider, root_variable) = match native.provider() {
-                HostProvider::Codex => (self.codex.as_ref(), "CODEX_HOME"),
-                HostProvider::Claude => (self.claude.as_ref(), "CLAUDE_CONFIG_DIR"),
+                HostProvider::Codex => (self.codex.as_ref(), CODEX.home.variable),
+                HostProvider::Claude => (self.claude.as_ref(), CLAUDE.home.variable),
             };
             let Some(provider) = provider else {
                 return Ok(TerminalHandoff::ConfigureProvider);

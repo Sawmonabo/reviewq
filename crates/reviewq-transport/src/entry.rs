@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
+use reviewq_agents::providers::codex;
 use reviewq_agents::providers::codex::transcript::questions::CodexQuestionReads;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
@@ -59,7 +60,6 @@ mod workspace;
 
 pub use browser_desktop::{BrowserDesktop, BrowserOffer};
 pub use control::{BridgeDescriptor, ControlRequest, ServiceEndpoint, ServiceIdentity};
-pub use error::{field_error_text, refusal_text, tool_refusal_text};
 
 use auth::Auth;
 use error::ApiError;
@@ -255,7 +255,7 @@ pub fn router(
         .route("/status", get(status))
         .route("/drawings/{reference}", get(diagrams::read))
         .route("/control/review", post(control_ops::review))
-        .route("/control/codex-hooks", get(control_ops::codex_hooks))
+        .route(codex::routes::HOOKS, get(control_ops::codex_hooks))
         .route(
             "/control/ack",
             post(control_ops::ack).layer(DefaultBodyLimit::max(160 * 1024)),
@@ -340,11 +340,8 @@ pub fn router(
             post(questions::answer),
         )
         .route("/sessions/register", post(hosts::register::register))
-        .route("/native/codex/link", post(hosts::link))
-        .route(
-            "/native/codex/registration",
-            post(hosts::codex_registration),
-        )
+        .route(codex::routes::LINK, post(hosts::link))
+        .route(codex::routes::REGISTRATION, post(hosts::codex_registration))
         .route("/native/claude/link", post(hosts::claude_link))
         .merge(hosts::claude::routes())
         .route(

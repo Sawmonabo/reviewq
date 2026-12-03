@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -5,6 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use reviewq_agents::link::{HooksNotice, Linked, protocol};
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
 use reviewq_core::providers::agents::provider::HookApproval;
@@ -173,46 +175,19 @@ pub(super) async fn claude_link(
     link_response(linked, None)
 }
 
-fn protocol(version: u16) -> Result<(), ApiError> {
-    if version != 1 {
-        return Err(Error::PreconditionFailed.into());
-    }
-    Ok(())
-}
-
-/// The reply to a successful link: the linked review, the rule the model reads once linked,
-/// and for Codex what to tell the person about its hooks, when anything.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Linked {
-    #[serde(flatten)]
-    selection: ReviewSelection,
-    rule: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hooks_notice: Option<HooksNotice>,
-}
-
-/// What the person needs to know about ReviewQ's Codex hooks after a link.
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum HooksNotice {
-    /// Codex does not trust them, and could not be made to.
-    Pending,
-    /// Codex trusts them, but ReviewQ has a reason to believe the linked conversation does
-    /// not run them, as `codex_hooks_notice` decides.
-    Restart,
-}
-
 /// Answers a link to one review. A target that named several failed before this with
 /// `Error::Ambiguous`, which the error reply writes as `409` with the candidates.
 fn link_response(
     registered: Snapshot<LeadTarget>,
     hooks_notice: Option<HooksNotice>,
 ) -> Result<Response, ApiError> {
+    let lead = &registered.value;
     let response = Success {
         data: Linked {
-            selection: selection(&registered.value)?,
-            rule: RULE.as_str(),
+            review_id: lead.review_id().clone(),
+            run_id: lead.run_id().clone(),
+            lead_session_key: lead.session_key().clone(),
+            rule: Some(Cow::Borrowed(RULE.as_str())),
             hooks_notice,
         },
         cursor: registered.cursor,

@@ -7,9 +7,7 @@ use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
 use reviewq_protocol::reply::{ErrorBody, ErrorCode, Failure};
 use reviewq_protocol::tools::field_errors::{FieldError, bounded_field_errors};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 pub(super) enum ApiError {
     Application(Error),
@@ -93,7 +91,10 @@ impl IntoResponse for ApiError {
                 }
                 response
             }
-            Self::InvalidFields(errors) => field_errors(Error::InvalidRequest, &capped(errors)),
+            Self::InvalidFields(errors) => field_errors(
+                Error::InvalidRequest,
+                &bounded_field_errors(errors.into_iter().collect()),
+            ),
             Self::Refused(message) => {
                 let (status, failure) = refused(message);
                 (status, Json(failure)).into_response()
@@ -124,75 +125,6 @@ fn field_errors(error: Error, errors: &[FieldError]) -> Response {
         "fieldErrors": errors,
     });
     (status, Json(body)).into_response()
-}
-
-/// The text of an MCP tool error, which the model reads to correct its call: for refused
-/// fields, `field_error_text` of the errors capped as the HTTP reply caps them; for any other
-/// failure, the protocol's error object as JSON.
-pub(super) fn tool_error_text(error: ApiError) -> String {
-    let (_status, failure) = match error {
-        ApiError::InvalidFields(errors) => return field_error_text(&capped(errors)),
-        ApiError::Application(error) => failure(error),
-        ApiError::BrowserProofRejected => failure(Error::Forbidden),
-        ApiError::Refused(message) => refused(message),
-        ApiError::Unanswered(sentence) => return sentence.to_owned(),
-    };
-    serde_json::to_string(&failure.error).unwrap_or(failure.error.message)
-}
-
-/// The text a model reads when a tool call fails with `error`, the text the MCP server gives for
-/// it. The Claude bridge uses it for a call it refuses before sending, such as one too large.
-pub fn refusal_text(error: Error) -> String {
-    tool_error_text(error.into())
-}
-
-/// The text a model reads for a refused reviewing or management tool call that arrived as a tool
-/// route's error reply, which is how the Claude bridge receives it. It is the text
-/// `tool_error_text` gives the MCP server for the same refusal. `None` when `body` is not the
-/// common error reply.
-pub fn tool_refusal_text(body: &[u8]) -> Option<String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Refusal {
-        error: Value,
-        field_errors: Option<Vec<FieldError>>,
-        tool_text: Option<String>,
-    }
-    let refusal: Refusal = serde_json::from_slice(body).ok()?;
-    match (refusal.tool_text, refusal.field_errors) {
-        (Some(text), _) => Some(text),
-        (None, Some(errors)) => Some(field_error_text(&errors)),
-        (None, None) => serde_json::to_string(&refusal.error).ok(),
-    }
-}
-
-/// Refused fields as the model reads them: one line per error, `path: message`, after a line
-/// that asks for the fields to be corrected. A refusal whose errors are all at the root names
-/// no field, so its messages stand alone, one per line, without that first line. `errors` is
-/// the list as a reply carries it, already capped.
-pub fn field_error_text(errors: &[FieldError]) -> String {
-    let mut lines = Vec::with_capacity(errors.len() + 1);
-    if errors.is_empty() || errors.iter().any(|error| !error.path.is_empty()) {
-        lines.push(format!(
-            "{} Correct these fields and call again.",
-            Error::InvalidFields(Vec::new())
-        ));
-    }
-    lines.extend(errors.iter().map(|error| {
-        if error.path.is_empty() {
-            error.message.clone()
-        } else {
-            format!("{}: {}", error.path, error.message)
-        }
-    }));
-    lines.join("\n")
-}
-
-/// Caps a refusal's field errors exactly once, whether they came from the protocol's validator
-/// or from the app: at most `MAX_FIELD_ERRORS` in field order, then one entry that counts the
-/// rest.
-fn capped(errors: Vec<FieldError>) -> Vec<FieldError> {
-    bounded_field_errors(errors.into_iter().collect())
 }
 
 /// The common `409` conflict reply, carrying `message` in place of the generic text.

@@ -48,7 +48,7 @@ pub(super) async fn execute(
     scope: Profile,
     command: Action,
 ) -> Result<(), Failure> {
-    let context = Context::connect(profile, scope, true).await?;
+    let context = Context::connect(profile, scope).await?;
     let (route, body) = match command {
         Action::Declare {
             intent,
@@ -62,7 +62,7 @@ pub(super) async fn execute(
                 .unwrap_or_default();
             let command = dto::DeclareCommand {
                 session_key: context.session.clone(),
-                call_id: context.call()?,
+                call_id: context.call.clone(),
                 turn_id: None,
                 request_entry_id: None,
                 declaration: Declaration {
@@ -81,7 +81,7 @@ pub(super) async fn execute(
             "/api/v1/native/actions/reconcile",
             serde_json::to_vec(&dto::ReconcileCommand {
                 session_key: context.session.clone(),
-                call_id: context.call()?,
+                call_id: context.call.clone(),
             })?,
         ),
     };

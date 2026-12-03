@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::claude::descriptor::DESCRIPTOR;
 use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_utils::fs::AbsolutePath;
@@ -13,11 +14,9 @@ use super::ClaudeCli;
 
 /// A catalogue Claude Code answered that ReviewQ cannot read.
 const UNREADABLE: Error = Error::Provider(ProviderProblem {
-    provider: "claude",
+    provider: DESCRIPTOR.id,
     kind: ProblemKind::Unusable,
-    message: Cow::Borrowed(
-        "Claude Code could not start, or answered what ReviewQ cannot read. Check that Claude Code is installed and up to date.",
-    ),
+    message: Cow::Borrowed(DESCRIPTOR.texts.unusable),
     retry_after: None,
 });
 

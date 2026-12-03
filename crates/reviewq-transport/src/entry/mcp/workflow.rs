@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use reviewq_agents::tools::managing::alternatives;
+use reviewq_agents::tools::tool_error_text;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::followups::{
@@ -21,7 +22,6 @@ use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
 use super::operations::{dashboard, run_summary};
-use crate::entry::error::refusal_text;
 use crate::entry::pages::parse;
 use crate::entry::{Entry, questions};
 
@@ -100,7 +100,7 @@ pub(super) fn unsaved_status(unsaved: Unsaved) -> String {
         Unsaved::Starting(_) => LAUNCH_STARTING.to_owned(),
         Unsaved::Refused(error) => format!(
             "Not started, and nothing was saved. {}",
-            refusal_text(error)
+            tool_error_text(error)
         ),
         Unsaved::Unknown => LAUNCH_UNKNOWN.to_owned(),
     }

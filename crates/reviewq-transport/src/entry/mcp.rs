@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reviewq_agents::Dispatcher;
+use reviewq_agents::tools::tool_error_text;
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_protocol::tools::deadlines::ADMISSION_LIMIT;
@@ -249,7 +250,7 @@ impl ServerHandler for Server {
             _ = cancelled.cancelled() => return Err(ErrorData::internal_error("request cancelled", None)),
             result = answered => match result {
                 Ok(output) => return Ok(output.into()),
-                Err(error) => super::error::tool_error_text(error.into()),
+                Err(error) => tool_error_text(error),
             },
         };
         Ok(CallToolResult::error(vec![ContentBlock::text(text)]).into())

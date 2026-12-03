@@ -25,6 +25,16 @@ pub struct AgentCapabilities {
     pub tools_reached_by: ToolTransport,
 }
 
+/// How a message reaches an agent's session. The registry sets it from the parts the agent
+/// fills; no agent declares it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Delivery {
+    /// ReviewQ sends the message itself, through the agent's `direct_send` part.
+    Direct,
+    /// The agent's plugin asks for the message and ReviewQ leases it.
+    Polling,
+}
+
 /// Which copy of a delivered message the browser shows first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeliveredMessages {

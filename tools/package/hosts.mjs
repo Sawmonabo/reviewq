@@ -4,9 +4,9 @@ import { join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { copyFile, copyTracked, digest, files, hashFile, json } from "./files.mjs";
 
-// The management skill has one source file. Each host's plugin carries its own copy, so the
-// shared folder itself is not part of the bundle.
-const SKILL = "shared/skills/reviewq-manage/SKILL.md";
+// The management skill has one source file, in the agents crate. Each host's plugin carries its
+// own copy.
+const SKILL = "crates/reviewq-agents/assets/skills/reviewq-manage/SKILL.md";
 const PLUGIN_SKILL = "skills/reviewq-manage/SKILL.md";
 const CLAUDE_PLUGIN = "claude/plugin";
 const CODEX_MARKETPLACE = "codex/marketplace";
@@ -14,11 +14,12 @@ const CODEX_PLUGIN = `${CODEX_MARKETPLACE}/plugins/reviewq`;
 
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-// Stages the hosts' files from `source` into `hosts` and stamps each plugin's version.
-export async function stageHosts(source, hosts, version) {
-  for (const host of ["claude", "codex"]) copyTracked(join(source, host), join(hosts, host));
+// Stages the hosts' files from the repository at `root` into `hosts` and stamps each plugin's
+// version.
+export async function stageHosts(root, hosts, version) {
+  for (const host of ["claude", "codex"]) copyTracked(join(root, "hosts", host), join(hosts, host));
   for (const plugin of [CLAUDE_PLUGIN, CODEX_PLUGIN]) {
-    copyFile(join(source, SKILL), join(hosts, plugin, PLUGIN_SKILL));
+    copyFile(join(root, SKILL), join(hosts, plugin, PLUGIN_SKILL));
   }
   await stampClaude(hosts, version);
   await stampCodex(hosts, version);

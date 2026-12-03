@@ -70,7 +70,7 @@ async function main() {
     chmodSync(binary, 0o700);
     copyTree(dist, join(stage, "web"));
     checkWeb(join(stage, "web"), new Set(files(join(stage, "web"))));
-    await stageHosts(join(root, "hosts"), join(stage, "hosts"), application.version);
+    await stageHosts(root, join(stage, "hosts"), application.version);
     validateClaude(join(stage, "hosts/claude"));
     copyTracked(join(root, "packaging"), join(stage, "packaging"));
     const inventory = await Promise.all(files(stage).sort().map(async (path) => {

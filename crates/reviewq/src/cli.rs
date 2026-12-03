@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use reviewq_agents::providers::codex::commands::LINK_ABOUT;
 use reviewq_protocol::ids::{GitSha, NotificationId, SubmissionId};
 
 use crate::{install, native_client, runtime, service, start_door};
@@ -56,7 +57,7 @@ enum Command {
     Status,
     /// Refresh the queue from configured sources.
     Refresh,
-    /// Link the current Codex terminal to an exact review without opening a browser.
+    #[command(about = LINK_ABOUT)]
     Link { target: String },
     /// Record a local decision at the exact listed merge-request head.
     Review {
@@ -122,24 +123,6 @@ pub(crate) struct Serve {
     pub(crate) web: Option<PathBuf>,
     #[arg(long)]
     pub(crate) port: Option<u16>,
-    /// Path to the configured Codex executable.
-    #[arg(long, value_name = "FILE", requires = "codex_home")]
-    pub(crate) codex_bin: Option<PathBuf>,
-    /// Directory belonging to the configured running Codex daemon.
-    #[arg(long, value_name = "DIR", requires = "codex_bin")]
-    pub(crate) codex_home: Option<PathBuf>,
-    /// Exact Codex model to send when starting an idle linked turn.
-    #[arg(long, requires_all = ["codex_bin", "codex_effort"])]
-    pub(crate) codex_model: Option<String>,
-    /// Exact Codex reasoning effort paired with the configured model.
-    #[arg(long, requires = "codex_model")]
-    pub(crate) codex_effort: Option<String>,
-    /// Directory belonging to the selected Claude Code profile.
-    #[arg(long, value_name = "DIR")]
-    pub(crate) claude_home: Option<PathBuf>,
-    /// Path to the configured Claude Code executable.
-    #[arg(long, value_name = "FILE")]
-    pub(crate) claude_bin: Option<PathBuf>,
     /// WSL distribution used when opening a terminal.
     #[arg(long)]
     pub(crate) wsl_distribution: Option<String>,

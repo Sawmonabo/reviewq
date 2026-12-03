@@ -1977,6 +1977,7 @@ name = "reviewq-agents"
 version = "0.1.0"
 dependencies = [
  "reviewq-core",
+ "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
  "rustix",
@@ -1986,6 +1987,7 @@ dependencies = [
  "struson",
  "tempfile",
  "tokio",
+ "url",
  "uuid",
 ]
 

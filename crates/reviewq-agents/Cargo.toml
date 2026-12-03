@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 reviewq-core.workspace = true
+reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
@@ -15,6 +16,7 @@ serde_json.workspace = true
 sha2.workspace = true
 struson = "=0.8.0"
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
+url.workspace = true
 uuid = { version = "1.24", default-features = false }
 
 [dev-dependencies]

@@ -17,6 +17,9 @@ pub const INPUT_LIMIT: usize = 4 * 1024 * 1024;
 /// Largest hook reply: a read-back of at most 8,000 bytes of UTF-8 inside the envelope.
 pub const REPLY_LIMIT: usize = 64 * 1024;
 
+/// What a command fails with; the caller prints it or, for a hook, ignores it.
+pub type Failure = Box<dyn std::error::Error + Send + Sync>;
+
 /// The answer a forwarded hook expects from ReviewQ.
 #[derive(Clone, Copy)]
 pub enum Answer {
@@ -48,9 +51,6 @@ impl Answer {
         })
     }
 }
-
-/// What a command fails with; the caller prints it or, for a hook, ignores it.
-type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// Reads all of stdin, refusing more than `limit` bytes.
 pub fn read_input(limit: usize) -> Result<Vec<u8>, Failure> {

@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
-use reviewq_agents::providers::transcript_format;
+use reviewq_agents::providers::{
+    chosen_home, claude, codex, default_executable, transcript_format,
+};
 use reviewq_core::actor::Actor;
 use reviewq_core::launch::{NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher};
@@ -180,19 +182,15 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         git_hosting,
         issue_trackers,
     ));
-    let codex_executable = options.codex_bin.or_else(|| {
-        default_executable(
-            "codex",
-            settings.codex_command.as_deref(),
-            options.validation,
-        )
-    });
-    let codex_home = options.codex_home.or_else(|| {
-        (!options.validation)
-            .then(|| chosen_profile("CODEX_HOME", ".codex"))
-            .flatten()
-            .filter(|home| home.is_dir())
-    });
+    let codex_executable = default_executable(
+        "codex",
+        settings.codex_command.as_deref(),
+        options.validation,
+    );
+    let codex_home = (!options.validation)
+        .then(|| chosen_home(&codex::descriptor::DESCRIPTOR.home))
+        .flatten()
+        .filter(|home| home.is_dir());
     // Only the installed service trusts the Codex hooks the installer wrote.
     let installed = options
         .managed
@@ -205,10 +203,9 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             if metadata.uid() != rustix::process::getuid().as_raw() {
                 return Err("the selected Codex profile must belong to the service user".into());
             }
-            let settings = options.codex_model.zip(options.codex_effort);
             let hook_command = installed.as_ref().and_then(install::codex_hook_command);
             Some(Arc::new(
-                Codex::new(executable.clone(), home.clone(), settings)?
+                Codex::new(executable.clone(), home.clone(), None)?
                     .with_hook_command(hook_command)
                     .with_trust_record(installed.clone().map(install::codex_trust_record)),
             ))
@@ -218,12 +215,11 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let host = codex.clone().map(|host| host as Arc<dyn NativeHost>);
     let plugin_codex = codex.as_ref().and(codex_executable.clone());
     let claude_home_is_explicit =
-        options.claude_home.is_some() || std::env::var_os("CLAUDE_CONFIG_DIR").is_some();
-    let claude_home = match options.claude_home {
-        Some(home) => Some(home),
-        None if !options.validation => claude_home().ok().filter(|path| path.is_dir()),
-        None => None,
-    };
+        std::env::var_os(claude::descriptor::DESCRIPTOR.home.variable).is_some();
+    let claude_home = (!options.validation)
+        .then(|| claude::commands::home().ok())
+        .flatten()
+        .filter(|path| path.is_dir());
     let claude = claude_home
         .clone()
         .map(Claude::new)
@@ -236,13 +232,11 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     let workflow = Arc::new(Workflows::new(codex.clone()).with_claude(claude_workflow));
     let sends_allowed = !options.validation && (host.is_some() || claude.is_some());
     let claude = claude.map(|native| native as Arc<dyn ClaudeCompanion>);
-    let claude_executable = options.claude_bin.or_else(|| {
-        default_executable(
-            "claude",
-            settings.claude_command.as_deref(),
-            options.validation,
-        )
-    });
+    let claude_executable = default_executable(
+        "claude",
+        settings.claude_command.as_deref(),
+        options.validation,
+    );
     let claude_cli = claude_executable
         .clone()
         .zip(claude_home.clone())
@@ -457,32 +451,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         install::bridge::clear(&endpoint)?;
     }
     start.map(|_| ())
-}
-
-pub(crate) fn claude_home() -> Result<PathBuf, Failure> {
-    chosen_profile("CLAUDE_CONFIG_DIR", ".claude")
-        .ok_or_else(|| "cannot resolve the Claude configuration directory".into())
-}
-
-fn chosen_profile(variable: &str, fallback: &str) -> Option<PathBuf> {
-    std::env::var_os(variable)
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(fallback)))
-        .filter(|path| path.is_absolute())
-}
-
-fn default_executable(name: &str, configured: Option<&str>, validation: bool) -> Option<PathBuf> {
-    if validation {
-        return None;
-    }
-    if let Some(configured) = configured {
-        return folders::find_executable(configured);
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())?;
-    let executable = home.join(".local/bin").join(name);
-    executable.is_file().then_some(executable)
 }
 
 /// Trusts ReviewQ's Codex hooks again when a Codex update or a moved entry left them

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+use reviewq_agents::providers::codex::descriptor::DESCRIPTOR;
 use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, ProviderProblem};
 use reviewq_utils::fs::AbsolutePath;
@@ -35,11 +36,9 @@ pub const MCP_SERVER: &str = "reviewq";
 /// Codex answered with an error or a reply ReviewQ cannot read, so asking again gets the same
 /// answer.
 const UNUSABLE: Error = Error::Provider(ProviderProblem {
-    provider: "codex",
+    provider: DESCRIPTOR.id,
     kind: ProblemKind::Unusable,
-    message: Cow::Borrowed(
-        "Codex answered with an error or a reply ReviewQ cannot read. Check that Codex and ReviewQ are up to date.",
-    ),
+    message: Cow::Borrowed(DESCRIPTOR.texts.unusable),
     retry_after: None,
 });
 
