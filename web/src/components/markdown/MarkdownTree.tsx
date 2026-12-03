@@ -1,9 +1,9 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import type { Components } from "hast-util-to-jsx-runtime";
-import type { Element, Root } from "hast";
+import type { Element, Root, RootContent } from "hast";
 import { DiagramCacheContext } from "./diagram-cache";
 import { diagramSource } from "./mermaid";
 import MermaidDiagram from "./MermaidDiagram";
@@ -15,28 +15,40 @@ export function MarkdownTree({
   tree,
   provisional = false,
   components,
+  blocks = false,
 }: {
   readonly tree: Root;
   readonly provisional?: boolean;
   // Elements the caller draws itself, such as the report's table bodies.
   readonly components?: Partial<Components>;
+  // Draws each top-level node apart, so a reader of windows that keeps a node's object
+  // redraws only the nodes it changed.
+  readonly blocks?: boolean;
 }) {
   return (
     <div className="prose">
       <ProvisionalMarkdown value={provisional}>
-        {toJsxRuntime(tree, {
-          Fragment,
-          jsx,
-          jsxs,
-          passNode: true,
-          components: {
-            pre: CodeBlock,
-            table: MarkdownTable,
-            ...components,
-          },
-        })}
+        {blocks
+          ? tree.children.map((node, index) => (
+              <MarkdownBlock key={blockKey(node, index)} node={node} components={components} />
+            ))
+          : drawTree(tree, components)}
       </ProvisionalMarkdown>
     </div>
+  );
+}
+
+// A top-level node drawn again only when its object changes.
+function MarkdownBlock({
+  node,
+  components,
+}: {
+  readonly node: RootContent;
+  readonly components: Partial<Components> | undefined;
+}) {
+  return useMemo(
+    () => drawTree({ type: "root", children: [node] }, components),
+    [node, components],
   );
 }
 
@@ -78,4 +90,29 @@ function CodeBlock({
     );
   }
   return <pre>{children}</pre>;
+}
+
+function drawTree(tree: Root, components: Partial<Components> | undefined) {
+  return (
+    <>
+      {toJsxRuntime(tree, {
+        Fragment,
+        jsx,
+        jsxs,
+        passNode: true,
+        components: {
+          pre: CodeBlock,
+          table: MarkdownTable,
+          ...components,
+        },
+      })}
+    </>
+  );
+}
+
+// A drawn block keeps its key while blocks above it come and go: its source byte when it has
+// one, else its place.
+function blockKey(node: RootContent, index: number) {
+  const byte = node.type === "element" ? node.properties.dataByte : undefined;
+  return byte === undefined ? `n${index}` : `b${String(byte)}`;
 }

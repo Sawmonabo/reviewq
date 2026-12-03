@@ -25,6 +25,7 @@ pub use paged_table::{
 };
 pub use parse::code_ranges;
 pub(crate) use parse::{Parse, REPORT_MARKDOWN, fenced_code, shift_headings};
+pub use scan::{Scan, WINDOW_BYTES, cut_posted};
 pub(crate) use table_cache::State;
 pub(crate) use text::displayed_document;
 pub use text::{MAX_DISCUSSION_TEXT_SOURCE_BYTES, discussion_text, displayed_markdown};
@@ -36,6 +37,7 @@ mod html;
 mod mermaid;
 mod paged_table;
 mod parse;
+mod scan;
 mod table;
 mod table_cache;
 mod text;

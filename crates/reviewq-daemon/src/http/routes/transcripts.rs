@@ -21,6 +21,7 @@ use reviewq_core::transcripts::{
     ContentRequest, DEFAULT_PAGE_BYTES, NavigationRequest, PageRequest, StreamEvent,
     StreamEventKind,
 };
+use reviewq_protocol::api::markdown::MarkdownScanResponse;
 use reviewq_protocol::api::transcripts::navigation::TranscriptPlanResponse;
 use reviewq_protocol::api::transcripts::search::{
     TranscriptSearchDestinationResponse, TranscriptSearchResponse,
@@ -86,6 +87,16 @@ pub(crate) struct WindowQuery {
     reference: String,
     byte_offset: Option<u64>,
     sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScanQuery {
+    #[serde(rename = "ref")]
+    reference: String,
+    sha256: String,
+    near: u64,
+    definitions: usize,
 }
 
 #[derive(Deserialize)]
@@ -361,6 +372,28 @@ pub(crate) async fn document(
         bytes,
     )
         .into_response())
+}
+
+/// Windows of a document past the reader's limits around one byte, from the scan the service
+/// keeps for its text.
+pub(crate) async fn scan(
+    State(entry): State<Arc<ApiState>>,
+    BrowserRead(actor): BrowserRead,
+    Path((run, session)): Path<(String, String)>,
+    Query(query): Query<ScanQuery>,
+) -> Result<Json<MarkdownScanResponse>, ApiError> {
+    let address = (parse(&run)?, parse(&session)?);
+    let answer = entry
+        .core
+        .transcripts()
+        .document_scan(
+            actor,
+            address,
+            &query.reference,
+            (query.near, &query.sha256, query.definitions),
+        )
+        .await?;
+    Ok(Json(success(answer.value, answer.cursor)?))
 }
 
 pub(crate) async fn markdown(

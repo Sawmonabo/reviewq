@@ -19,7 +19,7 @@ use tower_http::services::ServeDir;
 use super::error::ApiError;
 use super::middleware::{Signing, checks, signing, starting};
 use super::routes::{
-    self, changes, control, diagrams, launch, queue, sessions, settings, status, system,
+    self, changes, control, diagrams, launch, markdown, queue, sessions, settings, status, system,
     transcripts,
 };
 use super::{ApiState, agent_callbacks, desktop_channel, events, mcp};
@@ -143,8 +143,16 @@ pub(crate) fn router(
             get(transcripts::document),
         )
         .route(
+            "/runs/{run_id}/sessions/{session_key}/history/content/scan",
+            get(transcripts::scan),
+        )
+        .route(
             "/runs/{run_id}/sessions/{session_key}/history/content/markdown",
             get(transcripts::markdown),
+        )
+        .route(
+            "/markdown/cut",
+            post(markdown::cut).layer(DefaultBodyLimit::max(markdown::MAX_CUT_BYTES)),
         )
         .route(
             "/runs/{run_id}/sessions/{session_key}/messages",

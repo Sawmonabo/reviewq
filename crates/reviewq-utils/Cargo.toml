@@ -11,6 +11,7 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true

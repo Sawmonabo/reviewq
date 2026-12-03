@@ -10,6 +10,7 @@ use reviewq_protocol::ids::numbers::SafeCount;
 use satteri_pulldown_cmark::{Event, Parser, Tag};
 
 use super::parse::REPORT_MARKDOWN;
+use super::scan::{Marker, Units, browser_nodes, context_sensitive_marker};
 use super::{MAX_MARKDOWN_LINE_BYTES, MAX_PARSE_NODES};
 use crate::Error;
 
@@ -84,10 +85,8 @@ struct BlockStart {
 
 impl BlockStart {
     fn browser_nodes(&self) -> usize {
-        // Budget for elements and whitespace introduced when converting Markdown
-        // to HTML, potential GFM literal links, and ragged table cell padding.
         let missing_cells = self.expected_cells.saturating_sub(self.table_cells);
-        2 + 4 * (self.events + self.literal_markers) + 2 * missing_cells
+        browser_nodes(self.events, self.literal_markers, missing_cells)
     }
 }
 
@@ -101,26 +100,6 @@ pub enum HtmlRendering {
     /// Transcripts, whose reader renders HTML as markup that can open in one block and close
     /// in another, so any HTML leaves the document to the full reader.
     Markup,
-}
-
-#[derive(Default)]
-struct Coordinate {
-    scalar: u32,
-    utf16: u32,
-}
-
-impl Coordinate {
-    fn advance(&mut self, source: &str) {
-        for ch in source.chars() {
-            self.scalar += 1;
-            self.utf16 += ch.len_utf16() as u32;
-        }
-    }
-}
-
-enum Marker {
-    Empty,
-    NoninitialOrdered,
 }
 
 /// The bytes `text` takes inside a JSON string.
@@ -244,7 +223,7 @@ fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, DisplayFallba
     // Nonfinal windows defer the last two children while more source is available.
     let mut blocks = Vec::new();
     let mut from = 0;
-    let mut coordinate = Coordinate::default();
+    let mut coordinate = Units::default();
     let mut heading_bytes = 0;
     let mut total_events = 0;
     let mut browser_nodes = 1;
@@ -307,8 +286,8 @@ fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, DisplayFallba
                 blocks.push(DisplayBlock {
                     byte_start: (from + start.byte) as u32,
                     byte_end: (from + end) as u32,
-                    scalar_start: coordinate.scalar,
-                    utf16_start: coordinate.utf16,
+                    scalar_start: coordinate.scalar as u32,
+                    utf16_start: coordinate.utf16 as u32,
                     kind: start.kind,
                     heading_markdown,
                     card_markdown: None,
@@ -330,8 +309,8 @@ fn cut(source: &str, html: HtmlRendering) -> Result<DisplayLayout, DisplayFallba
     }
     Ok(DisplayLayout {
         byte_length: source.len() as u32,
-        scalar_length: coordinate.scalar,
-        utf16_length: coordinate.utf16,
+        scalar_length: coordinate.scalar as u32,
+        utf16_length: coordinate.utf16 as u32,
         blocks,
     })
 }
@@ -355,30 +334,6 @@ fn project_kind(
             .map(|level| count(u64::from(level)))
             .transpose()?,
     ))
-}
-
-fn context_sensitive_marker(mut line: &str) -> Option<Marker> {
-    line = line.trim_ascii();
-    while let Some(quoted) = line.strip_prefix('>') {
-        line = quoted.trim_ascii_start();
-    }
-    let marker_end = line.find([' ', '\t']).unwrap_or(line.len());
-    let (marker, content) = line.split_at(marker_end);
-    match marker.as_bytes() {
-        [b'*' | b'+' | b'-'] if content.is_empty() => Some(Marker::Empty),
-        [number @ .., b'.' | b')']
-            if (1..=9).contains(&number.len()) && number.iter().all(u8::is_ascii_digit) =>
-        {
-            if content.is_empty() {
-                Some(Marker::Empty)
-            } else if number != b"1" {
-                Some(Marker::NoninitialOrdered)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
 }
 
 fn window_end(source: &str, from: usize, bytes: usize) -> Result<usize, DisplayFallback> {

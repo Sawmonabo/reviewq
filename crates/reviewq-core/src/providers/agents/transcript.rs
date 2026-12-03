@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::markdown::MarkdownScan;
 use reviewq_protocol::api::transcripts::ToolKind;
 use reviewq_protocol::ids::{AgentSessionId, InputId, TranscriptItemId};
 use reviewq_utils::fs::AbsolutePath;
@@ -66,6 +67,15 @@ pub trait LiveTranscript: Send + Sync {
         reference: LiveContentRef,
         query: document::Query,
     ) -> BoxFuture<'_, Result<document::Window>>;
+
+    /// Windows of one item's content past the reader's limits, around `query.near`, cut from
+    /// its first byte on each ask: the item is read whole, as the content read does.
+    fn scan(
+        &self,
+        session: TranscriptSession,
+        reference: LiveContentRef,
+        query: document::scan::ScanQuery,
+    ) -> BoxFuture<'_, Result<MarkdownScan>>;
 
     /// What the transcript holds now, so a later read can tell whether it changed.
     fn stamp(&self, session: TranscriptSession) -> BoxFuture<'_, Result<LiveStamp>>;

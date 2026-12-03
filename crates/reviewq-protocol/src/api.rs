@@ -5,6 +5,7 @@ pub mod changes;
 pub mod decisions;
 pub mod followups;
 pub mod launch;
+pub mod markdown;
 pub mod notifications;
 pub mod queue;
 pub mod reports;

@@ -6,7 +6,6 @@ use rusqlite::Connection;
 use super::artifacts::raw;
 use super::versions::{Version, count, read_count};
 use crate::Error;
-use crate::markdown::require_markdown_budget;
 
 pub(super) fn resolve(
     connection: &Connection,
@@ -14,7 +13,6 @@ pub(super) fn resolve(
     text: &str,
 ) -> Result<QuoteResolution, Error> {
     let stats = &version.summary.stats;
-    require_markdown_budget(stats)?;
     if text.trim().is_empty() {
         return Err(Error::InvalidRequest);
     }

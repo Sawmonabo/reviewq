@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use reviewq_core::Error;
+use reviewq_core::transcripts::document::scan::{self, ScanQuery};
 use reviewq_core::transcripts::document::{
     Index, MAX_INDEX_BYTES, Position as DocumentPosition, Query, SourcePages, Window, WindowResult,
 };
@@ -8,6 +9,7 @@ use reviewq_core::transcripts::{
     Content, ContentReference, LiveContentRef, Plan, Position, TranscriptSession, VisibleItem,
     VisiblePage, VisiblePartKind,
 };
+use reviewq_protocol::api::markdown::MarkdownScan;
 use reviewq_protocol::ids::{InputId, ReportHash, TranscriptItemId, TurnId};
 use serde::Deserialize;
 use serde_json::json;
@@ -149,6 +151,24 @@ impl Codex {
         }
         let (_, text) = self.read_item_text(session, reference, true).await?;
         self.project_item_document(text, hash, query, false).await
+    }
+
+    /// Windows of one item's text past the reader's limits: the item read whole and cut from
+    /// its first byte on a blocking thread that holds nothing else.
+    pub(in crate::providers::codex) async fn read_item_scan(
+        &self,
+        session: TranscriptSession,
+        reference: LiveContentRef,
+        query: ScanQuery,
+    ) -> Result<MarkdownScan, Error> {
+        let hash = reference.hash.clone();
+        if query.expected != hash {
+            return Err(Error::CursorExpired);
+        }
+        let (_, text) = self.read_item_text(session, reference, true).await?;
+        tokio::task::spawn_blocking(move || scan::whole(&text, &hash, &query))
+            .await
+            .map_err(|_| Error::Unavailable)?
     }
 
     pub(in crate::providers::codex) async fn project_item_document(

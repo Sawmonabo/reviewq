@@ -13,6 +13,7 @@ pub(super) mod decisions;
 pub(super) mod diagrams;
 pub(super) mod followups;
 pub(super) mod launch;
+pub(super) mod markdown;
 pub(super) mod notifications;
 pub(super) mod queue;
 pub(super) mod reports;

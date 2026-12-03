@@ -2,6 +2,7 @@ import { byteLength, decodeUtf8, readBoundedBytes } from "./bounded-bytes";
 import { queryString, read, request, write } from "./client";
 import { drawingFontHeaders } from "./drawing-font";
 import { validateTablePage } from "./table-page";
+import type { MarkdownScanResponse } from "./generated/markdown";
 import type {
   DeliveryReceipt,
   DeliveryReceiptResponse,
@@ -122,6 +123,22 @@ export async function transcriptDocument(
     throw new Error("The source range is incomplete.");
   }
   return result;
+}
+
+/** Windows of a long reply around `near`, from the scan the service keeps for its text. */
+export async function transcriptScan(
+  target: SessionAddress,
+  ref: string,
+  query: { readonly sha256: string; readonly near: number; readonly definitions: number },
+  signal: AbortSignal,
+) {
+  const { data } = await read<MarkdownScanResponse>(
+    `${path(target)}/history/content/scan${queryString({ ref, ...query })}`,
+    signal,
+    640 * 1024,
+  );
+  if (data.sha256 !== query.sha256) throw new Error("The output source changed. Reopen the entry.");
+  return data;
 }
 
 export async function canonicalTranscriptMarkdown(

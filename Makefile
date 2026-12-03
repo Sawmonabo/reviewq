@@ -26,6 +26,7 @@ EXPORT_SCHEMA = $(RUST_COMMAND) run --locked --quiet -p reviewq-protocol --bin e
 
 .PHONY: check provider-names file-names deny schema types types-check rust-check fmt-check lint test doc-test
 .PHONY: web-check web-build web-install web-test dev-backend fmt check-low check-cached test-package package release-assets
+.PHONY: markdown-cuts
 
 check: file-names provider-names deny types-check rust-check web-check
 
@@ -203,3 +204,10 @@ web-install:
 
 web-test:
 	cd web && pnpm run test:browser
+
+# The two build gates of the windows a long text is cut into: the project's fragments, cut by the
+# service's cutter and read by the page's parser and the reader's check. Needs `make web-install`.
+markdown-cuts:
+	node scripts/markdown-cuts-cases.mjs crates/reviewq-core/tests/fixtures/markdown-cuts/fragments.md target/markdown-cuts/cases.jsonl
+	$(RUST_COMMAND) run --locked --quiet -p reviewq-core --example markdown_cuts -- target/markdown-cuts/cases.jsonl target/markdown-cuts/cuts.jsonl
+	cd web && MARKDOWN_CUTS=$(CURDIR)/target/markdown-cuts pnpm exec playwright test tests/browser/markdown-cuts.spec.ts

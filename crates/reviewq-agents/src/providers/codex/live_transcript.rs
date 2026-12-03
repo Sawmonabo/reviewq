@@ -57,6 +57,15 @@ impl LiveTranscript for Codex {
         Box::pin(self.read_item_document(session, reference, query))
     }
 
+    fn scan(
+        &self,
+        session: TranscriptSession,
+        reference: reviewq_core::transcripts::LiveContentRef,
+        query: reviewq_core::transcripts::document::scan::ScanQuery,
+    ) -> BoxFuture<'_, Result<reviewq_protocol::api::markdown::MarkdownScan, Error>> {
+        Box::pin(self.read_item_scan(session, reference, query))
+    }
+
     fn stamp(
         &self,
         session: TranscriptSession,

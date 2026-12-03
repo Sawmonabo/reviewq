@@ -32,7 +32,7 @@ struson = "=0.8.0"
 thiserror.workspace = true
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 unicode-normalization = "0.1.26"
-unicode-segmentation = "1.13.3"
+unicode-segmentation.workspace = true
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 reviewq-platform.workspace = true

@@ -3,6 +3,7 @@ import type { Root } from "hast";
 import { canonicalTranscriptMarkdown, transcriptDocument } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { MarkdownContent } from "../../../../components/markdown/MarkdownContent";
+import { MarkdownDocument } from "../../../../components/markdown/document/MarkdownDocument";
 import { parseMarkdown } from "../../../../components/markdown/parse-markdown";
 import { Loading } from "../../../../components/Loading";
 import { Notice } from "../../../../components/Notice";
@@ -37,6 +38,8 @@ export function DocumentOutput({
   const [showSource, setShowSource] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [jump, setJump] = useState("");
+  // The text whose windows are drawn in place of today's pages.
+  const [drawnText, setDrawnText] = useState<string>();
   const output = useRef<HTMLDivElement>(null);
   const wanted = useRef(position.byteOffset);
   const composed = useRef<{ sha256: string; tree: Root | undefined } | undefined>(
@@ -153,10 +156,19 @@ export function DocumentOutput({
     setPosition({ byteOffset: offset, sha256: data.sha256 });
   }
 
-  const pageControls = !shown?.whole || showSource;
+  // Past the page's limits a source or table page becomes the text in windows the service cut.
+  const windowed =
+    !!data &&
+    !showSource &&
+    !shown.whole &&
+    (shown.table !== undefined || shown.sourceOnly) &&
+    !(data.byteStart === 0 && data.byteEnd === data.byteLength);
+  const textKey = data && `${target.runId}:${target.sessionKey}:${reference}:${data.sha256}`;
+  const drawn = windowed && drawnText === textKey;
+  const pageControls = (!shown?.whole || showSource) && !drawn;
   const navigation = data && (
     <div className="actions output-navigation" aria-busy={range.pending}>
-      {shown?.table && (
+      {shown?.table && !drawn && (
         <span className="meta">
           Rows {shown.table.first + 1}–{shown.table.first + shown.table.count} of{" "}
           {shown.table.total}
@@ -172,7 +184,8 @@ export function DocumentOutput({
           </button>
         </>
       )}
-      {data.tableStart != null &&
+      {!drawn &&
+        data.tableStart != null &&
         data.tableStart >= data.byteEnd &&
         data.tableStart !== data.nextByte && (
           <button type="button" className="quiet-button" onClick={() => move(data.tableStart!)}>
@@ -184,7 +197,7 @@ export function DocumentOutput({
           More output
         </button>
       )}
-      {shown?.tree && (
+      {(shown?.tree || drawn) && (
         <button
           type="button"
           className="quiet-button"
@@ -196,7 +209,7 @@ export function DocumentOutput({
           {showSource ? "Read formatted output" : "Read source"}
         </button>
       )}
-      {pageControls && (data.previousByte !== null || data.nextByte !== null) && (
+      {(pageControls || drawn) && (data.previousByte !== null || data.nextByte !== null) && (
         <form
           className="actions"
           onSubmit={(event) => {
@@ -239,7 +252,32 @@ export function DocumentOutput({
         {shown?.formatUnavailable && (
           <Notice retry={range.retry}>Formatted output is unavailable.</Notice>
         )}
-        {shown &&
+        {shown && windowed && data && textKey ? (
+          <MarkdownDocument
+            source={{
+              kind: "transcript",
+              key: textKey,
+              target,
+              ref: reference,
+              sha256: data.sha256,
+              byteLength: data.byteLength,
+              start: data.byteStart,
+            }}
+            sourceClassName="tool-output-line"
+            viewIsSource={shown.table === undefined}
+            selectionNotice={(clear) => <SelectionNotice onClear={clear} />}
+            onRendered={() => setDrawnText(textKey)}
+          >
+            {shown.tree ? (
+              <MarkdownContent tree={shown.tree} display={shown.display} />
+            ) : (
+              <pre className="tool-output-line" aria-label="Output text">
+                {shown.source}
+              </pre>
+            )}
+          </MarkdownDocument>
+        ) : (
+          shown &&
           (!showSource && shown.tree ? (
             <MarkdownContent tree={shown.tree} display={shown.display} />
           ) : !showSource &&
@@ -252,7 +290,8 @@ export function DocumentOutput({
             <pre className="tool-output-line" aria-label="Output text">
               {shown.source}
             </pre>
-          ))}
+          ))
+        )}
       </div>
       {!shown?.table && navigation}
       {blocked && <SelectionNotice onClear={() => setBlocked(false)} />}

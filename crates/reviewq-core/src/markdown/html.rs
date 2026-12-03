@@ -1,15 +1,22 @@
 //! Project the parsed HTML tree of Markdown containing authored HTML.
 
+use std::panic::catch_unwind;
+
 use scraper::{ElementRef, Html, Node};
 
 use super::IMAGE_FALLBACK;
 use super::mermaid::MERMAID_CLASS;
 
 pub(super) fn project(source: &str, max_depth: usize, max_nodes: usize) -> Option<String> {
-    let mut options = markdown::Options::gfm();
-    options.compile.allow_dangerous_html = true;
     // The intermediate HTML stays in this process. Only display text leaves the service.
-    let markup = markdown::to_html_with_options(source, &options).ok()?;
+    // The parser can panic on some texts; a panic is no projection, and unwinds through no lock.
+    let markup = catch_unwind(|| {
+        let mut options = markdown::Options::gfm();
+        options.compile.allow_dangerous_html = true;
+        markdown::to_html_with_options(source, &options)
+    })
+    .ok()?
+    .ok()?;
     let html = Html::parse_fragment(&markup);
     let mut output = String::new();
     let mut remaining = max_nodes;

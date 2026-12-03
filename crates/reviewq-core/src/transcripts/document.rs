@@ -17,6 +17,8 @@ use crate::markdown::{
     TablePage, build_display_index, require_markdown_budget,
 };
 
+pub mod scan;
+
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub const MAX_WINDOW_BYTES: u64 = 64 * 1024;
 const MAX_WINDOW_BLOCKS: usize = 32;
@@ -123,6 +125,16 @@ impl Index {
             table,
             canonical,
         }
+    }
+
+    /// The hash of the text the index was built from.
+    pub fn hash(&self) -> &ReportHash {
+        &self.hash
+    }
+
+    /// The text's length in bytes.
+    pub fn byte_length(&self) -> u64 {
+        self.bytes
     }
 
     pub fn read(

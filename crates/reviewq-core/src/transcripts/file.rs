@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
+use reviewq_protocol::api::markdown::MarkdownScan;
 use reviewq_protocol::ids::InputId;
 use reviewq_protocol::tools::deadlines::LONG;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -18,6 +19,7 @@ use reviewq_protocol::ids::ProviderId;
 
 use super::content::FileContentRef;
 use super::document;
+use super::document::scan::{MAX_STEPS, ScanQuery};
 use super::navigation::{Navigation, NavigationQuery};
 use super::overview::PromptOverviewCheckpoint;
 use super::page::{VisiblePage, VisiblePart, VisibleParts};
@@ -377,6 +379,52 @@ impl FileTranscripts {
             })
             .await?
             .ok_or(Error::NotFound)
+        })
+    }
+
+    /// Windows of the document `reference` names around `query.near`, from the scan kept for
+    /// its text. The ask keeps the document's place across its steps; each step takes the
+    /// document's lock, the scan's lock and a read slot, in that order and under one deadline,
+    /// and gives them back when it ends, so a person's read of the same document waits at
+    /// most one step.
+    pub fn scan(
+        &self,
+        session: TranscriptSession,
+        reference: FileContentRef,
+        query: ScanQuery,
+    ) -> BoxFuture<'_, Result<MarkdownScan, Error>> {
+        Box::pin(async move {
+            let deadline = tokio::time::Instant::now() + LONG;
+            let claim = self
+                .documents
+                .claim(session.target.clone(), reference.clone(), deadline)
+                .await?;
+            let entry = self.documents.scan_entry(&query.expected)?;
+            for _ in 0..MAX_STEPS {
+                let mut slot =
+                    reviewq_utils::wait::until(deadline, claim.handle.clone().lock_owned()).await?;
+                let mut scan =
+                    reviewq_utils::wait::until(deadline, entry.clone().lock_owned()).await?;
+                let permit = reviewq_utils::wait::owned_until(self.reads.clone(), deadline).await?;
+                let (reference, query) = (reference.clone(), query.clone());
+                let answer = self
+                    .inspect_in(permit, session.clone(), move |source, cancel| {
+                        documents::scan_step(
+                            (&mut slot, &mut scan),
+                            &source,
+                            &reference,
+                            &query,
+                            cancel,
+                        )
+                    })
+                    .await?
+                    .ok_or(Error::NotFound)?;
+                if let Some(answer) = answer {
+                    return Ok(answer);
+                }
+            }
+            let scan = reviewq_utils::wait::until(deadline, entry.lock_owned()).await?;
+            documents::scan_behind(&scan, &query)
         })
     }
 

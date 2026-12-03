@@ -11,8 +11,8 @@ use std::path::Path;
 use reviewq_protocol::api::launch::LAUNCH_WAIT;
 use reviewq_protocol::api::notifications::desktop::{BrowserFrame, DesktopFrame};
 use reviewq_protocol::api::{
-    actions, changes, decisions, followups, launch, notifications, queue, reports, sessions,
-    settings, system, tickets, transcripts,
+    actions, changes, decisions, followups, launch, markdown, notifications, queue, reports,
+    sessions, settings, system, tickets, transcripts,
 };
 use reviewq_protocol::events::{Invalidation, ResetEvent};
 use reviewq_protocol::ids::numbers::EventCursor;
@@ -291,6 +291,9 @@ fn registry() -> Result<Registry, Box<dyn Error>> {
         "transcripts",
         "TranscriptSearchDestinationResponse",
     )?;
+
+    registry.response::<markdown::MarkdownScanResponse>("markdown", "MarkdownScanResponse")?;
+    registry.response::<markdown::MarkdownCutsResponse>("markdown", "MarkdownCutsResponse")?;
 
     registry.request::<sessions::SendMessageRequest>("sessions", "SendMessageRequest")?;
     registry

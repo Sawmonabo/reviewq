@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::panic::catch_unwind;
 
 use html5ever::buffer_queue::BufferQueue;
 use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts};
@@ -95,7 +96,10 @@ fn reader_text(source: &str, limit: usize) -> Option<String> {
 }
 
 fn project(source: &str, reader: bool) -> Option<String> {
-    let tree = markdown::to_mdast(source, &ParseOptions::gfm()).ok()?;
+    // The parser can panic on some texts; a panic is no projection, and unwinds through no lock.
+    let tree = catch_unwind(|| markdown::to_mdast(source, &ParseOptions::gfm()))
+        .ok()?
+        .ok()?;
     let mut text = String::new();
     let mut remaining = MAX_PARSE_NODES;
     append_text(&tree, source, &mut text, 0, &mut remaining, reader)?;

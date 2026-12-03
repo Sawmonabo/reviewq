@@ -40,7 +40,8 @@ const sanitizeSchema = {
   protocols: { ...defaultSchema.protocols, href: ["https", "http", "mailto"] },
 };
 const syntax = unified().use(remarkParse).use(remarkGfm);
-const rich = syntax()
+// The page's processor, which a reader of windows runs over a syntax tree it composed itself.
+export const rich = syntax()
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeRaw)
   .use(rehypeSanitize, sanitizeSchema);
@@ -74,6 +75,24 @@ export function prepareMarkdown(
     }
   }
   return { tree, nodes: count };
+}
+
+/**
+ * Makes each image and link of a drawn `tree` safe, as `prepareMarkdown` does, and gives its
+ * node count. A node deeper than the depth limit is unwrapped into its parent at that depth.
+ */
+export function safeTree(tree: Root, base?: string): number {
+  const pending: { node: Root | RootContent; depth: number }[] = [{ node: tree, depth: 0 }];
+  let count = 0;
+  for (let entry = pending.pop(); entry; entry = pending.pop()) {
+    count++;
+    const { node, depth } = entry;
+    if (node.type === "element") safeElement(node, base);
+    if (!("children" in node)) continue;
+    if (depth === MAX_DEPTH) node.children = flatten(node.children);
+    for (const child of node.children) pending.push({ node: child, depth: depth + 1 });
+  }
+  return count;
 }
 
 // `project` in crates/reviewq-core/src/markdown/text.rs is the service's twin.
@@ -207,6 +226,18 @@ function pointAt(position: SyntaxPosition, value: string, at: number) {
 
 function imageLabel(alt: unknown): string {
   return typeof alt === "string" && alt ? alt : "Attachment";
+}
+
+// The text and childless elements under `nodes`, in order, with no element around them.
+function flatten(nodes: Root["children"]): Element["children"] {
+  const flat: Element["children"] = [];
+  const pending = [...nodes].reverse();
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.type === "doctype") continue;
+    if ("children" in node && node.children.length) pending.push(...[...node.children].reverse());
+    else flat.push(node);
+  }
+  return flat;
 }
 
 function safeElement(node: Element, base: string | undefined) {

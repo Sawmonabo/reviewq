@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { Root } from "hast";
 import type { DocumentDisplay } from "../../api/generated/reports";
 import { DiagramDisplayContext } from "./diagram-cache";
+import { MarkdownDocument } from "./document/MarkdownDocument";
 import { prepareLiveMarkdown, type LiveMarkdown } from "./live/blocks";
 import { MarkdownTree } from "./MarkdownTree";
 import { parseMarkdown } from "./parse-markdown";
@@ -38,12 +39,24 @@ export function MarkdownContent(props: MarkdownContentProps) {
   } else if (live) {
     setLive(undefined);
   }
-  return tree ? (
-    <DiagramDisplayContext value={provisional ? undefined : props.display?.drawings}>
-      <MarkdownTree tree={tree} provisional={provisional ?? false} />
-    </DiagramDisplayContext>
-  ) : (
+  const key = useMemo(() => (source === undefined ? "" : textKey(source)), [source]);
+  if (tree)
+    return (
+      <DiagramDisplayContext value={provisional ? undefined : props.display?.drawings}>
+        <MarkdownTree tree={tree} provisional={provisional ?? false} />
+      </DiagramDisplayContext>
+    );
+  // Past the page's limits the card shows first, then the text in windows the service cut.
+  return provisional || source === undefined ? (
     <MarkdownSource source={source ?? ""} />
+  ) : (
+    <MarkdownDocument
+      source={{ kind: "text", key, text: source }}
+      base={base}
+      sourceClassName="prose-source"
+    >
+      <MarkdownSource source={source} />
+    </MarkdownDocument>
   );
 }
 
@@ -55,4 +68,12 @@ function MarkdownSource({ source }: { readonly source: string }) {
       {source.length > 65_536 && <p className="meta">Source preview ends here.</p>}
     </details>
   );
+}
+
+// A key for a text in hand: its length and a hash of its UTF-16 units.
+function textKey(text: string) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++)
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  return `text:${text.length}:${(hash >>> 0).toString(16)}`;
 }

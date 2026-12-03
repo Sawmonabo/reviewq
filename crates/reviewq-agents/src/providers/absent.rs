@@ -322,6 +322,15 @@ impl LiveTranscript for AbsentPart {
         Box::pin(async { Err(Error::Unavailable) })
     }
 
+    fn scan(
+        &self,
+        _: TranscriptSession,
+        _: LiveContentRef,
+        _: document::scan::ScanQuery,
+    ) -> BoxFuture<'_, Result<reviewq_protocol::api::markdown::MarkdownScan, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
     fn stamp(&self, _: TranscriptSession) -> BoxFuture<'_, Result<LiveStamp, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
     }

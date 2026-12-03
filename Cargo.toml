@@ -36,6 +36,7 @@ sha2 = "0.11.1"
 tempfile = "3.27"
 thiserror = "2"
 tokio = "1.54.1"
+unicode-segmentation = "1.13.3"
 url = "2.5"
 
 [workspace.lints.rust]
