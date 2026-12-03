@@ -12,6 +12,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
+use super::declaration::at_open_head;
 use super::evidence::publication_observation;
 use super::{Action, ActionWork, Actions, PublicationEvidence, TargetObservation, by_id, current};
 use crate::events::{Snapshot, snapshot};
@@ -29,7 +30,6 @@ use crate::sessions::readiness::{
     ReadyWorkflow,
 };
 use crate::settings;
-use crate::sqlite::actions::commands::at_open_head;
 use crate::{Core, Error};
 
 /// How many due actions one round checks.

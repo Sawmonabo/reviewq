@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reviewq_core::notifications::poll_native_attention;
 use reviewq_core::reports::settle_due;
 use reviewq_core::sessions::recovery::run_due_recoveries;
 use reviewq_core::{Core, WATCH_TICK};
@@ -55,6 +54,7 @@ async fn work(
     let mut revision = None;
     let mut native_cursor = None;
     let reports = store.reports();
+    let notifications = store.notifications();
     if *shutdown.borrow_and_update() {
         return;
     }
@@ -70,7 +70,7 @@ async fn work(
         if !settle_only {
             let attention = tokio::select! {
                 _ = shutdown.changed() => break,
-                observed = poll_native_attention(store.as_ref(),native.as_ref(),native_cursor.clone()) => observed,
+                observed = notifications.poll_attention(native.as_ref(),native_cursor.clone()) => observed,
             };
             if let Ok(next) = attention {
                 native_cursor = next;

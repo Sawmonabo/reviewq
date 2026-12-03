@@ -3,21 +3,21 @@
 
 use std::collections::HashSet;
 
-use reviewq_protocol::api::actions::{Approval, Evidence, Intent, PublicationAction};
+use reviewq_protocol::api::actions::{
+    Approval, Evidence, Intent, PublicationAction, ReconcileCommand,
+};
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::numbers::Revision;
 
+use super::declaration::active_call;
 use super::{Action, Actions, CommentTarget, project};
-use crate::Error;
 use crate::events::Snapshot;
-use crate::providers::agents::provider::ActiveCall;
 use crate::providers::git_hosting::MrIdentity;
-use crate::providers::git_hosting::provider::{
-    ReviewListing, WorkflowDiscussion, WorkflowNote, WorkflowSnapshot,
-};
+use crate::providers::git_hosting::provider::{WorkflowDiscussion, WorkflowNote, WorkflowSnapshot};
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::NativeWorkflowProof;
+use crate::{Error, settings};
 
 pub struct ActionWork {
     pub target: LeadTarget,
@@ -44,13 +44,19 @@ pub struct PublicationEvidence {
 
 impl Actions<'_> {
     /// Checks the lead's current action against the merge request after its agent published,
-    /// in the same active call. `None` when the run has no action to check.
+    /// in the same active call, after the Git hosting connection, the lead, `request_proof` for
+    /// the lead and the active call. `None` when the run has no action to check.
     pub async fn reconcile(
         &self,
+        connections: &settings::State,
         proof: &dyn NativeWorkflowProof,
-        source: &dyn ReviewListing,
-        call: ActiveCall,
+        request_proof: impl AsyncFnOnce(&LeadTarget) -> Result<(), Error>,
+        command: ReconcileCommand,
     ) -> Result<Option<Snapshot<PublicationAction>>, Error> {
+        let source = connections.reader().await?;
+        let lead = self.run_lead(command.session_key).await?;
+        request_proof(&lead).await?;
+        let call = active_call(proof, lead, None, command.call_id.as_str(), None).await?;
         let Some(work) = self.current_action_work(call.lead.clone()).await? else {
             return Ok(None);
         };

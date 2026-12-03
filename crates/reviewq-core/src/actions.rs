@@ -20,14 +20,14 @@ use crate::sessions::authorize_run;
 use crate::{Core, Error};
 
 pub(crate) use checks::{emit, verified_lead};
+pub use declaration::CommentTarget;
 pub use evidence::{ActionWork, PublicationEvidence, TargetObservation};
 pub(crate) use evidence::{confirms_prior_target, proves_target_absence};
-pub use publication::{ActionDeclaration, CommentTarget, declare_publication};
 pub(crate) use retry::apply_retry_delivery;
 
 mod checks;
+mod declaration;
 mod evidence;
-mod publication;
 mod retry;
 
 /// The actions tables: each declared action, the run's current one, and its targets.
@@ -96,7 +96,7 @@ pub struct Target {
 }
 
 /// The action as the API sends it.
-pub fn project(value: Action) -> Result<PublicationAction, Error> {
+pub(crate) fn project(value: Action) -> Result<PublicationAction, Error> {
     let time = |value| Timestamp::from_unix_milliseconds(value).ok_or(Error::Internal);
     let targets = value
         .targets

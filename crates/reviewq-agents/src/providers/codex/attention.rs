@@ -24,6 +24,9 @@ use super::transcript::questions::observe_async_questions;
 
 /// How long after a daemon starts a thread it has not loaded may still be one it is restoring.
 pub(super) const RESTORE_GRACE: Duration = Duration::from_secs(120);
+/// The notification text of a turn that stopped at the account's usage limit, which only Codex
+/// raises.
+const USAGE_LIMITED: &str = "Codex usage is limited";
 
 impl Codex {
     pub(crate) async fn attention(
@@ -365,5 +368,6 @@ fn occurrence(kind: NotificationKind, native_ref: String, at_ms: Option<i64>) ->
         native_ref,
         at_ms,
         desktop_episode: None,
+        label: (kind == NotificationKind::Quota).then_some(USAGE_LIMITED),
     }
 }

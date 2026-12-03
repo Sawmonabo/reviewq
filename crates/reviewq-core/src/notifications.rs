@@ -13,8 +13,9 @@ use reviewq_store::Schema;
 use reviewq_store::events::Topic;
 
 pub(crate) use activity::{collect, observe_head, occurrence_for};
+pub use attention::NativeOccurrence;
+pub(crate) use attention::record_agent_attention;
 pub use desktop::{DesktopClaim, DesktopFallback, DesktopReason, DesktopReceiptState};
-pub use native::{NativeAttentionStore, NativeOccurrence, poll_native_attention};
 pub(crate) use recording::{publish, record_notification, withdraw};
 
 use crate::actor::Actor;
@@ -22,9 +23,9 @@ use crate::events::Snapshot;
 use crate::{Core, Error};
 
 mod activity;
+mod attention;
 mod desktop;
 mod inbox;
-mod native;
 mod recording;
 
 /// The notifications tables: the inbox revision, each notification, the desktop receipts and

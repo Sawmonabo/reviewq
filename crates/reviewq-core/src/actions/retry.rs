@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use reviewq_protocol::api::actions::ActionState;
+use reviewq_protocol::api::actions::{ActionReason, ActionState};
 use reviewq_protocol::ids::{ActionId, SubmissionId};
 use reviewq_store::WriteTransaction;
 use rusqlite::params;
@@ -20,22 +20,24 @@ static SETTLED: LazyLock<String> = LazyLock::new(|| {
            last_executed_submission_id=CASE WHEN ?3 IS NULL THEN last_executed_submission_id ELSE ?2 END,
            last_executed_turn_id=coalesce(?3,last_executed_turn_id),
            due_at_ms=CASE WHEN state IN ({last}) THEN NULL ELSE ?4 END,
-           reason=CASE WHEN state IN ({last}) THEN reason WHEN ?3 IS NULL THEN 'publication_delivery_rejected' ELSE NULL END,
+           reason=CASE WHEN state IN ({last}) THEN reason WHEN ?3 IS NULL THEN '{rejected}' ELSE NULL END,
            revision=revision+1,updated_at_ms=max(updated_at_ms,?5)
          WHERE action_id=?1 AND pending_submission_id=?2",
         needs_input = ActionState::NeedsInput.as_str(),
         checking = ActionState::Checking.as_str(),
+        rejected = ActionReason::PublicationDeliveryRejected.as_str(),
     )
 });
 /// A retry whose delivery is uncertain: an open action asks the reviewer, checked again in 60 s.
 static UNCERTAIN: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "UPDATE actions SET state='{needs_input}',reason='publication_delivery_uncertain',due_at_ms=?3,
+        "UPDATE actions SET state='{needs_input}',reason='{uncertain}',due_at_ms=?3,
             revision=revision+1,updated_at_ms=max(updated_at_ms,?4)
          WHERE action_id=?1 AND pending_submission_id=?2
-           AND state IN ({open}) AND reason IS NOT 'publication_delivery_uncertain'",
+           AND state IN ({open}) AND reason IS NOT '{uncertain}'",
         needs_input = ActionState::NeedsInput.as_str(),
         open = listed(ActionState::OPEN),
+        uncertain = ActionReason::PublicationDeliveryUncertain.as_str(),
     )
 });
 

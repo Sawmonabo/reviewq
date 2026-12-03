@@ -1,7 +1,6 @@
 //! The features' SQL: each feature's typed ports implemented on the store, with the tables they
 //! read and write in `schema/`.
 
-pub(crate) mod actions;
 pub(crate) mod hosts;
 pub(crate) mod notifications;
 pub(crate) mod report_drafts;

@@ -515,7 +515,7 @@ fn heartbeat(
             None
         };
         if let Some((kind, native_ref)) = kind
-            && let Some(id) = crate::sqlite::notifications::native::insert(
+            && let Some(id) = crate::notifications::record_agent_attention(
                 db,
                 HostProvider::Claude,
                 lead.target(),
@@ -524,6 +524,7 @@ fn heartbeat(
                     native_ref,
                     at_ms: Some(now),
                     desktop_episode: None,
+                    label: None,
                 },
             )?
         {
@@ -641,8 +642,9 @@ fn permission_alert(
         native_ref: turn,
         at_ms: Some(unix_millis().ok_or(Error::Internal)?),
         desktop_episode: None,
+        label: None,
     };
-    crate::sqlite::notifications::native::insert(
+    crate::notifications::record_agent_attention(
         db,
         crate::sessions::identity::HostProvider::Claude,
         lead.target(),
