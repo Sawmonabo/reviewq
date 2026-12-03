@@ -2,21 +2,19 @@
 
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::ActiveCall;
-use reviewq_core::providers::agents::services::Presence;
+use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessHold};
 use reviewq_protocol::ids::TurnId;
 
 use super::Claude;
+use super::plugin_sessions::{ClaudeWorkflowContext, workflow_context};
 use super::transcript::workflow::claude_workflow_opening;
 
 /// Ready with the settings of the lead's last turn; else held while a turn runs, or because
 /// the settings are not known. A follow-up asks the same.
-pub(super) async fn readiness(
-    presence: &dyn Presence,
-    lead: &LeadTarget,
-) -> Result<Readiness, Error> {
-    let context = presence.claude_workflow_context(lead.clone(), None).await?;
+pub(super) async fn readiness(store: &AgentStore, lead: &LeadTarget) -> Result<Readiness, Error> {
+    let context = context(store, lead, None).await?;
     if let Some(ready) = context.ready {
         return Ok(Readiness::Ready(ready));
     }
@@ -29,13 +27,11 @@ pub(super) async fn readiness(
 
 /// Whether `turn` ended, as the plugin reported, with the lead idle.
 pub(super) async fn ended_and_idle(
-    presence: &dyn Presence,
+    store: &AgentStore,
     lead: &LeadTarget,
     turn: &TurnId,
 ) -> Result<bool, Error> {
-    let current = presence
-        .claude_workflow_context(lead.clone(), Some(turn.clone()))
-        .await?;
+    let current = context(store, lead, Some(turn.clone())).await?;
     Ok(current.idle && current.terminal.is_some())
 }
 
@@ -43,12 +39,12 @@ pub(super) async fn ended_and_idle(
 /// named, answering the request the plugin reported.
 pub(super) async fn active_call(
     claude: &Claude,
-    presence: &dyn Presence,
+    store: &AgentStore,
     lead: &LeadTarget,
     turn: Option<&TurnId>,
     call_id: &str,
 ) -> Result<ActiveCall, Error> {
-    let context = presence.claude_workflow_context(lead.clone(), None).await?;
+    let context = context(store, lead, None).await?;
     let turn_id = context
         .active_turn
         .filter(|id| turn.is_none_or(|turn| turn == id))
@@ -70,4 +66,14 @@ pub(super) async fn active_call(
         source_position: opening.position,
         request_entry_id: opening.request,
     })
+}
+
+/// What the lead's readiness reads, in one read of the store.
+async fn context(
+    store: &AgentStore,
+    lead: &LeadTarget,
+    turn: Option<TurnId>,
+) -> Result<ClaudeWorkflowContext, Error> {
+    let lead = lead.clone();
+    store.read(move |db| workflow_context(db, lead, turn)).await
 }

@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use reviewq_agents::commands::{Answer, INPUT_LIMIT, read_input, read_within};
 use reviewq_agents::providers::claude::commands::home as claude_home;
+use reviewq_agents::providers::claude::plugin_sessions::{
+    ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest,
+};
 use reviewq_agents::tools::{field_error_text, tool_error_text, tool_refusal_text};
 use reviewq_core::Error;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest};
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey, TurnId};
 use reviewq_protocol::reply::ErrorCode;
 use reviewq_protocol::tools::calls::{CallerBinding, ToolCallRequest};

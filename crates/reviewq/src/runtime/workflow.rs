@@ -23,7 +23,7 @@ pub(super) async fn run(
     settle_only: bool,
     shutdown: watch::Receiver<bool>,
 ) {
-    let _ = store.end_companions().await;
+    let _ = store.sessions().end_presences().await;
     // Dropping the set aborts the watch, so it ends with this task.
     let mut watch = tokio::task::JoinSet::new();
     watch.spawn(watch_companions(Arc::clone(&store)));
@@ -37,7 +37,7 @@ async fn watch_companions(store: Arc<Core>) {
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        let _ = store.end_companions().await;
+        let _ = store.sessions().end_presences().await;
     }
 }
 

@@ -3,29 +3,21 @@
 
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
-use reviewq_protocol::api::sessions::QuestionState;
-use reviewq_protocol::ids::{AgentSessionId, ReportHash};
+use reviewq_protocol::ids::AgentSessionId;
 use reviewq_store::events::Topic;
 use reviewq_store::{Schema, SqlFunctions};
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::providers::agents::provider::{AgentQuestions, PolledSend, SessionProof};
+use crate::Core;
 use crate::sessions::presence::PresenceWatch;
-use crate::transcripts::TranscriptSession;
-use crate::{Core, Error};
 
-pub use claude::{
-    ClaudeHost, ClaudeQuestionAnswers, ClaudeWorkflowContext, PresenceReply, PresenceReport,
-    claude_answer_digest,
-};
 pub use delivery::{
     DELIVERY_LIMIT, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,
     DeliveryRecoveryCursor, DeliveryReport, DeliveryState, DeliveryWork, DispatchGuard,
     FollowupResume, ObservedInput, RecoverableDelivery, RecoverableDeliveryState, deliver_one,
 };
 pub use linking::{
-    HookSession, RegisterLead, Registration, SelectedLead, lead_for_run,
+    HookSession, RegisterLead, Registration, SelectedLead, ensure_lead, lead_for_run,
     lead_of_registered_session, link_proven, run_lead, runs_with_subagent, subagent_recordings,
 };
 pub use messages::{
@@ -33,21 +25,26 @@ pub use messages::{
     MessagePurpose, MessageReplay, RecordedMessage, RecordedPurpose, ReportQuote, ReportRef,
     SubmitMessage, display_message_id,
 };
-pub use polling::{LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend, PollingLeaseState};
-pub use presence::{PresenceEvent, WATCH_TICK};
+pub use polling::{
+    LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend, PolledMessage, PollingLeaseState, fresh,
+};
+pub use presence::{
+    AgentPresence, AgentWrite, EndingPresence, PermissionChange, PermissionPresence, PresenceCheck,
+    PresenceEvent, PresenceReply, PresenceReport, PresenceRow, PresenceSteps, StoredReport,
+    WATCH_TICK,
+};
 pub use questions::{
     AsyncQuestionDispatch, ObservedAgentQuestion, Question, QuestionAccess, QuestionAdmission,
     QuestionAnchor, QuestionAnswer, QuestionForm, QuestionKey, QuestionOption, QuestionReceipt,
     Submission, answer_digest, request_id, visible,
 };
 pub use session_state::{HostActivity, SessionMetadata, SessionState};
-pub use subagents::{ClaudeChild, ProvenSubagent};
+pub use subagents::ProvenSubagent;
 pub use turns::{HeldQuestion, TurnResult};
 
 pub(crate) use linking::{ReadScope, authorize_run, scope, session_in_run};
 
 mod callbacks;
-mod claude;
 mod delivery;
 pub mod identity;
 pub mod interrupt;
@@ -104,37 +101,8 @@ impl Core {
     }
 }
 
-/// Resolves the companion's identity against the service-selected Claude profile.
-pub trait ClaudeCompanion: AgentQuestions + PolledSend + Send + Sync {
-    fn accepts_profile(&self, profile: &AbsolutePath) -> bool;
-    /// Proves the lead conversation `context` names from the rows of its file, at the place
-    /// the context names or wherever it is found, or names only that place while Claude Code
-    /// has written the conversation nowhere. `NotFound` when the named file holds another
-    /// conversation or folder, or no place is named and no file is found.
-    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<SessionProof, Error>>;
-    fn prove_child(
-        &self,
-        root: TranscriptSession,
-        child: ClaudeChild,
-    ) -> BoxFuture<'_, Result<ProvenSubagent, Error>>;
-
-    /// Opens a response channel for one witnessed native user question.
-    fn open_question(
-        &self,
-        session: TranscriptSession,
-        address: HeldQuestion,
-        input: &[u8],
-    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error>;
-
-    fn finish_question(
-        &self,
-        session: &TranscriptSession,
-        address: &HeldQuestion,
-        status: QuestionState,
-        answer_digest: Option<ReportHash>,
-    ) -> bool;
-}
-
+/// The session a Claude Code hook names: its ID, its home folder, its folder and, when the
+/// hook names it, its transcript.
 pub struct ClaudeContext {
     pub session_id: AgentSessionId,
     pub profile: AbsolutePath,

@@ -30,7 +30,7 @@ pub struct TranscriptParent {
 }
 
 /// The session `session` of `run` as `actor` may read it, inside the caller's transaction.
-pub(crate) fn load(
+pub fn load(
     connection: &Connection,
     actor: &Actor,
     run: RunId,

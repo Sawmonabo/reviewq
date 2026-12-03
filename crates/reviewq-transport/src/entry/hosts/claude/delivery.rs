@@ -4,12 +4,12 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use reviewq_agents::providers::claude::plugin_sessions;
+use reviewq_agents::providers::claude::provider::ClaudeChild;
 use reviewq_core::Error;
 use reviewq_core::reports;
 use reviewq_core::sessions::HookSession;
-use reviewq_core::sessions::{
-    ClaudeChild, DeliveryWork, LeaseAck, LeaseOutcome, ObservedInput, PresenceEvent, TurnResult,
-};
+use reviewq_core::sessions::{LeaseAck, LeaseOutcome, ObservedInput, PresenceEvent, TurnResult};
 use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::calls::StopCheckReply;
 use reviewq_utils::fs::AbsolutePath;
@@ -84,69 +84,18 @@ pub(super) async fn check(
     }
     let (lead, session) = verified_context(&entry, command.context).await?;
     require_companion(&entry, &headers, lead.session_key()).await?;
-    let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     let offer = command.offer.checked()?;
-    let pending = entry
+    let message = entry
         .store
-        .claude_delivery(lead.clone(), offer.clone())
+        .authorize(&entry.source, lead, session, offer)
         .await?;
-    if pending.anchor.is_some() {
-        return Err(Error::Conflict.into());
-    }
-    let DeliveryWork::Dispatch { workflow, .. } = &pending.claim.work else {
-        return Err(Error::Conflict.into());
-    };
-    let ready = if let Some(guard) = workflow {
-        let current = pending.ready.ok_or(Error::Unavailable)?;
-        if current != guard.ready {
-            return Err(Error::StaleRevision.into());
-        }
-        entry
-            .core
-            .sessions()
-            .verify_source(&entry.source, &pending.claim, guard, false)
-            .await?;
-        Some(current)
-    } else {
-        None
-    };
-    let anchor = companion.anchor(session).await?;
-    let claim = entry
-        .store
-        .authorize_claude_delivery(lead, offer, anchor, ready)
-        .await?;
-    let DeliveryWork::Dispatch {
-        text,
-        report_ref,
-        workflow,
-        ..
-    } = claim.work
-    else {
-        return Err(Error::Conflict.into());
-    };
-    let report_context = report_ref.map(|reference| {
-        let mut context = format!(
-            "ReviewQ feedback refers to accepted report receipt {} (SHA-256 {}).",
-            reference.receipt_id, reference.report_hash
-        );
-        if let Some(quote) = reference.quote {
-            use std::fmt::Write as _;
-            let _ = write!(
-                context,
-                "\nExact displayed source quote at Unicode offset {}:\n{}",
-                quote.offset(),
-                quote.text().as_str()
-            );
-        }
-        context
-    });
     Ok(Json(success(
         Effect {
-            text: text.as_str().to_owned(),
-            report_context,
-            settings: workflow.map(|guard| Settings {
-                model: guard.ready.model,
-                effort: guard.ready.effort,
+            text: message.text.as_str().to_owned(),
+            report_context: message.report_context,
+            settings: message.settings.map(|ready| Settings {
+                model: ready.model,
+                effort: ready.effort,
             }),
         },
         entry.committed()?,
@@ -299,17 +248,25 @@ pub(super) async fn hook(
                     return gate_hook(&entry, &call.context, stop_hook_active).await;
                 }
                 Classic::Compacted => return read_back_hook(&entry, &call.context).await,
-                Classic::PermissionPending => PresenceEvent::PermissionPending,
-                Classic::Disconnected { generation } => PresenceEvent::Disconnected { generation },
-                Classic::Display => PresenceEvent::Display,
+                Classic::PermissionPending => None,
+                Classic::Disconnected { generation } => {
+                    Some(PresenceEvent::Disconnected { generation })
+                }
+                Classic::Display => Some(PresenceEvent::Display),
             };
             let (lead, _) = verified_context(&entry, call.context).await?;
             // Claude Code runs the plugin's command hooks as processes that cannot hold the
             // module's proof, so only the module's own disconnect must carry it.
-            if matches!(event, PresenceEvent::Disconnected { .. }) {
+            if matches!(event, Some(PresenceEvent::Disconnected { .. })) {
                 require_companion(&entry, &headers, lead.session_key()).await?;
             }
-            entry.store.event(lead, event).await?;
+            match event {
+                Some(event) => entry.store.event(lead, event).await?,
+                None => {
+                    let write = plugin_sessions::permission(lead.session_key());
+                    entry.store.permission(lead, write).await?;
+                }
+            }
             return answered(&entry, ());
         }
         Hook::Child(child) => {
@@ -341,23 +298,19 @@ pub(super) async fn hook(
                     },
                 )
                 .await?;
-            entry.store.record_claude_child(root, proof).await?;
+            entry.store.record_subagent(root, proof).await?;
             return answered(&entry, ());
         }
         Hook::Turn(turn) => {
             let (lead, _) = verified_context(&entry, turn.context).await?;
             require_companion(&entry, &headers, lead.session_key()).await?;
-            entry
-                .store
-                .record_turn(
-                    lead,
-                    TurnResult {
-                        turn: parse(&turn.turn_id)?,
-                        generation: turn.generation,
-                        normal: turn.normal,
-                    },
-                )
-                .await?;
+            let result = TurnResult {
+                turn: parse(&turn.turn_id)?,
+                generation: turn.generation,
+                normal: turn.normal,
+            };
+            let write = plugin_sessions::turn_ended(lead.session_key());
+            entry.store.record_turn(lead, result, write).await?;
             return answered(&entry, ());
         }
     };
@@ -381,7 +334,7 @@ pub(super) async fn hook(
     if let Some(replay) = replay
         && entry
             .store
-            .replay_claude_delivery(lead.clone(), offer.clone(), replay)
+            .replay_lease(lead.clone(), offer.clone(), replay)
             .await?
     {
         return answered(&entry, ());
@@ -398,26 +351,13 @@ pub(super) async fn hook(
             if origin != "reviewq" {
                 return Err(Error::Forbidden.into());
             }
-            let input = ObservedInput {
+            LeaseOutcome::Started(ObservedInput {
                 entry_id: parse(&entry_id)?,
                 turn_id: parse(&turn_id)?,
-            };
-            let pending = entry
-                .store
-                .claude_delivery(lead.clone(), offer.clone())
-                .await?;
-            let anchor = pending.anchor.ok_or(Error::Conflict)?;
-            let DeliveryWork::Dispatch { text, .. } = pending.claim.work else {
-                return Err(Error::Conflict.into());
-            };
-            let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
-            companion
-                .confirm_prompt(session, anchor.clone(), input.entry_id.clone(), text)
-                .await?;
-            LeaseOutcome::Started { anchor, input }
+            })
         }
     };
-    entry.store.finish(lead, offer, result).await?;
+    entry.store.finish(lead, session, offer, result).await?;
     answered(&entry, ())
 }
 

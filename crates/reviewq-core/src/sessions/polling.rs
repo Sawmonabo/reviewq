@@ -1,6 +1,8 @@
 //! Polling leases: an agent that fetches its messages takes one due message on a lease,
 //! proves it is about to send it, and reports how the send ended.
 
+use std::fmt::Write as _;
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::ids::numbers::DeliveryFence;
@@ -10,7 +12,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::actor::Actor;
-use crate::providers::agents::provider::TranscriptAnchor;
+use crate::providers::agents::provider::{PolledSend, TranscriptAnchor};
 use crate::providers::agents::services::Polling;
 use crate::rows::parse;
 use crate::sessions::delivery;
@@ -18,10 +20,11 @@ use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::ReadyWorkflow;
 use crate::sessions::{
-    DeliveryClaim, DeliveryObservation, DeliveryWork, ObservedInput, RecoverableDeliveryState,
+    DeliveryClaim, DeliveryObservation, DeliveryWork, MessageBody, ObservedInput,
+    RecoverableDeliveryState,
 };
-use crate::transcripts::FilePosition;
-use crate::{Core, Error};
+use crate::transcripts::{FilePosition, TranscriptSession};
+use crate::{Core, Error, settings};
 
 labelled!(
     /// M3: how far one polling lease got. An offered lease is authorized once the agent proves
@@ -64,11 +67,16 @@ pub enum LeaseAck {
 pub enum LeaseOutcome {
     Deferred,
     Dropped,
-    Started {
-        anchor: TranscriptAnchor,
-        input: ObservedInput,
-    },
+    Started(ObservedInput),
     Uncertain,
+}
+
+/// The message a polling agent's plugin hands over, as the lead reads it: its text, the
+/// sentence that names the report it refers to, and the settings an automatic message needs.
+pub struct PolledMessage {
+    pub text: MessageBody,
+    pub report_context: Option<String>,
+    pub settings: Option<ReadyWorkflow>,
 }
 
 impl Polling for Core {
@@ -76,7 +84,7 @@ impl Polling for Core {
         &self,
         lead: LeadTarget,
         generation: String,
-    ) -> BoxFuture<'_, Result<Option<crate::sessions::LeaseOffer>, Error>> {
+    ) -> BoxFuture<'_, Result<Option<LeaseOffer>, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| offer(tx, lead, generation))
@@ -84,37 +92,98 @@ impl Polling for Core {
         })
     }
 
-    fn claude_delivery(
+    fn lease(
         &self,
         lead: LeadTarget,
-        offer: crate::sessions::LeaseOffer,
-    ) -> BoxFuture<'_, Result<crate::sessions::LeaseSend, Error>> {
+        offer: LeaseOffer,
+    ) -> BoxFuture<'_, Result<LeaseSend, Error>> {
         Box::pin(async move { self.store().read(move |db| read(db, lead, &offer)).await })
     }
 
-    fn authorize_claude_delivery(
+    fn authorize_lease(
         &self,
         lead: LeadTarget,
-        offer: crate::sessions::LeaseOffer,
-        anchor: crate::providers::agents::provider::TranscriptAnchor,
-        checked_workflow: Option<crate::sessions::readiness::ReadyWorkflow>,
-    ) -> BoxFuture<'_, Result<crate::sessions::DeliveryClaim, Error>> {
+        offer: LeaseOffer,
+        anchor: TranscriptAnchor,
+        checked: Option<ReadyWorkflow>,
+    ) -> BoxFuture<'_, Result<DeliveryClaim, Error>> {
         Box::pin(async move {
             self.store()
-                .write(move |tx| authorize(tx, lead, offer, anchor, checked_workflow))
+                .write(move |tx| authorize(tx, lead, offer, anchor, checked))
                 .await
         })
     }
 
-    fn replay_claude_delivery(
+    fn authorize<'a>(
+        &'a self,
+        sources: &'a settings::State,
+        lead: LeadTarget,
+        session: TranscriptSession,
+        offer: LeaseOffer,
+    ) -> BoxFuture<'a, Result<PolledMessage, Error>> {
+        Box::pin(async move {
+            let pending = self.lease(lead.clone(), offer.clone()).await?;
+            if pending.anchor.is_some() {
+                return Err(Error::Conflict);
+            }
+            let DeliveryWork::Dispatch { workflow, .. } = &pending.claim.work else {
+                return Err(Error::Conflict);
+            };
+            let ready = if let Some(guard) = workflow {
+                let current = pending.ready.ok_or(Error::Unavailable)?;
+                if current != guard.ready {
+                    return Err(Error::StaleRevision);
+                }
+                self.sessions()
+                    .verify_source(sources, &pending.claim, guard, false)
+                    .await?;
+                Some(current)
+            } else {
+                None
+            };
+            let anchor = polled_send(self, &lead)?.anchor(session).await?;
+            let claim = self.authorize_lease(lead, offer, anchor, ready).await?;
+            let DeliveryWork::Dispatch {
+                text,
+                report_ref,
+                workflow,
+                ..
+            } = claim.work
+            else {
+                return Err(Error::Conflict);
+            };
+            let report_context = report_ref.map(|reference| {
+                let mut context = format!(
+                    "ReviewQ feedback refers to accepted report receipt {} (SHA-256 {}).",
+                    reference.receipt_id, reference.report_hash
+                );
+                if let Some(quote) = reference.quote {
+                    let _ = write!(
+                        context,
+                        "\nExact displayed source quote at Unicode offset {}:\n{}",
+                        quote.offset(),
+                        quote.text().as_str()
+                    );
+                }
+                context
+            });
+            Ok(PolledMessage {
+                text,
+                report_context,
+                settings: workflow.map(|guard| guard.ready),
+            })
+        })
+    }
+
+    fn replay_lease(
         &self,
         lead: LeadTarget,
-        offer: crate::sessions::LeaseOffer,
-        outcome: crate::sessions::LeaseAck,
+        offer: LeaseOffer,
+        ack: LeaseAck,
     ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             self.store()
-                .read(move |db| replay(db, lead, offer, outcome))
+                .read(move |db| replay(db, lead, offer, ack))
                 .await
         })
     }
@@ -122,18 +191,32 @@ impl Polling for Core {
     fn finish(
         &self,
         lead: LeadTarget,
-        offer: crate::sessions::LeaseOffer,
-        result: crate::sessions::LeaseOutcome,
+        session: TranscriptSession,
+        offer: LeaseOffer,
+        outcome: LeaseOutcome,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
+            let anchor = if let LeaseOutcome::Started(input) = &outcome {
+                let pending = self.lease(lead.clone(), offer.clone()).await?;
+                let anchor = pending.anchor.ok_or(Error::Conflict)?;
+                let DeliveryWork::Dispatch { text, .. } = pending.claim.work else {
+                    return Err(Error::Conflict);
+                };
+                polled_send(self, &lead)?
+                    .confirm_prompt(session, anchor.clone(), input.entry_id.clone(), text)
+                    .await?;
+                Some(anchor)
+            } else {
+                None
+            };
             self.store()
-                .write(move |tx| finish(tx, lead, offer, result))
+                .write(move |tx| finish(tx, lead, offer, outcome, anchor))
                 .await
         })
     }
 }
 
-pub(in crate::sessions) fn offer(
+fn offer(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     generation: String,
@@ -172,7 +255,7 @@ pub(in crate::sessions) fn offer(
             } else {
                 LeaseOutcome::Deferred
             };
-            finish(tx, lead, offer, result)?;
+            finish(tx, lead, offer, result, None)?;
             return Ok(None);
         }
         if !authorized && offer.generation == generation && fresh(tx, &lead, &generation)?.0 {
@@ -217,11 +300,7 @@ pub(in crate::sessions) fn offer(
     }))
 }
 
-pub(in crate::sessions) fn read(
-    db: &Connection,
-    lead: LeadTarget,
-    offer: &LeaseOffer,
-) -> Result<LeaseSend, Error> {
+fn read(db: &Connection, lead: LeadTarget, offer: &LeaseOffer) -> Result<LeaseSend, Error> {
     allow_target(
         db,
         &Actor::agent_session(lead.binding().identity().clone()),
@@ -269,7 +348,7 @@ pub(in crate::sessions) fn read(
     })
 }
 
-pub(in crate::sessions) fn authorize(
+fn authorize(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     offer: LeaseOffer,
@@ -311,11 +390,12 @@ pub(in crate::sessions) fn authorize(
     Ok(send.claim)
 }
 
-pub(in crate::sessions) fn finish(
+fn finish(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     offer: LeaseOffer,
     result: LeaseOutcome,
+    confirmed: Option<TranscriptAnchor>,
 ) -> Result<(), Error> {
     let send = read(tx, lead, &offer)?;
     let (observation, finished) = match result {
@@ -327,7 +407,7 @@ pub(in crate::sessions) fn finish(
             DeliveryObservation::NotSubmitted,
             Some(PollingLeaseState::Dropped),
         ),
-        LeaseOutcome::Started { anchor, input } if send.anchor.as_ref() == Some(&anchor) => (
+        LeaseOutcome::Started(input) if confirmed.is_some() && send.anchor == confirmed => (
             DeliveryObservation::Started {
                 delivery_id: offer.id.clone(),
                 input,
@@ -381,7 +461,7 @@ pub(in crate::sessions) fn finish(
     Ok(())
 }
 
-pub(in crate::sessions) fn replay(
+fn replay(
     db: &Connection,
     lead: LeadTarget,
     offer: LeaseOffer,
@@ -421,7 +501,9 @@ pub(in crate::sessions) fn replay(
     Ok(true)
 }
 
-pub(crate) fn fresh(
+/// Whether `lead`'s presence of `generation` is live with the session idle and no question
+/// open, and the settings of its last turn when all of them are known.
+pub fn fresh(
     db: &Connection,
     lead: &LeadTarget,
     generation: &str,
@@ -450,4 +532,15 @@ pub(crate) fn fresh(
         ));
     }
     Ok((true, None))
+}
+
+/// The polled send of `lead`'s agent.
+fn polled_send<'a>(core: &'a Core, lead: &LeadTarget) -> Result<&'a dyn PolledSend, Error> {
+    let provider = lead.binding().identity().provider();
+    core.providers()?
+        .agents()
+        .get(provider)?
+        .provider
+        .polled_send()
+        .ok_or(Error::Unavailable)
 }

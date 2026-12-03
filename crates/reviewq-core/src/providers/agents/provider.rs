@@ -25,8 +25,9 @@ use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState}
 use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use crate::sessions::recovery::{Candidate, NativeFailure, RecoveryAuthorization};
 use crate::sessions::{
-    DeliveryObservation, DispatchGuard, HostActivity, MessageBody, ObservedAgentQuestion,
-    QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionMetadata,
+    DeliveryObservation, DispatchGuard, EndingPresence, HostActivity, MessageBody,
+    ObservedAgentQuestion, QuestionAccess, QuestionAnswer, QuestionForm, ReportRef,
+    SessionMetadata,
 };
 use crate::settings::NativeSkill;
 use crate::transcripts::{FilePosition, TranscriptSession};
@@ -139,6 +140,12 @@ pub trait AgentSessions: Send + Sync {
         session: &'a TranscriptSession,
         open: bool,
     ) -> BoxFuture<'a, Result<TerminalHandoff>>;
+
+    /// The end of the presences the agent's plugin reported, for an agent whose plugin reports
+    /// presence. It holds nothing, so it answers whether or not the agent is set up here.
+    fn host_expiry(&self) -> Option<&dyn HostExpiry> {
+        None
+    }
 }
 
 /// The models and skills a launch offers, and starting the session.
@@ -257,6 +264,13 @@ pub trait LostSessionRecovery: Send + Sync {
         &self,
         candidate: &Candidate,
     ) -> BoxFuture<'_, Result<(RecoveryAuthorization, ReadyWorkflow)>>;
+}
+
+/// The presences an agent's plugin reported that are to end now.
+pub trait HostExpiry: Send + Sync {
+    /// Each presence that went silent or whose trusted process is proven dead, read on the
+    /// tick's one read of the store; core ends them all in one write.
+    fn ending(&self, db: &Connection) -> Result<Vec<EndingPresence>>;
 }
 
 /// What the agent proves of one session: who it is, where its transcript is, and what it is

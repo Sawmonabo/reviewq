@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::notifications::NotificationKind;
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::{NotificationId, RunId, SessionKey, TurnId};
+use reviewq_protocol::ids::{InputId, NotificationId, RunId, SessionKey, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::functions::FunctionFlags;
@@ -37,17 +37,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::identity::SessionTarget;
+use crate::providers::agents::provider::AgentProvider;
 use crate::providers::agents::services::Presence;
 use crate::queue;
-use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::{allow_target, ensure_lead};
 use crate::sessions::session_state::{activity_columns, record_session_state};
 use crate::sessions::turns::record_turn;
-use crate::sessions::{
-    ClaudeWorkflowContext, PresenceReply, PresenceReport, SessionState, TurnResult,
-};
-use crate::sqlite::hosts::claude::{host, workflow};
+use crate::sessions::{HostActivity, SessionState, Sessions, TurnResult};
 use crate::{Core, Error};
 
 /// How long a presence may stay silent before it counts as gone.
@@ -100,25 +97,6 @@ impl PresenceWatch {
         let (wall, established) = self.now();
         presence_state(seen, established, wall)
     }
-
-    /// Lets silence count from now on, as if ReviewQ had already watched long enough.
-    #[cfg(test)]
-    pub(crate) fn watched_long_enough(&self) {
-        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        watch.since = now
-            .checked_sub(WATCH_BEFORE_SILENCE_COUNTS)
-            .unwrap_or(watch.since);
-        watch.read = (now, SystemTime::now());
-    }
-
-    /// As if ReviewQ had been stopped for `gap` since the last reading, which moves both clocks.
-    #[cfg(test)]
-    pub(crate) fn stopped_for(&self, gap: Duration) {
-        let mut watch = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (elapsed, wall) = watch.read;
-        watch.read = (elapsed.checked_sub(gap).unwrap_or(elapsed), wall - gap);
-    }
 }
 
 struct Watch {
@@ -134,49 +112,128 @@ pub(crate) enum PresenceState {
     Gone,
 }
 
+/// The agent's half of a write: core runs it inside its own write, after its own reads, so
+/// both commit or neither does, and an error from it fails the whole write. `I` is what core
+/// hands it from that write.
+pub type AgentWrite<T, I = ()> =
+    Box<dyn FnOnce(&mut WriteTransaction<'_>, I) -> Result<T, Error> + Send>;
+
 pub enum PresenceEvent {
-    PermissionPending,
-    /// Claude began or finished displaying a message, which the session's history shows.
+    /// The agent began or finished displaying a message, which the session's history shows.
     Display,
     Disconnected {
         generation: String,
     },
 }
 
-impl Core {
-    /// Stores each presence that counts as gone by silence, or whose trusted host process is
-    /// proven dead, as ended, as an agent that reports disconnecting is, and announces each
-    /// change. Reads first, and opens a write only when one is to end. The runtime calls it
-    /// at startup and every `WATCH_TICK`, and it reads the watch each time even with no
-    /// presence stored, so a longer gap between readings means ReviewQ was not running.
-    pub async fn end_companions(&self) -> Result<(), Error> {
-        self.0.sessions.presence.now();
-        let ending = self
+/// One report of a session's presence: what core stores of it. The agent checks the report
+/// before it hands it over.
+pub struct PresenceReport {
+    pub generation: String,
+    pub sequence: u64,
+    pub activity: Option<HostActivity>,
+    pub turn: Option<TurnId>,
+    pub step: Option<u64>,
+    pub question_id: Option<InputId>,
+    pub latest_prompt: Option<InputId>,
+    pub latest_prompt_turn: Option<TurnId>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+pub struct PresenceReply {
+    pub label: String,
+}
+
+/// The agent's own steps of a presence report, which core runs inside the report's write in
+/// this order: `dead_generation` first, `check` after a dead presence is ended, and `write`
+/// after the presence is stored.
+pub struct PresenceSteps {
+    /// The generation of the stored presence whose process is proven dead, if any.
+    pub dead_generation: AgentWrite<Option<String>>,
+    pub check: AgentWrite<PresenceCheck>,
+    pub write: AgentWrite<AgentPresence, StoredReport>,
+}
+
+/// What the agent's own row says of a report, beside the stored presence. All false and no
+/// row before the session's first report.
+pub struct PresenceCheck {
+    /// The stored presence is not gone, so the queue shows it.
+    pub connected: bool,
+    /// The report carries the proof the stored generation registered.
+    pub proof_matches: bool,
+    /// The report binds a permission prompt that arrived while the presence was unknown.
+    pub binds_permission: bool,
+    pub stored: Option<PresenceRow>,
+}
+
+/// The stored presence of a session as the agent's check read it, before the report.
+pub struct PresenceRow {
+    pub generation: String,
+    pub turn_id: Option<String>,
+}
+
+/// What core hands the agent's write: its check and the time core stored the report at.
+pub struct StoredReport {
+    pub check: PresenceCheck,
+    pub seen_at_ms: i64,
+}
+
+/// What the agent's own row says once the report is written.
+pub struct AgentPresence {
+    /// A permission prompt waits in the session.
+    pub permission_pending: bool,
+    /// The prompt waits in the turn the report names, so the session is blocked.
+    pub blocked: bool,
+}
+
+/// A session's presence as core read it for a permission prompt the agent reports.
+pub struct PermissionPresence {
+    pub live: bool,
+    /// The turn the session is running, while it is working or blocked.
+    pub running_turn: Option<String>,
+}
+
+/// What the agent's permission write changed: only the mark of a prompt that arrived while
+/// the presence was unknown, the prompt bound to the running turn, or nothing.
+pub enum PermissionChange {
+    None,
+    Unbound,
+    Bound,
+}
+
+/// A presence to end, as an agent's read of the tick found it: gone by silence, or whose
+/// process is proven dead.
+pub struct EndingPresence {
+    pub run: RunId,
+    pub session: SessionKey,
+    pub generation: String,
+    pub silent: bool,
+}
+
+impl Sessions<'_> {
+    /// Stores each presence that counts as gone by silence, or whose agent's process is proven
+    /// dead, as ended, as an agent that reports disconnecting is, and announces each change.
+    /// Reads first, and opens a write only when one is to end. The runtime calls it at
+    /// startup and every `WATCH_TICK`, and it reads the watch each time even with no presence
+    /// stored, so a longer gap between readings means ReviewQ was not running.
+    pub async fn end_presences(&self) -> Result<(), Error> {
+        let core = self.core;
+        core.0.sessions.presence.now();
+        let agents: Vec<Arc<dyn AgentProvider>> = core
+            .providers()?
+            .agents()
+            .iter()
+            .filter(|agent| agent.provider.sessions().host_expiry().is_some())
+            .map(|agent| Arc::clone(&agent.provider))
+            .collect();
+        let ending = core
             .store()
-            .read(|db| {
-                let mut statement = db.prepare_cached(&format!(
-                    "SELECT s.run_id, p.session_key, p.generation,
-                       reviewq_presence_gone(p.seen_at_ms), {}
-                     FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
-                     JOIN sessions s USING(session_key)
-                     WHERE p.seen_at_ms<>0
-                       AND (c.trust_state='trusted' OR reviewq_presence_gone(p.seen_at_ms))",
-                    host::COLUMNS
-                ))?;
-                let rows = statement.query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, bool>(3)?,
-                        host::trusted(row, 4)?,
-                    ))
-                })?;
+            .read(move |db| {
                 let mut ending = Vec::new();
-                for row in rows {
-                    let (run, session, generation, silent, host) = row?;
-                    if silent || host.is_some_and(|host| host.is_dead()) {
-                        ending.push((parse(&run)?, parse(&session)?, generation, silent));
+                for agent in &agents {
+                    if let Some(expiry) = agent.sessions().host_expiry() {
+                        ending.extend(expiry.ending(db)?);
                     }
                 }
                 Ok::<_, Error>(ending)
@@ -185,10 +242,16 @@ impl Core {
         if ending.is_empty() {
             return Ok(());
         }
-        self.store()
+        core.store()
             .write(move |tx| {
-                for (run, session, generation, silent) in &ending {
-                    store_ended(tx, run, session, generation, *silent)?;
+                for presence in &ending {
+                    store_ended(
+                        tx,
+                        &presence.run,
+                        &presence.session,
+                        &presence.generation,
+                        presence.silent,
+                    )?;
                 }
                 Ok(())
             })
@@ -197,26 +260,15 @@ impl Core {
 }
 
 impl Presence for Core {
-    fn claude_workflow_context(
-        &self,
-        lead: LeadTarget,
-        turn: Option<TurnId>,
-    ) -> BoxFuture<'_, Result<ClaudeWorkflowContext, Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| workflow::context(db, lead, turn))
-                .await
-        })
-    }
-
     fn record_turn(
         &self,
         lead: LeadTarget,
         result: TurnResult,
+        write: AgentWrite<()>,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
-                .write(move |tx| record_turn(tx, &lead, result))
+                .write(move |tx| record_turn(tx, &lead, result, write))
                 .await
         })
     }
@@ -251,55 +303,35 @@ impl Presence for Core {
         })
     }
 
-    fn event(
-        &self,
-        lead: LeadTarget,
-        event: crate::sessions::PresenceEvent,
-    ) -> BoxFuture<'_, Result<(), Error>> {
+    fn event(&self, lead: LeadTarget, event: PresenceEvent) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.store()
-                .write(move |tx| record_classic(tx, lead, event))
+                .write(move |tx| record_event(tx, lead, event))
                 .await
         })
     }
 
-    fn prove_claude_companion(
+    fn permission(
         &self,
-        session: SessionKey,
-        proof: Option<[u8; 32]>,
-        admit_gone: bool,
+        lead: LeadTarget,
+        write: AgentWrite<PermissionChange, PermissionPresence>,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            self.store().read(move |db| {
-                let (stored, gone, known): (Option<Vec<u8>>, Option<bool>, bool) = db
-                    .prepare_cached(
-                        "SELECT (SELECT proof_sha256 FROM claude_plugin_sessions WHERE session_key=?1),
-                           (SELECT reviewq_presence_gone(seen_at_ms) FROM session_presence WHERE session_key=?1),
-                           EXISTS(SELECT 1 FROM sessions WHERE session_key=?1)",
-                    )?
-                    .query_row([session.as_str()], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?;
-                match stored {
-                    Some(stored) if proof.is_some_and(|proof| stored == proof) => Ok(()),
-                    Some(_) if admit_gone && gone == Some(true) => Ok(()),
-                    None if admit_gone || !known => Ok(()),
-                    _ => Err(Error::Unauthorized),
-                }
-            })
-            .await
+            self.store()
+                .write(move |tx| record_permission(tx, lead, write))
+                .await
         })
     }
 
     fn report(
         &self,
         lead: LeadTarget,
-        observation: PresenceReport,
+        report: PresenceReport,
+        steps: PresenceSteps,
     ) -> BoxFuture<'_, Result<Snapshot<PresenceReply>, Error>> {
         Box::pin(async move {
-            observation.validate()?;
             self.store()
-                .write(move |tx| heartbeat(tx, lead, observation))
+                .write(move |tx| heartbeat(tx, lead, report, steps))
                 .await?
         })
     }
@@ -372,7 +404,8 @@ pub(crate) fn set_permission_pending(
 fn heartbeat(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
-    observation: PresenceReport,
+    report: PresenceReport,
+    steps: PresenceSteps,
 ) -> Result<Result<Snapshot<PresenceReply>, Error>, Error> {
     let db = &**tx;
     let native = lead.binding().identity();
@@ -384,48 +417,25 @@ fn heartbeat(
     allow_target(db, &Actor::agent_session(native.clone()), &lead)?;
     let key = lead.session_key().as_str();
     let now = unix_millis().ok_or(Error::Internal)?;
-    // A stored presence whose trusted host is proven dead ends now. A report of its own
+    // A stored presence whose process is proven dead ends now. A report of its own
     // generation, as from a helper that outlived the process, is refused; another generation
     // takes the session over at once.
-    if let Some(generation) = host::dead_generation(db, key)? {
+    if let Some(generation) = (steps.dead_generation)(tx, ())? {
         store_ended(tx, lead.run_id(), lead.session_key(), &generation, false)?;
-        if generation == observation.generation {
+        if generation == report.generation {
             return Ok(Err(Error::StaleRevision));
         }
     }
+    // Whether the queue showed the presence, whether the report carries the stored proof and
+    // whether it binds a permission prompt, read after the end above and before the presence
+    // is written, because the agent's own row is kept or reset by comparing the report with
+    // the stored presence.
+    let check = (steps.check)(tx, ())?;
+    let (was_connected, binds, proven) =
+        (check.connected, check.binds_permission, check.proof_matches);
     let db = &**tx;
-    // Whether the queue showed the presence, and whether this report binds a permission
-    // prompt that arrived while the presence was unknown: to the turn it names when that turn
-    // is still running, whatever its generation, since a newer generation that takes over
-    // mid-turn was refused while the stored one was unknown and its prompt landed there. A
-    // report with no turn or an ended one drops the prompt: a newer generation's first report
-    // names none, so a prompt of the process it replaced is dropped. The stored generation,
-    // turn and proof are read here, before the presence is written, because the plugin's own
-    // columns below are kept or reset by comparing the report with them.
-    let turn = observation.turn.as_ref().map(|value| value.as_str());
-    let stored = db
-        .prepare_cached(
-            "SELECT NOT reviewq_presence_gone(p.seen_at_ms), c.permission_unbound=1 AND ?2 IS NOT NULL
-               AND NOT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2),
-               p.generation, p.turn_id, c.proof_sha256=?3
-             FROM session_presence p JOIN claude_plugin_sessions c USING(session_key)
-             WHERE p.session_key=?1",
-        )?
-        .query_row(params![key, turn, observation.proof.as_slice()], |row| {
-            Ok((
-                row.get::<_, bool>(0)?,
-                row.get::<_, bool>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, bool>(4)?,
-            ))
-        })
-        .optional()?;
-    let (was_connected, binds, generation, stored_turn, proven) = stored
-        .map_or((false, false, None, None, false), |stored| {
-            (stored.0, stored.1, Some(stored.2), stored.3, stored.4)
-        });
-    let step = observation.step.map(|value| value as i64);
+    let turn = report.turn.as_ref().map(|value| value.as_str());
+    let step = report.step.map(|value| value as i64);
     let recorded = db.prepare_cached(
         "INSERT INTO session_presence(session_key,generation,sequence,seen_at_ms,turn_id,turn_step,
            model,effort,latest_user_item_id,latest_user_turn_id)
@@ -438,74 +448,43 @@ fn heartbeat(
             latest_user_turn_id=excluded.latest_user_turn_id
          WHERE (generation=excluded.generation AND ?11 AND sequence<excluded.sequence) OR
                (generation<>excluded.generation AND reviewq_presence_gone(seen_at_ms))",
-    )?.execute(params![key, observation.generation, observation.sequence as i64, now, turn, step,
-        observation.model, observation.effort,
-        observation.latest_prompt.as_ref().map(|value| value.as_str()),
-        observation.latest_prompt_turn.as_ref().map(|value| value.as_str()), proven])?;
+    )?.execute(params![key, report.generation, report.sequence as i64, now, turn, step,
+        report.model, report.effort,
+        report.latest_prompt.as_ref().map(|value| value.as_str()),
+        report.latest_prompt_turn.as_ref().map(|value| value.as_str()), proven])?;
     if recorded == 0 {
         return Err(Error::StaleRevision);
     }
-    let (host_pid, host_start, host_boot, host_namespace) = host::params(observation.host.as_ref());
-    // The plugin's own columns. The permission prompt stays bound only to the same generation
-    // and turn at a step not past it, unless this report binds the one stored unbound.
-    let (pending, blocked): (bool, bool) = db
-        .prepare_cached(&format!(
-        "INSERT INTO claude_plugin_sessions(session_key,proof_sha256,host_pid,host_start,host_boot,
-           host_namespace,host_since_ms,latest_prompt_manual)
-         VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?3 IS NULL THEN NULL ELSE ?7 END,?8)
-         ON CONFLICT(session_key) DO UPDATE SET
-            {},
-            proof_sha256=excluded.proof_sha256,
-            permission_turn_id=CASE
-              WHEN ?9 THEN ?10
-              WHEN ?12=?14 AND ?13 IS ?10 AND coalesce(?11,-1)<=coalesce(permission_step,-1)
-              THEN permission_turn_id ELSE NULL END,
-            permission_step=CASE WHEN ?9 THEN ?11 ELSE permission_step END,
-            permission_unbound=0,
-            latest_prompt_manual=excluded.latest_prompt_manual
-         RETURNING permission_turn_id IS NOT NULL OR permission_unbound=1,
-           coalesce(permission_turn_id=?10,0)", host::upsert()))?
-        .query_row(
-            params![
-                key,
-                observation.proof.as_slice(),
-                host_pid,
-                host_start,
-                host_boot,
-                host_namespace,
-                now,
-                observation.latest_prompt_manual,
-                binds,
-                turn,
-                step,
-                generation,
-                stored_turn,
-                observation.generation
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-    set_permission_pending(db, key, pending)?;
+    let presence = (steps.write)(
+        tx,
+        StoredReport {
+            check,
+            seen_at_ms: now,
+        },
+    )?;
+    let db = &**tx;
+    set_permission_pending(db, key, presence.permission_pending)?;
     let mut visible = !was_connected;
     let mut attention = Vec::new();
-    if binds && let Some(turn) = &observation.turn {
+    if binds && let Some(turn) = &report.turn {
         attention.extend(permission_alert(db, &lead, turn.to_string())?);
     }
-    if let Some(activity) = observation.activity {
-        let (phase, questions) = if blocked {
+    if let Some(activity) = report.activity {
+        let (phase, questions) = if presence.blocked {
             (Some("blocked"), true)
         } else {
             activity_columns(Some(activity))
         };
-        let kind = if activity.has_questions && observation.turn.is_some() {
-            observation
+        let kind = if activity.has_questions && report.turn.is_some() {
+            report
                 .question_id
                 .as_ref()
                 .map(|question| (NotificationKind::AgentQuestion, question.to_string()))
         } else if activity.phase == SessionState::Failed {
-            if let Some(turn) = &observation.turn {
+            if let Some(turn) = &report.turn {
                 let failed: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2 AND generation=?3 AND normal=0)",
-                    params![key,turn.as_str(),observation.generation], |row|row.get(0),
+                    params![key,turn.as_str(),report.generation], |row|row.get(0),
                 )?;
                 failed.then(|| (NotificationKind::AgentFailure, turn.to_string()))
             } else {
@@ -553,82 +532,90 @@ fn heartbeat(
     Ok(Ok(snapshot(tx, PresenceReply { label })?))
 }
 
-fn record_classic(
+fn record_event(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     event: PresenceEvent,
 ) -> Result<(), Error> {
-    let db = &**tx;
-    ensure_lead(db, &lead)?;
-    let key = lead.session_key().as_str();
+    ensure_lead(tx, &lead)?;
     if let PresenceEvent::Disconnected { generation } = event {
         store_ended(tx, lead.run_id(), lead.session_key(), &generation, false)?;
         return Ok(());
     }
-    // Claude runs this hook as a command from the running session, and a hook that fails is
-    // not sent again, so the event shows the session present and is accepted until the
-    // presence counts as gone. While the presence is live, its stored turn is the one
-    // running; while it is unknown, that turn may be out of date.
-    let presence: Option<(bool, Option<String>)> = db
-        .query_row(
-            "SELECT reviewq_presence_live(p.seen_at_ms),
-               CASE WHEN s.state IN ('working','blocked') THEN p.turn_id END
-             FROM session_presence p JOIN sessions s USING(session_key)
-             WHERE p.session_key=?1 AND NOT reviewq_presence_gone(p.seen_at_ms)",
-            [key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((live, active)) = presence else {
+    // The agent runs this hook as a command from the running session, and a hook that fails
+    // is not sent again, so the event shows the session present and is accepted until the
+    // presence counts as gone.
+    if presence_now(tx, &lead)?.is_none() {
+        return Err(Error::Unavailable);
+    }
+    // A message the agent began or finished displaying shows in the session's history.
+    crate::events::record(
+        tx,
+        &[ResourceKey::History(Some(lead.session_key().clone()))],
+    )?;
+    Ok(())
+}
+
+/// A permission prompt the agent reports. While the presence is live, its stored turn is the
+/// one running; while it is unknown, that turn may be out of date, so the agent stores the
+/// prompt unbound and shows the session blocked now, and the presence's next report binds it to
+/// the turn and step it names and raises the alert for that turn.
+fn record_permission(
+    tx: &mut WriteTransaction<'_>,
+    lead: LeadTarget,
+    write: AgentWrite<PermissionChange, PermissionPresence>,
+) -> Result<(), Error> {
+    ensure_lead(tx, &lead)?;
+    let key = lead.session_key().as_str();
+    let Some((live, active)) = presence_now(tx, &lead)? else {
         return Err(Error::Unavailable);
     };
-    if !live && matches!(event, PresenceEvent::PermissionPending) {
-        // Stored unbound and shown as blocked now; the presence's next report binds it to the
-        // turn and step it names and raises the alert for that turn.
-        let changed = db.execute(
-            "UPDATE claude_plugin_sessions SET permission_unbound=1 WHERE session_key=?1 AND permission_unbound=0",
-            [key],
-        )?;
-        if changed != 0 {
-            set_permission_pending(db, key, true)?;
-            record_session_state(db, key, Some("blocked"), true)?;
+    if !live {
+        let presence = PermissionPresence {
+            live,
+            running_turn: active,
+        };
+        if let PermissionChange::Unbound = write(tx, presence)? {
+            set_permission_pending(tx, key, true)?;
+            record_session_state(tx, key, Some("blocked"), true)?;
             affected(tx, &lead)?;
         }
-        return Ok(());
-    }
-    if matches!(event, PresenceEvent::Display) {
-        // A message Claude began or finished displaying shows in the session's history.
-        crate::events::record(
-            tx,
-            &[ResourceKey::History(Some(lead.session_key().clone()))],
-        )?;
         return Ok(());
     }
     let Some(active) = active else {
         return Err(Error::Unavailable);
     };
-    match event {
-        PresenceEvent::PermissionPending => {
-            let changed = db.execute(
-                "UPDATE claude_plugin_sessions SET permission_turn_id=?2,
-                   permission_step=(SELECT turn_step FROM session_presence WHERE session_key=?1),
-                   permission_unbound=0
-                 WHERE session_key=?1 AND permission_turn_id IS NOT ?2
-                   AND NOT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2)",
-                params![key, active],
-            )?;
-            if changed != 0 {
-                set_permission_pending(db, key, true)?;
-                record_session_state(db, key, Some("blocked"), true)?;
-                if let Some(event) = permission_alert(db, &lead, active)? {
-                    crate::notifications::publish(tx, &[event])?;
-                }
-                affected(tx, &lead)?;
-            }
+    let presence = PermissionPresence {
+        live,
+        running_turn: Some(active.clone()),
+    };
+    if let PermissionChange::Bound = write(tx, presence)? {
+        set_permission_pending(tx, key, true)?;
+        record_session_state(tx, key, Some("blocked"), true)?;
+        if let Some(event) = permission_alert(tx, &lead, active)? {
+            crate::notifications::publish(tx, &[event])?;
         }
-        _ => return Err(Error::Conflict),
+        affected(tx, &lead)?;
     }
     Ok(())
+}
+
+/// Whether `lead`'s presence that is not gone is live, and the turn it runs while the session
+/// is working or blocked; `None` when it is gone or was never stored.
+fn presence_now(
+    db: &Connection,
+    lead: &LeadTarget,
+) -> Result<Option<(bool, Option<String>)>, Error> {
+    Ok(db
+        .query_row(
+            "SELECT reviewq_presence_live(p.seen_at_ms),
+               CASE WHEN s.state IN ('working','blocked') THEN p.turn_id END
+             FROM session_presence p JOIN sessions s USING(session_key)
+             WHERE p.session_key=?1 AND NOT reviewq_presence_gone(p.seen_at_ms)",
+            [lead.session_key().as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// Raises the alert that `lead`'s session waits on permission in `turn`, once per turn.

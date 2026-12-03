@@ -3,8 +3,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
+use reviewq_agents::providers::claude::plugin_sessions::ClaudeQuestionAnswers;
 use reviewq_core::Error;
-use reviewq_core::sessions::{ClaudeQuestionAnswers, HeldQuestion};
+use reviewq_core::sessions::HeldQuestion;
 use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::ReportHash;
 use reviewq_protocol::reply::Success;
@@ -68,16 +69,12 @@ pub(super) async fn watch(
     let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     entry
         .store
-        .fence_claude_question(lead.clone(), address.clone(), false)
+        .fence(lead.clone(), address.clone(), false)
         .await?;
     let input = serde_json::to_vec(&command.input).map_err(|_| Error::InvalidRequest)?;
-    let receiver = companion.open_question(session.clone(), address.clone(), &input)?;
-    if let Err(error) = entry
-        .store
-        .fence_claude_question(lead.clone(), address.clone(), true)
-        .await
-    {
-        companion.finish_question(&session, &address, QuestionState::Unavailable, None);
+    let receiver = companion.watch_question(session.clone(), address.clone(), &input)?;
+    if let Err(error) = entry.store.fence(lead.clone(), address.clone(), true).await {
+        companion.settle_question(&session, &address, QuestionState::Unavailable, None);
         return Err(error.into());
     }
     let mut shutdown = entry.shutdown.clone();
@@ -88,16 +85,16 @@ pub(super) async fn watch(
     if result.is_some() {
         if let Err(error) = entry
             .store
-            .fence_claude_question(lead.clone(), address.clone(), false)
+            .fence(lead.clone(), address.clone(), false)
             .await
         {
-            if companion.finish_question(&session, &address, QuestionState::Unavailable, None) {
-                let _ = entry.store.fence_claude_question(lead, address, true).await;
+            if companion.settle_question(&session, &address, QuestionState::Unavailable, None) {
+                let _ = entry.store.fence(lead, address, true).await;
             }
             return Err(error.into());
         }
-    } else if companion.finish_question(&session, &address, QuestionState::Unavailable, None) {
-        let _ = entry.store.fence_claude_question(lead, address, true).await;
+    } else if companion.settle_question(&session, &address, QuestionState::Unavailable, None) {
+        let _ = entry.store.fence(lead, address, true).await;
     }
     Ok(Json(success(result, entry.committed()?)?))
 }
@@ -132,7 +129,7 @@ pub(super) async fn finish(
     let companion = entry.claude.as_ref().ok_or(Error::Unavailable)?;
     entry
         .store
-        .fence_claude_question(lead.clone(), address.clone(), false)
+        .fence(lead.clone(), address.clone(), false)
         .await?;
     let status = match command.status {
         Outcome::Answered => QuestionState::Answered,
@@ -141,11 +138,8 @@ pub(super) async fn finish(
     };
     let answer_digest: Option<ReportHash> =
         command.answer_digest.as_deref().map(parse).transpose()?;
-    if companion.finish_question(&session, &address, status, answer_digest) {
-        entry
-            .store
-            .fence_claude_question(lead, address, true)
-            .await?;
+    if companion.settle_question(&session, &address, status, answer_digest) {
+        entry.store.fence(lead, address, true).await?;
     }
     Ok(Json(success((), entry.committed()?)?))
 }

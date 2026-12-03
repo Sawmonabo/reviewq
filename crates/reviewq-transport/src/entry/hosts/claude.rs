@@ -4,13 +4,13 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
+use reviewq_agents::providers::claude::plugin_sessions::{self, ClaudeHost, ClaudeReport};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
+use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
-use reviewq_core::sessions::{
-    ClaudeContext, ClaudeHost, HostActivity, LeaseOffer, PresenceReport, SessionState,
-};
+use reviewq_core::sessions::{ClaudeContext, HostActivity, LeaseOffer, SessionState};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::ids::SessionKey;
 use reviewq_protocol::reply::Success;
@@ -99,7 +99,7 @@ async fn heartbeat(
         },
         has_questions: command.has_questions,
     });
-    let observation = PresenceReport {
+    let observation = ClaudeReport {
         generation: command.generation.clone(),
         sequence: command.sequence,
         activity,
@@ -123,7 +123,9 @@ async fn heartbeat(
         }),
         proof,
     };
-    let recorded = entry.store.report(lead.clone(), observation).await?;
+    observation.validate()?;
+    let (report, steps) = observation.into_steps(lead.session_key());
+    let recorded = entry.store.report(lead.clone(), report, steps).await?;
     let offer = if entry.sends_allowed {
         entry
             .store
@@ -154,10 +156,7 @@ pub(in crate::entry) async fn require_companion(
     session: &SessionKey,
 ) -> Result<(), Error> {
     let proof = companion_proof(headers)?;
-    entry
-        .store
-        .prove_claude_companion(session.clone(), proof, false)
-        .await
+    plugin_sessions::prove(&AgentStore::new(&entry.core), session.clone(), proof, false).await
 }
 
 /// Admits a link of the session `binding` names: while its companion is live or unknown, only a
@@ -173,10 +172,8 @@ pub(in crate::entry) async fn require_companion_to_link(
         .provider()
         .session_key(identity.native_id())
         .map_err(|_| Error::InvalidRequest)?;
-    entry
-        .store
-        .prove_claude_companion(session, companion_proof(headers)?, true)
-        .await
+    let proof = companion_proof(headers)?;
+    plugin_sessions::prove(&AgentStore::new(&entry.core), session, proof, true).await
 }
 
 /// The registered lead a hook's context names, its context and its binding, read from the

@@ -20,6 +20,7 @@ pub mod commands;
 pub mod descriptor;
 mod installer;
 pub mod jobs;
+pub mod plugin_sessions;
 pub mod provider;
 pub mod questions;
 mod readiness;

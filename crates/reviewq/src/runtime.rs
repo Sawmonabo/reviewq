@@ -16,6 +16,7 @@ use reviewq_core::providers::Registries;
 use reviewq_core::providers::agents::installer::InstallLock;
 use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::providers::agents::registry::AgentRegistry;
+use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
@@ -23,7 +24,7 @@ use reviewq_core::providers::http::HttpClient;
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, deliver_one};
+use reviewq_core::sessions::{DELIVERY, deliver_one};
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
@@ -249,7 +250,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(Arc::new);
     let sends_allowed = !options.validation && (codex.is_some() || claude.is_some());
     let claude_transcripts = claude.clone();
-    let claude = claude.map(|native| native as Arc<dyn ClaudeCompanion>);
     let claude_executable = default_executable(
         "claude",
         settings.claude_command.as_deref(),
@@ -277,7 +277,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             Some(claude) => Arc::new(claude::provider::ClaudeCode::new(
                 claude,
                 claude_cli.clone(),
-                store.clone(),
+                AgentStore::new(&store),
             )),
             None => Arc::new(claude::provider::ABSENT),
         },

@@ -10,7 +10,7 @@ use rusqlite::params;
 use crate::providers::agents::services::QuestionCallbacks;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::ensure_lead;
-use crate::sessions::presence::set_permission_pending;
+use crate::sessions::presence::{AgentWrite, set_permission_pending};
 use crate::{Core, Error};
 
 #[derive(Clone, Eq, PartialEq)]
@@ -29,7 +29,7 @@ pub struct TurnResult {
 }
 
 impl QuestionCallbacks for Core {
-    fn fence_claude_question(
+    fn fence(
         &self,
         lead: LeadTarget,
         address: HeldQuestion,
@@ -73,6 +73,7 @@ pub(in crate::sessions) fn record_turn(
     tx: &mut WriteTransaction<'_>,
     lead: &LeadTarget,
     result: TurnResult,
+    write: AgentWrite<()>,
 ) -> Result<(), Error> {
     let db = &**tx;
     ensure_lead(db, lead)?;
@@ -104,12 +105,8 @@ pub(in crate::sessions) fn record_turn(
     }
     // The turn's permission prompt ends with it, bound or not: a prompt stored unbound while
     // the presence was unknown and the turn ended belonged to this turn or an earlier one. The
-    // presence holds this turn and generation, as read above.
-    db.execute(
-        "UPDATE claude_plugin_sessions SET permission_turn_id=NULL, permission_unbound=0
-         WHERE session_key=?1 AND (permission_turn_id IS NOT NULL OR permission_unbound=1)",
-        [key],
-    )?;
-    set_permission_pending(db, key, false)?;
+    // presence holds this turn and generation, as read above. The agent clears its own copy.
+    write(tx, ())?;
+    set_permission_pending(tx, key, false)?;
     Ok(())
 }

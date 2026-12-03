@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
+use reviewq_agents::providers::claude::Claude;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
 use reviewq_core::providers::agents::provider::AgentSessions;
@@ -16,7 +17,6 @@ use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
-use reviewq_core::sessions::ClaudeCompanion;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Error};
@@ -73,7 +73,7 @@ pub(super) struct Entry {
     /// The line of launches and what a launch reads from.
     launch: Arc<reviewq_core::launch::State>,
     refresh_wakeup: Notify,
-    claude: Option<Arc<dyn ClaudeCompanion>>,
+    claude: Option<Arc<Claude>>,
     /// Who made a Claude Code tool call.
     claude_sessions: Arc<dyn AgentSessions>,
     /// The transcript reads: the agent's file, the live transcript and the change watchers.
@@ -134,7 +134,7 @@ pub struct ServiceRuntime<'a> {
     pub sends_allowed: bool,
     pub source_poll_interval: Option<Duration>,
     pub launches_allowed: bool,
-    pub claude: Option<Arc<dyn ClaudeCompanion>>,
+    pub claude: Option<Arc<Claude>>,
     pub claude_sessions: Arc<dyn AgentSessions>,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
     pub browser_desktop: Option<BrowserDesktop>,

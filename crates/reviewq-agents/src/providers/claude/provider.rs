@@ -10,23 +10,23 @@ use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
-    CallerClaim, CallerLookup, PolledSend, SessionProof, TranscriptAnchor,
+    CallerClaim, CallerLookup, HostExpiry, PolledSend, SessionProof, TranscriptAnchor,
 };
-use reviewq_core::providers::agents::services::Presence;
+use reviewq_core::providers::agents::services::AgentStore;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck};
 use reviewq_core::sessions::{
-    ClaudeChild, ClaudeCompanion, ClaudeContext, ClaudeQuestionAnswers, HeldQuestion, MessageBody,
-    ProvenSubagent, run_lead,
+    ClaudeContext, HostActivity, MessageBody, ProvenSubagent, SessionMetadata, run_lead,
 };
 use reviewq_core::transcripts::TranscriptSession;
-use reviewq_protocol::api::sessions::{QuestionState, TerminalHandoff};
-use reviewq_protocol::ids::{AgentSessionId, InputId, ReportHash, SessionKey, TurnId};
+use reviewq_protocol::api::sessions::TerminalHandoff;
+use reviewq_protocol::ids::{AgentSessionId, InputId, SessionKey, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::Connection;
 
 use super::cli::Cli;
 use super::descriptor::DESCRIPTOR;
+use super::plugin_sessions::ClaudeExpiry;
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
 use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
 use super::{Claude, jobs, readiness, validate_id};
@@ -54,16 +54,12 @@ pub const ABSENT: AbsentAgent = AbsentAgent {
 pub struct ClaudeCode {
     claude: Arc<Claude>,
     cli: Option<Arc<Cli>>,
-    presence: Arc<dyn Presence>,
+    store: AgentStore,
 }
 
 impl ClaudeCode {
-    pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>, presence: Arc<dyn Presence>) -> Self {
-        Self {
-            claude,
-            cli,
-            presence,
-        }
+    pub fn new(claude: Arc<Claude>, cli: Option<Arc<Cli>>, store: AgentStore) -> Self {
+        Self { claude, cli, store }
     }
 }
 
@@ -131,7 +127,7 @@ impl AgentSessions for ClaudeCode {
         lead: &'a LeadTarget,
         _: ReadinessCheck,
     ) -> BoxFuture<'a, Result<Readiness, Error>> {
-        Box::pin(readiness::readiness(self.presence.as_ref(), lead))
+        Box::pin(readiness::readiness(&self.store, lead))
     }
 
     fn ended_and_idle<'a>(
@@ -139,11 +135,7 @@ impl AgentSessions for ClaudeCode {
         lead: &'a LeadTarget,
         turn: &'a TurnId,
     ) -> BoxFuture<'a, Result<bool, Error>> {
-        Box::pin(readiness::ended_and_idle(
-            self.presence.as_ref(),
-            lead,
-            turn,
-        ))
+        Box::pin(readiness::ended_and_idle(&self.store, lead, turn))
     }
 
     fn verify_active_call<'a>(
@@ -154,7 +146,7 @@ impl AgentSessions for ClaudeCode {
     ) -> BoxFuture<'a, Result<ActiveCall, Error>> {
         Box::pin(readiness::active_call(
             &self.claude,
-            self.presence.as_ref(),
+            &self.store,
             lead,
             turn,
             call,
@@ -170,6 +162,10 @@ impl AgentSessions for ClaudeCode {
             Some(cli) => Box::pin(jobs::terminal(&cli.terminal, session, open)),
             None => Box::pin(async { Ok(TerminalHandoff::ConfigureProvider) }),
         }
+    }
+
+    fn host_expiry(&self) -> Option<&dyn HostExpiry> {
+        Some(&ClaudeExpiry)
     }
 }
 
@@ -238,6 +234,11 @@ impl AgentSessions for ClaudeSessions {
     ) -> BoxFuture<'a, Result<TerminalHandoff, Error>> {
         Box::pin(async { Ok(TerminalHandoff::ConfigureProvider) })
     }
+
+    /// Presences stored while Claude Code was set up here still end.
+    fn host_expiry(&self) -> Option<&dyn HostExpiry> {
+        Some(&ClaudeExpiry)
+    }
 }
 
 impl PolledSend for Claude {
@@ -260,17 +261,32 @@ impl PolledSend for Claude {
     }
 }
 
-impl ClaudeCompanion for Claude {
-    fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
+/// A subagent the plugin reported of a lead's session, before it is proven from the lead's
+/// transcript.
+pub struct ClaudeChild {
+    pub generation: String,
+    pub sequence: u64,
+    pub id: AgentSessionId,
+    pub parent: Option<AgentSessionId>,
+    pub cwd: AbsolutePath,
+    pub activity: HostActivity,
+    pub metadata: SessionMetadata,
+}
+
+/// What the plugin's routes ask of Claude Code's home folder.
+impl Claude {
+    /// Whether the plugin's session runs in this installation's Claude Code home folder.
+    pub fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
         profile == &self.home
     }
 
-    fn prove_child(
+    /// Proves `child`, which the plugin reported, from the transcript of its lead `root`.
+    pub async fn prove_child(
         &self,
         root: TranscriptSession,
         child: ClaudeChild,
-    ) -> BoxFuture<'_, Result<ProvenSubagent, Error>> {
-        Box::pin(self.read_session(root, move |root, cancelled| {
+    ) -> Result<ProvenSubagent, Error> {
+        self.read_session(root, move |root, cancelled| {
             let cwd = child
                 .cwd
                 .as_path()
@@ -287,7 +303,10 @@ impl ClaudeCompanion for Claude {
                 cwd,
             );
             let source = verified_claude_child(&root, &binding, cancelled)?;
+            let id = binding.identity().native_id().as_str();
+            let session_key = format!("claude:{}:{id}", root.binding.identity().native_id());
             Ok(ProvenSubagent {
+                session_key,
                 generation: child.generation,
                 sequence: child.sequence,
                 binding,
@@ -296,49 +315,30 @@ impl ClaudeCompanion for Claude {
                 activity: child.activity,
                 metadata: child.metadata,
             })
-        }))
-    }
-
-    fn open_question(
-        &self,
-        session: TranscriptSession,
-        address: HeldQuestion,
-        input: &[u8],
-    ) -> Result<tokio::sync::oneshot::Receiver<ClaudeQuestionAnswers>, Error> {
-        self.watch_question(session, address, input)
-    }
-
-    fn finish_question(
-        &self,
-        session: &TranscriptSession,
-        address: &HeldQuestion,
-        status: QuestionState,
-        answer_digest: Option<ReportHash>,
-    ) -> bool {
-        self.settle_question(session, address, status, answer_digest)
-    }
-
-    fn prove(&self, context: ClaudeContext) -> BoxFuture<'_, Result<SessionProof, Error>> {
-        Box::pin(async move {
-            if context.profile != self.home {
-                return Err(Error::Forbidden);
-            }
-            validate_id(&context.session_id)?;
-            self.blocking_read(move |stopped| {
-                let identity =
-                    AgentIdentity::new(HostProvider::Claude, context.profile, context.session_id);
-                let binding = AgentBinding::new(identity, context.cwd);
-                let source = claude_lead_source(&binding, context.transcript.as_ref(), stopped)?
-                    .ok_or(Error::NotFound)?;
-                Ok(SessionProof {
-                    binding,
-                    source: Some(source),
-                    activity: None,
-                    metadata: Default::default(),
-                })
-            })
-            .await
         })
+        .await
+    }
+
+    /// Proves the session a plugin hook names from its transcript in this home folder.
+    pub async fn prove(&self, context: ClaudeContext) -> Result<SessionProof, Error> {
+        if context.profile != self.home {
+            return Err(Error::Forbidden);
+        }
+        validate_id(&context.session_id)?;
+        self.blocking_read(move |stopped| {
+            let identity =
+                AgentIdentity::new(HostProvider::Claude, context.profile, context.session_id);
+            let binding = AgentBinding::new(identity, context.cwd);
+            let source = claude_lead_source(&binding, context.transcript.as_ref(), stopped)?
+                .ok_or(Error::NotFound)?;
+            Ok(SessionProof {
+                binding,
+                source: Some(source),
+                activity: None,
+                metadata: Default::default(),
+            })
+        })
+        .await
     }
 }
 

@@ -22,7 +22,6 @@ use crate::sessions::run_lead;
 use crate::{Core, Error};
 use reviewq_protocol::api::reports::{FindingBasis, FindingLocation};
 
-mod companion;
 mod publishing;
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

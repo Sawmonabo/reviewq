@@ -22,17 +22,10 @@ use crate::sessions::session_state::{
 use crate::sqlite::hosts::children::child_session_key;
 use crate::transcripts::TranscriptSession;
 
-pub struct ClaudeChild {
-    pub generation: String,
-    pub sequence: u64,
-    pub id: AgentSessionId,
-    pub parent: Option<AgentSessionId>,
-    pub cwd: AbsolutePath,
-    pub activity: super::HostActivity,
-    pub metadata: super::SessionMetadata,
-}
-
+/// A subagent the agent reported and proved from its lead's transcript.
 pub struct ProvenSubagent {
+    /// ReviewQ's key for the subagent's session, in the agent's own form.
+    pub session_key: String,
     pub generation: String,
     pub sequence: u64,
     pub binding: AgentBinding,
@@ -143,7 +136,7 @@ pub(in crate::sessions) fn record_reported_subagent(
     let id = native.native_id().as_str();
     let cwd = child.binding.cwd().as_path().as_os_str().as_bytes();
     let source = child.source.as_path().as_os_str().as_bytes();
-    let key = format!("claude:{}:{id}", root.native_id());
+    let key = child.session_key;
     if key == parent {
         return Err(Error::Conflict);
     }

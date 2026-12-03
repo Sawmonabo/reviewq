@@ -707,7 +707,9 @@ pub(in crate::sessions) fn allow_target(
     Ok(())
 }
 
-pub(crate) fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
+/// Whether `lead` is a Claude Code lead that is its run's current lead and that its own session
+/// may reach; `NotFound` otherwise.
+pub fn ensure_lead(db: &Connection, lead: &LeadTarget) -> Result<(), Error> {
     let native = lead.binding().identity();
     if native.provider() != HostProvider::Claude
         || lead_for_run(db, lead.run_id())?.as_ref() != Some(lead)

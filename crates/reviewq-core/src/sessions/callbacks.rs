@@ -20,7 +20,7 @@ impl SessionCallbacks for Core {
         })
     }
 
-    fn record_claude_child(
+    fn record_subagent(
         &self,
         lead: LeadTarget,
         child: crate::sessions::ProvenSubagent,

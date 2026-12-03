@@ -11,8 +11,8 @@ use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{
-    ClaudeQuestionAnswers, HeldQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm,
-    QuestionOption, claude_answer_digest, request_id, visible,
+    HeldQuestion, Question, QuestionAccess, QuestionAnswer, QuestionForm, QuestionOption,
+    request_id, visible,
 };
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::api::sessions::{QuestionMode, QuestionState};
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use super::Claude;
+use super::plugin_sessions::{ClaudeQuestionAnswers, claude_answer_digest};
 
 /// The most bytes of a question call's input that are read.
 pub const MAX_INPUT_BYTES: usize = 42 * 1024;
@@ -58,7 +59,7 @@ struct Submission {
 }
 
 impl Claude {
-    pub(super) fn watch_question(
+    pub fn watch_question(
         &self,
         session: TranscriptSession,
         address: HeldQuestion,
@@ -119,7 +120,7 @@ impl Claude {
         Ok(receiver)
     }
 
-    pub(super) fn settle_question(
+    pub fn settle_question(
         &self,
         session: &TranscriptSession,
         address: &HeldQuestion,
