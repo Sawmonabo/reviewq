@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use reviewq_core::Error;
-use reviewq_core::reports::GateRequest;
+use reviewq_core::reports;
 use reviewq_core::sessions::HookSession;
 use reviewq_core::sessions::{
     ClaudeChild, DeliveryWork, LeaseAck, LeaseOutcome, ObservedInput, PresenceEvent, TurnResult,
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::{ClaudeCommand, LeaseOffer, registered_lead, require_companion, verified_context};
 use crate::entry::auth::Bridge;
 use crate::entry::error::ApiBytes;
-use crate::entry::features::ledger::{answer_gate, read_back};
+use crate::entry::features::ledger::read_back;
 use crate::entry::pages::{parse, success};
 use crate::entry::{ApiError, Entry};
 
@@ -430,12 +430,7 @@ async fn gate_hook(
 ) -> Result<Response, ApiError> {
     let reply = match ledger_session(entry, context).await? {
         Some(session) => {
-            let request = GateRequest {
-                session,
-                turn: None,
-                stop_hook_active,
-            };
-            answer_gate(entry, request).await?
+            reports::stop_check(&entry.core.reports(), session, None, stop_hook_active).await?
         }
         None => StopCheckReply::allow(),
     };

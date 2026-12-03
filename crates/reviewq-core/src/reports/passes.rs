@@ -1,7 +1,7 @@
 //! M6, the review pass: every move of a pass (opened by a launch, a batch or the first record
 //! write; held by `wait_for_user`; reopened by the lead's next turn; closed by publishing, a
 //! successor batch or archiving), the state the lead sees, and what an open pass owes, which the
-//! stop gate, the read-back and `read_draft` state in the same words.
+//! stop check, the reminder and `read_draft` state in the same words.
 
 use std::fmt::Write as _;
 
@@ -11,14 +11,13 @@ use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::{GitSha, InvalidId, ReviewId, TurnId};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::reviewing::WaitForUser;
-use reviewq_protocol::tools::reviewing::results::{FindingLine, HeldReceipt};
+use reviewq_protocol::tools::reviewing::results::HeldReceipt;
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::records::{sequence, unpublished};
 use super::refusals::root;
-use super::rules::GateDecision;
 use super::tool_calls;
 use super::{ReportNotice, Reports, capitalized, push_quoted, refusals, sections};
 use crate::Error;
@@ -27,7 +26,6 @@ use crate::notifications::{Observation, publish, record_notification};
 use crate::providers::agents::provider::CallerLookup;
 use crate::queue;
 use crate::rows::{parse, text};
-use crate::sessions::HookSession;
 use crate::sessions::identity::HostProvider;
 
 /// A pass's state as the lead sees it: a held pass reads as open once the lead's next input
@@ -100,31 +98,6 @@ pub struct HoldReceipt {
     pub unpublished: u32,
 }
 
-/// A host's stop hook asking whether the session's turn may end.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GateRequest {
-    pub session: HookSession,
-    pub turn: Option<TurnId>,
-    /// The host's `stopHookActive`: this stop follows a block.
-    pub stop_hook_active: bool,
-}
-
-/// The gate's decision and what a block reason names.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GateAnswer {
-    pub decision: GateDecision,
-    pub pass: Option<OpenPass>,
-    pub active_findings: u32,
-}
-
-/// What the read-back after compaction shows the lead.
-#[derive(Debug)]
-pub struct ReadBack {
-    pub pass: Option<OpenPass>,
-    /// Every active finding, newest change first.
-    pub findings: Vec<FindingLine>,
-}
-
 /// The run's pass that is not closed, as `EFFECTIVE_STATE` reads it.
 pub(crate) struct PassRow {
     pub(crate) id: PassId,
@@ -170,37 +143,6 @@ pub async fn wait_for_user(
     })
 }
 
-/// Answers a host's stop hook. The store applies `rules::gate` to its stored facts and records
-/// the block count. Returns the block reason the host shows the model, or `None` to let the
-/// turn end.
-pub async fn gate(reports: &Reports<'_>, request: GateRequest) -> Result<Option<String>, Error> {
-    let answer = reports.answer_gate(request).await?;
-    Ok(block_reason(&answer))
-}
-
-/// The reason for a block, in under 600 characters plus a question the lead asked before the
-/// pass reopened: how many findings are saved, what each of the two calls does, and that one
-/// of them is owed before the turn ends. `None` for a release.
-fn block_reason(answer: &GateAnswer) -> Option<String> {
-    let GateDecision::Block { .. } = answer.decision else {
-        return None;
-    };
-    let owed = answer.pass.as_ref().map_or_else(
-        || {
-            format!(
-                "Call {}, which shows the user what is saved, or {} if the review must wait for the user's reply.",
-                Tool::SubmitReview.as_str(),
-                Tool::WaitForUser.as_str()
-            )
-        },
-        owed,
-    );
-    Some(format!(
-        "This review is not submitted yet, and {}. {owed} Make one of these calls before you stop.",
-        findings_saved(answer.active_findings)
-    ))
-}
-
 /// `no finding is saved yet`, `1 finding is saved` or `{count} findings are saved`.
 pub(super) fn findings_saved(count: u32) -> String {
     match count {
@@ -215,8 +157,8 @@ pub(super) fn findings_saved(count: u32) -> String {
 /// it after a hold: that question again, the closing call if the lead has the answer and
 /// `wait_for_user` again if it still waits. While it is open and was never held: the closing
 /// call with what it needs and that only it publishes, and `wait_for_user` for a review that
-/// must wait on the user, which publishes nothing. The gate, the read-back and `read_draft`'s
-/// open pass all state it in these words.
+/// must wait on the user, which publishes nothing. The stop check, the reminder and
+/// `read_draft`'s open pass all state it in these words.
 pub fn owed(pass: &OpenPass) -> String {
     let closing = closing_call(pass);
     let wait = Tool::WaitForUser.as_str();

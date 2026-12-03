@@ -1,25 +1,34 @@
-//! The rule ReviewQ states to the model, written once, and the read-back after compaction: the
-//! rule, the open pass and what it owes, with the question it asked, and one line per active
-//! finding with its title quoted as data, newest change first, within 8,000 bytes.
+//! The standing rule ReviewQ states to the model, written once, and the reminder after
+//! compaction: the rule, the open pass and what it owes, with the question it asked, and one
+//! line per active finding with its title quoted as data, newest change first, within 8,000
+//! bytes.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 use reviewq_protocol::api::reports::{PassKind, PassState};
+use reviewq_protocol::ids::RunId;
 use reviewq_protocol::tools::Tool;
-
-use super::passes::owed;
-use super::push_quoted;
 use reviewq_protocol::tools::reviewing::results::FindingLine;
+use rusqlite::Connection;
 
-use super::{OpenPass, ReadBack, Reports};
+use super::passes::{OpenPass, open_pass, owed};
+use super::record_rows::{self, LINE_COLUMNS};
+use super::{Reports, push_quoted};
 use crate::Error;
 use crate::sessions::HookSession;
 
-/// The standing rule. The launch input and the selected-thread prompt end with it, the
-/// terminal link returns it and the read-back starts with it, so it reads correctly on its
-/// own and refers to nothing around it.
-pub static RULE: LazyLock<String> = LazyLock::new(|| {
+/// Longest reminder, in bytes of UTF-8, the one bound every part of it is measured against.
+/// Both hosts put a hook's text in front of the model whole up to 10,000, Claude Code counting
+/// characters and Codex bytes; past that, each saves the text to a file and shows a preview.
+/// A byte bound keeps both whole, since a character takes at least one byte.
+const MAX_REMINDER_BYTES: usize = 8_000;
+
+/// Longest finding title in a reminder line, in Unicode scalar values, ellipsis included.
+const MAX_TITLE_CHARS: usize = 80;
+
+/// The standing rule, formatted once: see `standing_rule`.
+static STANDING_RULE: LazyLock<String> = LazyLock::new(|| {
     format!(
         concat!(
             "ReviewQ shows the user only what is saved through its tools, so a finding that ",
@@ -51,30 +60,61 @@ pub static RULE: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// Longest read-back, in bytes of UTF-8, the one bound every part of it is measured against.
-/// Both hosts put a hook's text in front of the model whole up to 10,000, Claude Code counting
-/// characters and Codex bytes; past that, each saves the text to a file and shows a preview.
-/// A byte bound keeps both whole, since a character takes at least one byte.
-const MAX_READ_BACK_BYTES: usize = 8_000;
+/// What the reminder after compaction shows the lead.
+struct ReminderRead {
+    pass: Option<OpenPass>,
+    /// Every active finding, newest change first.
+    findings: Vec<FindingLine>,
+}
 
-/// Longest finding title in a read-back line, in Unicode scalar values, ellipsis included.
-const MAX_TITLE_CHARS: usize = 80;
+/// Text measured in bytes of UTF-8.
+#[derive(Default)]
+struct Budget {
+    text: String,
+}
+
+impl Budget {
+    fn push(&mut self, part: &str) {
+        self.text.push_str(part);
+    }
+
+    /// Writes with `write` and keeps the result only if the text then holds at most `room`
+    /// bytes. Returns whether it was kept.
+    fn try_push(&mut self, room: usize, write: impl FnOnce(&mut String)) -> bool {
+        let mark = self.text.len();
+        write(&mut self.text);
+        if self.text.len() > room {
+            self.text.truncate(mark);
+            return false;
+        }
+        true
+    }
+}
+
+/// The standing rule. The launch input and the selected-thread prompt end with it, the
+/// terminal link returns it and the reminder starts with it, so it reads correctly on its own
+/// and refers to nothing around it.
+pub fn standing_rule() -> &'static str {
+    &STANDING_RULE
+}
 
 /// What a prompt ReviewQ sends on its own to continue a review, a resumed review or a
 /// selected-thread check, says about the work around it. It forbids only writes outside
 /// ReviewQ, so it never reads as a reason not to close with `submit_review`, which publishes
 /// the report in ReviewQ and posts nothing to GitLab.
-pub const PRIVATE_WORK: &str = "Preserve unrelated findings, questions, qualifications and user dispositions. Do not post or edit GitLab notes, approve, merge, resolve discussions, or change Jira.";
+pub fn private_work() -> &'static str {
+    "Preserve unrelated findings, questions, qualifications and user dispositions. Do not post or edit GitLab notes, approve, merge, resolve discussions, or change Jira."
+}
 
 /// Ends `text` with the rule, after a blank line when `text` holds anything.
 pub fn append_rule(text: &mut String) {
     if !text.is_empty() {
         text.push_str("\n\n");
     }
-    text.push_str(&RULE);
+    text.push_str(standing_rule());
 }
 
-/// The read-back for a compacted lead session: the rule, what the open pass owes (with the
+/// The reminder for a compacted lead session: the rule, what the open pass owes (with the
 /// question a held pass asked, quoted on one line), and one line per active finding (ID,
 /// revision, severity, blocking value and a title cut to 80 characters and quoted), newest
 /// change first, after a line that presents them as records agents saved, to be read as data.
@@ -84,17 +124,49 @@ pub fn append_rule(text: &mut String) {
 /// kept whole, newest first, and when they do not all fit, the last line says how many were
 /// left out and to read them with `read_draft`. `None` unless `session` is a run's lead
 /// session, so the hook shows nothing.
-pub async fn read_back(
+pub async fn reminder(
     reports: &Reports<'_>,
     session: HookSession,
 ) -> Result<Option<String>, Error> {
-    Ok(reports.read_back(session).await?.map(|read| text(&read)))
+    let found = reports
+        .core
+        .store()
+        .read(move |db| read(db, &session))
+        .await?;
+    Ok(found.map(|found| text(&found)))
 }
 
-/// The read-back text, built in one buffer measured in bytes. A line is written whole or not
+/// One line per active finding of `run`, in `order` over `report_draft_findings f`.
+pub(super) fn lines(db: &Connection, run: &RunId, order: &str) -> Result<Vec<FindingLine>, Error> {
+    let sql = format!(
+        "SELECT {LINE_COLUMNS} FROM report_draft_findings f
+         JOIN report_draft_changes c ON c.run_id=f.run_id AND c.sequence=f.sequence
+         WHERE f.run_id=?1 AND f.state='active' ORDER BY {order}"
+    );
+    let mut statement = db.prepare_cached(&sql)?;
+    let mut found = statement.query([run.as_str()])?;
+    let mut lines = Vec::new();
+    while let Some(row) = found.next()? {
+        lines.push(record_rows::line(row)?);
+    }
+    Ok(lines)
+}
+
+/// The open pass and every active finding, newest change first, for a run's lead session.
+fn read(db: &Connection, session: &HookSession) -> Result<Option<ReminderRead>, Error> {
+    let Some((run, _, true)) = crate::sessions::session_in_run(db, session)? else {
+        return Ok(None);
+    };
+    Ok(Some(ReminderRead {
+        pass: open_pass(db, run.as_str())?,
+        findings: lines(db, &run, "f.sequence DESC")?,
+    }))
+}
+
+/// The reminder text, built in one buffer measured in bytes. A line is written whole or not
 /// at all, so a cut falls between lines and never inside a character, and while more lines
 /// follow, room stays for the line that counts those left out.
-fn text(read: &ReadBack) -> String {
+fn text(read: &ReminderRead) -> String {
     let total = read.findings.len();
     let header = if total == 0 {
         "\n\nNo active findings are saved."
@@ -103,19 +175,19 @@ fn text(read: &ReadBack) -> String {
     };
     let reserve = left_out_line(total).len();
     let mut out = Budget::default();
-    out.push(&RULE);
+    out.push(standing_rule());
     out.push("\n\n");
     pass_lines(
         &mut out,
         read.pass.as_ref(),
-        MAX_READ_BACK_BYTES - reserve - header.len(),
+        MAX_REMINDER_BYTES - reserve - header.len(),
     );
     out.push(header);
     for (index, finding) in read.findings.iter().enumerate() {
         let room = if index + 1 == total {
-            MAX_READ_BACK_BYTES
+            MAX_REMINDER_BYTES
         } else {
-            MAX_READ_BACK_BYTES - reserve
+            MAX_REMINDER_BYTES - reserve
         };
         if !out.try_push(room, |text| finding_line(text, finding)) {
             out.push(&left_out_line(total - index));
@@ -172,28 +244,4 @@ fn left_out_line(count: usize) -> String {
         "\n- {count} more {findings} left out here; read them with {}.",
         Tool::ReadDraft.as_str()
     )
-}
-
-/// Text measured in bytes of UTF-8.
-#[derive(Default)]
-struct Budget {
-    text: String,
-}
-
-impl Budget {
-    fn push(&mut self, part: &str) {
-        self.text.push_str(part);
-    }
-
-    /// Writes with `write` and keeps the result only if the text then holds at most `room`
-    /// bytes. Returns whether it was kept.
-    fn try_push(&mut self, room: usize, write: impl FnOnce(&mut String)) -> bool {
-        let mark = self.text.len();
-        write(&mut self.text);
-        if self.text.len() > room {
-            self.text.truncate(mark);
-            return false;
-        }
-        true
-    }
 }

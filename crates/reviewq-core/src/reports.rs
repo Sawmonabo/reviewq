@@ -24,10 +24,7 @@ pub use findings::{
     DraftFindingState, FindingAssessment, FindingFields, FindingOutcome, FindingPatch,
     FindingRecord, MAX_ACTIVE_FINDINGS, default_category, save_finding, set_finding_outcome,
 };
-pub use passes::{
-    FrozenBatch, GateAnswer, GateRequest, HoldReceipt, OpenPass, PassId, ReadBack, gate,
-    wait_for_user,
-};
+pub use passes::{FrozenBatch, HoldReceipt, OpenPass, PassId, wait_for_user};
 pub use publishing::{
     ClosingCommit, CommitKind, NewVersion, PublishCommit, PublishOutcome, VersionFacts,
 };
@@ -41,6 +38,7 @@ pub use snapshot::{
     ParentVersion, RefusedClosing, ReportAuthority, RevisionEvidence, SnapshotFinding,
     SnapshotGuard,
 };
+pub use stop_check::stop_check;
 pub use tool_calls::runs_called_from;
 pub use version_context::{
     Collection, ContextKey, ContextPosition, ContextRequest, FindingChange, FindingPreview,
@@ -74,6 +72,7 @@ pub mod rules;
 pub(crate) mod sections;
 mod settling;
 pub(crate) mod snapshot;
+mod stop_check;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tool_calls;

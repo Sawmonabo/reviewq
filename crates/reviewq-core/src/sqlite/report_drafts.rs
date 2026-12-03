@@ -2,19 +2,17 @@
 //! and finds its caller inside it. A caller tied to no review, or a subagent calling a
 //! lead-only tool, is refused there with the sentence for the calling agent.
 
-pub(crate) mod passes;
+use reviewq_protocol::ids::{ReceiptId, RunId};
 
 use crate::Error;
 use crate::providers::agents::provider::CallerLookup;
 use crate::reports::{
-    ClosingRead, DraftSnapshot, GateAnswer, GateRequest, HoldReceipt, PublishCommit,
-    PublishOutcome, ReadBack, Reports,
+    ClosingRead, DraftSnapshot, HoldReceipt, PublishCommit, PublishOutcome, Reports, publishing,
+    snapshot,
 };
 use crate::sessions::identity::HostProvider;
-use reviewq_protocol::ids::{ReceiptId, RunId};
 
-use crate::reports::{publishing, snapshot};
-use crate::sessions::HookSession;
+pub(crate) mod passes;
 
 impl Reports<'_> {
     /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
@@ -29,27 +27,6 @@ impl Reports<'_> {
         self.core
             .store()
             .write(move |tx| crate::reports::passes::hold_pass(tx, provider, &caller, &question))
-            .await
-    }
-
-    /// Answers one stop request: applies `gate` to the stored facts and stores the decision's
-    /// block count for the turn on the pass. The session is the lead when it is a run's lead
-    /// session; any other session, including one in no run, is released. A Codex request also
-    /// stores that Codex's stop hook has reported, once; the hook runs for every Codex
-    /// session, so a released request writes nothing once that is stored.
-    pub(crate) async fn answer_gate(self, request: GateRequest) -> Result<GateAnswer, Error> {
-        let probe = request.clone();
-        let released = self
-            .core
-            .store()
-            .read(move |db| passes::released(db, &probe))
-            .await?;
-        if let Some(answer) = released {
-            return Ok(answer);
-        }
-        self.core
-            .store()
-            .write(move |tx| passes::answer(tx, &request))
             .await
     }
 
@@ -110,14 +87,6 @@ impl Reports<'_> {
     /// leaves the version readable, so callers may ignore it.
     pub(crate) async fn index_version(self, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
         publishing::index(self.core, run, receipt).await
-    }
-
-    /// What the read-back shows, or `None` unless `session` is a run's lead session.
-    pub(crate) async fn read_back(self, session: HookSession) -> Result<Option<ReadBack>, Error> {
-        self.core
-            .store()
-            .read(move |db| passes::read_back(db, &session))
-            .await
     }
 
     /// Whether Codex's stop hook has ever reported on this installation. Until it has, the

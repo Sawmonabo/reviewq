@@ -14,7 +14,7 @@ use crate::followups::adopt_resumed_turn;
 use crate::providers::agents::provider::LostSessionRecovery;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
-use crate::reports::reminder::{PRIVATE_WORK, append_rule};
+use crate::reports::reminder::{append_rule, private_work};
 use crate::rows::parse;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::admit_automatic_message;
@@ -96,7 +96,8 @@ pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) ->
         return Err(Error::StaleRevision);
     }
     let mut prompt = format!(
-        "Resume the interrupted private ReviewQ review using the previously established scope. Continue the unfinished analysis. {PRIVATE_WORK} Close the review with {} once it is complete.",
+        "Resume the interrupted private ReviewQ review using the previously established scope. Continue the unfinished analysis. {} Close the review with {} once it is complete.",
+        private_work(),
         Tool::SubmitReview.as_str(),
     );
     append_rule(&mut prompt);

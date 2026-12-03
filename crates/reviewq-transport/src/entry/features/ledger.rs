@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use reviewq_agents::tools::reviewing::{self, MAX_TOOL_BODY_BYTES, ReviewingResult};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::CallerClaim;
-use reviewq_core::reports::{self, GateRequest};
+use reviewq_core::reports;
 use reviewq_core::sessions::HookSession;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_protocol::reply::Success;
@@ -55,16 +55,6 @@ pub(in crate::entry::features) fn routes() -> Router<Arc<Entry>> {
     })
 }
 
-/// Answers a host's stop hook with the gate's decision: a block with the reason the model
-/// reads, or a release. A session that leads no review is released.
-pub(in crate::entry) async fn answer_gate(
-    entry: &Entry,
-    request: GateRequest,
-) -> Result<StopCheckReply, Error> {
-    let reason = reports::gate(&entry.core.reports(), request).await?;
-    Ok(reason.map_or_else(StopCheckReply::allow, StopCheckReply::block))
-}
-
 /// Answers a host's hook after compaction with the read-back text, which is empty when
 /// `session` is `None` or leads no review.
 pub(in crate::entry) async fn read_back(
@@ -72,7 +62,7 @@ pub(in crate::entry) async fn read_back(
     session: Option<HookSession>,
 ) -> Result<CompactionReply, Error> {
     let text = match session {
-        Some(session) => reports::reminder::read_back(&entry.core.reports(), session).await?,
+        Some(session) => reports::reminder::reminder(&entry.core.reports(), session).await?,
         None => None,
     };
     Ok(CompactionReply {
@@ -116,15 +106,13 @@ async fn gate(
     let request: StopCheckRequest = bridge.command(&bytes, MAX_HOOK_BODY_BYTES)?;
     let thread = parse(request.thread_id.as_str())?;
     entry.codex_hook_reports.record(&thread);
-    let request = GateRequest {
-        session: HookSession::Codex(thread),
-        turn: request
-            .turn_id
-            .map(|turn| parse(turn.as_str()))
-            .transpose()?,
-        stop_hook_active: request.stop_hook_active,
-    };
-    let reply = answer_gate(&entry, request).await?;
+    let reply = reports::stop_check(
+        &entry.core.reports(),
+        HookSession::Codex(thread),
+        request.turn_id,
+        request.stop_hook_active,
+    )
+    .await?;
     Ok(Json(success(reply, entry.committed()?)?))
 }
 

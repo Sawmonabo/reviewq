@@ -10,7 +10,7 @@ use reviewq_agents::link::{HooksNotice, Linked, protocol};
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
 use reviewq_core::providers::agents::provider::HookApproval;
-use reviewq_core::reports::reminder::RULE;
+use reviewq_core::reports::reminder::standing_rule;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_core::sessions::{ClaudeContext, LiveHooks, NativeHost, link_codex, link_proven};
 use reviewq_protocol::api::queue::ReviewSelection;
@@ -187,7 +187,7 @@ fn link_response(
             review_id: lead.review_id().clone(),
             run_id: lead.run_id().clone(),
             lead_session_key: lead.session_key().clone(),
-            rule: Some(Cow::Borrowed(RULE.as_str())),
+            rule: Some(Cow::Borrowed(standing_rule())),
             hooks_notice,
         },
         cursor: registered.cursor,
