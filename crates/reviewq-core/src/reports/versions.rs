@@ -478,6 +478,77 @@ pub(crate) fn current_receipt(
     current.as_deref().map(parse).transpose()
 }
 
+pub(crate) fn authorized_version(
+    connection: &Connection,
+    actor: &Actor,
+    run: &RunId,
+    reference: &ReportReference,
+) -> Result<Version, Error> {
+    authorize_run(connection, actor, run)?;
+    let version = version(connection, run, &parse(reference.receipt_id.as_str())?)?;
+    if version.summary.reference.sha256 != reference.sha256 {
+        return Err(Error::PreconditionFailed);
+    }
+    Ok(version)
+}
+
+pub(crate) fn version(
+    connection: &Connection,
+    run: &RunId,
+    receipt: &ReceiptId,
+) -> Result<Version, Error> {
+    let sql = format!("{VERSION_SELECT} AND v.receipt_id=?2");
+    let mut statement = connection.prepare_cached(&sql)?;
+    let mut rows = statement.query(params![run.as_str(), receipt.as_str()])?;
+    decode_version(rows.next()?.ok_or(Error::NotFound)?)
+}
+
+pub(super) fn resource(receipt: &ReceiptId) -> Result<ResourceId, Error> {
+    ResourceId::new(receipt.as_str()).map_err(|_| Error::Internal)
+}
+
+/// A stored count or offset as a reply carries it.
+pub(super) fn count(value: u64) -> Result<SafeCount, Error> {
+    SafeCount::new(value).ok_or(Error::Internal)
+}
+
+pub(crate) fn read_count(row: &Row<'_>, column: usize) -> Result<u64, Error> {
+    u64::try_from(row.get::<_, i64>(column)?).map_err(|_| Error::Internal)
+}
+
+pub(crate) fn read_markdown(connection: &Connection, version: &Version) -> Result<String, Error> {
+    let stats = &version.summary.stats;
+    require_markdown_budget(stats)?;
+    let length = stats.byte_length.get();
+    let range = read_artifact_bytes(connection, &version.artifact_id, 0, length)?;
+    String::from_utf8(range.bytes).map_err(|_| Error::Internal)
+}
+
+/// Check an accepted report attachment and its exact Unicode scalar selection in the admission transaction.
+pub(crate) fn authorize_feedback(
+    connection: &Connection,
+    run: &RunId,
+    reference: &crate::sessions::ReportRef,
+) -> Result<Option<ReceiptId>, Error> {
+    let stored = version(connection, run, &reference.receipt_id)?;
+    if stored.summary.reference.sha256 != reference.report_hash {
+        return Err(Error::PreconditionFailed);
+    }
+    if let Some(quote) = &reference.quote {
+        let (slice, _) = section_text(
+            connection,
+            &stored.artifact_id,
+            stored.summary.stats.total_code_points.get(),
+            quote.offset(),
+            quote.length() as u32,
+        )?;
+        if slice != quote.text().as_str() {
+            return Err(Error::PreconditionFailed);
+        }
+    }
+    current_receipt(connection, run)
+}
+
 fn resolve_receipt(
     connection: &Connection,
     run: &RunId,
@@ -513,31 +584,6 @@ fn read_delivery(connection: &Connection, run: &RunId) -> Result<Option<ReportDe
             })
         })
         .transpose()
-}
-
-pub(crate) fn authorized_version(
-    connection: &Connection,
-    actor: &Actor,
-    run: &RunId,
-    reference: &ReportReference,
-) -> Result<Version, Error> {
-    authorize_run(connection, actor, run)?;
-    let version = version(connection, run, &parse(reference.receipt_id.as_str())?)?;
-    if version.summary.reference.sha256 != reference.sha256 {
-        return Err(Error::PreconditionFailed);
-    }
-    Ok(version)
-}
-
-pub(crate) fn version(
-    connection: &Connection,
-    run: &RunId,
-    receipt: &ReceiptId,
-) -> Result<Version, Error> {
-    let sql = format!("{VERSION_SELECT} AND v.receipt_id=?2");
-    let mut statement = connection.prepare_cached(&sql)?;
-    let mut rows = statement.query(params![run.as_str(), receipt.as_str()])?;
-    decode_version(rows.next()?.ok_or(Error::NotFound)?)
 }
 
 fn decode_version(row: &Row<'_>) -> Result<Version, Error> {
@@ -589,29 +635,8 @@ fn decode_summary(row: &Row<'_>) -> Result<ReportSummary, Error> {
     })
 }
 
-pub(super) fn resource(receipt: &ReceiptId) -> Result<ResourceId, Error> {
-    ResourceId::new(receipt.as_str()).map_err(|_| Error::Internal)
-}
-
-/// A stored count or offset as a reply carries it.
-pub(super) fn count(value: u64) -> Result<SafeCount, Error> {
-    SafeCount::new(value).ok_or(Error::Internal)
-}
-
 fn published_at(ms: i64) -> Result<Timestamp, Error> {
     Timestamp::from_unix_milliseconds(ms).ok_or(Error::Internal)
-}
-
-pub(crate) fn read_count(row: &Row<'_>, column: usize) -> Result<u64, Error> {
-    u64::try_from(row.get::<_, i64>(column)?).map_err(|_| Error::Internal)
-}
-
-pub(crate) fn read_markdown(connection: &Connection, version: &Version) -> Result<String, Error> {
-    let stats = &version.summary.stats;
-    require_markdown_budget(stats)?;
-    let length = stats.byte_length.get();
-    let range = read_artifact_bytes(connection, &version.artifact_id, 0, length)?;
-    String::from_utf8(range.bytes).map_err(|_| Error::Internal)
 }
 
 fn section(
@@ -630,29 +655,4 @@ fn section(
         total_code_points: count(total)?,
         offset_unit: OffsetUnit::UnicodeCodepoints,
     })
-}
-
-/// Check an accepted report attachment and its exact Unicode scalar selection in the admission transaction.
-pub(crate) fn authorize_feedback(
-    connection: &Connection,
-    run: &RunId,
-    reference: &crate::sessions::ReportRef,
-) -> Result<Option<ReceiptId>, Error> {
-    let stored = version(connection, run, &reference.receipt_id)?;
-    if stored.summary.reference.sha256 != reference.report_hash {
-        return Err(Error::PreconditionFailed);
-    }
-    if let Some(quote) = &reference.quote {
-        let (slice, _) = section_text(
-            connection,
-            &stored.artifact_id,
-            stored.summary.stats.total_code_points.get(),
-            quote.offset(),
-            quote.length() as u32,
-        )?;
-        if slice != quote.text().as_str() {
-            return Err(Error::PreconditionFailed);
-        }
-    }
-    current_receipt(connection, run)
 }

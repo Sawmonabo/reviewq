@@ -67,7 +67,7 @@ pub(in crate::providers::codex::transcript) fn attach(
     if !item.async_delivery || item.moderated || turn.parse::<TurnId>().is_err() {
         return;
     }
-    if let Some(mut questions) = item.questions.take()
+    if let Some(questions) = item.questions.take()
         && item.next_part.is_none()
         && first_part <= MAX_CONTENT_BLOCKS
     {
@@ -78,7 +78,6 @@ pub(in crate::providers::codex::transcript) fn attach(
                 body: item.text.clone(),
             });
         }
-        questions.retain(|question| !question.secret);
         item.parts.push(Part {
             index: MAX_CONTENT_BLOCKS,
             kind: VisiblePartKind::UserQuestion {

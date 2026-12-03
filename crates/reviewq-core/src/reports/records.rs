@@ -207,6 +207,120 @@ pub(super) async fn write_record(
         .map_err(|refusal| Error::InvalidFields(vec![refusal_error(&refusal, &subject, sent)]))
 }
 
+/// The author a change row stores: `None` for the lead, the subagent's ID otherwise.
+pub(crate) fn author(caller: &ToolCaller) -> Option<String> {
+    match Author::of(caller) {
+        Author::Lead => None,
+        Author::Subagent(agent) => Some(agent),
+    }
+}
+
+/// Whether authored text is empty or only whitespace, which means no text.
+pub(super) fn blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+/// `Ok` when no field broke a rule, otherwise every error at once.
+pub(super) fn checked(errors: Vec<FieldError>) -> Result<(), Error> {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::InvalidFields(errors))
+    }
+}
+
+/// The run's draft sequence: 0 before its first accepted change.
+pub(crate) fn sequence(db: &Connection, run: &str) -> Result<Revision, Error> {
+    let value: Option<i64> = db
+        .prepare_cached("SELECT sequence FROM report_drafts WHERE run_id=?1")?
+        .query_row([run], |row| row.get(0))
+        .optional()?;
+    Revision::try_from(value.unwrap_or(0)).map_err(|_| Error::Internal)
+}
+
+/// The one count `sql` selects for `run`.
+pub(crate) fn count(db: &Connection, sql: &str, run: &str) -> Result<u32, Error> {
+    let value: i64 = db.prepare_cached(sql)?.query_row([run], |row| row.get(0))?;
+    u32::try_from(value).map_err(|_| Error::Internal)
+}
+
+/// Records of the run with a change no published version shows yet.
+pub(crate) fn unpublished(db: &Connection, run: &str) -> Result<u32, Error> {
+    count(
+        db,
+        "SELECT (SELECT count(*) FROM report_draft_findings f WHERE f.run_id=l.run_id AND f.sequence>l.published_sequence)
+              + (SELECT count(*) FROM report_draft_sections n WHERE n.run_id=l.run_id AND n.sequence>l.published_sequence)
+         FROM (SELECT ?1 AS run_id) x LEFT JOIN report_drafts l USING(run_id)",
+        run,
+    )
+}
+
+/// The run's active findings.
+pub(crate) fn active_findings(db: &Connection, run: &str) -> Result<u32, Error> {
+    count(
+        db,
+        "SELECT count(*) FROM report_draft_findings WHERE run_id=?1 AND state='active'",
+        run,
+    )
+}
+
+/// `lead`, or the subagent's ID, as the tools name a record's author.
+pub(super) fn author_name(author: Author) -> String {
+    match author {
+        Author::Lead => "lead".to_owned(),
+        Author::Subagent(agent) => agent,
+    }
+}
+
+/// A finding write's receipt as the tool returns it.
+pub(super) fn finding_receipt(receipt: RecordReceipt) -> Result<FindingReceipt, Error> {
+    match receipt {
+        RecordReceipt::Finding {
+            id,
+            revision,
+            unpublished,
+        } => Ok(FindingReceipt {
+            id,
+            revision: revision.get(),
+            unpublished: u64::from(unpublished),
+        }),
+        RecordReceipt::Note { .. } => Err(Error::Internal),
+    }
+}
+
+/// A section write's receipt as the tool returns it.
+pub(super) fn note_receipt(receipt: RecordReceipt) -> Result<NoteReceipt, Error> {
+    match receipt {
+        RecordReceipt::Note {
+            key,
+            revision,
+            unpublished,
+        } => Ok(NoteReceipt {
+            section: key.section(),
+            title: key.title().map(str::to_owned),
+            revision: revision.get(),
+            unpublished: u64::from(unpublished),
+        }),
+        RecordReceipt::Finding { .. } => Err(Error::Internal),
+    }
+}
+
+/// A field the protocol's validator requires in this input. The two never disagree, so a
+/// missing one is `InvalidRequest`.
+pub(super) fn given<T>(value: Option<T>) -> Result<T, Error> {
+    value.ok_or(Error::InvalidRequest)
+}
+
+/// Optional Markdown: empty text is no text.
+pub(super) fn written(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
+}
+
+/// A revision a tool input names.
+pub(super) fn input_revision(value: u64) -> Result<RecordRevision, Error> {
+    RecordRevision::try_from(value).map_err(|_| Error::InvalidRequest)
+}
+
 /// Applies one record write. A known call returns its stored result, or
 /// `IdempotencyConflict` when that call made another write. Checks the duplicate rules,
 /// the expected revision and the per-run limits, and returns a broken rule as a
@@ -315,14 +429,6 @@ fn record_change(db: &Connection, run: &str) -> Result<Revision, Error> {
     Revision::try_from(value).map_err(|_| Error::Internal)
 }
 
-/// The change row's call identity: provider, native session, turn, call and author.
-pub(crate) fn author(caller: &ToolCaller) -> Option<String> {
-    match Author::of(caller) {
-        Author::Lead => None,
-        Author::Subagent(agent) => Some(agent),
-    }
-}
-
 /// Opens a full-review pass for a record saved on a run with no version and no open pass.
 fn open_pass(
     db: &Connection,
@@ -351,20 +457,6 @@ fn sent_revision(write: &RecordWrite) -> Option<RecordRevision> {
         } => Some(*expected_revision),
         RecordWrite::SetFindingOutcome(assessment) => Some(assessment.expected_revision),
         RecordWrite::WriteNote(note) => note.expected_revision,
-    }
-}
-
-/// Whether authored text is empty or only whitespace, which means no text.
-pub(super) fn blank(text: &str) -> bool {
-    text.trim().is_empty()
-}
-
-/// `Ok` when no field broke a rule, otherwise every error at once.
-pub(super) fn checked(errors: Vec<FieldError>) -> Result<(), Error> {
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::InvalidFields(errors))
     }
 }
 
@@ -450,96 +542,4 @@ fn changed_fields(changed: &[RecordField]) -> String {
         [one] => format!("{one} has changed"),
         [first @ .., last] => format!("{} and {last} have changed", first.join(", ")),
     }
-}
-
-/// The run's draft sequence: 0 before its first accepted change.
-pub(crate) fn sequence(db: &Connection, run: &str) -> Result<Revision, Error> {
-    let value: Option<i64> = db
-        .prepare_cached("SELECT sequence FROM report_drafts WHERE run_id=?1")?
-        .query_row([run], |row| row.get(0))
-        .optional()?;
-    Revision::try_from(value.unwrap_or(0)).map_err(|_| Error::Internal)
-}
-
-/// The one count `sql` selects for `run`.
-pub(crate) fn count(db: &Connection, sql: &str, run: &str) -> Result<u32, Error> {
-    let value: i64 = db.prepare_cached(sql)?.query_row([run], |row| row.get(0))?;
-    u32::try_from(value).map_err(|_| Error::Internal)
-}
-
-/// Records of the run with a change no published version shows yet.
-pub(crate) fn unpublished(db: &Connection, run: &str) -> Result<u32, Error> {
-    count(
-        db,
-        "SELECT (SELECT count(*) FROM report_draft_findings f WHERE f.run_id=l.run_id AND f.sequence>l.published_sequence)
-              + (SELECT count(*) FROM report_draft_sections n WHERE n.run_id=l.run_id AND n.sequence>l.published_sequence)
-         FROM (SELECT ?1 AS run_id) x LEFT JOIN report_drafts l USING(run_id)",
-        run,
-    )
-}
-
-/// The run's active findings.
-pub(crate) fn active_findings(db: &Connection, run: &str) -> Result<u32, Error> {
-    count(
-        db,
-        "SELECT count(*) FROM report_draft_findings WHERE run_id=?1 AND state='active'",
-        run,
-    )
-}
-
-/// `lead`, or the subagent's ID, as the tools name a record's author.
-pub(super) fn author_name(author: Author) -> String {
-    match author {
-        Author::Lead => "lead".to_owned(),
-        Author::Subagent(agent) => agent,
-    }
-}
-
-/// A finding write's receipt as the tool returns it.
-pub(super) fn finding_receipt(receipt: RecordReceipt) -> Result<FindingReceipt, Error> {
-    match receipt {
-        RecordReceipt::Finding {
-            id,
-            revision,
-            unpublished,
-        } => Ok(FindingReceipt {
-            id,
-            revision: revision.get(),
-            unpublished: u64::from(unpublished),
-        }),
-        RecordReceipt::Note { .. } => Err(Error::Internal),
-    }
-}
-
-/// A section write's receipt as the tool returns it.
-pub(super) fn note_receipt(receipt: RecordReceipt) -> Result<NoteReceipt, Error> {
-    match receipt {
-        RecordReceipt::Note {
-            key,
-            revision,
-            unpublished,
-        } => Ok(NoteReceipt {
-            section: key.section(),
-            title: key.title().map(str::to_owned),
-            revision: revision.get(),
-            unpublished: u64::from(unpublished),
-        }),
-        RecordReceipt::Finding { .. } => Err(Error::Internal),
-    }
-}
-
-/// A field the protocol's validator requires in this input. The two never disagree, so a
-/// missing one is `InvalidRequest`.
-pub(super) fn given<T>(value: Option<T>) -> Result<T, Error> {
-    value.ok_or(Error::InvalidRequest)
-}
-
-/// Optional Markdown: empty text is no text.
-pub(super) fn written(text: String) -> Option<String> {
-    (!text.is_empty()).then_some(text)
-}
-
-/// A revision a tool input names.
-pub(super) fn input_revision(value: u64) -> Result<RecordRevision, Error> {
-    RecordRevision::try_from(value).map_err(|_| Error::InvalidRequest)
 }

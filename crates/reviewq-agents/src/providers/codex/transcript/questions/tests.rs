@@ -120,7 +120,9 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
         panic!("question in its native position")
     };
     assert_eq!(request, &known[0].key.request);
-    assert_eq!(questions.len(), 1);
+    // The format hands every question on with its flag; core leaves a secret one off the wire.
+    assert_eq!(questions.len(), 2);
+    assert!(questions[1].secret);
     assert_eq!(questions[0].prompt, "Which records should be kept?");
     assert_eq!(reply.id.as_str(), "item-response");
     assert!(reply.text.ends_with("question-1: Keep both"));

@@ -18,10 +18,8 @@ use reviewq_core::providers::issue_trackers::provider::{
 use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistration;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::providers::{check_account, origin};
-use reviewq_core::reports::ticket_link;
 use reviewq_core::settings::ConnectionLease;
 use reviewq_core::settings::workspace::{BoardSelectionDraft, WorkspaceDraft};
-use reviewq_protocol::ids::TicketKey;
 
 use boards::valid_estimate_field;
 use client::{Jira, Site, canonical_number};
@@ -259,10 +257,6 @@ impl IssueTrackerProvider for JiraProvider {
 
     fn is_key(&self, text: &str) -> bool {
         valid_issue_key(text)
-    }
-
-    fn ticket_link(&self, site: &str, key: &TicketKey) -> Result<String, Error> {
-        ticket_link(site, key).map(String::from)
     }
 }
 

@@ -61,9 +61,6 @@ pub trait IssueTrackerProvider: Send + Sync {
 
     /// Whether `text` is a key the tracker could issue.
     fn is_key(&self, text: &str) -> bool;
-
-    /// The ticket's web link on `site`.
-    fn ticket_link(&self, site: &str, key: &TicketKey) -> Result<String>;
 }
 
 /// A board-filtered issue with provider-verified fields.

@@ -91,3 +91,30 @@ fn split(question: Option<&Question>, recorded: &[String]) -> RecordedAnswer {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A secret question's prompt can name what its answer protects, so it never reaches a reply.
+    #[test]
+    fn a_secret_question_is_left_off_the_wire() {
+        let question = |id: &str, secret| Question {
+            id: id.to_owned(),
+            header: String::new(),
+            prompt: format!("{id}?"),
+            options: Vec::new(),
+            allows_other: false,
+            secret,
+            multi_select: false,
+        };
+        let asked = [question("plain", false), question("private", true)];
+        let TranscriptPart::UserQuestion { questions, .. } =
+            question_part(0, "request", &asked, None).unwrap()
+        else {
+            panic!("a question part")
+        };
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0].id, "plain");
+    }
+}

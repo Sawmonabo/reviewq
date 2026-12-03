@@ -390,6 +390,10 @@ mod tests {
         let closing = schema.pop().unwrap();
         let closing_tool = format!("WHERE tool = '{}'", Tool::SubmitReview.as_str());
         assert!(closing.contains(&closing_tool), "{closing}");
+        // The settle view repeats the pass-state rule: both copies stay one text.
+        assert!(
+            include_str!("reports/tables.sql").contains(crate::reports::passes::EFFECTIVE_STATE)
+        );
         for ((name, column, expected), sql) in lists.into_iter().zip(schema) {
             let mut expected = expected;
             expected.sort_unstable();

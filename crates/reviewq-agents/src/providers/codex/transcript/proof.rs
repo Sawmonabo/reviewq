@@ -69,6 +69,75 @@ pub async fn codex_question_opening(
     })
 }
 
+pub async fn codex_question_answered(
+    session: TranscriptSession,
+    path: PathBuf,
+    key: QuestionKey,
+    digest: Option<[u8; 32]>,
+) -> Result<Option<QuestionStatus>, Error> {
+    if session.binding.identity().provider() != HostProvider::Codex {
+        return Err(Error::Forbidden);
+    }
+    let cancel = Cancel::new();
+    let stopped = cancel.flag();
+    tokio::task::spawn_blocking(move || {
+        let source = locate::verify(
+            &CODEX,
+            &session.binding,
+            session.parent.as_ref(),
+            &path,
+            &stopped,
+        )?
+        .ok_or(Error::Unavailable)?;
+        let file = &source.file;
+        let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
+        let mut budget = reader::READ_BUDGET;
+        if position::generation(&source)? != key.anchor.generation
+            || key.anchor.opening >= length
+            || !position::boundary(file, key.anchor.opening)?
+        {
+            return Err(Error::CursorExpired);
+        }
+        let mut lines = reader::Lines::new(file, &stopped);
+        let mut start = lines.next(key.anchor.opening, length, &mut budget)?;
+        if !position::boundary(file, start)?
+            || !opening(
+                lines.input(key.anchor.opening, start),
+                key.item.as_str(),
+                Some(QUESTION_TOOL),
+            )?
+        {
+            return Err(Error::CursorExpired);
+        }
+        let mut ended = false;
+        let mut remaining_after_end = 256_u16;
+        for _ in 0..reader::MAX_RECORDS {
+            if start == length || remaining_after_end == 0 {
+                break;
+            }
+            if ended {
+                remaining_after_end -= 1;
+            }
+            let end = match lines.next(start, length, &mut budget) {
+                Err(Error::PayloadTooLarge) if ended => break,
+                result => result?,
+            };
+            if end == length && !position::boundary(file, end)? {
+                break;
+            }
+            match answer(lines.input(start, end), &key, digest, !ended) {
+                Ok(Some(QuestionStatus::Answered)) => return Ok(Some(QuestionStatus::Answered)),
+                Ok(Some(QuestionStatus::Closed)) => ended = true,
+                _ => {}
+            }
+            start = end;
+        }
+        Ok(ended.then_some(QuestionStatus::Closed))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)?
+}
+
 async fn codex_call(
     binding: AgentBinding,
     parent: Option<TranscriptParent>,
@@ -176,75 +245,6 @@ fn response_call(input: impl Read) -> Result<Option<ResponseCall>, Error> {
                 | ResponseType::LocalShellCall
         ))
     .then_some(ResponseCall { kind, call, name }))
-}
-
-pub async fn codex_question_answered(
-    session: TranscriptSession,
-    path: PathBuf,
-    key: QuestionKey,
-    digest: Option<[u8; 32]>,
-) -> Result<Option<QuestionStatus>, Error> {
-    if session.binding.identity().provider() != HostProvider::Codex {
-        return Err(Error::Forbidden);
-    }
-    let cancel = Cancel::new();
-    let stopped = cancel.flag();
-    tokio::task::spawn_blocking(move || {
-        let source = locate::verify(
-            &CODEX,
-            &session.binding,
-            session.parent.as_ref(),
-            &path,
-            &stopped,
-        )?
-        .ok_or(Error::Unavailable)?;
-        let file = &source.file;
-        let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
-        let mut budget = reader::READ_BUDGET;
-        if position::generation(&source)? != key.anchor.generation
-            || key.anchor.opening >= length
-            || !position::boundary(file, key.anchor.opening)?
-        {
-            return Err(Error::CursorExpired);
-        }
-        let mut lines = reader::Lines::new(file, &stopped);
-        let mut start = lines.next(key.anchor.opening, length, &mut budget)?;
-        if !position::boundary(file, start)?
-            || !opening(
-                lines.input(key.anchor.opening, start),
-                key.item.as_str(),
-                Some(QUESTION_TOOL),
-            )?
-        {
-            return Err(Error::CursorExpired);
-        }
-        let mut ended = false;
-        let mut remaining_after_end = 256_u16;
-        for _ in 0..reader::MAX_RECORDS {
-            if start == length || remaining_after_end == 0 {
-                break;
-            }
-            if ended {
-                remaining_after_end -= 1;
-            }
-            let end = match lines.next(start, length, &mut budget) {
-                Err(Error::PayloadTooLarge) if ended => break,
-                result => result?,
-            };
-            if end == length && !position::boundary(file, end)? {
-                break;
-            }
-            match answer(lines.input(start, end), &key, digest, !ended) {
-                Ok(Some(QuestionStatus::Answered)) => return Ok(Some(QuestionStatus::Answered)),
-                Ok(Some(QuestionStatus::Closed)) => ended = true,
-                _ => {}
-            }
-            start = end;
-        }
-        Ok(ended.then_some(QuestionStatus::Closed))
-    })
-    .await
-    .map_err(|_| Error::Unavailable)?
 }
 
 fn answer(

@@ -67,10 +67,14 @@ async fn a_codex_call_binds_by_its_thread() {
         .unwrap();
     assert_eq!(run, "codex-run");
     register(lead("other-run", "/other-codex")).await.unwrap();
-    assert!(matches!(
-        file("codex-again").await,
-        Err(Error::InvalidFields(_))
-    ));
+    let Err(Error::InvalidFields(refusal)) = file("codex-again").await else {
+        panic!("a thread two profiles registered is refused")
+    };
+    assert!(
+        refusal[0]
+            .message
+            .starts_with("ReviewQ cannot tie this conversation to a review")
+    );
     core.close().await.unwrap();
 }
 
