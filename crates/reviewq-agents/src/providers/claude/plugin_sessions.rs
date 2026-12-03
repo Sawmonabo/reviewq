@@ -10,7 +10,7 @@ use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::identity::LeadTarget;
-use reviewq_core::providers::agents::provider::{HostExpiry, RequestProof};
+use reviewq_core::providers::agents::provider::{HostExpiry, HostProof, RequestProof};
 use reviewq_core::providers::agents::routes::HeaderMap;
 use reviewq_core::providers::agents::services::{AgentStore, Presence};
 use reviewq_core::sessions::readiness::ReadyWorkflow;
@@ -174,6 +174,42 @@ impl HostExpiry for ClaudeExpiry {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// Reads the trusted host of each of `sessions` in one read; a session with none proves
+    /// nothing.
+    fn hosts<'a>(
+        &'a self,
+        sessions: Vec<SessionKey>,
+        store: &'a AgentStore,
+    ) -> BoxFuture<'a, Result<Vec<HostProof>, Error>> {
+        Box::pin(async move {
+            let keys: Vec<&str> = sessions.iter().map(SessionKey::as_str).collect();
+            let keys = serde_json::to_string(&keys).map_err(|_| Error::Internal)?;
+            let hosts = store
+                .read(move |db| {
+                    let mut statement = db.prepare_cached(&format!(
+                        "SELECT c.session_key, {} FROM claude_plugin_sessions c
+                         WHERE c.session_key IN (SELECT value FROM json_each(?1))",
+                        host::COLUMNS
+                    ))?;
+                    let rows = statement.query_map([keys], |row| {
+                        Ok((row.get::<_, String>(0)?, host::trusted(row, 1)?))
+                    })?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                })
+                .await?;
+            Ok(sessions
+                .iter()
+                .map(|session| {
+                    hosts
+                        .iter()
+                        .find(|(key, _)| key == session.as_str())
+                        .and_then(|(_, host)| host.as_ref())
+                        .map_or(HostProof::Unknown, ClaudeHost::proof)
+                })
+                .collect())
         })
     }
 }

@@ -12,6 +12,55 @@ use tokio::process::Command;
 
 use crate::{Error, systemd::LIMITS};
 
+/// One process of one boot, as this service reads it: its pid in this service's pid namespace,
+/// its start time and the boot. It proves the process gone on another boot, or once `ended`
+/// proves it; nothing else proves anything.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub start_time: u64,
+    pub boot_id: String,
+}
+
+impl ProcessIdentity {
+    /// Process `pid` as it runs now, or `None` when its start time or the boot cannot be read.
+    pub fn of(pid: u32) -> Option<Self> {
+        Some(Self {
+            pid,
+            start_time: start_time(pid)?,
+            boot_id: boot_id()?,
+        })
+    }
+
+    /// Whether the process is proven gone: this service runs on another boot now, or the
+    /// process of this boot ended.
+    pub fn gone(&self) -> bool {
+        match boot_id() {
+            None => false,
+            Some(boot) if boot != self.boot_id => true,
+            Some(_) => ended(self.pid, Some(self.start_time)),
+        }
+    }
+
+    /// The stored text, `pid:start_time:boot_id`.
+    pub fn to_text(&self) -> String {
+        format!("{}:{}:{}", self.pid, self.start_time, self.boot_id)
+    }
+
+    /// Reads the stored text back, or `None` when it is not one.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(3, ':');
+        let pid = parts.next()?.parse().ok()?;
+        let start_time = parts.next()?.parse().ok()?;
+        let boot_id = parts.next().filter(|boot| !boot.is_empty())?.to_owned();
+        Some(Self {
+            pid,
+            start_time,
+            boot_id,
+        })
+    }
+}
+
 /// Runs `command` without input within `LIMITS`, keeping the first 64 KiB of its error output
 /// when `errors`, and reads what it printed as text.
 pub async fn run_command(command: Command, errors: bool) -> Result<TextOutput, Error> {

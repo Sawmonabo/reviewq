@@ -180,7 +180,6 @@ impl Hook {
 enum Outcome {
     Deferred,
     Dropped,
-    Uncertain,
     Started {
         origin: String,
         #[serde(rename = "entryId")]
@@ -307,31 +306,28 @@ pub(super) async fn hook(
     routes.proof.require(headers, lead.session_key()).await?;
     let offer = command.offer.checked()?;
     let replay = match &command.outcome {
-        Outcome::Deferred => Some(LeaseAck::Deferred),
-        Outcome::Dropped => Some(LeaseAck::Dropped),
-        Outcome::Uncertain => None,
+        Outcome::Deferred => LeaseAck::Deferred,
+        Outcome::Dropped => LeaseAck::Dropped,
         Outcome::Started {
             origin,
             entry_id,
             turn_id,
-        } if origin == "reviewq" => Some(LeaseAck::Started(ObservedInput {
+        } if origin == "reviewq" => LeaseAck::Started(ObservedInput {
             entry_id: parse(entry_id)?,
             turn_id: parse(turn_id)?,
-        })),
+        }),
         Outcome::Started { .. } => return Err(Error::Forbidden),
     };
-    if let Some(replay) = replay
-        && routes
-            .core
-            .replay_lease(lead.clone(), offer.clone(), replay)
-            .await?
+    if routes
+        .core
+        .replay_lease(lead.clone(), offer.clone(), replay)
+        .await?
     {
         return reply(&());
     }
     let result = match command.outcome {
         Outcome::Deferred => LeaseOutcome::Deferred,
         Outcome::Dropped => LeaseOutcome::Dropped,
-        Outcome::Uncertain => LeaseOutcome::Uncertain,
         Outcome::Started {
             origin,
             entry_id,

@@ -23,7 +23,6 @@ struct WorkspaceEvidence<'a> {
     pub action_intent: Option<&'a str>,
     pub report_failed: bool,
     pub followup_state: Option<&'a str>,
-    pub uncertain_delivery: bool,
     pub personal_approval: Option<bool>,
     pub approval_withdrawn: bool,
     pub pending_source: bool,
@@ -38,13 +37,13 @@ pub(crate) fn sql_functions(db: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
-    db.create_scalar_function("reviewq_stage", 19, flags, |args| {
+    db.create_scalar_function("reviewq_stage", 18, flags, |args| {
         let newest: Option<String> = args.get(2)?;
         let action: Option<String> = args.get(7)?;
         let intent: Option<String> = args.get(8)?;
         let followup: Option<String> = args.get(10)?;
-        let decision: Option<String> = args.get(16)?;
-        let recovery: Option<String> = args.get(18)?;
+        let decision: Option<String> = args.get(15)?;
+        let recovery: Option<String> = args.get(17)?;
         let stage = classify_review(&WorkspaceEvidence {
             open: args.get(0)?,
             registered: args.get(1)?,
@@ -57,13 +56,12 @@ pub(crate) fn sql_functions(db: &Connection) -> rusqlite::Result<()> {
             action_intent: intent.as_deref(),
             report_failed: args.get(9)?,
             followup_state: followup.as_deref(),
-            uncertain_delivery: args.get(11)?,
-            personal_approval: args.get(12)?,
-            approval_withdrawn: args.get(13)?,
-            pending_source: args.get(14)?,
-            pending_report: args.get(15)?,
+            personal_approval: args.get(11)?,
+            approval_withdrawn: args.get(12)?,
+            pending_source: args.get(13)?,
+            pending_report: args.get(14)?,
             decision: decision.as_deref(),
-            reviewer_comments: args.get(17)?,
+            reviewer_comments: args.get(16)?,
             recovery: recovery.as_deref(),
         });
         Ok(stage.map(|stage| format!("{}/{}", stage.stage, stage.reason)))
@@ -105,10 +103,6 @@ fn classify_review(evidence: &WorkspaceEvidence<'_>) -> Option<Stage> {
         e if matches!(e.recovery, Some("waiting" | "queued")) => (Waiting, Reason::RecoveryPending),
         e if matches!(e.recovery, Some("disabled" | "cancelled")) => {
             (NeedsInput, Reason::RecoveryRequired)
-        }
-        e if e.recovery == Some("uncertain") => (NeedsInput, Reason::RecoveryUncertain),
-        e if e.uncertain_delivery || e.followup_state == Some("reconciliation") => {
-            (NeedsInput, Reason::DeliveryUncertain)
         }
         e if e.action == Some("retry_wait") => (Waiting, Reason::ActionRetry),
         e if e.action == Some("needs_input") => (NeedsInput, Reason::ActionNeedsInput),

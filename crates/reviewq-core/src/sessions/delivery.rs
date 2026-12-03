@@ -1,8 +1,10 @@
 //! Message delivery: the durable states and claims of one message to a lead, the outbox's
-//! order, the claim fences, reconciliation and exact receipt lookup.
+//! order, the claim fences, the reads that settle a sent message by the arrival rule
+//! (`arrival`) and exact receipt lookup.
 
 use std::sync::LazyLock;
 
+use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::events::ResourceKey;
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::numbers::DeliveryFence;
@@ -14,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::identity::SessionTarget;
 use crate::rows::{listed, parse, text};
+use crate::sessions::arrival::{Arrival, ArrivedInput, SettleRead};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
 use crate::sessions::{AsyncQuestionDispatch, MessageBody, MessagePurpose, ReportQuote, ReportRef};
@@ -22,8 +25,10 @@ use crate::{Core, Error};
 pub(super) use admission::{admit, find_receipt, insert_intent, read_receipt, replay};
 pub(super) use admission::{request_hasher, validate_target};
 pub(super) use claims::{authorize_dispatch, claim};
+pub(crate) use outcome::Settled;
+pub(super) use outcome::end_watch;
 pub(super) use outcome::{finish, finish_dropped};
-pub use send_loop::{DELIVERY_LIMIT, DispatchGuard, FollowupResume, deliver_one};
+pub use send_loop::{DELIVERY_LIMIT, DispatchGuard, FollowupResume, ReplyWait, deliver_one};
 
 /// The durable state used by the send and lookup operations, as the wire names it too.
 pub use reviewq_protocol::api::sessions::DeliveryState;
@@ -42,19 +47,23 @@ const _: () = assert!(
         > crate::sessions::DELIVERY_LIMIT.as_millis()
             + reviewq_protocol::tools::deadlines::LONG.as_millis()
 );
+/// The first look after an agent took a message: for this long after the reply, the latest turn
+/// is read at a quick pace, before the paced reads of 1 s doubling to 64 s.
 const INPUT_OBSERVATION_MS: i64 = 8_000;
-pub(super) const AWAITING_INPUT: &str = "awaiting_input";
+/// The `outcome_detail` of a message whose hand-over to an agent that fetches its messages is
+/// past its claim time; the transcript draws it from then on.
+pub(super) const HELD: &str = "held";
 const RECEIPT_COLUMNS: &str =
     "d.message_id, d.submission_id, r.review_id, d.run_id, d.session_key, d.state,
      d.created_at_ms, d.updated_at_ms, d.agent_turn_id, d.agent_input_id, coalesce(o.fence, 0),
      d.purpose, o.claim_kind, o.due_at_ms, coalesce(o.retry_count, 0),
-     d.receipt_id, d.report_hash, d.current_receipt_id, o.reconcile_cursor, o.uncertain_turn_id, o.uncertain_input_id, d.operation, d.outcome_detail";
+     d.receipt_id, d.report_hash, d.current_receipt_id, o.turn_id, o.server_process,
+     o.delivery_id IS NOT NULL, d.operation";
 const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
      LEFT JOIN outbox o ON o.delivery_id=d.message_id";
-/// Deliveries due in order within each session of the agent `?1`. A queued message waits
-/// behind one still being sent. In a session ReviewQ sends to itself it does not wait behind an
-/// uncertain one, which is only ever read back and never sent again, so what follows cannot
-/// overtake it.
+/// Deliveries due in order within each session of the agent `?1`: those to send, those whose
+/// arrival is read, and rejected ones watched for a late record. A queued message waits behind
+/// one still being sent or read; a watched one holds nothing back.
 pub(super) static SCHEDULE_FROM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "FROM outbox o JOIN messages m ON m.message_id=o.delivery_id
@@ -88,7 +97,7 @@ pub struct DeliveryRecoveryCursor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecoverableDelivery {
     pub cursor: DeliveryRecoveryCursor,
-    /// One of `DeliveryState::PENDING`.
+    /// One of `DeliveryState::PENDING`, or `Rejected` while it is watched for a late record.
     pub state: DeliveryState,
 }
 
@@ -124,9 +133,8 @@ pub struct ObservedInput {
 pub enum DeliveryOutcome {
     Queued,
     Dispatching,
-    Started(ObservedInput),
+    Started(ArrivedInput),
     Rejected,
-    Uncertain,
 }
 
 impl DeliveryOutcome {
@@ -137,13 +145,21 @@ impl DeliveryOutcome {
             Self::Dispatching => DeliveryState::Dispatching,
             Self::Started(_) => DeliveryState::Started,
             Self::Rejected => DeliveryState::Rejected,
-            Self::Uncertain => DeliveryState::Uncertain,
         }
     }
 }
 
+/// What a dispatch claim's write carries to the agent, noted with its send.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WrittenTo {
+    /// The running turn a steer goes into.
+    pub turn: Option<TurnId>,
+    /// The agent's server process that takes the request.
+    pub server: Option<ProcessIdentity>,
+}
+
 /// Exact accepted delivery, attempt fence and agent binding checked before dispatch.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DeliveryClaim {
     pub delivery_id: DeliveryId,
     pub fence: DeliveryFence,
@@ -153,7 +169,7 @@ pub struct DeliveryClaim {
 }
 
 /// Only an exact queued claim carries input authorized for dispatch to the agent.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DeliveryWork {
     Dispatch {
         text: MessageBody,
@@ -161,39 +177,23 @@ pub enum DeliveryWork {
         workflow: Option<Box<crate::sessions::readiness::MessageReadiness>>,
         async_question: Option<Box<AsyncQuestionDispatch>>,
     },
-    Reconcile {
-        cursor: Option<String>,
-        latest_only: bool,
-    },
+    /// A read that settles a sent message by the arrival rule. No dispatch is authorized.
+    Reconcile(SettleRead),
 }
 
 /// An outcome established by the host adapter for this exact claim.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DeliveryObservation {
-    /// The host proved the agent received no input and the same delivery can retry.
+    /// Nothing was written to the agent, and the same delivery can be sent again.
     NotSubmitted,
-    /// The call to the agent succeeded. Exact input readback is still pending.
-    Acknowledged,
     /// New capacity evidence was acquired before a recovery was sent.
     RecoveryAllowanceChanged(ReportHash),
-    /// The input is observable, but starting an independent turn is unproved.
-    UncertainInput {
-        delivery_id: DeliveryId,
-        input: ObservedInput,
-    },
-    /// An input in the agent provably correlated with this delivery ID.
-    Started {
-        delivery_id: DeliveryId,
-        input: ObservedInput,
-    },
-    /// The host rejected the input definitively.
+    /// ReviewQ's own check refused the message before anything was written.
     Rejected,
     /// An answer separately observed in the agent made the unsent reply obsolete.
     QuestionAlreadyAnswered,
-    /// The call might have taken effect, requiring reconciliation before retry.
-    Uncertain,
-    /// Exact readback can continue at an older page of the agent's. No dispatch is authorized.
-    ReconcileFrom(String),
+    /// What the arrival rule decided of a written message.
+    Arrival(Arrival),
 }
 
 pub(in crate::sessions) struct Delivery {
@@ -204,9 +204,12 @@ pub(in crate::sessions) struct Delivery {
     claim: Option<ClaimKind>,
     due_at_ms: Option<i64>,
     retry_count: u8,
-    reconcile_cursor: Option<String>,
-    raced_input: Option<ObservedInput>,
-    input_deadline_ms: Option<i64>,
+    /// The turn whose end decides a sent message.
+    turn: Option<TurnId>,
+    /// The agent's server process that held the written request.
+    server: Option<ProcessIdentity>,
+    /// A rejected message that keeps its outbox row is watched for a late record.
+    watched: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -232,9 +235,9 @@ impl ClaimKind {
 }
 
 impl Core {
-    /// Reopens claims left by the data directory's previous exclusive owner: read-only
-    /// reconciliation for an attempt that may have reached the host, and a new dispatch for one
-    /// that provably did not. Answers it left reserved become uncertain.
+    /// Reopens claims left by the data directory's previous exclusive owner: a read for an
+    /// attempt that may have reached the host, and a new dispatch for one that provably did
+    /// not. Answers it left reserved become uncertain.
     pub async fn recover_on_start(&self) -> Result<(), Error> {
         self.store().write(|tx| {
             tx.execute("UPDATE interrupts SET state='uncertain' WHERE state='reserved'",[])?;
@@ -291,7 +294,9 @@ pub(super) fn recoverable(
             },
             state: parse(text(row, 2)?)
                 .ok()
-                .filter(|state| DeliveryState::PENDING.contains(state))
+                .filter(|state| {
+                    DeliveryState::PENDING.contains(state) || *state == DeliveryState::Rejected
+                })
                 .ok_or(Error::Internal)?,
         });
     }
@@ -320,8 +325,7 @@ pub(super) fn existing_dispatch(
 ) -> Result<DeliveryClaim, Error> {
     let stored = by_id(connection, &id)?.ok_or(Error::NotFound)?;
     if stored.fence != fence
-        || (!matches!(stored.receipt.outcome, DeliveryOutcome::Uncertain)
-            && stored.claim != Some(ClaimKind::Dispatch))
+        || (!stored.watched && stored.claim != Some(ClaimKind::Dispatch))
         || stored.receipt.target != *target.target()
     {
         return Err(Error::Conflict);
@@ -335,11 +339,22 @@ pub(super) fn existing_dispatch(
     })
 }
 
-/// Notes, just before the send to the agent, that the claim's attempt may reach the host.
-pub(super) fn mark_sent(connection: &Connection, claim: &DeliveryClaim) -> Result<(), Error> {
+/// Notes, just before the send to the agent, that the claim's attempt may reach the host, with
+/// the running turn a steer goes into and the agent's server process that takes it.
+pub(super) fn mark_sent(
+    connection: &Connection,
+    claim: &DeliveryClaim,
+    written: &WrittenTo,
+) -> Result<(), Error> {
     connection.execute(
-        "UPDATE outbox SET sent_fence=?2 WHERE delivery_id=?1 AND fence=?2",
-        params![claim.delivery_id.as_str(), claim.fence.as_sqlite_integer()],
+        "UPDATE outbox SET sent_fence=?2, turn_id=?3, server_process=?4
+         WHERE delivery_id=?1 AND fence=?2",
+        params![
+            claim.delivery_id.as_str(),
+            claim.fence.as_sqlite_integer(),
+            written.turn.as_ref().map(TurnId::as_str),
+            written.server.as_ref().map(ProcessIdentity::to_text),
+        ],
     )?;
     Ok(())
 }
@@ -418,12 +433,15 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
     let outcome = match parse(text(row, 5)?)? {
         DeliveryState::Queued => DeliveryOutcome::Queued,
         DeliveryState::Dispatching => DeliveryOutcome::Dispatching,
-        DeliveryState::Started => DeliveryOutcome::Started(ObservedInput {
+        DeliveryState::Started => DeliveryOutcome::Started(ArrivedInput {
             turn_id: parse(text(row, 8)?)?,
-            entry_id: parse(text(row, 9)?)?,
+            entry_id: row
+                .get::<_, Option<String>>(9)?
+                .as_deref()
+                .map(parse)
+                .transpose()?,
         }),
         DeliveryState::Rejected => DeliveryOutcome::Rejected,
-        DeliveryState::Uncertain => DeliveryOutcome::Uncertain,
     };
     let purpose = match text(row, 11)? {
         "user" => MessagePurpose::User,
@@ -467,8 +485,7 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
         updated_at_ms: row.get(7)?,
     };
     let fence = DeliveryFence::try_from(row.get::<_, i64>(10)?).map_err(|_| Error::Internal)?;
-    let input_deadline_ms = (row.get::<_, Option<String>>(22)?.as_deref() == Some(AWAITING_INPUT))
-        .then(|| receipt.updated_at_ms.saturating_add(INPUT_OBSERVATION_MS));
+    let watched = matches!(receipt.outcome, DeliveryOutcome::Rejected) && row.get::<_, bool>(20)?;
     Ok(Delivery {
         receipt,
         fence,
@@ -477,17 +494,17 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
         claim,
         due_at_ms: row.get(13)?,
         retry_count: row.get(14)?,
-        reconcile_cursor: row.get(18)?,
-        input_deadline_ms,
-        raced_input: row
-            .get::<_, Option<String>>(19)?
-            .map(|turn| {
-                Ok::<_, Error>(ObservedInput {
-                    turn_id: parse(&turn)?,
-                    entry_id: parse(text(row, 20)?)?,
-                })
-            })
+        turn: row
+            .get::<_, Option<String>>(18)?
+            .as_deref()
+            .map(parse)
             .transpose()?,
+        // A value this build cannot read proves nothing, as no value does.
+        server: row
+            .get::<_, Option<String>>(19)?
+            .as_deref()
+            .and_then(ProcessIdentity::parse),
+        watched,
     })
 }
 

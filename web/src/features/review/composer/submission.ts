@@ -3,25 +3,20 @@ import type { DraftStore } from "../../../lib/drafts";
 import { AttemptStore } from "../attempt-store";
 
 /**
- * Where one message is on its way to the agent: sent and waiting for the service's answer, or
- * accepted and followed by its delivery receipt. Either can carry the last failure to read it.
- * A draft with no state is being edited.
+ * Where one message is on its way to the agent: sent again until the service answers, or
+ * accepted and followed by its delivery receipt. A draft with no state is being edited.
  */
-export type SubmissionState = (
+type SubmissionState =
   | {
       readonly kind: "sending";
       readonly submissionId: string;
-      readonly dispatch: () => Promise<DeliveryReceipt>;
       readonly accepted?: () => void;
     }
   | {
       readonly kind: "delivering";
       readonly submissionId: string;
       readonly receipt: DeliveryReceipt;
-    }
-) & { readonly failure?: SubmissionFailure };
-
-type SubmissionFailure = { readonly error: string; readonly lookupInterrupted: boolean };
+    };
 
 const registries = new WeakMap<DraftStore, SubmissionAttempts>();
 
@@ -33,13 +28,8 @@ class SubmissionAttempts extends AttemptStore<SubmissionState> {
 
   /** Follows `receipt`, keeping the stored state when it already shows that receipt state. */
   receiptRead(key: string, state: SubmissionState, receipt: DeliveryReceipt) {
-    if (state.kind === "delivering" && state.receipt.state === receipt.state && !state.failure)
-      return;
+    if (state.kind === "delivering" && state.receipt.state === receipt.state) return;
     this.set(key, { kind: "delivering", submissionId: state.submissionId, receipt });
-  }
-
-  failed(key: string, state: SubmissionState, failure: SubmissionFailure) {
-    this.set(key, { ...state, failure });
   }
 
   cleared(key: string) {

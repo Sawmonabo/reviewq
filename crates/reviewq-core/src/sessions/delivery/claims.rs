@@ -5,18 +5,19 @@ use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::outcome::{Settled, first_look_end};
 use super::{
-    CLAIM_MS, ClaimKind, DeliveryClaim, DeliveryOutcome, DeliveryState, DeliveryWork,
-    SCHEDULE_FROM, by_id, dispatch_work, emit_delivery, matching_claim, outcome, registered_lead,
-    send_authorized,
+    CLAIM_MS, ClaimKind, DeliveryClaim, DeliveryState, DeliveryWork, SCHEDULE_FROM, by_id,
+    dispatch_work, emit_delivery, matching_claim, outcome, registered_lead, send_authorized,
 };
 use crate::Error;
+use crate::sessions::arrival::SettleRead;
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness;
 use crate::sessions::session_state::sends_directly;
 
 /// Claims the message for one attempt when it is still in `expected`, one of
-/// `DeliveryState::PENDING`, and due.
+/// `DeliveryState::PENDING` or a watched `Rejected`, and due.
 pub(in crate::sessions) fn claim(
     tx: &mut WriteTransaction<'_>,
     delivery_id: DeliveryId,
@@ -70,7 +71,7 @@ pub(in crate::sessions) fn claim(
                         &target,
                         &delivery.receipt.submission_id,
                         guard,
-                        &DeliveryOutcome::Rejected,
+                        Settled::Refused,
                         time,
                     )?;
                 }
@@ -79,7 +80,7 @@ pub(in crate::sessions) fn claim(
                         tx,
                         target.target(),
                         &delivery_id,
-                        &DeliveryOutcome::Rejected,
+                        Settled::Refused,
                         false,
                     )?;
                 }
@@ -104,16 +105,27 @@ pub(in crate::sessions) fn claim(
                 dispatch_work(tx, &delivery, target.target())?,
             )
         }
-        DeliveryState::Dispatching | DeliveryState::Uncertain => (
-            ClaimKind::Reconcile,
-            prior,
-            DeliveryWork::Reconcile {
-                cursor: delivery.reconcile_cursor,
-                latest_only: delivery.input_deadline_ms.is_some_and(|end| time < end),
-            },
-        ),
-        // Only a pending message is claimed; every caller passes one of `PENDING`.
-        DeliveryState::Started | DeliveryState::Rejected => return Err(Error::Internal),
+        // A sent message is read by the arrival rule; a rejected one only while it is watched.
+        DeliveryState::Dispatching | DeliveryState::Rejected
+            if expected == DeliveryState::Dispatching || delivery.watched =>
+        {
+            (
+                ClaimKind::Reconcile,
+                prior,
+                DeliveryWork::Reconcile(SettleRead {
+                    turn: delivery.turn.clone(),
+                    server: delivery.server.clone(),
+                    watching: delivery.watched,
+                    latest_only: expected == DeliveryState::Dispatching
+                        && time < first_look_end(&delivery),
+                    reply: None,
+                }),
+            )
+        }
+        // A rejected message whose watch ended is no longer claimed.
+        DeliveryState::Dispatching | DeliveryState::Rejected => return Ok(None),
+        // Only a pending or watched message is claimed.
+        DeliveryState::Started => return Err(Error::Internal),
     };
     let fence = delivery.fence.checked_add(1).ok_or(Error::Internal)?;
     let changed = tx.execute(

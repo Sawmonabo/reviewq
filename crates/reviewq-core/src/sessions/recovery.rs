@@ -56,13 +56,13 @@ const IN_SCOPE:&str="
    AND NOT EXISTS(SELECT 1 FROM runs newer JOIN runs original ON original.run_id=e.run_id
       WHERE newer.review_id=e.review_id AND (newer.started_at_ms,newer.run_id)>(original.started_at_ms,original.run_id))";
 /// Whether lead `?2` of run `?1` has an episode cancelled for one of the `STOPPED` reasons whose
-/// resumed or uncertain turn is `?3`.
+/// resumed turn, or the turn whose end decides its message, is `?3`.
 static STOPPED_IN_TURN: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT EXISTS(SELECT 1 FROM recovery_episodes e LEFT JOIN outbox o ON o.delivery_id=e.delivery_id
            WHERE e.run_id=?1 AND e.lead_session_key=?2 AND e.state='cancelled'
              AND e.reason IN ({})
-             AND (e.resumed_turn_id=?3 OR o.uncertain_turn_id=?3))",
+             AND (e.resumed_turn_id=?3 OR o.turn_id=?3))",
         listed(RecoveryReason::STOPPED)
     )
 });
@@ -79,7 +79,6 @@ labelled!(
         CancelledByInterrupt => "recovery_cancelled_by_interrupt",
         BindingChanged => "recovery_binding_changed",
         SupersededByUserMessage => "recovery_superseded_by_user_message",
-        DeliveryUncertain => "recovery_delivery_uncertain",
         DispatchRejected => "recovery_dispatch_rejected",
         SourceChanged => "recovery_source_changed",
         WaitingForLocalEligibility => "recovery_waiting_for_local_eligibility",
@@ -484,7 +483,7 @@ pub(in crate::sessions) fn cancel(
 ) -> Result<(), Error> {
     db.execute(
         "UPDATE recovery_episodes SET state='cancelled',reason=?3,due_at_ms=NULL,revision=revision+1
-         WHERE run_id=?1 AND lead_session_key=?2 AND state IN ('waiting','disabled','queued','started','uncertain')",
+         WHERE run_id=?1 AND lead_session_key=?2 AND state IN ('waiting','disabled','queued','started')",
         params![lead.run_id().as_str(),lead.session_key().as_str(),reason.as_str()],
     )?;
     Ok(())

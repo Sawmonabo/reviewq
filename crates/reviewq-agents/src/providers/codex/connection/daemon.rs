@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use reviewq_core::Error;
+use reviewq_platform::process::ProcessIdentity;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
@@ -32,8 +33,8 @@ use super::frame::send;
 use super::queue::{Guarded, Inbox};
 use super::reach::{Reach, Sightings};
 use super::{
-    AnswerError, CallError, DEADLINE, FRAME_LIMIT, Served, Socket, accept_initialize, exchange,
-    initialize_params, multiplex,
+    AnswerError, CallError, DEADLINE, FRAME_LIMIT, Served, Server, Socket, accept_initialize,
+    exchange, initialize_params, multiplex,
 };
 
 const DISCOVERY_LIMIT: u64 = 16 * 1024;
@@ -78,17 +79,31 @@ impl Daemon {
                 continue;
             }
             let connected = timeout(DEADLINE, async {
-                let (stream, bound) = self.open().await?;
-                Ok::<_, Error>((self.handshake(stream).await, bound))
+                let (stream, bound, version) = self.open().await?;
+                // The server process on the socket's other end, which holds every request
+                // this session writes.
+                let process = stream
+                    .peer_cred()
+                    .ok()
+                    .and_then(|peer| peer.pid())
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0)
+                    .and_then(ProcessIdentity::of);
+                let server = Server {
+                    process,
+                    records_client_ids: records_client_ids(&version),
+                };
+                Ok::<_, Error>((self.handshake(stream).await, bound, server))
             })
             .await;
-            let (reached, connected) = match connected {
-                Ok(Ok((socket, bound))) => (
+            let (reached, connected, server) = match connected {
+                Ok(Ok((socket, bound, server))) => (
                     Reach::Bound(bound.map(|bound| sightings.age(bound))),
                     socket,
+                    server,
                 ),
-                Ok(Err(error)) => (Reach::Unknown, Err(error)),
-                Err(_) => (Reach::Unknown, Err(Error::Unavailable)),
+                Ok(Err(error)) => (Reach::Unknown, Err(error), Server::default()),
+                Err(_) => (Reach::Unknown, Err(Error::Unavailable), Server::default()),
             };
             if let Ok(mut current) = reach.lock() {
                 *current = reached;
@@ -99,7 +114,7 @@ impl Daemon {
                     .send(Err(CallError::BeforeSend(Error::Unavailable)));
                 continue;
             };
-            let session = Arc::new(Served::new(home.join("hooks.json")));
+            let session = Arc::new(Served::new(home.join("hooks.json"), server));
             if let Ok(mut current) = served.lock() {
                 *current = Some(session.clone());
             }
@@ -125,8 +140,9 @@ impl Daemon {
         }
     }
 
-    /// Connects to the home's daemon socket and reads when it was bound.
-    pub(super) async fn open(&self) -> Result<(UnixStream, Option<SystemTime>), Error> {
+    /// Connects to the home's daemon socket and reads when it was bound and the daemon's
+    /// version.
+    pub(super) async fn open(&self) -> Result<(UnixStream, Option<SystemTime>, String), Error> {
         let discovery = self.discover().await?;
         let socket_path = self.verified_socket(&discovery.socket_path).await?;
         let bound = tokio::fs::metadata(&socket_path)
@@ -136,7 +152,11 @@ impl Daemon {
         let stream = UnixStream::connect(socket_path)
             .await
             .map_err(|_| Error::Unavailable)?;
-        Ok((stream, bound))
+        Ok((
+            stream,
+            bound,
+            discovery.app_server_version.unwrap_or_default(),
+        ))
     }
 
     /// Opens the session on `stream` and returns it with the Codex home the daemon names.
@@ -249,6 +269,19 @@ struct Discovery {
     status: String,
     socket_path: PathBuf,
     app_server_version: Option<String>,
+}
+
+/// Whether a daemon of `version` records ReviewQ's delivery ID as the `clientId` of the input it
+/// takes: from 0.136.0 on. A version that does not read as one is taken to be newer.
+fn records_client_ids(version: &str) -> bool {
+    let mut parts = version
+        .trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .map(str::parse::<u64>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (0, 136),
+        _ => true,
+    }
 }
 
 /// The user whose Codex daemon ReviewQ may talk to for the Codex home `home`, a real

@@ -1,5 +1,7 @@
 //! Polling leases: an agent that fetches its messages takes one due message on a lease,
-//! proves it is about to send it, and reports how the send ended.
+//! proves it is about to send it, and reports how the send ended. The arrival rule settles a
+//! lease its plugin cannot report: a reloaded plugin's next offer reads the transcript, and a
+//! pass over leases whose plugin is gone asks whether the agent's process ended.
 
 use std::fmt::Write as _;
 
@@ -13,9 +15,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::actor::Actor;
 use crate::providers::agents::identity::LeadTarget;
-use crate::providers::agents::provider::{PolledSend, TranscriptAnchor};
+use crate::providers::agents::provider::{PolledSend, PromptRecord, TranscriptAnchor};
 use crate::providers::agents::services::Polling;
 use crate::rows::parse;
+use crate::sessions::arrival::{Arrival, ArrivedCause, ArrivedInput, NoProofCause};
 use crate::sessions::delivery;
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::ReadyWorkflow;
@@ -25,10 +28,16 @@ use crate::sessions::{
 use crate::transcripts::{FilePosition, TranscriptSession};
 use crate::{Core, Error};
 
+pub use unattended::settle_unattended;
+
+mod unattended;
+
 labelled!(
     /// M3: how far one polling lease got. An offered lease is authorized once the agent proves
     /// it is about to send; it finishes started, deferred (only from offered) or dropped (only
-    /// from authorized). An authorized lease stays open while its message is uncertain.
+    /// from authorized). An authorized lease stays open while its message is delivered, and
+    /// while it is rejected without proof, until the session's next message is offered; it
+    /// then ends dropped.
     PollingLeaseState {
         Offered => "offered",
         Authorized => "authorized",
@@ -67,7 +76,20 @@ pub enum LeaseOutcome {
     Deferred,
     Dropped,
     Started(ObservedInput),
-    Uncertain,
+}
+
+/// What an offer pass found: the offer, or a lease a reloaded plugin cannot report, which the
+/// transcript must settle first.
+enum Offered {
+    Offer(Option<LeaseOffer>),
+    Read(Box<LeaseRead>),
+}
+
+/// A lease whose hand-over the transcript settles: its offer, the anchor and the message.
+struct LeaseRead {
+    offer: LeaseOffer,
+    anchor: TranscriptAnchor,
+    body: MessageBody,
 }
 
 /// The message a polling agent's plugin hands over, as the lead reads it: its text, the
@@ -82,12 +104,31 @@ impl Polling for Core {
     fn offer(
         &self,
         lead: LeadTarget,
+        session: TranscriptSession,
         generation: String,
     ) -> BoxFuture<'_, Result<Option<LeaseOffer>, Error>> {
         Box::pin(async move {
-            self.store()
-                .write(move |tx| offer(tx, lead, generation))
-                .await
+            let (target, current) = (lead.clone(), generation.clone());
+            let offered = self
+                .store()
+                .write(move |tx| offer(tx, target, current, None))
+                .await?;
+            let read = match offered {
+                Offered::Offer(offer) => return Ok(offer),
+                Offered::Read(read) => read,
+            };
+            let record = polled_send(self, &lead)?
+                .find_prompt(session, read.anchor, read.body)
+                .await?;
+            let settled = Some((read.offer, record));
+            match self
+                .store()
+                .write(move |tx| offer(tx, lead, generation, settled))
+                .await?
+            {
+                Offered::Offer(offer) => Ok(offer),
+                Offered::Read(_) => Ok(None),
+            }
         })
     }
 
@@ -251,17 +292,18 @@ fn offer(
     tx: &mut WriteTransaction<'_>,
     lead: LeadTarget,
     generation: String,
-) -> Result<Option<LeaseOffer>, Error> {
+    read_back: Option<(LeaseOffer, PromptRecord)>,
+) -> Result<Offered, Error> {
     let now = unix_millis().ok_or(Error::Internal)?;
     let key = lead.session_key().as_str();
-    if let Some((id, fence, prior, authorized, expired, state)) = tx
+    if let Some((id, fence, prior, authorized, expired, state, held)) = tx
         .query_row(
             "SELECT c.delivery_id,c.fence,c.generation,c.state='authorized',
-                o.due_at_ms<=?2,m.state
+                o.due_at_ms<=?2,m.state,m.outcome_detail IS ?3
          FROM polling_leases c JOIN outbox o USING(delivery_id)
          JOIN messages m ON m.message_id=c.delivery_id
          WHERE c.session_key=?1 AND c.state IN ('offered','authorized')",
-            params![key, now],
+            params![key, now, delivery::HELD],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -270,6 +312,7 @@ fn offer(
                     row.get::<_, bool>(3)?,
                     row.get::<_, bool>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, bool>(6)?,
                 ))
             },
         )
@@ -280,21 +323,80 @@ fn offer(
             fence: fence.try_into().map_err(|_| Error::Internal)?,
             generation: prior,
         };
-        if expired && state == "dispatching" {
-            let result = if authorized {
-                LeaseOutcome::Uncertain
-            } else {
-                LeaseOutcome::Deferred
-            };
-            finish(tx, lead, offer, result, None)?;
-            return Ok(None);
+        if state == "rejected" {
+            // Rejected without proof: watched until the session's next message is offered.
+            if !next_ready(tx, &lead, &generation, now)? {
+                return Ok(Offered::Offer(None));
+            }
+            let send = read(tx, lead.clone(), &offer)?;
+            reconcile_claim(tx, &offer, send.claim.clone())
+                .and_then(|claim| delivery::end_watch(tx, claim))?;
+            close(tx, &offer, PollingLeaseState::Dropped)?;
+        } else if state == "dispatching" && authorized {
+            if let Some((read_offer, record)) = read_back.filter(|(read, _)| *read == offer) {
+                settle_read(tx, lead, read_offer, record, now)?;
+                return Ok(Offered::Offer(None));
+            }
+            if expired && offer.generation != generation {
+                // A reloaded plugin cannot report the hand-over its predecessor made.
+                let send = read(tx, lead.clone(), &offer)?;
+                let DeliveryWork::Dispatch { text, .. } = send.claim.work else {
+                    return Err(Error::Conflict);
+                };
+                return Ok(Offered::Read(Box::new(LeaseRead {
+                    offer,
+                    anchor: send.anchor.ok_or(Error::Internal)?,
+                    body: text,
+                })));
+            }
+            if expired && !held {
+                // Past its claim time the waiting message is drawn, as it was when this
+                // lease's expiry marked it.
+                tx.execute(
+                    "UPDATE messages SET outcome_detail=?2 WHERE message_id=?1 AND state='dispatching'",
+                    params![offer.id.as_str(), delivery::HELD],
+                )?;
+                delivery::emit_delivery(tx, lead.target())?;
+            }
+            return Ok(Offered::Offer(None));
+        } else {
+            if expired && state == "dispatching" {
+                finish(tx, lead, offer, LeaseOutcome::Deferred, None)?;
+                return Ok(Offered::Offer(None));
+            }
+            if !authorized && offer.generation == generation && fresh(tx, &lead, &generation)?.0 {
+                return Ok(Offered::Offer(Some(offer)));
+            }
+            return Ok(Offered::Offer(None));
         }
-        if !authorized && offer.generation == generation && fresh(tx, &lead, &generation)?.0 {
-            return Ok(Some(offer));
-        }
-        return Ok(None);
     }
-    let (idle, ready) = fresh(tx, &lead, &generation)?;
+    let Some((id, _)) = next_message(tx, &lead, &generation, now)? else {
+        return Ok(Offered::Offer(None));
+    };
+    let Some(claim) = delivery::claim(tx, parse(&id)?, DeliveryState::Queued)? else {
+        return Ok(Offered::Offer(None));
+    };
+    tx.execute(
+        "INSERT INTO polling_leases(delivery_id,session_key,fence,generation,state)
+         VALUES(?1,?2,?3,?4,'offered')",
+        params![id, key, claim.fence.as_sqlite_integer(), generation],
+    )?;
+    Ok(Offered::Offer(Some(LeaseOffer {
+        id: claim.delivery_id,
+        fence: claim.fence,
+        generation,
+    })))
+}
+
+/// The session's next queued message an offer to `generation` would hand over, with its
+/// purpose, when the session is idle and the message is due.
+fn next_message(
+    db: &Connection,
+    lead: &LeadTarget,
+    generation: &str,
+    now: i64,
+) -> Result<Option<(String, String)>, Error> {
+    let (idle, ready) = fresh(db, lead, generation)?;
     if !idle {
         return Ok(None);
     }
@@ -303,37 +405,147 @@ fn offer(
          AND m.state='queued' AND o.due_at_ms<=?4 ORDER BY o.due_at_ms,o.delivery_id LIMIT 1",
         delivery::SCHEDULE_FROM.as_str(),
     );
-    let next = tx
+    let next = db
         .query_row(
             &query,
             params![
                 lead.binding().identity().provider().as_str(),
                 lead.run_id().as_str(),
-                key,
+                lead.session_key().as_str(),
                 now
             ],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()?;
-    let Some((id, purpose)) = next else {
-        return Ok(None);
-    };
-    if ready.is_none() && matches!(purpose.as_str(), "publication" | "thread_followup") {
-        return Ok(None);
-    }
-    let Some(claim) = delivery::claim(tx, parse(&id)?, DeliveryState::Queued)? else {
-        return Ok(None);
-    };
-    tx.execute(
-        "INSERT INTO polling_leases(delivery_id,session_key,fence,generation,state)
-         VALUES(?1,?2,?3,?4,'offered')",
-        params![id, key, claim.fence.as_sqlite_integer(), generation],
-    )?;
-    Ok(Some(LeaseOffer {
-        id: claim.delivery_id,
-        fence: claim.fence,
-        generation,
+    Ok(next.filter(|(_, purpose)| {
+        ready.is_some() || !matches!(purpose.as_str(), "publication" | "thread_followup")
     }))
+}
+
+/// Whether an offer to `generation` now would hand a next message over.
+fn next_ready(
+    db: &Connection,
+    lead: &LeadTarget,
+    generation: &str,
+    now: i64,
+) -> Result<bool, Error> {
+    Ok(next_message(db, lead, generation, now)?.is_some())
+}
+
+/// Settles the authorized lease `offer` by what the service read of its transcript: its row
+/// arrived; a person's removal rejects it without proof; otherwise it waits, read again at the
+/// paced reads' next time.
+fn settle_read(
+    tx: &mut WriteTransaction<'_>,
+    lead: LeadTarget,
+    offer: LeaseOffer,
+    record: PromptRecord,
+    now: i64,
+) -> Result<(), Error> {
+    let observation = match record {
+        PromptRecord::Row(input) => match row_arrival(tx, &lead, input, false)? {
+            Some(arrival) => arrival,
+            None => return read_later(tx, &offer, now),
+        },
+        PromptRecord::Removed => Arrival::NoProof {
+            cause: NoProofCause::Removed,
+            reply: None,
+        },
+        PromptRecord::Queued | PromptRecord::Absent => return read_later(tx, &offer, now),
+    };
+    let send = read(tx, lead, &offer)?;
+    let started = matches!(observation, Arrival::Arrived { .. });
+    delivery::finish(tx, send.claim, DeliveryObservation::Arrival(observation))?;
+    if started {
+        close(tx, &offer, PollingLeaseState::Started)?;
+    }
+    Ok(())
+}
+
+/// The arrival a prompt's row found by the service proves, in the turn the plugin reported for
+/// that row: a row in the transcript names no turn, and the workflow waits for the end of the
+/// turn the plugin reports. `None` while the plugin has not named it yet, to be read again;
+/// once the agent's process is proven `gone` no report can come, and the row's own turn,
+/// `input`'s, stands.
+fn row_arrival(
+    db: &Connection,
+    lead: &LeadTarget,
+    mut input: ArrivedInput,
+    gone: bool,
+) -> Result<Option<Arrival>, Error> {
+    let reported = match &input.entry_id {
+        Some(entry) => db
+            .query_row(
+                "SELECT latest_user_turn_id FROM session_presence
+                 WHERE session_key=?1 AND latest_user_item_id=?2
+                   AND latest_user_turn_id IS NOT NULL",
+                params![lead.session_key().as_str(), entry.as_str()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    match reported {
+        Some(turn) => input.turn_id = parse(&turn)?,
+        None if !gone => return Ok(None),
+        None => {}
+    }
+    Ok(Some(Arrival::Arrived {
+        input,
+        cause: ArrivedCause::Row,
+    }))
+}
+
+/// Puts off the next read of an undecided lease by the paced reads' step, 1 s doubling to 64 s.
+fn read_later(tx: &WriteTransaction<'_>, offer: &LeaseOffer, now: i64) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE outbox SET retry_count=min(retry_count+1,7),
+            due_at_ms=?3+(1000<<min(retry_count,6))
+         WHERE delivery_id=?1 AND fence=?2",
+        params![offer.id.as_str(), offer.fence.as_sqlite_integer(), now],
+    )?;
+    Ok(())
+}
+
+/// Gives the lease's open claim of a message rejected without proof back as a read, which
+/// may settle it late.
+fn reconcile_claim(
+    tx: &WriteTransaction<'_>,
+    offer: &LeaseOffer,
+    mut claim: DeliveryClaim,
+) -> Result<DeliveryClaim, Error> {
+    let changed = tx.execute(
+        "UPDATE outbox SET claim_kind='reconcile' WHERE delivery_id=?1 AND fence=?2 AND claim_kind IS NULL",
+        params![offer.id.as_str(), offer.fence.as_sqlite_integer()],
+    )?;
+    if changed != 1 {
+        return Err(Error::Conflict);
+    }
+    claim.work = DeliveryWork::Reconcile(crate::sessions::arrival::SettleRead {
+        turn: None,
+        server: None,
+        watching: true,
+        latest_only: false,
+        reply: None,
+    });
+    Ok(claim)
+}
+
+/// Ends the lease `offer` in `state`.
+fn close(
+    tx: &WriteTransaction<'_>,
+    offer: &LeaseOffer,
+    state: PollingLeaseState,
+) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE polling_leases SET state=?3 WHERE delivery_id=?1 AND fence=?2",
+        params![
+            offer.id.as_str(),
+            offer.fence.as_sqlite_integer(),
+            state.as_str()
+        ],
+    )?;
+    Ok(())
 }
 
 fn read(db: &Connection, lead: LeadTarget, offer: &LeaseOffer) -> Result<LeaseSend, Error> {
@@ -437,20 +649,23 @@ fn finish(
     let (observation, finished) = match result {
         LeaseOutcome::Deferred if send.anchor.is_none() => (
             DeliveryObservation::NotSubmitted,
-            Some(PollingLeaseState::Deferred),
+            PollingLeaseState::Deferred,
         ),
+        // The plugin's `{ drop }`: the prompt did not enter, and it is sent again.
         LeaseOutcome::Dropped if send.anchor.is_some() => (
             DeliveryObservation::NotSubmitted,
-            Some(PollingLeaseState::Dropped),
+            PollingLeaseState::Dropped,
         ),
         LeaseOutcome::Started(input) if confirmed.is_some() && send.anchor == confirmed => (
-            DeliveryObservation::Started {
-                delivery_id: offer.id.clone(),
-                input,
-            },
-            Some(PollingLeaseState::Started),
+            DeliveryObservation::Arrival(Arrival::Arrived {
+                input: ArrivedInput {
+                    turn_id: input.turn_id,
+                    entry_id: Some(input.entry_id),
+                },
+                cause: ArrivedCause::Row,
+            }),
+            PollingLeaseState::Started,
         ),
-        LeaseOutcome::Uncertain if send.anchor.is_some() => (DeliveryObservation::Uncertain, None),
         _ => return Err(Error::Conflict),
     };
     let state: String = tx.query_row(
@@ -458,43 +673,21 @@ fn finish(
         [offer.id.as_str()],
         |row| row.get(0),
     )?;
-    let mut claim = send.claim;
-    let confirmed_late_drop = state == "uncertain" && finished == Some(PollingLeaseState::Dropped);
-    if state == "uncertain" {
-        if finished.is_none() {
-            return Ok(());
-        }
-        if !confirmed_late_drop && !matches!(observation, DeliveryObservation::Started { .. }) {
+    // A message rejected without proof settles late only under a read of its own.
+    if state == "rejected" {
+        if finished == PollingLeaseState::Deferred {
             return Err(Error::Conflict);
         }
-        let changed = tx.execute(
-            "UPDATE outbox SET claim_kind='reconcile' WHERE delivery_id=?1 AND fence=?2 AND claim_kind IS NULL",
-            params![offer.id.as_str(),offer.fence.as_sqlite_integer()],
-        )?;
-        if changed != 1 {
-            return Err(Error::Conflict);
+        let claim = reconcile_claim(tx, &offer, send.claim)?;
+        if finished == PollingLeaseState::Dropped {
+            delivery::finish_dropped(tx, claim)?;
+        } else {
+            delivery::finish(tx, claim, observation)?;
         }
-        claim.work = DeliveryWork::Reconcile {
-            cursor: None,
-            latest_only: false,
-        };
-    }
-    if confirmed_late_drop {
-        delivery::finish_dropped(tx, claim)?;
     } else {
-        delivery::finish(tx, claim, observation)?;
+        delivery::finish(tx, send.claim, observation)?;
     }
-    if let Some(finished) = finished {
-        tx.execute(
-            "UPDATE polling_leases SET state=?3 WHERE delivery_id=?1 AND fence=?2",
-            params![
-                offer.id.as_str(),
-                offer.fence.as_sqlite_integer(),
-                finished.as_str()
-            ],
-        )?;
-    }
-    Ok(())
+    close(tx, &offer, finished)
 }
 
 fn replay(

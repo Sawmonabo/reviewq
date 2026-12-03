@@ -154,9 +154,14 @@ pub trait Presence: Send + Sync {
 
 /// Leases on the messages a polling agent's plugin asks for.
 pub trait Polling: Send + Sync {
+    /// The message offered to `generation` of the plugin of `lead`, whose transcript is
+    /// `session`, if any. It also settles the lease left open before it: a hand-over past its
+    /// claim time is held, one a reloaded plugin cannot report is read from the transcript,
+    /// and a message rejected without proof is no longer watched once the next is offered.
     fn offer(
         &self,
         lead: LeadTarget,
+        session: TranscriptSession,
         generation: String,
     ) -> BoxFuture<'_, Result<Option<LeaseOffer>>>;
 

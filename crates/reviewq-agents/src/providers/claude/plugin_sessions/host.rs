@@ -8,6 +8,7 @@
 //! in `claude_plugin_sessions`. `ClaudeHost::is_dead` is the one test of death; this module
 //! also decides which stored hosts it may be asked about.
 
+use reviewq_core::providers::agents::provider::HostProof;
 use reviewq_platform::process;
 use rusqlite::Row;
 
@@ -78,13 +79,24 @@ impl ClaudeHost {
     /// has ended (`process::ended`). Anything unreadable or unclear, and another pid namespace
     /// on the same boot, proves nothing.
     pub(crate) fn is_dead(&self) -> bool {
+        self.proof() == HostProof::Gone
+    }
+
+    /// What this host, which was `is_local` when it was reported, proves now: gone as
+    /// `is_dead` says, running on the same boot and pid namespace while the process has not
+    /// ended, and nothing otherwise, as for another pid namespace on the same boot.
+    pub(crate) fn proof(&self) -> HostProof {
         match process::boot_id() {
-            None => false,
-            Some(boot) if boot != self.boot_id => true,
-            Some(_) => {
-                process::pid_namespace().is_some_and(|namespace| namespace == self.pid_namespace)
-                    && process::ended(self.pid, Some(self.start_time))
+            None => HostProof::Unknown,
+            Some(boot) if boot != self.boot_id => HostProof::Gone,
+            Some(_)
+                if process::pid_namespace()
+                    .is_none_or(|namespace| namespace != self.pid_namespace) =>
+            {
+                HostProof::Unknown
             }
+            Some(_) if process::ended(self.pid, Some(self.start_time)) => HostProof::Gone,
+            Some(_) => HostProof::Running,
         }
     }
 }

@@ -8,21 +8,24 @@ use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::providers::agents::identity::SessionTarget;
 use crate::retry::until_recorded;
+use crate::sessions::arrival::{self, Dispatched, SettleRead, Written};
 use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::{self, ReadinessBinding, ReadinessRequirements};
 use crate::sessions::{
     DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryState,
     DeliveryWork, MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, RecoverableDelivery, ReportRef,
-    Sessions, SubmitMessage, lead_for_run,
+    Sessions, SubmitMessage, WrittenTo, lead_for_run,
 };
 use crate::{Core, Error};
 
-/// How long one delivery attempt may take, from its claim to its recorded outcome. The
-/// service cuts `deliver_one` at this time. Within it the host must return its
-/// observation by `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for recording it;
-/// the host chooses how much of that it needs after its submit. The record itself is
-/// made by `until_recorded`, which the cut does not stop, so the claim's lease (`CLAIM_MS` in
-/// the store) must outlast this limit and the store's own wait for room, `LONG`.
+/// How long one delivery attempt's work before its write may take, from its claim to its
+/// write or its recorded outcome. The service cuts `deliver_one` at this time. Within it the
+/// host must have written its request, or returned its observation, by
+/// `DispatchGuard::deadline`, which leaves `FINISH_RESERVE` for recording it. A written
+/// request's reply has no time limit: the dispatch loop's reply set holds it, and a claim that
+/// outlives `CLAIM_MS` in the store is read again, where the late reply's record fails its
+/// fence. The record itself is made by `until_recorded`, which the cut does not stop, so the
+/// claim's lease must outlast this limit and the store's own wait for room, `LONG`.
 pub const DELIVERY_LIMIT: Duration = Duration::from_secs(60);
 /// The part of `DELIVERY_LIMIT` kept for recording the outcome after the host returns.
 const FINISH_RESERVE: Duration = Duration::from_secs(10);
@@ -103,17 +106,23 @@ impl DispatchGuard {
         Ok(self)
     }
 
-    pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
+    /// The last check before the request is written, which notes its send with `written`: the
+    /// running turn a steer goes into and the agent's server process that takes it.
+    pub async fn check(
+        self,
+        pending_threads: Vec<AgentSessionId>,
+        written: WrittenTo,
+    ) -> Result<(), Error> {
         if self.workflow().is_some() && !self.workflow_confirmed {
             return Err(Error::Forbidden);
         }
         let sessions = self.core.sessions();
         if self.is_followup() {
             sessions
-                .authorize_followup_dispatch(self.claim, pending_threads)
+                .authorize_followup_dispatch(self.claim, pending_threads, written)
                 .await
         } else {
-            sessions.authorize_dispatch(self.claim).await
+            sessions.authorize_dispatch(self.claim, written).await
         }
     }
 }
@@ -132,8 +141,54 @@ impl FollowupResume {
     pub async fn check(self, pending_threads: Vec<AgentSessionId>) -> Result<(), Error> {
         self.core
             .sessions()
-            .authorize_followup_dispatch(self.claim, pending_threads)
+            .authorize_followup_dispatch(self.claim, pending_threads, WrittenTo::default())
             .await
+    }
+}
+
+/// A request written to an agent, waiting for its reply outside the dispatch loop's slots.
+pub struct ReplyWait {
+    core: Core,
+    agent: ProviderId,
+    claim: DeliveryClaim,
+    written: Written,
+}
+
+impl ReplyWait {
+    /// Waits for the reply, or the connection's end, and records what it gives by the arrival
+    /// rule. An error reply is read at once against the agent's record.
+    pub async fn settle(self) -> Result<(), Error> {
+        let Self {
+            core,
+            agent,
+            claim,
+            written,
+        } = self;
+        let reply = written.reply.await;
+        let observation = match arrival::from_reply(written.turn.as_ref(), &reply) {
+            Some(arrival) => DeliveryObservation::Arrival(arrival),
+            None => {
+                let registered = core.providers()?.agents().get(&agent)?;
+                let host = registered.provider.direct_send().ok_or(Error::Internal)?;
+                let error = match reply {
+                    arrival::AgentReply::Error(error) => Some(error),
+                    _ => None,
+                };
+                host.observe(
+                    claim.target.clone(),
+                    claim.delivery_id.clone(),
+                    SettleRead {
+                        turn: written.turn,
+                        server: written.server,
+                        watching: false,
+                        latest_only: false,
+                        reply: error,
+                    },
+                )
+                .await
+            }
+        };
+        record(core, claim, observation).await.map(|_| ())
     }
 }
 
@@ -275,12 +330,16 @@ impl Sessions<'_> {
     }
 
     /// Rechecks the current dispatch fence and authority immediately before agent I/O.
-    async fn authorize_dispatch(&self, claim: DeliveryClaim) -> Result<(), Error> {
+    async fn authorize_dispatch(
+        &self,
+        claim: DeliveryClaim,
+        written: WrittenTo,
+    ) -> Result<(), Error> {
         self.core
             .store()
             .write(move |tx| {
                 super::authorize_dispatch(tx, claim.clone())?;
-                super::mark_sent(tx, &claim)
+                super::mark_sent(tx, &claim, &written)
             })
             .await
     }
@@ -290,6 +349,7 @@ impl Sessions<'_> {
         &self,
         claim: DeliveryClaim,
         pending_threads: Vec<AgentSessionId>,
+        written: WrittenTo,
     ) -> Result<(), Error> {
         let followups = self
             .core
@@ -308,7 +368,7 @@ impl Sessions<'_> {
                     pending_threads,
                     followups,
                 )?;
-                super::mark_sent(tx, &claim)
+                super::mark_sent(tx, &claim, &written)
             })
             .await
     }
@@ -327,13 +387,14 @@ impl Sessions<'_> {
     }
 }
 
-/// Claims `candidate`, a delivery to a session of `agent`, sends it through the agent's
-/// `direct_send` part or reads whether it started a turn, and records the outcome.
+/// Claims `candidate`, a delivery to a session of `agent`, and sends it through the agent's
+/// `direct_send` part or reads whether it arrived, and records the outcome. A request written to
+/// the agent comes back as the `ReplyWait` the caller holds outside its slot until the reply.
 pub async fn deliver_one(
     core: Core,
     agent: ProviderId,
     candidate: RecoverableDelivery,
-) -> Result<(), Error> {
+) -> Result<Option<ReplyWait>, Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
     let registered = core.providers()?.agents().get(&agent)?;
     let host = registered.provider.direct_send().ok_or(Error::Internal)?;
@@ -342,47 +403,62 @@ pub async fn deliver_one(
         .claim_delivery(candidate.cursor.delivery_id, candidate.state)
         .await?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let result = match &claim.work {
         DeliveryWork::Dispatch {
             text, report_ref, ..
         } => {
-            host.dispatch(
-                claim.target.clone(),
-                claim.delivery_id.clone(),
-                text.clone(),
-                report_ref.clone(),
-                DispatchGuard {
-                    core: core.clone(),
-                    claim: claim.clone(),
-                    workflow_confirmed: false,
-                    deadline,
-                },
-            )
-            .await
+            let dispatched = host
+                .dispatch(
+                    claim.target.clone(),
+                    claim.delivery_id.clone(),
+                    text.clone(),
+                    report_ref.clone(),
+                    DispatchGuard {
+                        core: core.clone(),
+                        claim: claim.clone(),
+                        workflow_confirmed: false,
+                        deadline,
+                    },
+                )
+                .await;
+            match dispatched {
+                Dispatched::Ended(observation) => observation,
+                Dispatched::Written(written) => {
+                    return Ok(Some(ReplyWait {
+                        core,
+                        agent,
+                        claim,
+                        written,
+                    }));
+                }
+            }
         }
-        DeliveryWork::Reconcile {
-            cursor,
-            latest_only,
-        } => {
+        DeliveryWork::Reconcile(read) => {
             host.observe(
                 claim.target.clone(),
                 claim.delivery_id.clone(),
-                cursor.clone(),
-                claim.purpose.requires_new_turn(),
-                *latest_only,
+                read.clone(),
             )
             .await
         }
     };
-    // The outcome is known now: it is recorded beside the service's cut of this attempt, so a
-    // `NotSubmitted` that waits for the store still returns the delivery to the queue.
+    record(core, claim, result).await
+}
+
+/// Records `observation` for `claim` beside the service's cut of the attempt, so a
+/// `NotSubmitted` that waits for the store still returns the delivery to the queue.
+async fn record(
+    core: Core,
+    claim: DeliveryClaim,
+    observation: DeliveryObservation,
+) -> Result<Option<ReplyWait>, Error> {
     until_recorded(move || {
         let core = core.clone();
-        let (claim, result) = (claim.clone(), result.clone());
-        async move { core.sessions().finish_delivery(claim, result).await }
+        let (claim, observation) = (claim.clone(), observation.clone());
+        async move { core.sessions().finish_delivery(claim, observation).await }
     })
     .await?;
-    Ok(())
+    Ok(None)
 }

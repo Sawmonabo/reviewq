@@ -11,7 +11,7 @@ import { useCursorTrail } from "../../hooks/useCursorTrail";
 import { useResource } from "../../hooks/useResource";
 import { messageDraftKey } from "../../lib/draft-keys";
 import type { DraftStore } from "../../lib/drafts";
-import { formatActivityTime, formatTime, reasonLabel } from "../../lib/presentation";
+import { formatActivityTime, formatTime } from "../../lib/presentation";
 import { sessionStatus } from "./session-status";
 import { deliveryLabels, pendingDelivery, purposeLabel } from "./delivery-labels";
 import { ReportedPlan } from "./ReportedPlan";
@@ -137,7 +137,6 @@ export default function AgentPanel({
                     Report version · <code>{item.attachment.receiptId}</code>
                   </p>
                 )}
-                {item.outcomeDetail && <p className="meta">{reasonLabel(item.outcomeDetail)}</p>}
               </div>
             ))}
             <div className="actions">

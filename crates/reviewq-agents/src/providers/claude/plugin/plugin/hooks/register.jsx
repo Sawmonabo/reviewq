@@ -1,5 +1,5 @@
 import { invoke } from "./bridge.js";
-import { deliver, finishTurn, observeFirstStep, observeInput, observeTurn, reviewqOrigin } from "./delivery.js";
+import { deliver, observeFirstStep, observeInput, reviewqOrigin } from "./delivery.js";
 import { actionToolId, registerWorkflowTools, reportTurn, stageAction } from "./workflow.js";
 import { callManage, callReviewing, manageToolIds, refusal, registerServedTools, reviewingToolIds } from "./tools.js";
 import { reconcileChildren } from "./children.js";
@@ -77,7 +77,6 @@ export function register(on) {
     }
     const state = await current($);
     await keepTurn($, state, { turnId: event.turnId, activeTurn: event.turnId, step: null, phase: "working" });
-    observeTurn(state, event.turnId);
     if (state.linked) schedule($);
     return next(event);
   });
@@ -120,7 +119,6 @@ export function register(on) {
       // The turn ended, whatever a surface that has since detached last drew.
       state.working = false;
       await keepTurn($, state, { activeTurn: null, phase: event.reason === "error" ? "failed" : "idle", question: null });
-      finishTurn(state, event.turnId);
       if (state.linked) schedule($);
     }
     return result;

@@ -162,8 +162,10 @@ pub fn project_receipt(receipt: LaunchReceipt) -> Result<dto::Receipt, Error> {
             .map(|input| {
                 Ok::<_, Error>(ObservedInputDto {
                     turn_id: input.turn_id.clone(),
-                    entry_id: TranscriptItemId::new(input.entry_id.as_str())
-                        .map_err(|_| Error::Internal)?,
+                    entry_id: Some(
+                        TranscriptItemId::new(input.entry_id.as_str())
+                            .map_err(|_| Error::Internal)?,
+                    ),
                 })
             })
             .transpose()?,

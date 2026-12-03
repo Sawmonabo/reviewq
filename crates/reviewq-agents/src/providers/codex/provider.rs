@@ -17,7 +17,9 @@ use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptForm
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
 use reviewq_core::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
-use reviewq_core::sessions::{DeliveryObservation, DispatchGuard, MessageBody, ReportRef};
+use reviewq_core::sessions::{
+    DeliveryObservation, DispatchGuard, Dispatched, MessageBody, ReportRef, SettleRead,
+};
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_core::{Error, WeakCore};
 use reviewq_protocol::api::sessions::TerminalHandoff;
@@ -189,7 +191,7 @@ impl DirectSend for Codex {
         body: MessageBody,
         report: Option<ReportRef>,
         guard: DispatchGuard,
-    ) -> BoxFuture<'_, DeliveryObservation> {
+    ) -> BoxFuture<'_, Dispatched> {
         Box::pin(self.send_to_thread(target, delivery, body, report, guard))
     }
 
@@ -197,11 +199,9 @@ impl DirectSend for Codex {
         &self,
         target: LeadTarget,
         delivery: DeliveryId,
-        cursor: Option<String>,
-        require_new_turn: bool,
-        latest_only: bool,
+        read: SettleRead,
     ) -> BoxFuture<'_, DeliveryObservation> {
-        Box::pin(self.find_input(target, delivery, cursor, require_new_turn, latest_only))
+        Box::pin(self.settle(target, delivery, read))
     }
 }
 

@@ -8,10 +8,12 @@ use reviewq_core::sessions::deliver_one;
 use reviewq_protocol::ids::ProviderId;
 use reviewq_store::events::Subscription;
 
-/// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time.
+/// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time. A slot
+/// is held only until the request is written: its reply is awaited in a set of its own.
 pub(super) async fn dispatch_deliveries(core: Core, agent: ProviderId, mut commits: Subscription) {
     const CONCURRENCY: usize = 4;
     let mut running = tokio::task::JoinSet::new();
+    let mut replies = tokio::task::JoinSet::new();
     let mut active = HashMap::new();
     loop {
         commits.mark_seen();
@@ -33,15 +35,15 @@ pub(super) async fn dispatch_deliveries(core: Core, agent: ProviderId, mut commi
                         }
                         let (core, agent) = (core.clone(), agent.clone());
                         let task = running.spawn(async move {
-                            if !matches!(
-                                tokio::time::timeout(
-                                    reviewq_core::sessions::DELIVERY_LIMIT,
-                                    deliver_one(core, agent, candidate)
-                                )
-                                .await,
-                                Ok(Ok(()))
-                            ) {
-                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            let limit = reviewq_core::sessions::DELIVERY_LIMIT;
+                            match tokio::time::timeout(limit, deliver_one(core, agent, candidate))
+                                .await
+                            {
+                                Ok(Ok(written)) => written,
+                                Ok(Err(_)) | Err(_) => {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                    None
+                                }
                             }
                         });
                         active.insert(task.id(), id);
@@ -72,10 +74,14 @@ pub(super) async fn dispatch_deliveries(core: Core, agent: ProviderId, mut commi
             result = commits.changed() => if result.is_err() { break; },
             result = running.join_next_with_id(), if !running.is_empty() => {
                 if let Some(result) = result {
-                    let id = result.map_or_else(|error| error.id(), |(id, ())| id);
+                    let (id, written) = result.unwrap_or_else(|error| (error.id(), None));
                     active.remove(&id);
+                    if let Some(written) = written {
+                        replies.spawn(written.settle());
+                    }
                 }
             },
+            Some(_) = replies.join_next(), if !replies.is_empty() => {},
             () = deadline => {}
         }
     }

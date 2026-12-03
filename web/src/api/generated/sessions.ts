@@ -34,7 +34,7 @@ export type Kind = "usage_limit" | "model_capacity" | "access";
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RecoveryState".
  */
-export type RecoveryState = "disabled" | "waiting" | "queued" | "started" | "uncertain" | "cancelled" | "complete";
+export type RecoveryState = "disabled" | "waiting" | "queued" | "started" | "cancelled" | "complete";
 /**
  * The addressed receipt for the message send and receipt lookup routes.
  *
@@ -70,17 +70,12 @@ export type DeliveryReceipt1 =
       observedInput: null;
       state: "rejected";
       [k: string]: unknown;
-    }
-  | {
-      observedInput: null;
-      state: "uncertain";
-      [k: string]: unknown;
     };
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "DeliveryState".
  */
-export type DeliveryState = "queued" | "dispatching" | "started" | "rejected" | "uncertain";
+export type DeliveryState = "queued" | "dispatching" | "started" | "rejected";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "QuestionMode".
@@ -194,13 +189,14 @@ export interface DeliveryReportRef {
   [k: string]: unknown;
 }
 /**
- * The agent input confirmed for this submission within the addressed run/session.
+ * The agent input confirmed for this submission within the addressed run/session. An agent
+ * whose reply named the turn, on a version whose record carries no input ID, gives no entry.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ObservedInputDto".
  */
 export interface ObservedInputDto {
-  entryId: TranscriptItemId;
+  entryId?: TranscriptItemId | null;
   turnId: TurnId;
   [k: string]: unknown;
 }
@@ -328,8 +324,12 @@ export interface MessageHistoryItem {
   attachment: MessageAttachment | null;
   createdAt: Timestamp;
   followupBatchId: ResourceId | null;
+  /**
+   * A message still being delivered to an agent that fetches its messages, past the time its
+   * hand-over was due: the transcript draws it from then on.
+   */
+  held?: boolean;
   messageId: ResourceId;
-  outcomeDetail: string | null;
   purpose: RecordedPurpose;
   serviceAdmitted: boolean;
   state: DeliveryState;

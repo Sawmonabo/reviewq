@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use reviewq_platform::process::ProcessIdentity;
 use serde_json::Value;
 
 use super::tool_startups::ToolStartups;
@@ -18,14 +19,28 @@ pub(in crate::providers::codex) struct Served {
     scoped: OnceLock<bool>,
     /// What this session reports of starting ReviewQ's tools in its conversations.
     pub(in crate::providers::codex) tools: ToolStartups,
+    /// The daemon that answers this session.
+    pub(in crate::providers::codex) server: Server,
+}
+
+/// The daemon behind one session, as the arrival rule needs it.
+#[derive(Clone, Default)]
+pub(in crate::providers::codex) struct Server {
+    /// Its process, read from the socket's peer when it is visible from here. It holds every
+    /// request the session writes, so its end ends the wait for their record.
+    pub(in crate::providers::codex) process: Option<ProcessIdentity>,
+    /// Whether its record names ReviewQ's delivery ID on the input it takes; on an older
+    /// daemon the success reply is the proof of arrival.
+    pub(in crate::providers::codex) records_client_ids: bool,
 }
 
 impl Served {
-    pub(super) fn new(hooks_file: PathBuf) -> Self {
+    pub(super) fn new(hooks_file: PathBuf, server: Server) -> Self {
         Self {
             hooks_file,
             scoped: OnceLock::new(),
             tools: ToolStartups::default(),
+            server,
         }
     }
 

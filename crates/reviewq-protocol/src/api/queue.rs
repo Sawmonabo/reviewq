@@ -298,8 +298,6 @@ labelled!(
         ReportFailed => "report_failed",
         RecoveryPending => "recovery_pending",
         RecoveryRequired => "recovery_required",
-        RecoveryUncertain => "recovery_uncertain",
-        DeliveryUncertain => "delivery_uncertain",
         ActionRetry => "action_retry",
         ActionNeedsInput => "action_needs_input",
         ApprovalWithdrawn => "approval_withdrawn",

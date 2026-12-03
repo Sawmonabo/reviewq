@@ -26,6 +26,7 @@ use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
 use crate::providers::agents::identity::LeadTarget;
 use crate::rows::{parse, parsed_optional, text};
+use crate::sessions::delivery::HELD;
 use crate::sessions::{DeliveryOutcome, DeliveryReceipt, DeliveryState, Sessions, authorize_run};
 
 /// Why a message was recorded, as the wire names it too.
@@ -177,7 +178,8 @@ pub struct RecordedMessage {
     pub submission_id: SubmissionId,
     pub purpose: RecordedPurpose,
     pub state: DeliveryState,
-    pub outcome_detail: Option<String>,
+    /// Still being delivered to an agent that fetches its messages, past its claim time.
+    pub held: bool,
     pub followup_batch_id: Option<String>,
     pub text: String,
     pub attachment: Option<MessageAttachment>,
@@ -307,12 +309,15 @@ pub fn project(stored: Snapshot<DeliveryReceipt>) -> Result<DeliveryReceiptRespo
         DeliveryOutcome::Started(input) => DeliveryReceiptState::Started {
             observed_input: ObservedInputDto {
                 turn_id: input.turn_id.clone(),
-                entry_id: TranscriptItemId::new(input.entry_id.as_str())
+                entry_id: input
+                    .entry_id
+                    .as_ref()
+                    .map(|entry| TranscriptItemId::new(entry.as_str()))
+                    .transpose()
                     .map_err(|_| Error::Internal)?,
             },
         },
         DeliveryOutcome::Rejected => DeliveryReceiptState::Rejected { observed_input: () },
-        DeliveryOutcome::Uncertain => DeliveryReceiptState::Uncertain { observed_input: () },
     };
     let report_ref = row
         .report_ref
@@ -475,6 +480,8 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         || attachment.quote.is_some();
     let purpose: RecordedPurpose = text(row, 2)?.parse().map_err(|_| Error::Internal)?;
     let state: DeliveryState = text(row, 3)?.parse().map_err(|_| Error::Internal)?;
+    let held = state == DeliveryState::Dispatching
+        && row.get::<_, Option<String>>(15)?.as_deref() == Some(HELD);
     Ok(RecordedMessage {
         position: MessagePosition {
             created_at_ms: row.get(13)?,
@@ -489,9 +496,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         agent_turn_id: parsed_optional(row, 10)?,
         agent_input_id: parsed_optional(row, 11)?,
         service_admitted: row.get(12)?,
-        outcome_detail: row
-            .get::<_, Option<String>>(15)?
-            .filter(|detail| detail != super::delivery::AWAITING_INPUT),
+        held,
         followup_batch_id: row.get(16)?,
         updated_at_ms: row.get(14)?,
     })
@@ -523,7 +528,7 @@ fn project_message(
         submission_id: value.submission_id.clone(),
         purpose: value.purpose,
         state: value.state,
-        outcome_detail: value.outcome_detail,
+        held: value.held,
         followup_batch_id: value
             .followup_batch_id
             .map(|id| ResourceId::new(&id).map_err(|_| Error::Internal))

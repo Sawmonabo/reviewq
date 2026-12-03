@@ -44,7 +44,13 @@ mod views;
 
 /// The follow-up tables: the monitors, their threads and observations, the batches and their
 /// results, the command receipts and the discovery schedule.
-pub(crate) const SCHEMA: Schema = Schema::new("followups", &[include_str!("followups/tables.sql")]);
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "followups",
+    &[
+        include_str!("followups/tables.sql"),
+        include_str!("followups/arrival_rule.sql"),
+    ],
+);
 
 /// What follow-ups does for a caller: reads the preferences and a review's monitor, results and
 /// assessments, as the API carries them.

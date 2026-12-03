@@ -9,7 +9,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::{AnswerError, CallError, DEADLINE, Effect, Reply};
+use super::{AnswerError, CallError, DEADLINE, Effect, Reply, Served};
 
 /// The loop's two queues: plain requests, and those written only once their check passes.
 pub(super) struct Inbox {
@@ -32,6 +32,9 @@ pub(super) struct Rpc {
     pub(super) write_by: Instant,
     pub(super) state: RequestWrite,
     pub(super) reply: oneshot::Sender<Result<Reply, CallError>>,
+    /// For a delivery: told the session the moment the loop takes the request to write it.
+    /// Its reply then waits without a deadline.
+    pub(super) wrote: Option<oneshot::Sender<Arc<Served>>>,
 }
 
 /// A queued answer, written only by `write_by` as an `Rpc` is.

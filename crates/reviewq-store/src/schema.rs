@@ -51,11 +51,11 @@ pub type SqlFunctions = Arc<dyn Fn(&Connection) -> rusqlite::Result<()> + Send +
 /// Creates `schema_steps`, then runs the store's own step and every owner's steps in order on
 /// `connection`, recording each, in one transaction.
 pub(crate) fn create(connection: &mut Connection, schemas: &[Schema]) -> Result<(), Error> {
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(RECORD)?;
-    run_missing(&tx, std::iter::once(&STORE).chain(schemas))?;
-    tx.commit()?;
-    Ok(())
+    rebuilding(connection, |tx| {
+        tx.execute_batch(RECORD)?;
+        run_missing(tx, std::iter::once(&STORE).chain(schemas))?;
+        Ok(())
+    })
 }
 
 /// Refuses a file this build cannot read: one without the record (made before schema steps),
@@ -80,11 +80,11 @@ pub(crate) fn run_pending(
     schemas: &[Schema],
     path: &Path,
 ) -> Result<(), Error> {
-    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    check(&tx, schemas, path)?;
-    run_missing(&tx, std::iter::once(&STORE).chain(schemas))?;
-    tx.commit()?;
-    Ok(())
+    rebuilding(connection, |tx| {
+        check(tx, schemas, path)?;
+        run_missing(tx, std::iter::once(&STORE).chain(schemas))?;
+        Ok(())
+    })
 }
 
 /// Every recorded owner and step in order, or `None` when the file has no record.
@@ -128,4 +128,33 @@ pub(crate) fn run_missing<'a>(
         }
     }
     Ok(())
+}
+
+/// Runs `steps` in one IMMEDIATE transaction in the way SQLite documents for building a table
+/// again (its "making other kinds of table schema changes"): with foreign keys off, so dropping
+/// a table that others reference deletes nothing, and with the legacy rename, so a view or a
+/// trigger that names the table keeps the name for the table built in its place. Before the
+/// commit every foreign key is checked, and one that no longer holds rolls the steps back. Both
+/// settings are restored afterwards, whatever the result.
+fn rebuilding(
+    connection: &mut Connection,
+    steps: impl FnOnce(&Connection) -> Result<(), Error>,
+) -> Result<(), Error> {
+    connection.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")?;
+    let result = (|| {
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        steps(&tx)?;
+        let broken = tx
+            .prepare("PRAGMA foreign_key_check")?
+            .query([])?
+            .next()?
+            .is_some();
+        if broken {
+            return Err(Error::Internal);
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    connection.execute_batch("PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;")?;
+    result
 }

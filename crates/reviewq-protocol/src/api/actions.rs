@@ -54,7 +54,6 @@ labelled!(
         NewInput => "new_input",
         PublicationWorkActive => "publication_work_active",
         PublicationDeliveryRejected => "publication_delivery_rejected",
-        PublicationDeliveryUncertain => "publication_delivery_uncertain",
         PublicationHeadOrScopeChanged => "publication_head_or_scope_changed",
         PublicationOutcomeUnconfirmed => "publication_outcome_unconfirmed",
         PublicationEvidenceUnavailable => "publication_evidence_unavailable",

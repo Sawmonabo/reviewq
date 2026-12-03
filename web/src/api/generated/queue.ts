@@ -72,8 +72,6 @@ export type StageReason =
   | "report_failed"
   | "recovery_pending"
   | "recovery_required"
-  | "recovery_uncertain"
-  | "delivery_uncertain"
   | "action_retry"
   | "action_needs_input"
   | "approval_withdrawn"

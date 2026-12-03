@@ -27,7 +27,7 @@ export type NextAction = "review" | "waiting_author";
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "BatchState".
  */
-export type BatchState = "pending" | "reserved" | "executing" | "completed" | "cancelled" | "reconciliation";
+export type BatchState = "pending" | "reserved" | "executing" | "completed" | "cancelled";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ResultKind".

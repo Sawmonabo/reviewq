@@ -68,7 +68,13 @@ mod tracking;
 
 /// The queue's tables, the views of what each review needs, and its refresh attempts. Read by
 /// other features: see the opening comment of `tables.sql`.
-pub(crate) const SCHEMA: Schema = Schema::new("queue", &[include_str!("queue/tables.sql")]);
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "queue",
+    &[
+        include_str!("queue/tables.sql"),
+        include_str!("queue/arrival_rule.sql"),
+    ],
+);
 
 /// Maximum rows in one compact queue, overview, or run-detail read.
 pub const MAX_QUEUE_PAGE: u16 = 100;

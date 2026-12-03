@@ -635,23 +635,25 @@ pub(crate) fn pending_agent_input(
     lead: &LeadTarget,
     turn: &TurnId,
 ) -> Result<Option<Error>, Error> {
+    // A sent automatic message not yet settled, or rejected and still watched, may land in
+    // the turn it was sent into or whose end decides it.
     let ambiguous = db
         .query_row(
-            "SELECT o.uncertain_turn_id FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
+            "SELECT o.turn_id IS ?3 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
          JOIN message_readiness w USING(delivery_id)
-         WHERE m.run_id=?1 AND m.session_key=?2 AND m.state IN ('dispatching','uncertain')
-           AND (o.uncertain_turn_id=?3 OR o.uncertain_turn_id IS NULL)
-         ORDER BY o.uncertain_turn_id DESC LIMIT 1",
+         WHERE m.run_id=?1 AND m.session_key=?2 AND m.state IN ('dispatching','rejected')
+           AND (o.turn_id=?3 OR o.turn_id IS NULL)
+         ORDER BY o.turn_id IS ?3 DESC LIMIT 1",
             params![
                 lead.run_id().as_str(),
                 lead.session_key().as_str(),
                 turn.as_str()
             ],
-            |row| row.get::<_, Option<String>>(0),
+            |row| row.get::<_, bool>(0),
         )
         .optional()?;
-    Ok(ambiguous.map(|known_turn| {
-        if known_turn.is_some() {
+    Ok(ambiguous.map(|in_turn| {
+        if in_turn {
             Error::Conflict
         } else {
             Error::Busy

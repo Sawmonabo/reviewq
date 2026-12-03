@@ -25,6 +25,7 @@ mod deliver_messages;
 mod desktop_notifications;
 mod refresh_queue;
 mod resume_launches;
+mod unattended_leases;
 mod workflow;
 
 /// What start-up settled for the jobs.
@@ -39,6 +40,9 @@ pub(crate) struct JobContext {
     pub(crate) shutdown: watch::Receiver<bool>,
     /// The agents ReviewQ delivers messages to itself, each with its own loop.
     pub(crate) senders: Vec<ProviderId>,
+    /// The agents that fetch their messages, each with its own pass over the hand-overs whose
+    /// plugin is gone.
+    pub(crate) fetchers: Vec<ProviderId>,
     /// Desktop notifications, when they are on.
     pub(crate) desktop: Option<DesktopSenders>,
     /// The installed service's repairs after its start.
@@ -71,8 +75,8 @@ pub(crate) struct Scheduler {
 
 impl Scheduler {
     /// Starts the jobs `context` calls for: the resume of launches saved in line, the queue's
-    /// timed refresh, one delivery loop per sending agent, the workflow tick, desktop
-    /// notifications, then the installed service's repairs. Called once the service is
+    /// timed refresh, one delivery loop per sending agent, one pass per fetching agent, the
+    /// workflow tick, desktop notifications, then the installed service's repairs. Called once the service is
     /// operational.
     pub(crate) fn start(core: &Arc<Core>, context: JobContext) -> Self {
         let JobContext {
@@ -81,6 +85,7 @@ impl Scheduler {
             settings_saved,
             shutdown,
             senders,
+            fetchers,
             desktop,
             repairs,
         } = context;
@@ -99,6 +104,13 @@ impl Scheduler {
                 Core::clone(core),
                 agent,
                 core.subscribe(&[DELIVERY]),
+            ));
+        }
+        for agent in fetchers {
+            running.spawn(unattended_leases::settle_leases(
+                Core::clone(core),
+                agent,
+                shutdown.clone(),
             ));
         }
         running.spawn(workflow::run(Arc::clone(core), validation, shutdown));

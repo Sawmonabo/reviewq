@@ -67,7 +67,9 @@ export function timelineRows(
     .filter(
       (item) =>
         !linked.has(item.messageId) &&
-        (receiptFirst || item.state === "uncertain" || item.state === "rejected") &&
+        (receiptFirst ||
+          item.state === "rejected" ||
+          (item.state === "dispatching" && Boolean(item.held))) &&
         (!older || (first && item.createdAt >= first)) &&
         (!newer || (last && item.createdAt <= last)),
     )

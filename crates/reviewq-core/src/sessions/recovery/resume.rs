@@ -26,7 +26,7 @@ use crate::sessions::recovery::{
     Candidate, PreparedRecovery, RecoveryAuthorization, RecoveryKind, RecoveryReason,
 };
 use crate::sessions::{
-    DeliveryClaim, DeliveryOutcome, DeliveryState, DeliveryWork, MessageBody, MessagePurpose,
+    DeliveryClaim, DeliveryState, DeliveryWork, MessageBody, MessagePurpose, Settled,
 };
 use crate::{Core, Error, settings};
 use reviewq_protocol::api::queue::MergeRequestState;
@@ -80,7 +80,7 @@ pub(super) fn reserve(
         return Err(Error::StaleRevision);
     }
     let occupied: i64 = db.query_row(
-        "SELECT count(*) FROM recovery_episodes WHERE state IN ('queued','uncertain')",
+        "SELECT count(*) FROM recovery_episodes WHERE state='queued'",
         [],
         |row| row.get(0),
     )?;
@@ -241,21 +241,15 @@ pub(in crate::sessions) fn advance(
     lead: &LeadTarget,
     submission: &SubmissionId,
     auth: &RecoveryAuthorization,
-    result: &DeliveryOutcome,
+    settled: Settled<'_>,
 ) -> Result<(), Error> {
-    let (state, reason, turn) = match result {
-        DeliveryOutcome::Started(input) => ("started", None, Some(input.turn_id.as_str())),
-        DeliveryOutcome::Uncertain => (
-            "uncertain",
-            Some(RecoveryReason::DeliveryUncertain.as_str()),
-            None,
-        ),
-        DeliveryOutcome::Rejected => (
+    let (state, reason, turn) = match settled {
+        Settled::Started(input) => ("started", None, Some(input.turn_id.as_str())),
+        Settled::Refused | Settled::Unproved => (
             "cancelled",
             Some(RecoveryReason::DispatchRejected.as_str()),
             None,
         ),
-        _ => return Ok(()),
     };
     let changed=tx.execute(
         "UPDATE recovery_episodes SET state=CASE WHEN state IN ('cancelled','disabled','complete') THEN state ELSE ?3 END,

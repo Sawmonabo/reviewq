@@ -1,11 +1,15 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reviewq_core::Error;
 use reviewq_core::launch::LaunchProgress;
-use reviewq_core::sessions::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
-use reviewq_protocol::ids::AgentSessionId;
+use reviewq_core::sessions::{
+    DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm, WrittenTo,
+};
+use reviewq_platform::process::ProcessIdentity;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,7 +24,7 @@ pub(super) use self::daemon::home_owner;
 use self::frame::{receive_frame, send};
 use self::queue::{AnswerRequest, Guarded, Inbox, RequestWrite, Rpc, Withdraw, answer_by};
 pub(super) use self::reach::Reach;
-pub(super) use self::served::{Reply, Served};
+pub(super) use self::served::{Reply, Served, Server};
 pub(super) use self::tool_startups::Tools;
 
 use super::UNUSABLE;
@@ -44,7 +48,8 @@ mod tests;
 /// written requests wait for a reply at once.
 const PLAIN_LIMIT: usize = 8;
 pub(super) const FRAME_LIMIT: usize = 2 * 1024 * 1024;
-/// How long a written request waits for its reply, and how long one write may take.
+/// How long a written request waits for its reply, and how long one write may take. A
+/// delivery's reply has no deadline: it is held until it comes or the connection ends.
 const DEADLINE: Duration = Duration::from_secs(5);
 /// How many guarded requests and answers may be in the loop at once, from their check to
 /// their reply. One whose caller is gone gives its place up at once. While every place is
@@ -65,6 +70,28 @@ pub(super) struct Connection {
     reach: Arc<Mutex<Reach>>,
     served: Arc<Mutex<Option<Arc<Served>>>>,
     loads: loads::Loads,
+    /// The deliveries whose request may be written and whose reply has not come yet.
+    outstanding: Arc<Mutex<HashSet<DeliveryId>>>,
+}
+
+/// A delivery written to the daemon, with its reply to come and the session that holds it.
+pub(super) struct Sent {
+    pub(super) reply: oneshot::Receiver<Result<Reply, CallError>>,
+    pub(super) session: Arc<Served>,
+}
+
+/// A delivery counted as outstanding until this is dropped with its reply's wait.
+pub(super) struct Outstanding {
+    set: Arc<Mutex<HashSet<DeliveryId>>>,
+    delivery: DeliveryId,
+}
+
+impl Drop for Outstanding {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.set.lock() {
+            set.remove(&self.delivery);
+        }
+    }
 }
 
 impl Connection {
@@ -98,7 +125,26 @@ impl Connection {
             reach,
             served,
             loads: loads::Loads::default(),
+            outstanding: Arc::default(),
         }
+    }
+
+    /// Counts `delivery` as outstanding until the hold is dropped.
+    pub(super) fn outstanding(&self, delivery: DeliveryId) -> Outstanding {
+        if let Ok(mut set) = self.outstanding.lock() {
+            set.insert(delivery.clone());
+        }
+        Outstanding {
+            set: self.outstanding.clone(),
+            delivery,
+        }
+    }
+
+    /// Whether a request for `delivery` may be written with its reply still to come here.
+    pub(super) fn is_outstanding(&self, delivery: &DeliveryId) -> bool {
+        self.outstanding
+            .lock()
+            .map_or(true, |set| set.contains(delivery))
     }
 
     pub(super) fn reach(&self) -> Reach {
@@ -163,6 +209,21 @@ impl Connection {
         serde_json::from_value(rpc_result(frame)?).map_err(|_| Error::Unavailable)
     }
 
+    /// Like `read`, for a read whose refusal decides something: an overloaded or draining daemon
+    /// answers `Busy` or `Unavailable`, a passing failure, never the `NotFound` of a refusal.
+    pub(super) async fn read_decisive<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<T, Error> {
+        let (frame, _) = self
+            .round_trip(method, params, None, None)
+            .await
+            .map_err(CallError::app)?;
+        frame::passing_error(&frame).map_or(Ok(()), Err)?;
+        serde_json::from_value(rpc_result(frame)?).map_err(|_| Error::Unavailable)
+    }
+
     /// Like `read`, for a catalogue a launch checks: an error Codex answered, other than the
     /// ones `rpc_result` and `passing_error` name, or a reply ReviewQ cannot read, is
     /// `Unusable`, since asking again gets the same answer, as for a method Codex dropped.
@@ -185,20 +246,37 @@ impl Connection {
     }
 
     /// Submits a delivery, written only by `write_by`: past it the delivery is answered
-    /// `BeforeSend` with `Busy`, unsent.
+    /// `BeforeSend` with `Busy`, unsent. Once written it returns at once with its reply to
+    /// come, which no deadline cuts: it comes, or the connection ends. `steer` is the running
+    /// turn a `turn/steer` goes into.
     pub(super) async fn submit(
         &self,
         method: &'static str,
         params: Value,
-        guard: DispatchGuard,
-        question_source: Option<PathBuf>,
+        delivery: (DispatchGuard, Option<PathBuf>, Option<TurnId>),
         write_by: Instant,
-    ) -> Result<(), CallError> {
-        let effect = Some(Effect::Delivery(guard, question_source));
-        let (frame, _) = self
-            .round_trip(method, params, effect, Some(write_by))
+    ) -> Result<Sent, CallError> {
+        let (guard, question_source, steer) = delivery;
+        let effect = Some(Effect::Delivery(guard, question_source, steer));
+        let (wrote, mut written) = oneshot::channel();
+        let (receive, mark) = self
+            .queue(method, params, effect, write_by, Some(wrote))
             .await?;
-        rpc_result(frame).map(|_| ()).map_err(CallError::Remote)
+        // Until the loop takes the request to write it, it may still be withdrawn unsent;
+        // once taken, the loop names its session at once.
+        let session = match timeout_at(answer_by(write_by), &mut written).await {
+            Ok(Ok(session)) => session,
+            Ok(Err(_)) => return Err(unwritten(receive, &mark).await),
+            Err(_) if mark.0.withdraw() => return Err(CallError::BeforeSend(Error::Busy)),
+            Err(_) => match written.await {
+                Ok(session) => session,
+                Err(_) => return Err(unwritten(receive, &mark).await),
+            },
+        };
+        Ok(Sent {
+            reply: receive,
+            session,
+        })
     }
 
     pub(super) async fn interrupt(&self, params: Value) -> Result<(), CallError> {
@@ -239,6 +317,27 @@ impl Connection {
         write_by: Option<Instant>,
     ) -> Result<Reply, CallError> {
         let write_by = write_by.unwrap_or_else(|| Instant::now() + LONG);
+        let (receive, mark) = self.queue(method, params, guard, write_by, None).await?;
+        // A request the loop dropped or never reached is unsent unless the loop took it to
+        // write; only then may it have been sent.
+        match timeout_at(answer_by(write_by), receive).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) if mark.0.withdraw() => Err(CallError::BeforeSend(Error::Unavailable)),
+            Err(_) if mark.0.withdraw() => Err(CallError::BeforeSend(Error::Busy)),
+            Ok(Err(_)) | Err(_) => Err(CallError::Uncertain),
+        }
+    }
+
+    /// Puts one request in its line, waiting for a place until `write_by`, and returns the
+    /// receiver of its reply with the caller's hold on its write.
+    async fn queue(
+        &self,
+        method: &'static str,
+        params: Value,
+        guard: Option<Effect>,
+        write_by: Instant,
+        wrote: Option<oneshot::Sender<Arc<Served>>>,
+    ) -> Result<(oneshot::Receiver<Result<Reply, CallError>>, Withdraw), CallError> {
         let (reply, receive) = oneshot::channel();
         let mark = Withdraw(RequestWrite::default());
         let request = Rpc {
@@ -247,6 +346,7 @@ impl Connection {
             write_by,
             state: mark.0.clone(),
             reply,
+            wrote,
         };
         let queued = match guard {
             Some(guard) => timeout_at(write_by, self.guarded.reserve())
@@ -257,17 +357,9 @@ impl Connection {
                 .map(|permit| permit.map(|permit| permit.send(request))),
         };
         match queued {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => return Err(CallError::BeforeSend(Error::Unavailable)),
-            Err(_) => return Err(CallError::BeforeSend(Error::Busy)),
-        }
-        // A request the loop dropped or never reached is unsent unless the loop took it to
-        // write; only then may it have been sent.
-        match timeout_at(answer_by(write_by), receive).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(_)) if mark.0.withdraw() => Err(CallError::BeforeSend(Error::Unavailable)),
-            Err(_) if mark.0.withdraw() => Err(CallError::BeforeSend(Error::Busy)),
-            Ok(Err(_)) | Err(_) => Err(CallError::Uncertain),
+            Ok(Ok(())) => Ok((receive, mark)),
+            Ok(Err(_)) => Err(CallError::BeforeSend(Error::Unavailable)),
+            Err(_) => Err(CallError::BeforeSend(Error::Busy)),
         }
     }
 }
@@ -276,13 +368,17 @@ type Socket = WebSocketStream<UnixStream>;
 
 struct Pending {
     reply: oneshot::Sender<Result<Reply, CallError>>,
-    deadline: Instant,
+    /// `None` for a delivery, which waits for its reply or the connection's end and holds no
+    /// place meanwhile.
+    deadline: Option<Instant>,
     /// Whether it holds one of the `PLAIN_LIMIT` places.
     plain: bool,
 }
 
 enum Effect {
-    Delivery(DispatchGuard, Option<PathBuf>),
+    /// A delivery's check, with the source of the question it answers and the running turn a
+    /// steer goes into.
+    Delivery(DispatchGuard, Option<PathBuf>, Option<TurnId>),
     FollowupResume(FollowupResume),
     Launch(LaunchProgress),
     /// A guard that passes once its sender fires or is dropped, for tests of the loop.
@@ -291,9 +387,14 @@ enum Effect {
 }
 
 impl Effect {
-    async fn check(self, questions: &Mutex<Questions>) -> Result<(), Error> {
+    /// Checks the request just before it is written to the daemon whose process is `server`.
+    async fn check(
+        self,
+        questions: &Mutex<Questions>,
+        server: Option<ProcessIdentity>,
+    ) -> Result<(), Error> {
         match self {
-            Self::Delivery(guard, question_source) => {
+            Self::Delivery(guard, question_source, turn) => {
                 if let Some(question) = guard.async_question() {
                     let path = question_source.ok_or(Error::Unavailable)?;
                     if !crate::providers::codex::transcript::questions::verify_pending_async_question(
@@ -311,7 +412,7 @@ impl Effect {
                 } else {
                     Vec::new()
                 };
-                guard.check(pending).await
+                guard.check(pending, WrittenTo { turn, server }).await
             }
             Self::FollowupResume(guard) => guard.check(pending_threads(questions)?).await,
             Self::Launch(guard) => guard.check().await,
@@ -399,7 +500,7 @@ pub(super) async fn request_once(
         home: home.into(),
         owner,
     };
-    let (stream, _) = daemon.open().await?;
+    let (stream, ..) = daemon.open().await?;
     let (mut socket, _) = daemon.handshake(stream).await?;
     let reply = exchange(&mut socket, 2, method, params)
         .await
@@ -457,6 +558,19 @@ pub(super) fn rpc_result(mut frame: Value) -> Result<Value, Error> {
         Some(-32600 | -32602) => Error::NotFound,
         _ => Error::Unavailable,
     })
+}
+
+/// What a delivery the loop never named a session for ended as: what the loop answered, or
+/// unsent when it dropped the request before taking it to write.
+async fn unwritten(
+    receive: oneshot::Receiver<Result<Reply, CallError>>,
+    mark: &Withdraw,
+) -> CallError {
+    match receive.await {
+        Ok(Err(error)) => error,
+        Err(_) if mark.0.withdraw() => CallError::BeforeSend(Error::Unavailable),
+        Ok(Ok(_)) | Err(_) => CallError::Uncertain,
+    }
 }
 
 fn pending_threads(questions: &Mutex<Questions>) -> Result<Vec<AgentSessionId>, Error> {

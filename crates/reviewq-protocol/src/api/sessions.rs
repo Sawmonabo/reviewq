@@ -34,14 +34,13 @@ labelled!(
         Dispatching => "dispatching",
         Started => "started",
         Rejected => "rejected",
-        Uncertain => "uncertain",
     }
 );
 
 impl DeliveryState {
-    /// The states of a message still on its way: it holds an outbox row and is sent, read
-    /// back or waited on.
-    pub const PENDING: &'static [Self] = &[Self::Queued, Self::Dispatching, Self::Uncertain];
+    /// The states of a message still on its way: it is sent, or read back until its agent's
+    /// record shows it or its end comes.
+    pub const PENDING: &'static [Self] = &[Self::Queued, Self::Dispatching];
 }
 
 labelled!(
@@ -84,7 +83,6 @@ labelled!(
         Waiting => "waiting",
         Queued => "queued",
         Started => "started",
-        Uncertain => "uncertain",
         Cancelled => "cancelled",
         Complete => "complete",
     }
@@ -92,8 +90,7 @@ labelled!(
 
 impl RecoveryState {
     /// The states of an episode still at work on its run, which keep the run from settling.
-    pub const BUSY: &'static [Self] =
-        &[Self::Waiting, Self::Queued, Self::Started, Self::Uncertain];
+    pub const BUSY: &'static [Self] = &[Self::Waiting, Self::Queued, Self::Started];
 }
 
 labelled!(
@@ -155,16 +152,17 @@ pub enum DeliveryReceiptState {
     Dispatching { observed_input: () },
     Started { observed_input: ObservedInputDto },
     Rejected { observed_input: () },
-    Uncertain { observed_input: () },
 }
 
-/// The agent input confirmed for this submission within the addressed run/session.
+/// The agent input confirmed for this submission within the addressed run/session. An agent
+/// whose reply named the turn, on a version whose record carries no input ID, gives no entry.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[derive(schemars::JsonSchema)]
 pub struct ObservedInputDto {
     pub turn_id: TurnId,
-    pub entry_id: TranscriptItemId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<TranscriptItemId>,
 }
 
 /// Confirmed run detail, with the exact lead and bounded safe session summaries.

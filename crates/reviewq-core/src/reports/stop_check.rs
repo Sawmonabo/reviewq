@@ -108,7 +108,7 @@ fn answer(
         .prepare_cached(
             "SELECT s.questions_pending=1 OR s.state IS 'blocked' OR s.permission_pending=1
                OR EXISTS(SELECT 1 FROM agent_questions q WHERE q.session_key=s.session_key
-                    AND q.state IN ('pending','submitting','uncertain'))
+                    AND q.state IN ('pending','submitting'))
              FROM sessions s WHERE s.session_key=?1",
         )?
         .query_row([session.as_str()], |row| row.get(0))?;

@@ -20,8 +20,8 @@ use crate::sessions::delivery::{find_receipt, insert_intent};
 use crate::sessions::recovery::RecoveryReason;
 use crate::sessions::session_state::sends_directly;
 use crate::sessions::{
-    AsyncQuestionDispatch, DeliveryOutcome, MessageBody, ObservedAgentQuestion, QuestionAnchor,
-    QuestionKey, SubmitMessage,
+    AsyncQuestionDispatch, MessageBody, ObservedAgentQuestion, QuestionAnchor, QuestionKey,
+    Settled, SubmitMessage,
 };
 use crate::transcripts::TranscriptSession;
 use crate::transcripts::session;
@@ -40,8 +40,8 @@ pub(in crate::sessions) fn list(
     let mut statement = db.prepare_cached(&format!(
         "SELECT {FIELDS} FROM agent_questions q
          WHERE (q.run_id,q.session_key)=(?1,?2) AND (?3 IS NULL OR q.request_id=?3)
-           AND (NOT ?4 OR q.state IN ('pending','submitting','uncertain'))
-         ORDER BY (q.state IN ('pending','submitting','uncertain')) DESC,q.occurred_at_ms DESC,q.request_id LIMIT 8",
+           AND (NOT ?4 OR q.state IN ('pending','submitting'))
+         ORDER BY (q.state IN ('pending','submitting')) DESC,q.occurred_at_ms DESC,q.request_id LIMIT 8",
     ))?;
     let mut rows = statement.query(params![
         session.target.run_id().as_str(),
@@ -71,7 +71,7 @@ pub(crate) fn remember(
             source_generation,source_position,source_line_sha256,occurred_at_ms,state)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT(session_key,agent_turn_id,agent_item_id) DO UPDATE SET state='answered'
-         WHERE excluded.state='answered' AND state IN ('pending','submitting','uncertain')
+         WHERE excluded.state='answered' AND state IN ('pending','submitting')
            AND (run_id,request_id,source_generation,source_position,source_line_sha256,occurred_at_ms)=
              (excluded.run_id,excluded.request_id,excluded.source_generation,excluded.source_position,
               excluded.source_line_sha256,excluded.occurred_at_ms)",
@@ -241,20 +241,18 @@ pub(in crate::sessions) fn advance(
     tx: &mut WriteTransaction<'_>,
     target: &SessionTarget,
     delivery: &DeliveryId,
-    outcome: &DeliveryOutcome,
+    settled: Settled<'_>,
     terminal_answer: bool,
 ) -> Result<(), Error> {
-    let state = match outcome {
-        DeliveryOutcome::Started(_) => "answered",
-        DeliveryOutcome::Rejected if terminal_answer => "answered",
-        DeliveryOutcome::Rejected => "unavailable",
-        DeliveryOutcome::Uncertain => "uncertain",
-        _ => return Ok(()),
+    let state = match settled {
+        Settled::Started(_) => "answered",
+        Settled::Refused | Settled::Unproved if terminal_answer => "answered",
+        Settled::Refused | Settled::Unproved => "unavailable",
     };
     if tx.execute(
         "UPDATE agent_questions SET state=?4
          WHERE (run_id,session_key,answer_submission_id)=(?1,?2,?3)
-           AND state IN ('submitting','uncertain') AND state IS NOT ?4",
+           AND state='submitting' AND state IS NOT ?4",
         params![
             target.run_id().as_str(),
             target.session_key().as_str(),

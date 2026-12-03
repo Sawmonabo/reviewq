@@ -1,26 +1,31 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use futures_util::future;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::sessions::readiness::{Readiness, ReadinessBinding};
 use reviewq_core::sessions::{
-    DeliveryObservation, DispatchGuard, MessageBody, ObservedInput, ReportRef,
+    AgentReply, Arrival, ArrivedCause, ArrivedInput, DeliveryObservation, DispatchGuard,
+    Dispatched, ErrorReply, MessageBody, NoProofCause, RefusedCause, ReportRef, RetryCause,
+    SettleRead, Written,
 };
-use reviewq_protocol::ids::DeliveryId;
+use reviewq_platform::process::ProcessIdentity;
+use reviewq_protocol::ids::{DeliveryId, TurnId};
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::timeout_at;
 
 use super::Codex;
-use super::connection::CallError;
-use super::session::{Item, ThreadState, TurnState, canonical_cwd};
+use super::connection::{CallError, Outstanding, Sent};
+use super::session::{Item, ThreadRead, ThreadState, TurnState, canonical_cwd};
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
 
-/// The part of a delivery attempt kept after Codex's submit must be written: up to
-/// `DEADLINE` for the write, as much for its reply, and the rest for the readback that finds
-/// the submitted input.
+/// The part of a delivery attempt kept after Codex's submit must be taken to write: the write
+/// itself, up to `DEADLINE`, and the service's record of it.
 const AFTER_SUBMIT: Duration = Duration::from_secs(20);
+/// How many pages of turns, one turn each, a read goes back to find a known turn.
+const TURN_PAGES: usize = 64;
 
 /// A submit to Codex, ready to be written.
 struct Prepared {
@@ -28,12 +33,15 @@ struct Prepared {
     params: Value,
     guard: DispatchGuard,
     question_source: Option<PathBuf>,
+    /// The running turn a `turn/steer` goes into.
+    steer: Option<TurnId>,
 }
 
 impl Codex {
-    /// Delivers one message within the attempt's `DispatchGuard::deadline`, as `within_budget`
-    /// sets out: nothing before the submit gives the conversation input, so that work ends at
-    /// `AFTER_SUBMIT` before the deadline, and so must the submit's write.
+    /// Delivers one message within the attempt's `DispatchGuard::deadline`: nothing before the
+    /// submit gives the conversation input, so that work ends at `AFTER_SUBMIT` before the
+    /// deadline, and so must the submit's write. A written submit returns at once with its
+    /// reply to come.
     pub(super) async fn send_to_thread(
         &self,
         lead: LeadTarget,
@@ -41,32 +49,35 @@ impl Codex {
         text: MessageBody,
         report: Option<ReportRef>,
         guard: DispatchGuard,
-    ) -> DeliveryObservation {
-        let automatic = guard.workflow().is_some();
-        let deadline = guard.deadline();
-        let readback = self.find_input(lead.clone(), delivery.clone(), None, automatic, false);
-        let submit = async |prepared: Prepared, write_by| {
-            let answers_question = prepared.guard.async_question().is_some();
-            let result = self
-                .connection
-                .submit(
-                    prepared.method,
-                    prepared.params,
-                    prepared.guard,
-                    prepared.question_source,
-                    write_by,
-                )
-                .await;
-            submitted(result, automatic, answers_question)
+    ) -> Dispatched {
+        let submit_by = guard.deadline() - AFTER_SUBMIT;
+        let prepare = self.prepare_send(&lead, &delivery, text, report, guard);
+        let prepared = match timeout_at(submit_by, prepare).await {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(observation)) => return Dispatched::Ended(observation),
+            Err(_) => return Dispatched::Ended(DeliveryObservation::NotSubmitted),
         };
-        within_budget(
-            deadline - AFTER_SUBMIT,
-            deadline,
-            self.prepare_send(&lead, &delivery, text, report, guard),
-            submit,
-            readback,
-        )
-        .await
+        let answers_question = prepared.guard.async_question().is_some();
+        let steer = prepared.steer.clone();
+        let outstanding = self.connection.outstanding(delivery);
+        let check = (prepared.guard, prepared.question_source, prepared.steer);
+        let submitted = self
+            .connection
+            .submit(prepared.method, prepared.params, check, submit_by)
+            .await;
+        match submitted {
+            Ok(sent) => Dispatched::Written(Written {
+                turn: steer,
+                server: sent.session.server.process.clone(),
+                reply: Box::pin(reply(sent, outstanding)),
+            }),
+            Err(CallError::Uncertain) => Dispatched::Written(Written {
+                turn: steer,
+                server: None,
+                reply: Box::pin(future::ready(AgentReply::None)),
+            }),
+            Err(error) => Dispatched::Ended(unsent(error, answers_question)),
+        }
     }
 
     /// Reads what the submit needs and builds it, or the observation that ends the attempt
@@ -175,6 +186,7 @@ impl Codex {
             "clientUserMessageId": delivery.as_str(),
             "input": input,
         });
+        let mut steer = None;
         let (method, guard) = if let Some(head) = head {
             let recovery = guard
                 .workflow()
@@ -277,7 +289,11 @@ impl Codex {
                     else {
                         return Err(DeliveryObservation::NotSubmitted);
                     };
+                    let Ok(running) = turn.id.parse() else {
+                        return Err(DeliveryObservation::NotSubmitted);
+                    };
                     params["expectedTurnId"] = json!(turn.id);
+                    steer = Some(running);
                     "turn/steer"
                 }
                 ThreadState::Idle => {
@@ -296,141 +312,238 @@ impl Codex {
             params,
             guard,
             question_source,
+            steer,
         })
     }
 
-    pub(super) async fn find_input(
+    /// Whether a sent message arrived, by the arrival rule, from Codex's record of its
+    /// conversation and what `read` knows of the request.
+    pub(super) async fn settle(
         &self,
         lead: LeadTarget,
         delivery: DeliveryId,
-        mut cursor: Option<String>,
-        require_new_turn: bool,
-        latest_only: bool,
+        read: SettleRead,
     ) -> DeliveryObservation {
+        DeliveryObservation::Arrival(self.arrival(&lead, &delivery, read).await)
+    }
+
+    async fn arrival(&self, lead: &LeadTarget, delivery: &DeliveryId, read: SettleRead) -> Arrival {
+        let SettleRead {
+            turn,
+            server,
+            latest_only,
+            reply,
+            ..
+        } = read;
         let identity = lead.binding().identity();
         if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
-            return DeliveryObservation::Uncertain;
+            return no_proof(NoProofCause::UnknownConversation, reply);
         }
-        let Ok(thread) = self.read_thread(identity.agent_session_id()).await else {
-            return DeliveryObservation::Uncertain;
+        // Read before the conversation, so the read after the server's end is the last one.
+        let gone = server.as_ref().is_some_and(ProcessIdentity::gone);
+        let waiting = |turn: Option<TurnId>, reply| match gone {
+            true => no_proof(NoProofCause::ServerGone, reply),
+            false => Arrival::Pending { turn },
+        };
+        // A refusal of the read, not a passing one, says the server does not know the
+        // conversation.
+        let id = identity.agent_session_id().as_str();
+        let read = self
+            .connection
+            .read_decisive::<ThreadRead>("thread/read", json!({"threadId":id,"includeTurns":false}))
+            .await;
+        let thread = match read {
+            Ok(found) if found.thread.id == id => found.thread,
+            Ok(_) => return waiting(turn, reply),
+            Err(Error::NotFound) if reply.is_some() => {
+                return Arrival::Refused {
+                    cause: RefusedCause::UnknownConversation,
+                    reply,
+                };
+            }
+            Err(Error::NotFound) => return no_proof(NoProofCause::UnknownConversation, None),
+            Err(_) => return waiting(turn, reply),
         };
         if thread.cwd != lead.binding().cwd().as_path()
             && canonical_cwd(thread.cwd.clone()).await.as_ref().ok() != Some(lead.binding().cwd())
         {
-            return DeliveryObservation::Uncertain;
+            return no_proof(NoProofCause::UnknownConversation, reply);
         }
-        for _ in 0..if latest_only { 1 } else { 4 } {
-            let Ok(mut turns) = self
-                .turns(&thread.id, cursor.as_deref(), false, 1, true)
-                .await
-            else {
-                return DeliveryObservation::Uncertain;
-            };
-            if let Some(turn) = turns.data.pop() {
-                for item in turn.items {
-                    if let Item::UserMessage { id, client_id, .. } = item
-                        && client_id.as_deref() == Some(delivery.as_str())
-                        && let (Ok(turn_id), Ok(entry_id)) = (turn.id.parse(), id.parse())
-                    {
-                        let input = ObservedInput { turn_id, entry_id };
-                        if require_new_turn
-                            && !proved_new_turn(&lead, &thread.path, turn.id, &delivery).await
-                        {
-                            return DeliveryObservation::UncertainInput {
-                                delivery_id: delivery,
-                                input,
-                            };
-                        }
-                        return DeliveryObservation::Started {
-                            delivery_id: delivery,
-                            input,
-                        };
-                    }
+        let pages = match (latest_only, &turn) {
+            (true, _) => 1,
+            (false, Some(_)) => TURN_PAGES,
+            (false, None) => 4,
+        };
+        let found = match self
+            .find_item(&thread.id, delivery, turn.as_ref(), pages)
+            .await
+        {
+            Ok(found) => found,
+            Err(_) => return waiting(turn, reply),
+        };
+        let ended = match found {
+            Found::Item(input) => {
+                return Arrival::Arrived {
+                    input,
+                    cause: ArrivedCause::Item,
+                };
+            }
+            Found::Turn(state) => (state != TurnState::InProgress).then_some(state),
+            Found::Nothing => None,
+        };
+        if let Some(cause) = reply.as_ref().and_then(retry_cause) {
+            return Arrival::Retry { cause, reply };
+        }
+        if gone {
+            return no_proof(NoProofCause::ServerGone, reply);
+        }
+        match (turn, ended) {
+            // A steer refused at the end of its turn, which it needed running.
+            (Some(_), Some(_)) if reply.is_some() => Arrival::Retry {
+                cause: RetryCause::SteerTurnEnded,
+                reply,
+            },
+            (Some(_), Some(TurnState::Interrupted)) => {
+                no_proof(NoProofCause::InterruptedAbsent, None)
+            }
+            (Some(_), Some(_)) => no_proof(NoProofCause::AbsentAtTurnEnd, None),
+            (Some(turn), None) => Arrival::Pending { turn: Some(turn) },
+            // A `turn/start` whose turn is not known: the conversation is idle once the
+            // connection that carried it has closed.
+            (None, _) if self.connection.is_outstanding(delivery) => {
+                Arrival::Pending { turn: None }
+            }
+            (None, _) if matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded) => {
+                match reply {
+                    Some(_) => Arrival::Refused {
+                        cause: RefusedCause::Refused,
+                        reply,
+                    },
+                    None => no_proof(NoProofCause::NoReply, None),
                 }
             }
-            let Some(next) = turns
-                .next_cursor
-                .filter(|value| Some(value) != cursor.as_ref())
-            else {
-                return DeliveryObservation::Uncertain;
+            (None, _) => Arrival::Pending { turn: None },
+        }
+    }
+
+    /// Reads up to `pages` of the conversation's turns, newest first, for the item that holds
+    /// `delivery` as its `clientId`, stopping at `turn` when it is given.
+    async fn find_item(
+        &self,
+        thread: &str,
+        delivery: &DeliveryId,
+        turn: Option<&TurnId>,
+        pages: usize,
+    ) -> Result<Found, Error> {
+        let mut cursor: Option<String> = None;
+        for _ in 0..pages {
+            let mut turns = self
+                .turns(thread, cursor.as_deref(), false, 1, true)
+                .await?;
+            let Some(page) = turns.data.pop() else {
+                break;
             };
-            cursor = Some(next);
+            for item in &page.items {
+                if let Item::UserMessage { id, client_id, .. } = item
+                    && client_id.as_deref() == Some(delivery.as_str())
+                    && let Ok(turn_id) = page.id.parse()
+                {
+                    return Ok(Found::Item(ArrivedInput {
+                        turn_id,
+                        entry_id: id.parse().ok(),
+                    }));
+                }
+            }
+            if turn.is_some_and(|turn| turn.as_str() == page.id) {
+                return Ok(Found::Turn(page.status));
+            }
+            match turns
+                .next_cursor
+                .filter(|next| Some(next) != cursor.as_ref())
+            {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
         }
-        cursor.map_or(
-            DeliveryObservation::Uncertain,
-            DeliveryObservation::ReconcileFrom,
-        )
+        Ok(Found::Nothing)
     }
 }
 
-pub(super) async fn proved_new_turn(
-    lead: &LeadTarget,
-    path: &Option<std::path::PathBuf>,
-    turn: String,
-    delivery: &DeliveryId,
-) -> bool {
-    let Some(path) = path.clone() else {
-        return false;
+/// What a read of the conversation's turns found.
+enum Found {
+    /// The item that holds the delivery ID.
+    Item(ArrivedInput),
+    /// The turn asked for, without the item.
+    Turn(TurnState),
+    Nothing,
+}
+
+/// What came back for a written delivery: Codex's success reply and the turn it names, which
+/// proves arrival on a daemon whose record names no delivery ID, or its error reply.
+async fn reply(sent: Sent, outstanding: Outstanding) -> AgentReply {
+    let proves_arrival = !sent.session.server.records_client_ids;
+    let reply = match sent.reply.await {
+        Ok(Ok((frame, _))) => agent_reply(frame, proves_arrival),
+        Ok(Err(_)) | Err(_) => AgentReply::None,
     };
-    matches!(
-        crate::providers::codex::transcript::turns::codex_turn_started(
-            lead.binding().clone(),
-            path,
+    drop(outstanding);
+    reply
+}
+
+fn agent_reply(mut frame: Value, proves_arrival: bool) -> AgentReply {
+    if let Some(result) = frame.get("result") {
+        let turn = result
+            .pointer("/turn/id")
+            .or_else(|| result.get("turnId"))
+            .and_then(Value::as_str)
+            .and_then(|turn| turn.parse().ok());
+        return AgentReply::Accepted {
             turn,
-            turn_marker(delivery)
-        )
-        .await,
-        Ok(Some(true))
-    )
-}
-
-/// One delivery attempt's time rules, apart from the work they bound. `prepare` runs until
-/// `submit_by`, and a cut there leaves the attempt `NotSubmitted`, to be tried again. `submit`
-/// must write its request by `submit_by`, which it is given, and says how the attempt ended or
-/// that the readback must decide. The readback runs until `deadline`, and a cut there leaves
-/// the attempt `Uncertain`, since the submit may have been written.
-async fn within_budget<T>(
-    submit_by: Instant,
-    deadline: Instant,
-    prepare: impl Future<Output = Result<T, DeliveryObservation>>,
-    submit: impl AsyncFnOnce(T, Instant) -> Option<DeliveryObservation>,
-    readback: impl Future<Output = DeliveryObservation>,
-) -> DeliveryObservation {
-    let prepared = match timeout_at(submit_by, prepare).await {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(observation)) => return observation,
-        Err(_) => return DeliveryObservation::NotSubmitted,
-    };
-    match submit(prepared, submit_by).await {
-        Some(observation) => observation,
-        None => timeout_at(deadline, readback)
-            .await
-            .unwrap_or(DeliveryObservation::Uncertain),
+            proves_arrival,
+        };
     }
-}
-
-/// How a submit ended, or `None` when only the readback can tell: whenever the request may
-/// have been written and the caller waits for its input.
-fn submitted(
-    result: Result<(), CallError>,
-    automatic: bool,
-    answers_question: bool,
-) -> Option<DeliveryObservation> {
-    Some(match result {
-        Err(CallError::BeforeSend(_)) => DeliveryObservation::NotSubmitted,
-        Err(CallError::Denied(Error::Busy | Error::Unavailable)) => {
-            DeliveryObservation::NotSubmitted
-        }
-        Err(CallError::Denied(Error::PreconditionFailed)) if answers_question => {
-            DeliveryObservation::QuestionAlreadyAnswered
-        }
-        Err(CallError::Denied(_)) => DeliveryObservation::Rejected,
-        Ok(()) if !automatic && !answers_question => DeliveryObservation::Acknowledged,
-        // The remaining replies and errors still need the original exact readback.
-        _ => return None,
+    let error = frame.get_mut("error").map(Value::take).unwrap_or_default();
+    AgentReply::Error(ErrorReply {
+        code: error
+            .get("code")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        data: error.get("data").cloned(),
     })
 }
 
-fn turn_marker(delivery: &DeliveryId) -> String {
+/// The documented refusals that ran nothing: an overloaded server, and one shutting down.
+fn retry_cause(reply: &ErrorReply) -> Option<RetryCause> {
+    let reason = reply
+        .data
+        .as_ref()
+        .and_then(|data| data.get("reason"))
+        .and_then(Value::as_str);
+    match (reply.code, reason) {
+        (-32001, _) => Some(RetryCause::Overloaded),
+        (-32600, Some("serverShuttingDown")) => Some(RetryCause::ShuttingDown),
+        _ => None,
+    }
+}
+
+fn no_proof(cause: NoProofCause, reply: Option<ErrorReply>) -> Arrival {
+    Arrival::NoProof { cause, reply }
+}
+
+/// How a submit that was never written ended.
+fn unsent(error: CallError, answers_question: bool) -> DeliveryObservation {
+    match error {
+        CallError::Denied(Error::PreconditionFailed) if answers_question => {
+            DeliveryObservation::QuestionAlreadyAnswered
+        }
+        CallError::Denied(Error::Busy | Error::Unavailable) | CallError::BeforeSend(_) => {
+            DeliveryObservation::NotSubmitted
+        }
+        CallError::Denied(_) => DeliveryObservation::Rejected,
+        CallError::Remote(_) | CallError::Uncertain => DeliveryObservation::NotSubmitted,
+    }
+}
+
+pub(super) fn turn_marker(delivery: &DeliveryId) -> String {
     format!("reviewq:{delivery}")
 }

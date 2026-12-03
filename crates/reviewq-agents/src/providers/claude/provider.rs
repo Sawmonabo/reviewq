@@ -11,7 +11,7 @@ use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
-    CallerClaim, CallerLookup, HostExpiry, PolledSend, RequestProof, SessionProof,
+    CallerClaim, CallerLookup, HostExpiry, PolledSend, PromptRecord, RequestProof, SessionProof,
     TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
@@ -31,7 +31,7 @@ use super::plugin_sessions::{ClaudeExpiry, PluginProof};
 use super::routes::{RouteServices, routes};
 use super::transcript::CLAUDE;
 use super::transcript::locate::{claude_lead_source, inspect_claude_lead, verified_claude_child};
-use super::transcript::prompt::{claude_anchor, claude_confirm_prompt};
+use super::transcript::prompt::{claude_anchor, claude_confirm_prompt, claude_find_prompt};
 use super::{Claude, jobs, readiness, validate_id};
 use crate::providers::absent::{AbsentAgent, AbsentPart};
 
@@ -255,6 +255,17 @@ impl PolledSend for Claude {
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(self.read_session(session, move |session, cancelled| {
             claude_confirm_prompt(&session, &anchor, &input, &body, cancelled)
+        }))
+    }
+
+    fn find_prompt(
+        &self,
+        session: TranscriptSession,
+        anchor: TranscriptAnchor,
+        body: MessageBody,
+    ) -> BoxFuture<'_, Result<PromptRecord, Error>> {
+        Box::pin(self.read_session(session, move |session, cancelled| {
+            claude_find_prompt(&session, &anchor, &body, cancelled)
         }))
     }
 }

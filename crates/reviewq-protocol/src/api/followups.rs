@@ -76,7 +76,6 @@ labelled!(
         Executing => "executing",
         Completed => "completed",
         Cancelled => "cancelled",
-        Reconciliation => "reconciliation",
     }
 );
 
@@ -104,7 +103,6 @@ labelled!(
         PresenceUnavailable => "presence_unavailable",
         IdleOnlyDeliveryUnavailable => "idle_only_delivery_unavailable",
         FollowupInputRequired => "followup_input_required",
-        DeliveryUncertain => "followup_delivery_uncertain",
         DeliveryRejected => "followup_delivery_rejected",
         MergeRequestClosed => "merge_request_closed",
         MonitorReconfigured => "monitor_reconfigured",

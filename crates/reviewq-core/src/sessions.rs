@@ -11,10 +11,14 @@ use reviewq_utils::fs::AbsolutePath;
 use crate::Core;
 use crate::sessions::presence::PresenceWatch;
 
+pub use arrival::{
+    AgentReply, Arrival, ArrivedCause, ArrivedInput, Dispatched, ErrorReply, NoProofCause,
+    RefusedCause, RetryCause, SettleRead, Written,
+};
 pub use delivery::{
     DELIVERY_LIMIT, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,
     DeliveryRecoveryCursor, DeliveryReport, DeliveryState, DeliveryWork, DispatchGuard,
-    FollowupResume, ObservedInput, RecoverableDelivery, deliver_one,
+    FollowupResume, ObservedInput, RecoverableDelivery, ReplyWait, WrittenTo, deliver_one,
 };
 pub use linking::{
     HookSession, RegisterLead, Registration, SelectedLead, ensure_lead, lead_for_run,
@@ -27,6 +31,7 @@ pub use messages::{
 };
 pub use polling::{
     LeaseAck, LeaseOffer, LeaseOutcome, LeaseSend, PolledMessage, PollingLeaseState, fresh,
+    settle_unattended,
 };
 pub use presence::{
     AgentPresence, AgentWrite, PermissionChange, PermissionPresence, PresenceCheck, PresenceEvent,
@@ -43,8 +48,10 @@ pub use subagents::ProvenSubagent;
 pub use turns::{HeldQuestion, TurnResult};
 
 pub(crate) use callbacks::tracked_sessions;
+pub(crate) use delivery::Settled;
 pub(crate) use linking::{ReadScope, authorize_run, review_runs, scope, session_in_run};
 
+pub mod arrival;
 mod callbacks;
 mod delivery;
 pub mod interrupt;
@@ -66,7 +73,13 @@ pub const MAX_RECOVERY_LIMIT: u16 = 128;
 /// A committed change to the delivery outbox, which wakes the delivery dispatcher.
 pub const DELIVERY: Topic = Topic::new("hosts.delivery");
 /// The sessions feature's tables, view and indexes.
-pub(crate) const SCHEMA: Schema = Schema::new("sessions", &[include_str!("sessions/tables.sql")]);
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "sessions",
+    &[
+        include_str!("sessions/tables.sql"),
+        include_str!("sessions/arrival_rule.sql"),
+    ],
+);
 
 /// What sessions does for a caller: the routes' and the agent tools' bodies, over the running
 /// core.

@@ -85,7 +85,17 @@ async fn a_restarted_plugin_session_is_unknown_until_its_host_is_proven_dead() {
         None,
     );
     sent.await.unwrap();
-    let offer = store.offer(lead.clone(), zero.clone());
+    let key = lead.session_key().clone();
+    let session = store.store().read(move |db| {
+        reviewq_core::transcripts::session::load(
+            db,
+            &Actor::local_operator(),
+            "run".parse().unwrap(),
+            key,
+        )
+    });
+    let session = session.await.unwrap();
+    let offer = store.offer(lead.clone(), session, zero.clone());
     let offer = offer.await.unwrap().unwrap();
     let file = FilePosition {
         offset: 7,

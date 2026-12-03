@@ -19,7 +19,7 @@ use tokio::time::{Instant, sleep};
 
 use super::Codex;
 use super::connection::{CallError, Tools};
-use super::delivery::proved_new_turn;
+use super::delivery::turn_marker;
 use super::session::Item;
 use super::session::{Thread, ThreadState, canonical_cwd};
 
@@ -384,4 +384,27 @@ impl Codex {
         }
         Ok(Some(ObservedInput { turn_id, entry_id }))
     }
+}
+
+/// Whether Codex's own record shows that `turn` was started by the launch `delivery`, from the
+/// trigger the request carried.
+async fn proved_new_turn(
+    lead: &LeadTarget,
+    path: &Option<PathBuf>,
+    turn: String,
+    delivery: &DeliveryId,
+) -> bool {
+    let Some(path) = path.clone() else {
+        return false;
+    };
+    matches!(
+        crate::providers::codex::transcript::turns::codex_turn_started(
+            lead.binding().clone(),
+            path,
+            turn,
+            turn_marker(delivery)
+        )
+        .await,
+        Ok(Some(true))
+    )
 }

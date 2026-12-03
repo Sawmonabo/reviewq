@@ -1,4 +1,4 @@
-import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../../api/client";
 import type { DeliveryReceipt } from "../../../api/generated/sessions";
 import { readReceipt, sendMessage } from "../../../api/transcripts";
@@ -6,15 +6,12 @@ import type { SessionAddress } from "../../../api/transcripts";
 import { Icon } from "../../../components/Icon";
 import { Notice } from "../../../components/Notice";
 import { useResource } from "../../../hooks/useResource";
-import { useWorkspaceRecovery } from "../../../hooks/useWorkspaceRecovery";
-import { isWorkspaceConnectionFailure } from "../../../hooks/useWorkspaceResource";
 import type { DraftStore } from "../../../lib/drafts";
 import { describeError } from "../../../lib/presentation";
 import { submits } from "../../../lib/submit-key";
-import { deliveryLabels } from "../delivery-labels";
+import { removeValue, savedValue, saveValue } from "../../../lib/view-preferences";
 import { useDraft } from "../useDraft";
 import { submissionAttempts } from "./submission";
-import type { SubmissionState } from "./submission";
 import "./composer.css";
 
 type Props = {
@@ -32,9 +29,14 @@ type Props = {
   readonly deliveryPending?: boolean | undefined;
 };
 type ComposerStatus = { readonly busy: boolean; readonly failure: string | undefined };
+/** A submission the service has not admitted yet, kept in the tab's session storage. */
+type Unsent = { readonly text: string; readonly submissionId: string };
 
 const MAX_MESSAGE = 12_000;
 const RECEIPT_TIMEOUT_MS = 10_000;
+/** How long the tab waits before it sends an unanswered submission again, doubling. */
+const FIRST_RESEND_MS = 1000;
+const LAST_RESEND_MS = 30_000;
 const READY: ComposerStatus = { busy: false, failure: undefined };
 
 export function Composer(props: Props) {
@@ -59,38 +61,34 @@ function MessageComposer({
   const input = useId();
   const [managed] = useState(() => submissionAttempts(store));
   const [{ busy, failure }, setStatus] = useState(READY);
-  const checking = useRef(false);
   const [rejectedEdit, setRejectedEdit] = useState(false);
   const [composition, setComposition] = useState<string>();
   const current = useSyncExternalStore(managed.subscribe, () => managed.get(draftKey));
-  const recoverable =
-    (current?.kind === "delivering" && current.receipt.state === "uncertain") ||
-    Boolean(current?.failure);
-  const observing =
-    current && (current.kind === "delivering" || current.failure)
-      ? current.submissionId
-      : undefined;
+  const observing = current?.kind === "delivering" ? current.submissionId : undefined;
   useResource(
     JSON.stringify(["delivery-receipt", target.runId, target.sessionKey, observing]),
     async (signal) => {
       const attempt = managed.get(draftKey);
       if (!observing || attempt?.submissionId !== observing) return { data: null, cursor: "" };
-      try {
-        const { data, cursor } = await readReceipt(
-          target,
-          observing,
-          AbortSignal.any([signal, AbortSignal.timeout(RECEIPT_TIMEOUT_MS)]),
-        );
-        signal.throwIfAborted();
-        finish(data);
-        return { data: null, cursor };
-      } catch (error) {
-        if (!signal.aborted) rememberError(attempt, error, error);
-        throw error;
-      }
+      const { data, cursor } = await readReceipt(
+        target,
+        observing,
+        AbortSignal.any([signal, AbortSignal.timeout(RECEIPT_TIMEOUT_MS)]),
+      );
+      signal.throwIfAborted();
+      finish(data);
+      return { data: null, cursor };
     },
     observing ? [{ kind: "session", id: target.sessionKey }] : [],
   );
+  // A message this tab kept unsent before a reload is sent again under the same ID. A composer
+  // with a `send` of its own builds its request from what the reload lost, so it keeps none.
+  useEffect(() => {
+    const unsent = send ? undefined : savedUnsent(draftKey);
+    if (unsent && !managed.get(draftKey)) void deliver(unsent);
+    // Read once, when the composer of this draft opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const chars = [...text].length;
   const available =
     !disabled && !busy && !current && text.trim().length > 0 && chars <= MAX_MESSAGE;
@@ -113,98 +111,58 @@ function MessageComposer({
     else managed.receiptRead(draftKey, attempt, receipt);
   }
 
-  function rememberError(attempt: SubmissionState, error: unknown, lookupError: unknown) {
-    if (managed.get(draftKey) !== attempt) return;
-    managed.failed(draftKey, attempt, {
-      error: describeError(error),
-      lookupInterrupted: receiptUnavailable(lookupError),
-    });
-  }
-
-  async function reconcile(attempt: SubmissionState, retry: boolean) {
-    if (busy || checking.current || managed.get(draftKey)?.submissionId !== attempt.submissionId)
-      return;
-    checking.current = true;
-    setStatus(started);
-    try {
-      const { data } = await readReceipt(
-        target,
-        attempt.submissionId,
-        AbortSignal.timeout(RECEIPT_TIMEOUT_MS),
-      );
-      finish(data);
-    } catch (error) {
-      if (
-        retry &&
-        attempt.kind === "sending" &&
-        managed.get(draftKey) === attempt &&
-        error instanceof ApiResponseError &&
-        error.code === "not_found"
-      ) {
-        try {
-          finish(await attempt.dispatch());
-        } catch (retryError) {
-          rememberError(attempt, retryError, retryError);
-        }
-      } else {
-        rememberError(attempt, error, error);
-      }
-    } finally {
-      checking.current = false;
-      setStatus(settled);
-    }
-  }
-
-  async function submit() {
-    if (!available || managed.get(draftKey)) return;
-    const captured = store.freeze(draftKey);
-    if (!captured) return;
-    const submissionId = crypto.randomUUID();
-    const dispatch = () =>
-      send?.(captured.text, submissionId) ??
-      sendMessage(target, { text: captured.text, submissionId });
+  /**
+   * Sends `unsent` until the service answers it, again under the same submission ID after a
+   * failure or a reload, which the service admits once however often it comes. A refusal for
+   * good ends it with its reason.
+   */
+  async function deliver(unsent: Unsent) {
+    const { text: captured, submissionId } = unsent;
+    if (!send) saveValue(unsentKey(draftKey), unsent);
     const attempt = {
       kind: "sending",
       submissionId,
-      dispatch,
       ...(onAccepted ? { accepted: onAccepted } : {}),
     } as const;
     managed.sent(draftKey, attempt);
     setStatus(started);
     try {
-      finish(await dispatch());
-    } catch (error) {
-      if (error instanceof ApiResponseError && !error.retryable) {
-        managed.cleared(draftKey);
-        store.finish(draftKey, false);
-        setStatus((status) => failed(status, describeError(error)));
-      } else {
+      for (let delay = FIRST_RESEND_MS; ; delay = Math.min(delay * 2, LAST_RESEND_MS)) {
+        if (managed.get(draftKey) !== attempt) return;
         try {
-          const { data } = await readReceipt(
-            target,
-            attempt.submissionId,
-            AbortSignal.timeout(RECEIPT_TIMEOUT_MS),
-          );
-          finish(data);
-        } catch (lookupError) {
-          rememberError(attempt, error, lookupError);
+          const receipt = await (send?.(captured, submissionId) ??
+            sendMessage(target, { text: captured, submissionId }));
+          removeValue(unsentKey(draftKey));
+          finish(receipt);
+          return;
+        } catch (error) {
+          if (error instanceof ApiResponseError && !error.retryable) {
+            removeValue(unsentKey(draftKey));
+            managed.cleared(draftKey);
+            store.finish(draftKey, false);
+            setStatus((status) => failed(status, describeError(error)));
+            return;
+          }
         }
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
     } finally {
       setStatus(settled);
     }
   }
 
-  useWorkspaceRecovery(
-    current?.failure?.lookupInterrupted
-      ? { kind: "receipt", label: "Delivery receipt", retry: () => void reconcile(current, false) }
-      : undefined,
-  );
+  function submit() {
+    if (!available || managed.get(draftKey)) return;
+    const captured = store.freeze(draftKey);
+    if (!captured) return;
+    void deliver({ text: captured.text, submissionId: crypto.randomUUID() });
+  }
+
   const sendLabel = "Send to review agent";
   const pendingLabel =
-    current?.kind === "sending" && !recoverable
+    current?.kind === "sending"
       ? "Sending…"
-      : !recoverable && (current || deliveryPending)
+      : current || deliveryPending
         ? "Waiting for agent…"
         : undefined;
   function edit(value: string) {
@@ -219,29 +177,9 @@ function MessageComposer({
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          void submit();
+          submit();
         }}
       >
-        {current && recoverable && (
-          <div className="spread composer-status" role="status">
-            <span>
-              {current.kind === "delivering" && current.receipt.state === "uncertain"
-                ? deliveryLabels.uncertain
-                : current.kind === "delivering"
-                  ? "Could not check delivery"
-                  : "Delivery unconfirmed"}
-              {current.failure && ` · ${current.failure.error}`}
-            </span>
-            <button type="button" disabled={busy} onClick={() => void reconcile(current, false)}>
-              Check delivery
-            </button>
-            {current.kind === "sending" && current.failure && !disabled && (
-              <button type="button" disabled={busy} onClick={() => void reconcile(current, true)}>
-                Retry same submission
-              </button>
-            )}
-          </div>
-        )}
         {failure && <Notice>{failure}</Notice>}
         {rejectedEdit && (
           <Notice>
@@ -268,7 +206,7 @@ function MessageComposer({
           onKeyDown={(event) => {
             if (submits(event.nativeEvent)) {
               event.preventDefault();
-              void submit();
+              submit();
             }
           }}
         />
@@ -296,11 +234,18 @@ function MessageComposer({
   );
 }
 
-function receiptUnavailable(error: unknown) {
-  return (
-    isWorkspaceConnectionFailure(error) ||
-    (error instanceof DOMException && error.name === "TimeoutError")
-  );
+/** Where the tab keeps the unsent submission of the draft `draftKey`. */
+function unsentKey(draftKey: string) {
+  return `unsent-message.${draftKey}`;
+}
+
+function savedUnsent(draftKey: string): Unsent | undefined {
+  const value = savedValue(unsentKey(draftKey));
+  if (typeof value !== "object" || value === null) return undefined;
+  const { text, submissionId } = value as Record<string, unknown>;
+  return typeof text === "string" && typeof submissionId === "string"
+    ? { text, submissionId }
+    : undefined;
 }
 
 function started(): ComposerStatus {

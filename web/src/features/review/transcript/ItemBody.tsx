@@ -3,7 +3,6 @@ import type { DocumentDisplay } from "../../../api/generated/reports";
 import type { MessageHistoryItem } from "../../../api/generated/sessions";
 import type { TranscriptItem, TranscriptPart } from "../../../api/generated/transcripts";
 import type { SessionAddress } from "../../../api/transcripts";
-import { reasonLabel } from "../../../lib/presentation";
 import { ExpandedOutput } from "./output/ExpandedOutput";
 import { ToolHeading } from "./ToolHeading";
 import { groupParts, openKey } from "./tool-activity";
@@ -62,7 +61,6 @@ export function ItemBody({
   const receiptText =
     !found && (!entry || (receiptFirst && preferReceipt)) ? delivery?.text : undefined;
   const quote = delivery?.attachment?.quote;
-  const outcomeDetail = delivery?.outcomeDetail;
   const next = extra ? extra.next : entry?.partsCursor;
   const sourceParts = [...(entry?.parts ?? []), ...(extra?.items ?? [])];
   const parts = entry ? groupParts(entry, sourceParts, knownTools) : [];
@@ -218,7 +216,7 @@ export function ItemBody({
       : [];
   return (
     <>
-      {(receiptText || quote || outcomeDetail) && (
+      {(receiptText || quote) && (
         <div className="timeline-delivery">
           {quote && (
             <blockquote>
@@ -226,7 +224,6 @@ export function ItemBody({
             </blockquote>
           )}
           {receiptText && <MarkdownContent source={receiptText} />}
-          {outcomeDetail && <small className="meta">{reasonLabel(outcomeDetail)}</small>}
         </div>
       )}
       {!receiptText && body}

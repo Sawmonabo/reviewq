@@ -31,7 +31,13 @@ mod evidence;
 mod retry;
 
 /// The actions tables: each declared action, the run's current one, and its targets.
-pub(crate) const SCHEMA: Schema = Schema::new("actions", &[include_str!("actions/tables.sql")]);
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "actions",
+    &[
+        include_str!("actions/tables.sql"),
+        include_str!("actions/arrival_rule.sql"),
+    ],
+);
 /// The route under `/api/v1` a lead's declaration of a publication action is posted to.
 pub const DECLARE: &str = "/tools/action/declare";
 /// The route under `/api/v1` that reads back the action a tool call declared.

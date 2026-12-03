@@ -24,7 +24,7 @@ use crate::Error;
 use crate::providers::agents::identity::LeadTarget;
 use crate::reports::passes::open_for_batch;
 use crate::rows::{parse, stored};
-use crate::sessions::DeliveryOutcome;
+use crate::sessions::Settled;
 use crate::sessions::readiness::admit_automatic_message;
 use crate::sessions::readiness::{MessageAdmission, ReadinessBinding};
 use crate::settings;
@@ -73,7 +73,7 @@ impl BatchSlot {
 #[derive(Clone, Copy)]
 pub(crate) enum BatchEvent<'a> {
     Reserve,
-    Delivered(&'a DeliveryOutcome),
+    Delivered(Settled<'a>),
     Completed,
     LeadIdle { closed: bool },
     Reconfigured,
@@ -103,7 +103,7 @@ pub(crate) fn next_batch_state(
     event: BatchEvent<'_>,
 ) -> Option<(BatchState, BatchSlot, Option<HoldReason>)> {
     use BatchSlot::{Held, Released};
-    use BatchState::{Cancelled, Completed, Executing, Pending, Reconciliation, Reserved};
+    use BatchState::{Cancelled, Completed, Executing, Pending, Reserved};
     match (from, event) {
         (Pending, BatchEvent::Reserve) => Some((Reserved, Held, None)),
         (Pending, BatchEvent::Hold(reason)) => Some((Pending, Released, Some(reason))),
@@ -113,14 +113,9 @@ pub(crate) fn next_batch_state(
         (Pending, BatchEvent::Archived) => {
             Some((Cancelled, Released, Some(HoldReason::MergeRequestClosed)))
         }
-        (Reserved, BatchEvent::Delivered(DeliveryOutcome::Started(_))) => {
-            Some((Executing, Held, None))
-        }
-        (Reserved, BatchEvent::Delivered(DeliveryOutcome::Rejected)) => {
-            Some((Reconciliation, Released, Some(HoldReason::DeliveryRejected)))
-        }
-        (Reserved, BatchEvent::Delivered(DeliveryOutcome::Uncertain)) => {
-            Some((Reserved, Held, Some(HoldReason::DeliveryUncertain)))
+        (Reserved, BatchEvent::Delivered(Settled::Started(_))) => Some((Executing, Held, None)),
+        (Reserved, BatchEvent::Delivered(Settled::Refused | Settled::Unproved)) => {
+            Some((Cancelled, Released, Some(HoldReason::DeliveryRejected)))
         }
         (Executing, BatchEvent::Completed) => Some((Completed, Released, None)),
         (Executing, BatchEvent::LeadIdle { closed: true }) => {
@@ -248,8 +243,9 @@ pub(crate) fn cancel_pending_batch(
     Ok(())
 }
 
-/// After a rejected delivery, moves the batch's members to a pending batch of the monitor's
-/// current generation, when the monitor, the review and the project still allow it.
+/// After a refused delivery, moves the members of the batch it cancelled to a pending batch of
+/// the monitor's current generation, when the monitor, the review and the project still allow
+/// it.
 pub(crate) fn retry_batch(
     db: &Connection,
     review: &ReviewId,
@@ -261,11 +257,11 @@ pub(crate) fn retry_batch(
             &format!(
                 "SELECT m.run_id,m.generation,b.manual_requested FROM followup_batches b
                  JOIN followup_monitors m USING(review_id) JOIN reviews r USING(review_id)
-                 WHERE b.review_id=?1 AND b.batch_id=?2 AND b.state='{reconciliation}' AND b.authority_verified=1
+                 WHERE b.review_id=?1 AND b.batch_id=?2 AND b.state='{cancelled}' AND b.authority_verified=1
                    AND r.state='{open}' AND m.binding_verified=1 AND m.run_id=b.run_id AND m.reason IS NULL
                    AND {allows}
                    AND EXISTS(SELECT 1 FROM settings_projects p WHERE p.origin=r.origin AND p.project_id=r.project_id)",
-                reconciliation = BatchState::Reconciliation.as_str(),
+                cancelled = BatchState::Cancelled.as_str(),
                 open = MergeRequestState::Open.as_str(),
                 allows = monitor_allows(true),
             ),
@@ -488,34 +484,35 @@ pub(crate) fn withdraw_manual_request(db: &Connection, review: &ReviewId) -> Res
     Ok(())
 }
 
-/// Applies a follow-up delivery's outcome to its reserved batch: started, it executes on the
-/// agent's turn and its review pass opens; rejected, it waits for reconciliation and its
-/// members are offered to a new pending batch; uncertain, it keeps its state with a hold.
-/// Answers whether the batch changed; the caller then advances the queue and announces it.
+/// Applies a follow-up delivery's settled result to its reserved batch: started, it executes on
+/// the agent's turn and its review pass opens; refused, it is cancelled and its members are
+/// offered to a new pending batch; rejected without proof, it stays reserved until the watch
+/// ends and is then cancelled with its members left where they are. Answers whether the batch
+/// changed; the caller then advances the queue and announces it.
 pub(crate) fn apply_batch_delivery(
     tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     batch: &str,
     submission: &SubmissionId,
-    outcome: &DeliveryOutcome,
+    settled: Settled<'_>,
     timestamp: i64,
 ) -> Result<bool, Error> {
     let reserved = BatchState::Reserved.as_str();
     let Some((state, slot, hold)) =
-        next_batch_state(BatchState::Reserved, BatchEvent::Delivered(outcome))
+        next_batch_state(BatchState::Reserved, BatchEvent::Delivered(settled))
     else {
         return Ok(false);
     };
     let hold = hold.map(HoldReason::as_str);
-    let changed = match outcome {
-        DeliveryOutcome::Started(input) => tx.execute(
+    let changed = match settled {
+        Settled::Started(input) => tx.execute(
             &format!(
                 "UPDATE followup_batches SET state='{state}',agent_turn_id=?3,hold_reason=?4
                  WHERE batch_id=?1 AND state='{reserved}' AND submission_id=?2 AND authority_verified=1"
             ),
             params![batch, submission.as_str(), input.turn_id.as_str(), hold],
         )?,
-        DeliveryOutcome::Rejected => tx.execute(
+        Settled::Refused | Settled::Unproved => tx.execute(
             &format!(
                 "UPDATE followup_batches SET state='{state}',holds_slot={slot},hold_reason=?3
                  WHERE batch_id=?1 AND state='{reserved}' AND submission_id=?2 AND authority_verified=1",
@@ -523,23 +520,15 @@ pub(crate) fn apply_batch_delivery(
             ),
             params![batch, submission.as_str(), hold],
         )?,
-        DeliveryOutcome::Uncertain => tx.execute(
-            &format!(
-                "UPDATE followup_batches SET hold_reason=?3
-                 WHERE batch_id=?1 AND submission_id=?2 AND state='{reserved}' AND authority_verified=1
-                   AND hold_reason IS NOT ?3"
-            ),
-            params![batch, submission.as_str(), hold],
-        )?,
-        DeliveryOutcome::Queued | DeliveryOutcome::Dispatching => 0,
     };
     if changed != 0 {
-        match outcome {
-            DeliveryOutcome::Started(_) => {
+        match settled {
+            Settled::Started(_) => {
                 open_for_batch(tx, target.review_id(), batch, timestamp)?;
             }
-            DeliveryOutcome::Rejected => retry_batch(tx, target.review_id(), batch, timestamp)?,
-            _ => {}
+            // Only an agent's refusal offers the members again.
+            Settled::Refused => retry_batch(tx, target.review_id(), batch, timestamp)?,
+            Settled::Unproved => {}
         }
     }
     Ok(changed != 0)

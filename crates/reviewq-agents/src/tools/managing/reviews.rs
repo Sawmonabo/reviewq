@@ -328,7 +328,6 @@ pub(super) async fn get(
                         "state": value.state,
                         "serviceAdmitted":value.service_admitted,
                         "updatedAt":Timestamp::from_unix_milliseconds(value.updated_at_ms),
-                        "outcomeDetail":value.outcome_detail,
                     })
                 })
             };

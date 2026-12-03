@@ -3,7 +3,8 @@
 //! caches. A request with a guard is checked beside that work, never in its way: a check reads
 //! the store or a transcript and waits its turn there, while the loop keeps reading frames and
 //! taking plain requests, and the request is written the moment its check passes. A request
-//! is written only by its `write_by` and only while its caller has not withdrawn it.
+//! is written only by its `write_by` and only while its caller has not withdrawn it. A
+//! delivery's reply has no deadline: its entry stays until the reply or the session's end.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -71,15 +72,17 @@ type Check<'a> = BoxFuture<'a, (Checked, Outcome)>;
 struct Work<'a> {
     socket: &'a mut Socket,
     questions: &'a Mutex<Questions>,
+    session: &'a Arc<Served>,
     id: &'a mut u64,
     /// Written requests waiting for their reply, by request ID, each until `DEADLINE` after
-    /// it was written.
+    /// it was written, or a delivery until its reply.
     pending: HashMap<u64, Pending>,
     checks: FuturesUnordered<Check<'a>>,
 }
 
 impl<'a> Work<'a> {
-    async fn serve(&mut self, inbox: &mut Inbox, live: &Live, session: &Arc<Served>) {
+    async fn serve(&mut self, inbox: &mut Inbox, live: &Live) {
+        let session = self.session;
         let mut last_activity = Instant::now();
         loop {
             // A request whose caller is gone needs no reply and holds no place.
@@ -93,7 +96,7 @@ impl<'a> Work<'a> {
             let next_deadline = self
                 .pending
                 .values()
-                .map(|item| item.deadline)
+                .filter_map(|item| item.deadline)
                 .min()
                 .or_else(|| (!question_active).then_some(last_activity + IDLE_TIME));
             let wake = match (next_deadline, question_deadline) {
@@ -103,10 +106,15 @@ impl<'a> Work<'a> {
             };
             // Plain and guarded requests have places of their own, so checks that wait long
             // never keep a plain request from being taken. A guarded request holds its place
-            // from its check until its reply.
+            // from its check until its reply, and a delivery only until it is written.
             let plain = self.pending.values().filter(|item| item.plain).count();
+            let checked = self
+                .pending
+                .values()
+                .filter(|item| !item.plain && item.deadline.is_some())
+                .count();
             let plain_room = plain < PLAIN_LIMIT;
-            let check_room = self.checks.len() + self.pending.len() - plain < CHECK_LIMIT;
+            let check_room = self.checks.len() + checked < CHECK_LIMIT;
             let checking = !self.checks.is_empty();
             tokio::select! {
                 request = inbox.plain.recv(), if plain_room => {
@@ -143,7 +151,8 @@ impl<'a> Work<'a> {
                 }
                 () = sleep_until(wake) => {
                     let now = Instant::now();
-                    self.pending.retain(|_, item| item.deadline > now);
+                    self.pending
+                        .retain(|_, item| item.deadline.is_none_or(|deadline| deadline > now));
                     if self.pending.is_empty() && self.checks.is_empty() && !question_active
                         && now >= last_activity + IDLE_TIME
                     {
@@ -159,12 +168,15 @@ impl<'a> Work<'a> {
     /// `write_by`, or as soon as its caller stops waiting.
     fn take(&mut self, request: Guarded) {
         let questions = self.questions;
+        let server = self.session.server.process.clone();
         let check: Check<'a> = match request {
             Guarded::Rpc(mut request, guard) => Box::pin(async move {
                 let write_by = request.write_by;
                 let outcome = tokio::select! {
                     () = request.reply.closed() => Outcome::Gone,
-                    checked = timeout_at(write_by, guard.check(questions)) => outcome(checked),
+                    checked = timeout_at(write_by, guard.check(questions, server)) => {
+                        outcome(checked)
+                    }
                 };
                 (Checked::Rpc(request), outcome)
             }),
@@ -208,11 +220,11 @@ impl<'a> Work<'a> {
         }
     }
 
-    /// Writes `request` and waits for its reply until `DEADLINE` after the write, unless its
-    /// `write_by` passed or its caller withdrew it. `plain` says whether it holds one of the
-    /// plain places. `Err` when the write failed, which leaves the request `Uncertain` and
-    /// ends the session.
-    async fn write(&mut self, request: Rpc, plain: bool) -> Result<(), ()> {
+    /// Writes `request` and waits for its reply until `DEADLINE` after the write, or a
+    /// delivery until its reply, unless its `write_by` passed or its caller withdrew it.
+    /// `plain` says whether it holds one of the plain places. `Err` when the write failed,
+    /// which leaves the request `Uncertain` and ends the session.
+    async fn write(&mut self, mut request: Rpc, plain: bool) -> Result<(), ()> {
         if Instant::now() >= request.write_by {
             let _ = request.reply.send(Err(CallError::BeforeSend(Error::Busy)));
             return Ok(());
@@ -222,6 +234,10 @@ impl<'a> Work<'a> {
         if !request.state.write() {
             return Ok(());
         }
+        let delivery = request
+            .wrote
+            .take()
+            .map(|wrote| wrote.send(self.session.clone()));
         *self.id = self.id.wrapping_add(1).max(2);
         let id = *self.id;
         let wire = json!({"id": id, "method": request.method, "params": request.params});
@@ -233,7 +249,7 @@ impl<'a> Work<'a> {
             id,
             Pending {
                 reply: request.reply,
-                deadline: Instant::now() + DEADLINE,
+                deadline: delivery.is_none().then(|| Instant::now() + DEADLINE),
                 plain,
             },
         );
@@ -307,6 +323,7 @@ pub(super) async fn run(
     let mut work = Work {
         socket,
         questions,
+        session,
         id,
         pending: HashMap::new(),
         checks: FuturesUnordered::new(),
@@ -320,7 +337,7 @@ pub(super) async fn run(
         }
     };
     if opened.is_ok() {
-        work.serve(inbox, live, session).await;
+        work.serve(inbox, live).await;
     }
     work.end();
 }

@@ -69,7 +69,7 @@ pub struct AgentCapabilityInfo {
 pub enum DeliveredMessages {
     /// The receipt shows over the transcript's copy, and pending rows show in every state.
     ReceiptFirst,
-    /// The transcript's copy shows, and pending rows show only when uncertain or rejected.
+    /// The transcript's copy shows, and pending rows show only when rejected or held.
     TranscriptFirst,
 }
 

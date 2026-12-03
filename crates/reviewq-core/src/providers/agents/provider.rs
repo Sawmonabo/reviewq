@@ -25,8 +25,9 @@ use crate::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState}
 use crate::sessions::readiness::{Readiness, ReadinessCheck, ReadyWorkflow};
 use crate::sessions::recovery::{AgentFailure, Candidate, RecoveryAuthorization};
 use crate::sessions::{
-    DeliveryObservation, DispatchGuard, MessageBody, ObservedAgentQuestion, PresenceGeneration,
-    QuestionAccess, QuestionAnswer, QuestionForm, ReportRef, SessionActivity, SessionMetadata,
+    ArrivedInput, DeliveryObservation, DispatchGuard, Dispatched, MessageBody,
+    ObservedAgentQuestion, PresenceGeneration, QuestionAccess, QuestionAnswer, QuestionForm,
+    ReportRef, SessionActivity, SessionMetadata, SettleRead,
 };
 use crate::settings::Skill;
 use crate::transcripts::{FilePosition, TranscriptSession};
@@ -208,7 +209,7 @@ pub trait AgentInterrupts: Send + Sync {
 
 /// Sending a message to a session now.
 pub trait DirectSend: Send + Sync {
-    /// Sends `body`; a failure is one of the observation's values.
+    /// Sends `body`: written, with its reply to come, or ended before anything was written.
     fn dispatch(
         &self,
         target: LeadTarget,
@@ -216,16 +217,14 @@ pub trait DirectSend: Send + Sync {
         body: MessageBody,
         report: Option<ReportRef>,
         guard: DispatchGuard,
-    ) -> BoxFuture<'_, DeliveryObservation>;
+    ) -> BoxFuture<'_, Dispatched>;
 
-    /// Whether a sent message started a turn, read from `cursor` when the caller holds one.
+    /// Whether a sent message arrived, by the arrival rule, from what `read` knows of it.
     fn observe(
         &self,
         target: LeadTarget,
         delivery: DeliveryId,
-        cursor: Option<String>,
-        require_new_turn: bool,
-        latest_only: bool,
+        read: SettleRead,
     ) -> BoxFuture<'_, DeliveryObservation>;
 }
 
@@ -234,7 +233,7 @@ pub trait PolledSend: Send + Sync {
     /// Where the session's transcript stands before the message is handed over.
     fn anchor(&self, session: TranscriptSession) -> BoxFuture<'_, Result<TranscriptAnchor>>;
 
-    /// Finds the handed-over message in the transcript after `anchor`.
+    /// Finds the handed-over message's own row, `input`, in the transcript after `anchor`.
     fn confirm_prompt(
         &self,
         session: TranscriptSession,
@@ -242,6 +241,37 @@ pub trait PolledSend: Send + Sync {
         input: InputId,
         body: MessageBody,
     ) -> BoxFuture<'_, Result<()>>;
+
+    /// What the transcript after `anchor` shows of the handed-over message `body`, read by the
+    /// service when the plugin that handed it over cannot say.
+    fn find_prompt(
+        &self,
+        session: TranscriptSession,
+        anchor: TranscriptAnchor,
+        body: MessageBody,
+    ) -> BoxFuture<'_, Result<PromptRecord>>;
+}
+
+/// What an agent's transcript shows of a prompt handed over after an anchor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PromptRecord {
+    /// The prompt's own row, which proves it arrived.
+    Row(ArrivedInput),
+    /// The agent holds it queued, not yet run and not taken back.
+    Queued,
+    /// The person took it back from the queue.
+    Removed,
+    /// Nothing shows it.
+    Absent,
+}
+
+/// What an agent's own rows prove of the process of a session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostProof {
+    Gone,
+    Running,
+    /// Nothing tells, as for a process in another pid namespace of the same boot.
+    Unknown,
 }
 
 /// Trusting ReviewQ's own hooks in the agent.
@@ -300,6 +330,14 @@ pub trait HostExpiry: Send + Sync {
         store: &'a AgentStore,
         presence: &'a dyn Presence,
     ) -> BoxFuture<'a, Result<()>>;
+
+    /// What the agent's own rows in `store` prove of the process of each of `sessions`, in
+    /// their order.
+    fn hosts<'a>(
+        &'a self,
+        sessions: Vec<SessionKey>,
+        store: &'a AgentStore,
+    ) -> BoxFuture<'a, Result<Vec<HostProof>>>;
 }
 
 /// What the agent proves of one session: who it is, where its transcript is, and what it is

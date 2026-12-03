@@ -12,7 +12,7 @@ use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
     AttentionPoll, ChildCursor, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model,
-    PolledSend, RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
+    PolledSend, PromptRecord, RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
@@ -20,8 +20,8 @@ use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, Interrup
 use reviewq_core::sessions::readiness::ReadyWorkflow;
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_core::sessions::{
-    DeliveryObservation, DispatchGuard, MessageBody, QuestionAccess, QuestionAnswer, QuestionForm,
-    ReportRef,
+    Arrival, DeliveryObservation, DispatchGuard, Dispatched, MessageBody, QuestionAccess,
+    QuestionAnswer, QuestionForm, ReportRef, SettleRead,
 };
 use reviewq_core::transcripts::search::{LiveSearchPage, LiveSearchQuery};
 use reviewq_core::transcripts::{
@@ -200,20 +200,19 @@ impl DirectSend for AbsentPart {
         _: MessageBody,
         _: Option<ReportRef>,
         _: DispatchGuard,
-    ) -> BoxFuture<'_, DeliveryObservation> {
-        Box::pin(async { DeliveryObservation::NotSubmitted })
+    ) -> BoxFuture<'_, Dispatched> {
+        Box::pin(async { Dispatched::Ended(DeliveryObservation::NotSubmitted) })
     }
 
-    /// The session cannot be read, as when the agent cannot be reached.
+    /// The session cannot be read, as when the agent cannot be reached, so the message waits
+    /// for a later read.
     fn observe(
         &self,
         _: LeadTarget,
         _: DeliveryId,
-        _: Option<String>,
-        _: bool,
-        _: bool,
+        read: SettleRead,
     ) -> BoxFuture<'_, DeliveryObservation> {
-        Box::pin(async { DeliveryObservation::Uncertain })
+        Box::pin(async move { DeliveryObservation::Arrival(Arrival::Pending { turn: read.turn }) })
     }
 }
 
@@ -229,6 +228,15 @@ impl PolledSend for AbsentPart {
         _: InputId,
         _: MessageBody,
     ) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    fn find_prompt(
+        &self,
+        _: TranscriptSession,
+        _: TranscriptAnchor,
+        _: MessageBody,
+    ) -> BoxFuture<'_, Result<PromptRecord, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
     }
 }

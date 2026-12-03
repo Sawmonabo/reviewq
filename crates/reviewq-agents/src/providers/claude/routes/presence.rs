@@ -67,7 +67,7 @@ pub(super) async fn heartbeat(
 ) -> Result<Box<RawValue>> {
     let command: Heartbeat = request.decode()?;
     let proof = session_proof(&request.headers)?.ok_or(Error::Unauthorized)?;
-    let (lead, _) = routes.verified_context(command.context).await?;
+    let (lead, session) = routes.verified_context(command.context).await?;
     let activity = command.phase.map(|phase| SessionActivity {
         phase: match phase {
             Phase::Idle => SessionState::Idle,
@@ -107,7 +107,7 @@ pub(super) async fn heartbeat(
     let offer = if routes.core.sends_allowed() {
         routes
             .core
-            .offer(lead, command.generation)
+            .offer(lead, session, command.generation)
             .await?
             .map(Offer::from_offer)
             .transpose()?

@@ -1,31 +1,63 @@
-//! Recording how a claimed delivery attempt ended, and what that moves for the message's
-//! owner: a recovery, a retry or a follow-up batch.
+//! Recording how a claimed delivery attempt ended, by the arrival rule's result, and what that
+//! moves for the message's owner: a recovery, a retry, a follow-up batch or an answer.
 
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::SubmissionId;
+use reviewq_protocol::ids::{SubmissionId, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{ErrorCode, params};
 
 use super::{
-    AWAITING_INPUT, ClaimKind, DeliveryClaim, DeliveryObservation, DeliveryOutcome,
-    DeliveryReceipt, DeliveryWork, emit_delivery, matching_claim,
+    ClaimKind, Delivery, DeliveryClaim, DeliveryObservation, DeliveryOutcome, DeliveryReceipt,
+    INPUT_OBSERVATION_MS, emit_delivery, matching_claim,
 };
 use crate::Error;
 use crate::actions::apply_retry_delivery;
 use crate::followups::apply_batch_delivery;
 use crate::providers::agents::identity::LeadTarget;
 use crate::queue;
+use crate::sessions::arrival::{Arrival, ArrivedInput, NoProofCause};
 use crate::sessions::questions::agent_questions;
 use crate::sessions::readiness::{self, MessageReadiness, ReadinessBinding};
 use crate::sessions::recovery;
 use crate::sessions::session_state::sends_directly;
 
-/// Who may settle a claim: its own attempt, or a polling lease that dropped the message
-/// after it became uncertain.
+/// Who may settle a claim: its own attempt, or a polling lease that dropped the message after
+/// it was rejected without proof.
 enum Authority {
     Claim,
     LeaseDrop,
+}
+
+/// What a settled message moves for the owner that waits on it.
+#[derive(Clone, Copy)]
+pub(crate) enum Settled<'a> {
+    Started(&'a ArrivedInput),
+    /// The agent, or ReviewQ's own check, refused it: its owner may try again.
+    Refused,
+    /// Its watch ended and no record shows it.
+    Unproved,
+}
+
+/// Which `Settled` a recorded result gives, before the result is stored.
+#[derive(Clone, Copy)]
+enum Unsettled {
+    Started,
+    Refused,
+    Unproved,
+}
+
+/// What becomes of the message's outbox row.
+enum Row {
+    Delete,
+    /// Read again at the pace `paced` gives, with the turn whose end decides it when one became
+    /// known. `replied` when the agent's success reply just came, which starts the first look.
+    Keep {
+        turn: Option<TurnId>,
+        replied: bool,
+    },
+    /// Back in line to be sent again.
+    Requeue,
 }
 
 pub(in crate::sessions) fn finish(
@@ -37,7 +69,7 @@ pub(in crate::sessions) fn finish(
 }
 
 /// Called only after the bridge of an agent that fetches its messages identifies a definite
-/// drop on the original offer.
+/// drop on the original offer of a message rejected without proof.
 pub(in crate::sessions) fn finish_dropped(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
@@ -55,35 +87,46 @@ pub(in crate::sessions) fn finish_dropped(
     )
 }
 
-/// Moves what the message's owner waits on, a recovery, a follow-up batch or a retry, after
-/// its delivery ended as `outcome`.
+/// Ends the watch of a message rejected without proof, under its reconcile `claim`: its outbox
+/// row goes, and what waited on it moves on as for a message that never arrived.
+pub(in crate::sessions) fn end_watch(
+    tx: &mut WriteTransaction<'_>,
+    claim: DeliveryClaim,
+) -> Result<(), Error> {
+    let stored = matching_claim(tx, &claim)?;
+    if !stored.watched {
+        return Err(Error::Conflict);
+    }
+    let now = unix_millis().ok_or(Error::Internal)?;
+    tx.execute(
+        "DELETE FROM outbox WHERE delivery_id=?1",
+        [claim.delivery_id.as_str()],
+    )?;
+    settle_owner(tx, &claim, &stored, Settled::Unproved, false, now)?;
+    tx.touch(crate::sessions::DELIVERY);
+    Ok(())
+}
+
+/// Moves what the message's owner waits on, a recovery, a follow-up batch or a retry, once its
+/// delivery `settled`.
 pub(super) fn apply_outcome(
     tx: &mut WriteTransaction<'_>,
     target: &LeadTarget,
     submission: &SubmissionId,
     guard: &MessageReadiness,
-    outcome: &DeliveryOutcome,
+    settled: Settled<'_>,
     timestamp: i64,
 ) -> Result<(), Error> {
-    if matches!(outcome, DeliveryOutcome::Uncertain) {
-        return uncertain(tx, target, submission, guard, timestamp);
-    }
-    if !matches!(
-        outcome,
-        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected
-    ) {
-        return Ok(());
-    }
     let resource = match &guard.binding {
         ReadinessBinding::Recovery(auth) => {
-            return recovery::advance(tx, target, submission, auth, outcome);
+            return recovery::advance(tx, target, submission, auth, settled);
         }
         ReadinessBinding::Followup(batch) => {
-            apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
+            apply_batch_delivery(tx, target, batch, submission, settled, timestamp)?
                 .then_some(ResourceKey::Followup(Some(target.review_id().clone())))
         }
         ReadinessBinding::Action(action) => {
-            apply_retry_delivery(tx, action, submission, outcome, timestamp)?
+            apply_retry_delivery(tx, action, submission, settled, timestamp)?
                 .then_some(ResourceKey::Action(Some(target.run_id().clone())))
         }
     };
@@ -101,6 +144,15 @@ pub(super) fn apply_outcome(
     Ok(())
 }
 
+/// When the quick first look at a sent message ends: `INPUT_OBSERVATION_MS` after its last
+/// change, which the agent's success reply makes.
+pub(super) fn first_look_end(delivery: &Delivery) -> i64 {
+    delivery
+        .receipt
+        .updated_at_ms
+        .saturating_add(INPUT_OBSERVATION_MS)
+}
+
 fn record_delivery_outcome(
     tx: &mut WriteTransaction<'_>,
     claim: DeliveryClaim,
@@ -109,104 +161,95 @@ fn record_delivery_outcome(
 ) -> Result<DeliveryReceipt, Error> {
     let mut stored = matching_claim(tx, &claim)?;
     let now = unix_millis().ok_or(Error::Internal)?;
-    let acknowledged = matches!(observation, DeliveryObservation::Acknowledged);
-    let awaiting_input = acknowledged
-        || (stored.input_deadline_ms.is_some_and(|end| now < end)
-            && matches!(
-                observation,
-                DeliveryObservation::Uncertain | DeliveryObservation::ReconcileFrom(_)
-            ));
-    let scan = match &observation {
-        DeliveryObservation::ReconcileFrom(cursor)
-            if !cursor.is_empty() && cursor.len() <= 2048 =>
-        {
-            (!awaiting_input).then(|| cursor.clone())
-        }
-        DeliveryObservation::ReconcileFrom(_) => return Err(Error::InvalidRequest),
-        _ => None,
-    };
-    let uncertain_proof = match &observation {
-        DeliveryObservation::UncertainInput { delivery_id, input }
-            if delivery_id == &claim.delivery_id
-                && claim.purpose.requires_new_turn()
-                && stored
-                    .raced_input
-                    .as_ref()
-                    .is_none_or(|previous| previous == input) =>
-        {
-            Some(input.clone())
-        }
-        DeliveryObservation::UncertainInput { .. } => return Err(Error::Conflict),
-        _ => None,
-    };
+    let kind = ClaimKind::from_work(&claim.work);
     if let DeliveryObservation::RecoveryAllowanceChanged(ref allowance) = observation {
         recovery::refresh_allowance(tx, &claim, allowance)?;
     }
     let terminal_answer = matches!(observation, DeliveryObservation::QuestionAlreadyAnswered);
-    let outcome = match observation {
+    let sent = matches!(stored.receipt.outcome, DeliveryOutcome::Dispatching);
+    let watched = stored.watched;
+    // What the message becomes, what becomes of its outbox row, and what moves its owner on: a
+    // refusal at once, a message rejected without proof only at its watch's end.
+    let (outcome, row, settled) = match observation {
         DeliveryObservation::NotSubmitted if matches!(authority, Authority::LeaseDrop) => {
-            DeliveryOutcome::Queued
+            (DeliveryOutcome::Queued, Row::Requeue, None)
         }
         DeliveryObservation::NotSubmitted | DeliveryObservation::RecoveryAllowanceChanged(_)
-            if ClaimKind::from_work(&claim.work) == ClaimKind::Dispatch =>
+            if kind == ClaimKind::Dispatch =>
         {
-            DeliveryOutcome::Queued
+            (DeliveryOutcome::Queued, Row::Requeue, None)
         }
         DeliveryObservation::NotSubmitted | DeliveryObservation::RecoveryAllowanceChanged(_) => {
             return Err(Error::Conflict);
         }
-        DeliveryObservation::Acknowledged
-            if matches!(stored.receipt.outcome, DeliveryOutcome::Dispatching)
-                && matches!(
-                    claim.work,
-                    DeliveryWork::Dispatch {
-                        async_question: None,
-                        ..
-                    }
-                )
-                && !claim.purpose.requires_new_turn()
-                && sends_directly(tx, claim.target.session_key().as_str())? =>
-        {
-            DeliveryOutcome::Dispatching
-        }
-        DeliveryObservation::Acknowledged => return Err(Error::Conflict),
-        DeliveryObservation::Started { delivery_id, input } => {
-            if delivery_id != claim.delivery_id
-                || stored
-                    .raced_input
-                    .as_ref()
-                    .is_some_and(|previous| previous != &input)
-            {
-                return Err(Error::Conflict);
-            }
-            DeliveryOutcome::Started(input)
-        }
-        DeliveryObservation::Rejected => DeliveryOutcome::Rejected,
+        DeliveryObservation::Rejected => (
+            DeliveryOutcome::Rejected,
+            Row::Delete,
+            Some(Unsettled::Refused),
+        ),
         DeliveryObservation::QuestionAlreadyAnswered
-            if stored.operation == agent_questions::OPERATION
-                && ClaimKind::from_work(&claim.work) == ClaimKind::Dispatch =>
+            if stored.operation == agent_questions::OPERATION && kind == ClaimKind::Dispatch =>
         {
-            DeliveryOutcome::Rejected
+            (
+                DeliveryOutcome::Rejected,
+                Row::Delete,
+                Some(Unsettled::Refused),
+            )
         }
         DeliveryObservation::QuestionAlreadyAnswered => return Err(Error::Conflict),
-        DeliveryObservation::Uncertain | DeliveryObservation::ReconcileFrom(_)
-            if awaiting_input =>
-        {
-            DeliveryOutcome::Dispatching
-        }
-        DeliveryObservation::Uncertain
-        | DeliveryObservation::ReconcileFrom(_)
-        | DeliveryObservation::UncertainInput { .. } => DeliveryOutcome::Uncertain,
+        DeliveryObservation::Arrival(arrival) => match arrival {
+            Arrival::Arrived { input, .. } if sent || watched => (
+                DeliveryOutcome::Started(input),
+                Row::Delete,
+                Some(Unsettled::Started),
+            ),
+            Arrival::Retry { .. } if sent => (DeliveryOutcome::Queued, Row::Requeue, None),
+            Arrival::Refused { .. } if sent => (
+                DeliveryOutcome::Rejected,
+                Row::Delete,
+                Some(Unsettled::Refused),
+            ),
+            // The watch ends with the server that held the request: nothing can show it later.
+            Arrival::Refused { .. }
+            | Arrival::NoProof {
+                cause: NoProofCause::ServerGone,
+                ..
+            } if sent || watched => (
+                DeliveryOutcome::Rejected,
+                Row::Delete,
+                Some(Unsettled::Unproved),
+            ),
+            Arrival::NoProof { .. } if sent || watched => (
+                DeliveryOutcome::Rejected,
+                Row::Keep {
+                    turn: None,
+                    replied: false,
+                },
+                None,
+            ),
+            Arrival::Pending { turn } if sent => (
+                DeliveryOutcome::Dispatching,
+                Row::Keep {
+                    turn,
+                    replied: kind == ClaimKind::Dispatch,
+                },
+                None,
+            ),
+            Arrival::Pending { .. } if watched => (
+                DeliveryOutcome::Rejected,
+                Row::Keep {
+                    turn: None,
+                    replied: false,
+                },
+                None,
+            ),
+            _ => return Err(Error::Conflict),
+        },
     };
-    if stored.raced_input.is_some()
-        && matches!(outcome, DeliveryOutcome::Queued | DeliveryOutcome::Rejected)
-    {
-        return Err(Error::Conflict);
-    }
-    let new_raced_input = uncertain_proof.is_some() && stored.raced_input.is_none();
+    let replied = matches!(row, Row::Keep { replied: true, .. });
     let state = outcome.state().as_str();
     let prior = stored.receipt.outcome.state().as_str();
-    let receipt_changed = stored.receipt.outcome != outcome || new_raced_input || acknowledged;
+    let receipt_changed = stored.receipt.outcome != outcome || replied;
     let timestamp = if receipt_changed {
         now.max(stored.receipt.updated_at_ms)
     } else {
@@ -214,86 +257,126 @@ fn record_delivery_outcome(
     };
     if receipt_changed {
         let (turn, item) = match &outcome {
-            DeliveryOutcome::Started(input) => {
-                (Some(input.turn_id.as_str()), Some(input.entry_id.as_str()))
-            }
+            DeliveryOutcome::Started(input) => (
+                Some(input.turn_id.as_str()),
+                input.entry_id.as_ref().map(|entry| entry.as_str()),
+            ),
             _ => (None, None),
         };
-        let changed = tx.execute(
-            "UPDATE messages SET state=?2, updated_at_ms=?3, agent_turn_id=?4, agent_input_id=?5,
-                outcome_detail=CASE
-                    WHEN ?7 THEN 'turn_start_unproved'
-                    WHEN ?8 THEN ?9
-                    WHEN ?2='started' OR outcome_detail=?9 THEN NULL
-                    ELSE outcome_detail END
-             WHERE message_id=?1 AND state=?6",
-            params![
-                claim.delivery_id.as_str(), state, timestamp, turn, item, prior, new_raced_input,
-                acknowledged, AWAITING_INPUT,
-            ],
-        ).map_err(|error| {
-            if error.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {
-                Error::Conflict
-            } else {
-                error.into()
-            }
-        })?;
+        let changed = tx
+            .execute(
+                "UPDATE messages SET state=?2, updated_at_ms=?3, agent_turn_id=?4, agent_input_id=?5,
+                    outcome_detail=CASE WHEN ?2=?6 THEN outcome_detail END
+                 WHERE message_id=?1 AND state=?6",
+                params![
+                    claim.delivery_id.as_str(),
+                    state,
+                    timestamp,
+                    turn,
+                    item,
+                    prior
+                ],
+            )
+            .map_err(|error| {
+                if error.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {
+                    Error::Conflict
+                } else {
+                    error.into()
+                }
+            })?;
         if changed != 1 {
             return Err(Error::Conflict);
         }
         emit_delivery(tx, &stored.receipt.target)?;
-        if (state == "uncertain") != (prior == "uncertain") {
-            crate::queue::advance(tx)?;
-            crate::events::record(
-                tx,
-                &[
-                    ResourceKey::Queue,
-                    ResourceKey::Review(Some(stored.receipt.target.review_id().clone())),
-                ],
-            )?;
-        }
     }
-    match outcome {
-        DeliveryOutcome::Started(_) | DeliveryOutcome::Rejected => {
+    match row {
+        Row::Delete => {
             tx.execute(
                 "DELETE FROM outbox WHERE delivery_id=?1",
                 [claim.delivery_id.as_str()],
             )?;
         }
-        _ => {
-            let (retry_count, due_at_ms) = if acknowledged {
-                (0, now)
-            } else if let Some(end) = stored.input_deadline_ms.filter(|_| awaiting_input) {
-                // Release the dispatch slot between reads and check again at the deadline.
-                let count = stored.retry_count.saturating_add(1).min(4);
-                (count, now.saturating_add(250_i64 << (count - 1)).min(end))
-            } else if scan.is_some() {
-                (stored.retry_count, now.saturating_add(250))
-            } else {
-                let count = if stored.input_deadline_ms.is_some() {
-                    1
-                } else {
-                    stored.retry_count.saturating_add(1).min(7)
-                };
-                (count, now.saturating_add(1_000_i64 << (count - 1)))
-            };
-            tx.execute(
-                "UPDATE outbox SET claim_kind=NULL,due_at_ms=?2,retry_count=?3,reconcile_cursor=?4,
-                    uncertain_turn_id=coalesce(?5,uncertain_turn_id),uncertain_input_id=coalesce(?6,uncertain_input_id)
-                 WHERE delivery_id=?1",
-                params![claim.delivery_id.as_str(),due_at_ms,retry_count,scan,
-                    uncertain_proof.as_ref().map(|input|input.turn_id.as_str()),
-                    uncertain_proof.as_ref().map(|input|input.entry_id.as_str())],
+        Row::Requeue => {
+            let count = stored.retry_count.saturating_add(1).min(7);
+            update_row(
+                tx,
+                &claim,
+                now.saturating_add(1_000_i64 << (count - 1)),
+                count,
+                None,
             )?;
         }
+        Row::Keep { turn, replied } => {
+            let (count, due) = if replied {
+                (0, now)
+            } else if matches!(outcome, DeliveryOutcome::Dispatching)
+                && now < first_look_end(&stored)
+            {
+                // The first look: the gap since the reply, at least 250 ms, so the reads
+                // double until the look ends.
+                let since = now.saturating_sub(stored.receipt.updated_at_ms).max(250);
+                (
+                    stored.retry_count,
+                    now.saturating_add(since).min(first_look_end(&stored)),
+                )
+            } else {
+                let count = stored.retry_count.saturating_add(1).min(7);
+                (count, now.saturating_add(1_000_i64 << (count - 1)))
+            };
+            update_row(tx, &claim, due, count, turn.as_ref())?;
+        }
     }
+    let settled = settled.map(|settled| match (settled, &outcome) {
+        (Unsettled::Started, DeliveryOutcome::Started(input)) => Settled::Started(input),
+        (Unsettled::Unproved, _) => Settled::Unproved,
+        _ => Settled::Refused,
+    });
+    if let Some(settled) = settled {
+        settle_owner(tx, &claim, &stored, settled, terminal_answer, now)?;
+    }
+    tx.touch(crate::sessions::DELIVERY);
+    stored.receipt.outcome = outcome;
+    stored.receipt.updated_at_ms = timestamp;
+    Ok(stored.receipt)
+}
+
+/// Clears the claim of the message's outbox row and sets when it is due next.
+fn update_row(
+    tx: &WriteTransaction<'_>,
+    claim: &DeliveryClaim,
+    due_at_ms: i64,
+    retry_count: u8,
+    turn: Option<&TurnId>,
+) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE outbox SET claim_kind=NULL,due_at_ms=?2,retry_count=?3,turn_id=coalesce(?4,turn_id)
+         WHERE delivery_id=?1",
+        params![
+            claim.delivery_id.as_str(),
+            due_at_ms,
+            retry_count,
+            turn.map(TurnId::as_str)
+        ],
+    )?;
+    Ok(())
+}
+
+/// Moves the recovery, batch, action or answer that waits on the message.
+fn settle_owner(
+    tx: &mut WriteTransaction<'_>,
+    claim: &DeliveryClaim,
+    stored: &Delivery,
+    settled: Settled<'_>,
+    terminal_answer: bool,
+    now: i64,
+) -> Result<(), Error> {
     if let Some(guard) = readiness::read_guard(tx, &claim.delivery_id)? {
         apply_outcome(
             tx,
             &claim.target,
             &stored.receipt.submission_id,
             &guard,
-            &outcome,
+            settled,
             now,
         )?;
     }
@@ -302,44 +385,9 @@ fn record_delivery_outcome(
             tx,
             claim.target.target(),
             &claim.delivery_id,
-            &outcome,
+            settled,
             terminal_answer,
         )?;
-    }
-    tx.touch(crate::sessions::DELIVERY);
-    stored.receipt.outcome = outcome;
-    stored.receipt.updated_at_ms = timestamp;
-    Ok(stored.receipt)
-}
-
-fn uncertain(
-    tx: &mut WriteTransaction<'_>,
-    target: &LeadTarget,
-    submission: &SubmissionId,
-    guard: &MessageReadiness,
-    time: i64,
-) -> Result<(), Error> {
-    let resource = match &guard.binding {
-        ReadinessBinding::Recovery(auth) => {
-            return recovery::advance(tx, target, submission, auth, &DeliveryOutcome::Uncertain);
-        }
-        ReadinessBinding::Action(action) => {
-            apply_retry_delivery(tx, action, submission, &DeliveryOutcome::Uncertain, time)?
-                .then_some(ResourceKey::Action(Some(target.run_id().clone())))
-        }
-        ReadinessBinding::Followup(batch) => apply_batch_delivery(
-            tx,
-            target,
-            batch,
-            submission,
-            &DeliveryOutcome::Uncertain,
-            time,
-        )?
-        .then_some(ResourceKey::Followup(Some(target.review_id().clone()))),
-    };
-    if let Some(resource) = resource {
-        queue::advance(tx)?;
-        crate::events::record(tx, &[resource, ResourceKey::Queue])?;
     }
     Ok(())
 }

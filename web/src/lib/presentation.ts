@@ -25,8 +25,6 @@ const reviewReasons: Readonly<Record<string, string>> = {
   followup_ready: "New follow-up",
   recovery_pending: "Recovery pending",
   recovery_required: "Recovery required",
-  recovery_uncertain: "Recovery uncertain",
-  delivery_uncertain: "Delivery uncertain",
   action_retry: "Retrying MR post",
   action_needs_input: "Repost needed",
   approval_withdrawn: "Approval withdrawn",

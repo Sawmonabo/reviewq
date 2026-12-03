@@ -230,6 +230,20 @@ pub async fn run(options: Options) -> Result<(), Error> {
         })
         .map(|agent| agent.id.clone())
         .collect::<Vec<_>>();
+    // One pass for each agent that fetches its messages, while sends are allowed and the agent
+    // has its program and can say whether a session's process ended.
+    let fetchers = store
+        .providers()?
+        .agents()
+        .iter()
+        .filter(|agent| {
+            sends_allowed
+                && agent.provider.has_program()
+                && agent.provider.polled_send().is_some()
+                && agent.provider.sessions().host_expiry().is_some()
+        })
+        .map(|agent| agent.id.clone())
+        .collect::<Vec<_>>();
     // Each agent ReviewQ trusts the hooks of, when it has its program.
     let hook_trusts = store
         .providers()?
@@ -302,6 +316,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
                 settings_saved,
                 shutdown: wait.clone(),
                 senders,
+                fetchers,
                 desktop: browser_desktop.map(|page| DesktopSenders {
                     browser,
                     page,

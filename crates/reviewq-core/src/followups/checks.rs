@@ -69,7 +69,7 @@ pub(crate) const LEAD_CONTEXT_READY: &str = "NOT EXISTS (
          AND child.state='working' AND child.agent_status IS NOT 'not_loaded')
       OR EXISTS(SELECT 1 FROM sessions s JOIN agent_questions q USING(run_id,session_key)
          WHERE s.run_id=lead.run_id AND s.provider=lead.provider AND s.agent_home=lead.agent_home
-           AND q.state IN ('pending','submitting','uncertain'))))";
+           AND q.state IN ('pending','submitting'))))";
 /// An executing batch whose lead's idle turn lets go of its slot, over the batch `b` and its
 /// review `r`.
 pub(crate) const AWAITING_IDLE: &str = "
