@@ -13,7 +13,6 @@ use reviewq_agents::providers::codex;
 use reviewq_agents::providers::codex::transcript::questions::CodexQuestionReads;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
-use reviewq_core::launch::{NativeLaunchers, NativeModels};
 use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
@@ -21,7 +20,6 @@ use reviewq_core::providers::agents::services::{
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::readiness::NativeWorkflowProof;
 use reviewq_core::sessions::{ClaudeCompanion, NativeHost, NativeTerminal};
-use reviewq_core::settings::NativeSkills;
 use reviewq_core::system::SystemControl;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Error};
@@ -96,8 +94,7 @@ pub(super) struct Entry {
     /// The running core: it seals and opens page cursors.
     core: Core,
     source: Arc<reviewq_core::settings::State>,
-    skills: NativeSkills,
-    /// The line of launches and what a launch reads from and starts on.
+    /// The line of launches and what a launch reads from.
     launch: reviewq_core::launch::State,
     refresh_wakeup: Notify,
     host: Option<Arc<dyn NativeHost>>,
@@ -168,9 +165,6 @@ pub struct ServiceRuntime<'a> {
     pub retained_assets: Option<&'a Path>,
     pub sends_allowed: bool,
     pub source_poll_interval: Option<Duration>,
-    pub skills: NativeSkills,
-    pub models: NativeModels,
-    pub launchers: NativeLaunchers,
     pub launches_allowed: bool,
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
     pub claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
@@ -205,17 +199,10 @@ pub fn router(
         launch: reviewq_core::launch::State::new(
             runtime.launches_allowed,
             runtime.shutdown.clone(),
-            runtime.launchers,
-            runtime.models,
-            NativeSkills {
-                codex: runtime.skills.codex.clone(),
-                claude: runtime.skills.claude.clone(),
-            },
             source.clone(),
             runtime.sends_allowed,
         ),
         source,
-        skills: runtime.skills,
         refresh_wakeup: Notify::new(),
         host,
         claude: runtime.claude,

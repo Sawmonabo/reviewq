@@ -17,10 +17,14 @@ use super::pending::{LaunchRecord, LaunchRequest, LaunchRequester, QueuedCancel,
 use super::{Blocked, LaunchQueue, LaunchQueueState, LaunchStore, SLOTS, WaitCause};
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::launch::attempts::{LaunchClaim, LaunchReceipt, ObservedLaunchSettings};
+use crate::launch::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 use crate::launch::progress::{LaunchProgress, LaunchStart, NativeLaunchResult};
-use crate::launch::{Invocation, LaunchInput, NativeLauncher};
-use crate::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
+use crate::launch::{Invocation, LaunchCheck, LaunchCheckResult, LaunchInput};
+use crate::providers::agents::descriptor::AgentDescriptor;
+use crate::providers::agents::provider::{
+    AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Model,
+    SessionProof, SkillOption,
+};
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::sessions::ObservedInput;
@@ -78,7 +82,9 @@ impl LaunchStore for Store {
                     session: None,
                     native: None,
                     job: None,
-                    claude: None,
+                    locator: None,
+                    agent_home: None,
+                    checkout: None,
                     observed_input: None,
                     provider: HostProvider::Codex,
                     created_at_ms: 0,
@@ -103,13 +109,11 @@ impl LaunchStore for Store {
         unreachable!()
     }
 
-    fn record_claude_locator(
+    fn record_locator(
         &self,
         _: Actor,
         _: DeliveryId,
-        _: AbsolutePath,
-        _: String,
-        _: Option<String>,
+        _: LaunchLocator,
     ) -> BoxFuture<'_, Result<(), Error>> {
         unreachable!()
     }
@@ -212,7 +216,7 @@ impl LaunchStore for Store {
     }
 }
 
-/// A host whose every launch takes `TAKES` and counts how many run at once.
+/// An agent whose every launch takes `TAKES` and counts how many run at once.
 #[derive(Default)]
 struct Host {
     running: AtomicUsize,
@@ -228,6 +232,14 @@ impl AgentLauncher for Host {
         unreachable!()
     }
 
+    fn skill_prompt(&self, _: &str, _: Option<&str>) -> String {
+        unreachable!()
+    }
+
+    fn check_launch(&self, _: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
+        unreachable!()
+    }
+
     fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
         Box::pin(async move {
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
@@ -239,7 +251,35 @@ impl AgentLauncher for Host {
     }
 }
 
-impl NativeLauncher for Host {}
+impl AgentProvider for Host {
+    fn descriptor(&self) -> &'static AgentDescriptor {
+        unreachable!()
+    }
+
+    fn present(&self) -> bool {
+        true
+    }
+
+    fn has_program(&self) -> bool {
+        true
+    }
+
+    fn sessions(&self) -> &dyn AgentSessions {
+        unreachable!()
+    }
+
+    fn launcher(&self) -> &dyn AgentLauncher {
+        self
+    }
+
+    fn questions(&self) -> &dyn AgentQuestions {
+        unreachable!()
+    }
+
+    fn interrupts(&self) -> &dyn AgentInterrupts {
+        unreachable!()
+    }
+}
 
 /// The time now in Unix milliseconds, as the store saves when a launch entered the line.
 fn now_ms() -> i64 {

@@ -12,19 +12,19 @@ use reviewq_protocol::ids::ReviewId;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_utils::fs::AbsolutePath;
 
+use super::State;
 use super::queue::{Blocked, WaitCause};
 use super::receipts::{path, project_invocation};
-use super::{NativeModels, State};
 use crate::access::GITLAB;
 use crate::actor::Actor;
 use crate::error::ProblemKind;
 use crate::events::Snapshot;
-use crate::providers::agents::provider::{Model, SkillOption};
+use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
 use crate::reports::reminder::append_rule;
 use crate::sessions::identity::HostProvider;
+use crate::settings::NativeSkill;
 use crate::settings::workspace::CheckoutBinding;
-use crate::settings::{NativeSkill, NativeSkills};
 use crate::{Core, Error};
 
 #[derive(Clone)]
@@ -73,18 +73,14 @@ pub struct LaunchInput {
 }
 
 impl LaunchInput {
-    /// The text the lead receives: the invocation, the user's context, the MR to review and,
-    /// last, ReviewQ's rule for filing.
-    pub fn prompt(&self) -> String {
+    /// The text the lead receives: the invocation, a skill's in the words of `launcher`, the
+    /// agent's, the user's context, the MR to review and, last, ReviewQ's rule for filing.
+    pub fn prompt(&self, launcher: &dyn AgentLauncher) -> String {
         let mut text = match &self.invocation {
             Invocation::Custom { prompt } => prompt.clone(),
-            Invocation::Skill { skill, args } => match self.provider {
-                HostProvider::Codex => args.clone().unwrap_or_default(),
-                HostProvider::Claude => match args {
-                    Some(args) => format!("/{} {}", skill.name, args),
-                    None => format!("/{}", skill.name),
-                },
-            },
+            Invocation::Skill { skill, args } => {
+                launcher.skill_prompt(&skill.name, args.as_deref())
+            }
         };
         if let Some(context) = &self.context {
             if !text.is_empty() {
@@ -185,8 +181,6 @@ impl<T> On<T> for Result<T, Error> {
 pub(super) struct Preparer {
     core: Core,
     source: Arc<crate::settings::State>,
-    models: NativeModels,
-    skills: NativeSkills,
 }
 
 impl Preparer {
@@ -194,19 +188,12 @@ impl Preparer {
         Self {
             core: core.clone(),
             source: state.source.clone(),
-            models: NativeModels {
-                codex: state.models.codex.clone(),
-                claude: state.models.claude.clone(),
-            },
-            skills: NativeSkills {
-                codex: state.skills.codex.clone(),
-                claude: state.skills.claude.clone(),
-            },
         }
     }
 
     /// Reads what the launch of `review` on `provider` needs. With no GitLab token saved it
-    /// is `NotConnected`, which no wait changes.
+    /// is `NotConnected`, and with an agent without its program `PreconditionFailed`, which
+    /// no wait changes.
     pub(super) async fn load(
         &self,
         actor: Actor,
@@ -247,8 +234,18 @@ impl Preparer {
             origin: identity.origin().clone(),
             project_id: identity.project_id(),
         };
-        let models = self.models.reader(provider).on(host)?;
-        let skills = self.skills.reader(provider).on(host)?;
+        let agent = &self
+            .core
+            .providers()
+            .on(host)?
+            .agents()
+            .get(provider)
+            .on(host)?
+            .provider;
+        if !agent.has_program() {
+            return Err(Error::PreconditionFailed).on(host);
+        }
+        let launcher = agent.launcher();
         // The checkout is read with Git, ReviewQ's own work, and its remote checked against
         // GitLab.
         reader
@@ -263,8 +260,8 @@ impl Preparer {
             })?;
         let (source, models, skills) = tokio::try_join!(
             async { reader.review(identity.clone()).await.on(WaitCause::GitLab) },
-            async { models.models(checkout.root.clone()).await.on(host) },
-            async { skills.skills(checkout.root.clone()).await.on(host) },
+            async { launcher.models(checkout.root.clone()).await.on(host) },
+            async { launcher.skills(checkout.root.clone()).await.on(host) },
         )?;
         if source.identity != identity {
             return Err(Error::Conflict).on(WaitCause::GitLab);
@@ -346,8 +343,11 @@ pub fn selection(
     })
 }
 
-pub(super) fn preview(input: LaunchInput) -> Result<dto::Preview, Error> {
-    let prompt = input.prompt();
+pub(super) fn preview(
+    input: LaunchInput,
+    launcher: &dyn AgentLauncher,
+) -> Result<dto::Preview, Error> {
+    let prompt = input.prompt(launcher);
     let invocation = project_invocation(input.invocation)?;
     Ok(dto::Preview {
         review_id: input.review.clone(),

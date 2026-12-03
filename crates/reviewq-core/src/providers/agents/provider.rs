@@ -11,7 +11,9 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::Result;
-use crate::launch::{LaunchInput, LaunchProgress, NativeLaunchResult};
+use crate::launch::{
+    LaunchCheck, LaunchCheckResult, LaunchInput, LaunchProgress, NativeLaunchResult,
+};
 use crate::notifications::NativeOccurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::{AgentBinding, AgentIdentity};
@@ -102,12 +104,18 @@ pub trait AgentLauncher: Send + Sync {
     /// The skills the agent offers in `checkout`.
     fn skills(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<SkillOption>>>;
 
+    /// The prompt that runs `skill`, with `args` when the person gave any.
+    fn skill_prompt(&self, skill: &str, args: Option<&str>) -> String;
+
     /// Starts a session, checking `progress` at each step that cannot be undone.
     fn launch(
         &self,
         input: LaunchInput,
         progress: LaunchProgress,
     ) -> BoxFuture<'_, NativeLaunchResult>;
+
+    /// What the agent's own record shows of an attempt whose outcome ReviewQ does not know.
+    fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult>>;
 }
 
 /// The questions a session asks, and answering them.

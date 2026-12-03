@@ -4,15 +4,14 @@
 use std::sync::Arc;
 
 use reviewq_protocol::ids::DeliveryId;
-use reviewq_utils::fs::AbsolutePath;
 
-use super::attempts::{LaunchReceipt, ObservedLaunchSettings};
+use super::LaunchInput;
+use super::attempts::{LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 use super::queue::LaunchStore;
-use super::{LaunchInput, NativeLauncher};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::providers::agents::provider::SessionProof;
+use crate::providers::agents::provider::{AgentProvider, SessionProof};
 use crate::retry::until_recorded;
 use crate::sessions::ObservedInput;
 use crate::sessions::identity::LeadTarget;
@@ -51,14 +50,12 @@ impl LaunchProgress {
             .await
     }
 
-    pub async fn record_claude_locator(
-        &self,
-        profile: AbsolutePath,
-        name: String,
-        job: Option<String>,
-    ) -> Result<(), Error> {
+    /// Saves the agent's private `locator` of the pending attempt. Without a `job` key, the
+    /// save made just before the agent starts anything, it also checks the attempt as `check`
+    /// does, in the same transaction.
+    pub async fn record_locator(&self, locator: LaunchLocator) -> Result<(), Error> {
         self.store
-            .record_claude_locator(self.actor.clone(), self.id.clone(), profile, name, job)
+            .record_locator(self.actor.clone(), self.id.clone(), locator)
             .await
     }
 
@@ -92,16 +89,6 @@ pub enum NativeLaunchResult {
     NeverStarted,
 }
 
-/// What the host's own record shows of an attempt whose outcome ReviewQ does not know.
-pub enum LaunchReadback<T> {
-    /// The review started, as `T` shows.
-    Started(T),
-    /// The conversation shows the review never started in it.
-    NeverStarted,
-    /// The host cannot tell now.
-    Unknown,
-}
-
 /// How a launch in line ended.
 #[derive(Clone)]
 pub enum LaunchStart {
@@ -111,12 +98,12 @@ pub enum LaunchStart {
     Finished(Snapshot<LaunchReceipt>),
 }
 
-/// Starts the attempt `id` on `host` and records how it ended. The record is made by
+/// Starts the attempt `id` on `agent` and records how it ended. The record is made by
 /// `until_recorded`, so neither a caller that stops waiting nor a busy store can leave the
 /// attempt pending while the service runs.
 pub(super) async fn run_launch(
     store: Arc<dyn LaunchStore>,
-    host: Arc<dyn NativeLauncher>,
+    agent: Arc<dyn AgentProvider>,
     actor: Actor,
     id: DeliveryId,
     created_at_ms: i64,
@@ -128,7 +115,7 @@ pub(super) async fn run_launch(
         id: id.clone(),
         created_at_ms,
     };
-    let result = host.launch(input, progress).await;
+    let result = agent.launcher().launch(input, progress).await;
     let recorded = until_recorded(move || {
         let store = store.clone();
         let id = id.clone();

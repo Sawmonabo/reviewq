@@ -4,7 +4,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    Invocation, LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult, NativeLauncher,
+    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchProgress, NativeLaunchResult,
     ObservedLaunchSettings,
 };
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SkillOption};
@@ -70,6 +70,11 @@ impl AgentLauncher for Codex {
         self.list_skills(checkout)
     }
 
+    /// Codex runs the skill named beside the prompt, so the prompt is the arguments alone.
+    fn skill_prompt(&self, _skill: &str, args: Option<&str>) -> String {
+        args.unwrap_or_default().to_owned()
+    }
+
     fn launch(
         &self,
         input: LaunchInput,
@@ -77,22 +82,21 @@ impl AgentLauncher for Codex {
     ) -> BoxFuture<'_, NativeLaunchResult> {
         Box::pin(self.start_review(input, progress))
     }
-}
 
-impl NativeLauncher for Codex {
-    fn reconcile(
-        &self,
-        target: LeadTarget,
-        id: DeliveryId,
-    ) -> BoxFuture<'_, Result<LaunchReadback<ObservedInput>, Error>> {
+    /// What the lead's conversation shows of the attempt: its first turn, or no turn at all.
+    /// A check that names no lead cannot tell.
+    fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
         Box::pin(async move {
-            if let Some(input) = self.launch_input(target.clone(), id).await? {
-                return Ok(LaunchReadback::Started(input));
+            let Some(target) = check.target else {
+                return Ok(LaunchCheckResult::Unknown);
+            };
+            if let Some(input) = self.launch_input(target.clone(), check.delivery).await? {
+                return Ok(LaunchCheckResult::TurnStarted(input));
             }
             Ok(if self.never_turned(&target).await {
-                LaunchReadback::NeverStarted
+                LaunchCheckResult::NoTurn
             } else {
-                LaunchReadback::Unknown
+                LaunchCheckResult::Unknown
             })
         })
     }
@@ -192,7 +196,7 @@ impl Codex {
             return NativeLaunchResult::NeverStarted;
         }
         let delivery = progress.id();
-        let mut items = vec![json!({"type":"text","text":input.prompt(),"text_elements":[]})];
+        let mut items = vec![json!({"type":"text","text":input.prompt(self),"text_elements":[]})];
         if let Invocation::Skill { skill, .. } = &input.invocation {
             items.push(json!({"type":"skill","name":skill.name,"path":skill.path.as_path()}));
         }

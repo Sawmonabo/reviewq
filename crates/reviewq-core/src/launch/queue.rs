@@ -16,18 +16,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LAUNCH_WAIT;
 use reviewq_protocol::ids::{DeliveryId, ReviewId, SubmissionId};
-use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 
 use self::pending::{LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
-use super::attempts::{LaunchClaim, LaunchReceipt, ObservedLaunchSettings};
+use super::LaunchInput;
+use super::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 use super::circuit_breaker::CircuitBreakers;
 use super::progress::{LaunchStart, NativeLaunchResult};
-use super::{LaunchInput, NativeLauncher};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
-use crate::providers::agents::provider::SessionProof;
+use crate::providers::agents::provider::{AgentProvider, SessionProof};
 use crate::sessions::ObservedInput;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 
@@ -88,16 +87,14 @@ pub(super) trait LaunchStore: Send + Sync {
 
     fn check_launch(&self, actor: Actor, id: DeliveryId) -> BoxFuture<'_, Result<(), Error>>;
 
-    /// Saves the private locator of the pending Claude attempt `id`. Without `job`, the save
-    /// made just before the spawn, it also checks the attempt as `check_launch` does, in the
-    /// same transaction, so the spawn that follows never rests on an older check.
-    fn record_claude_locator(
+    /// Saves the agent's private locator of the pending attempt `id`. Without a `job` key, the
+    /// save made just before the spawn, it also checks the attempt as `check_launch` does, in
+    /// the same transaction, so the spawn that follows never rests on an older check.
+    fn record_locator(
         &self,
         actor: Actor,
         id: DeliveryId,
-        profile: AbsolutePath,
-        name: String,
-        job: Option<String>,
+        locator: LaunchLocator,
     ) -> BoxFuture<'_, Result<(), Error>>;
 
     fn record_launch_native(
@@ -330,7 +327,7 @@ impl LaunchQueue {
     }
 
     /// Saves the launch `request` of `actor` in the store's line, puts the launch that
-    /// `prepare` makes in line, and runs it on `host`, whose kind is `provider`, to a recorded
+    /// `prepare` makes in line, and runs it on `agent`, whose ID is `provider`, to a recorded
     /// end, in a task of its own: it waits for a slot, in the order launches entered, for up
     /// to a day. Only with the slot is it prepared and claimed, so it is checked against the
     /// MR as it is when it runs and its creation time is when it began to run. A caller that
@@ -342,7 +339,7 @@ impl LaunchQueue {
     pub(super) async fn enter<F>(
         &self,
         store: Arc<dyn LaunchStore>,
-        host: Arc<dyn NativeLauncher>,
+        agent: Arc<dyn AgentProvider>,
         provider: HostProvider,
         actor: Actor,
         request: LaunchRequest,
@@ -356,7 +353,7 @@ impl LaunchQueue {
         let line = self.clone();
         let launch = retry::Launch {
             store,
-            host,
+            agent,
             provider,
             actor,
             request,

@@ -15,7 +15,7 @@ use rusqlite::{Connection, Row, params};
 
 use super::Invocation;
 use super::attempts::{
-    ClaudeLaunchLocator, LaunchReceipt, StoredClaudeLocator, StoredInvocation, StoredSelection,
+    LaunchLocator, LaunchReceipt, LocatorKeys, StoredInvocation, StoredSelection,
 };
 use super::queue::WaitCause;
 use crate::Error;
@@ -29,7 +29,7 @@ use crate::settings::NativeSkill;
 const RECEIPT: &str = "review_id, submission_id, state, run_id,
      (SELECT r.lead_session_key FROM runs r WHERE r.run_id=launch_attempts.run_id),
      agent_id, created_at_ms, updated_at_ms, id, provider, agent_job_id, agent_turn_id,
-     agent_input_id, agent_home, checkout, agent_locator";
+     agent_input_id, agent_home, checkout, agent_locator, needs_turn";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaunchDetails {
@@ -326,33 +326,35 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
     let provider: HostProvider = parsed(row, 9)?;
     let native: Option<AgentSessionId> = optional(5)?.map(|value| parse(&value)).transpose()?;
     let job = optional(10)?;
-    let claude = if provider == HostProvider::Claude {
-        let encoded: Option<String> = row.get("agent_locator")?;
-        let stored: Option<StoredClaudeLocator> = encoded
-            .as_deref()
-            .map(serde_json::from_str)
+    // Only an attempt its job confirms carries a locator, and only its check reads the home
+    // folder and the checkout.
+    let (locator, agent_home, checkout) = if row.get("needs_turn")? {
+        (None, None, None)
+    } else {
+        let locator = row
+            .get::<_, Option<String>>("agent_locator")?
+            .map(LaunchLocator);
+        let stored: Option<LocatorKeys> = locator
+            .as_ref()
+            .map(|locator| serde_json::from_str(&locator.0))
             .transpose()
             .map_err(|_| Error::Internal)?;
-        let profile: Option<Vec<u8>> = row.get("agent_home")?;
-        let (profile, name, acknowledged) = match stored {
-            Some(stored) => (Some(stored.agent_home), Some(stored.name), stored.job),
-            None => (profile, None, None),
+        let home = match stored {
+            Some(stored) => Some((stored.agent_home, stored.job)),
+            None => row
+                .get::<_, Option<Vec<u8>>>("agent_home")?
+                .map(|home| (home, None)),
         };
-        profile
-            .map(|profile| {
-                Ok::<_, Error>(ClaudeLaunchLocator {
-                    profile: stored_path(profile)?,
-                    checkout: stored_path(row.get("checkout")?)?,
-                    name,
-                    native: native.clone(),
-                    job: job.clone().or(acknowledged),
-                })
-            })
-            .transpose()?
-    } else {
-        None
+        match home {
+            Some((home, acknowledged)) => (
+                locator,
+                Some((stored_path(home)?, acknowledged)),
+                Some(stored_path(row.get("checkout")?)?),
+            ),
+            None => (locator, None, None),
+        }
     };
-    let job = job.or_else(|| claude.as_ref().and_then(|locator| locator.job.clone()));
+    let (agent_home, acknowledged) = agent_home.unzip();
     Ok(LaunchReceipt {
         id: parse(text(row, 8)?)?,
         review: parse(text(row, 0)?)?,
@@ -368,8 +370,10 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
         session: optional(4)?.map(|value| parse(&value)).transpose()?,
         native,
         provider,
-        job,
-        claude,
+        job: job.or(acknowledged.flatten()),
+        locator,
+        agent_home,
+        checkout,
         observed_input: match (optional(11)?, optional(12)?) {
             (Some(turn), Some(entry)) => Some(ObservedInput {
                 turn_id: parse(&turn)?,

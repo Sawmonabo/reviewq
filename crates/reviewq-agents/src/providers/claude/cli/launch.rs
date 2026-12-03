@@ -1,17 +1,20 @@
+use std::os::unix::ffi::OsStrExt;
 use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    ClaudeLaunchLocator, Invocation, LaunchInput, LaunchProgress, NativeLaunchResult,
-    NativeLauncher,
+    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchLocator, LaunchProgress,
+    NativeLaunchResult,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::settings::read_checkout;
+use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
 use super::Cli;
@@ -23,6 +26,48 @@ const ACK_LIMIT: u64 = 32 * 1024;
 /// The first word of the line Claude Code prints when it starts a background job.
 const BACKGROUNDED: &str = "backgrounded";
 
+/// Claude Code's launch locator as it is saved: the home folder's path bytes, the job's name,
+/// and the job the CLI acknowledged, once it did.
+#[derive(Deserialize, Serialize)]
+struct SavedLocator {
+    agent_home: Vec<u8>,
+    name: String,
+    job: Option<String>,
+}
+
+/// Where a launched job is looked for: the saved locator, with the attempt's checkout and the
+/// session seen running it.
+struct JobLocator {
+    profile: AbsolutePath,
+    checkout: AbsolutePath,
+    name: Option<String>,
+    native: Option<AgentSessionId>,
+    job: Option<String>,
+}
+
+impl JobLocator {
+    /// The locator of the attempt `check` names: its saved name beside the attempt's columns.
+    /// `None` without a home folder or checkout, as no job can be told apart then.
+    fn of(check: LaunchCheck) -> Result<Option<Self>, Error> {
+        let (Some(profile), Some(checkout)) = (check.agent_home, check.checkout) else {
+            return Ok(None);
+        };
+        let name = check
+            .locator
+            .map(|locator| serde_json::from_str::<SavedLocator>(&locator.0))
+            .transpose()
+            .map_err(|_| Error::Internal)?
+            .map(|saved| saved.name);
+        Ok(Some(Self {
+            profile,
+            checkout,
+            name,
+            native: check.agent_id,
+            job: check.agent_job_id,
+        }))
+    }
+}
+
 impl AgentLauncher for Cli {
     fn models(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<Model>, Error>> {
         self.list_models(checkout)
@@ -30,6 +75,14 @@ impl AgentLauncher for Cli {
 
     fn skills(&self, checkout: AbsolutePath) -> BoxFuture<'_, Result<Vec<SkillOption>, Error>> {
         self.list_skills(checkout)
+    }
+
+    /// The skill's slash command, followed by the arguments when there are any.
+    fn skill_prompt(&self, skill: &str, args: Option<&str>) -> String {
+        match args {
+            Some(args) => format!("/{skill} {args}"),
+            None => format!("/{skill}"),
+        }
     }
 
     fn launch(
@@ -61,15 +114,16 @@ impl AgentLauncher for Cli {
             if let Some(effort) = &input.effort {
                 command.args(["--effort", effort]);
             }
-            command.arg("--").arg(input.prompt());
+            command.arg("--").arg(input.prompt(self));
 
             // The locator is the last thing saved before the spawn, and only for a pending
             // attempt that is still current when it is written, so an attempt without one
             // never started a job, and the spawn follows a check made just before it.
-            if let Err(error) = progress
-                .record_claude_locator(self.home.clone(), name.clone(), None)
-                .await
-            {
+            let saved = match self.saved_locator(&name, None) {
+                Ok(saved) => saved,
+                Err(error) => return unstarted(error),
+            };
+            if let Err(error) = progress.record_locator(saved).await {
                 return unstarted(error);
             }
             let Ok(mut child) = command.spawn() else {
@@ -92,20 +146,20 @@ impl AgentLauncher for Cli {
             };
             drop(child);
             let acknowledged = acknowledgement.as_deref().and_then(acknowledged_job);
-            let locator = ClaudeLaunchLocator {
+            let locator = JobLocator {
                 profile: self.home.clone(),
                 checkout: input.checkout.root,
                 native: None,
                 name: Some(name.clone()),
                 job: acknowledged.map(str::to_owned),
             };
-            if acknowledged.is_some()
-                && progress
-                    .record_claude_locator(self.home.clone(), name, locator.job.clone())
-                    .await
-                    .is_err()
-            {
-                return NativeLaunchResult::Uncertain;
+            if let Some(job) = acknowledged {
+                let Ok(saved) = self.saved_locator(&name, Some(job)) else {
+                    return NativeLaunchResult::Uncertain;
+                };
+                if progress.record_locator(saved).await.is_err() {
+                    return NativeLaunchResult::Uncertain;
+                }
             }
             let mut observed_job = None;
             for delay in [0, 150, 300, 600] {
@@ -141,22 +195,44 @@ impl AgentLauncher for Cli {
             }
         })
     }
-}
 
-impl NativeLauncher for Cli {
-    fn reconcile_job(
-        &self,
-        locator: ClaudeLaunchLocator,
-        created_at_ms: i64,
-    ) -> BoxFuture<'_, Result<Option<(SessionProof, String)>, Error>> {
-        Box::pin(async move { self.observe_launch_job(&locator, created_at_ms).await })
+    /// The job the attempt started, when Claude Code lists it; a check without a home folder
+    /// cannot tell.
+    fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
+        Box::pin(async move {
+            let created_at_ms = check.created_at_ms;
+            let Some(locator) = JobLocator::of(check)? else {
+                return Ok(LaunchCheckResult::Unknown);
+            };
+            Ok(
+                match self.observe_launch_job(&locator, created_at_ms).await? {
+                    Some((proof, job)) => LaunchCheckResult::JobFound {
+                        proof: Box::new(proof),
+                        job,
+                    },
+                    None => LaunchCheckResult::Unknown,
+                },
+            )
+        })
     }
 }
 
 impl Cli {
+    /// The locator saved before the spawn, without `job`, and again once the CLI acknowledged
+    /// the job.
+    fn saved_locator(&self, name: &str, job: Option<&str>) -> Result<LaunchLocator, Error> {
+        serde_json::to_string(&SavedLocator {
+            agent_home: self.home.as_path().as_os_str().as_bytes().to_vec(),
+            name: name.to_owned(),
+            job: job.map(str::to_owned),
+        })
+        .map(LaunchLocator)
+        .map_err(|_| Error::Internal)
+    }
+
     async fn observe_launch_job(
         &self,
-        locator: &ClaudeLaunchLocator,
+        locator: &JobLocator,
         attempt_started_at_ms: i64,
     ) -> Result<Option<(SessionProof, String)>, Error> {
         if locator.profile != self.home {

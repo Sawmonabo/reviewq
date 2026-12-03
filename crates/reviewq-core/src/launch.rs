@@ -4,11 +4,10 @@
 
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch as dto;
 use reviewq_protocol::api::sessions::HostProviderDto;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{DeliveryId, GitSha, ReviewId, SubmissionId};
+use reviewq_protocol::ids::{GitSha, ReviewId, SubmissionId};
 use reviewq_protocol::tools::managing::StartReview;
 use reviewq_store::Schema;
 use serde::de::DeserializeOwned;
@@ -18,18 +17,16 @@ use tokio::sync::watch;
 use self::queue::LaunchStore;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::providers::agents::provider::{AgentLauncher, SessionProof};
-use crate::sessions::ObservedInput;
-use crate::sessions::identity::{HostProvider, LeadTarget};
-use crate::settings::NativeSkills;
+use crate::sessions::identity::HostProvider;
 use crate::{Core, Error};
 
-pub use attempts::{ClaudeLaunchLocator, LaunchReceipt, ObservedLaunchSettings};
+pub use attempts::{LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 pub(crate) use attempts::{interrupt_job, pending_launches};
+pub use check::{LaunchCheck, LaunchCheckResult};
 pub use prepare::{
     Invocation, InvocationDraft, LaunchInput, LaunchPreparation, LaunchSelection, selection,
 };
-pub use progress::{LaunchProgress, LaunchReadback, NativeLaunchResult};
+pub use progress::{LaunchProgress, NativeLaunchResult};
 pub use queue::{Entered, InLine, LaunchQueueState, WaitCause};
 pub use receipts::{
     LaunchDetails, RequestEvidence, RequestInput, RequestInputSlot, project_receipt,
@@ -49,74 +46,14 @@ mod receipts;
 /// recorded, kept read-only.
 pub(crate) const SCHEMA: Schema = Schema::new("launch", &[include_str!("launch/tables.sql")]);
 
-/// The model readers this installation has, one per agent.
-#[derive(Default)]
-pub struct NativeModels {
-    pub codex: Option<Arc<dyn AgentLauncher>>,
-    pub claude: Option<Arc<dyn AgentLauncher>>,
-}
-
-impl NativeModels {
-    /// The model reader of `provider`: `PreconditionFailed` when this installation has none
-    /// set up, which no retry changes.
-    pub fn reader(&self, provider: HostProvider) -> Result<&dyn AgentLauncher, Error> {
-        match provider {
-            HostProvider::Codex => self.codex.as_deref(),
-            HostProvider::Claude => self.claude.as_deref(),
-        }
-        .ok_or(Error::PreconditionFailed)
-    }
-}
-
-pub trait NativeLauncher: AgentLauncher {
-    /// What the conversation `target` shows of the launch attempt `id`.
-    fn reconcile(
-        &self,
-        _target: LeadTarget,
-        _id: DeliveryId,
-    ) -> BoxFuture<'_, Result<LaunchReadback<ObservedInput>, Error>> {
-        Box::pin(async { Ok(LaunchReadback::Unknown) })
-    }
-
-    fn reconcile_job(
-        &self,
-        _locator: ClaudeLaunchLocator,
-        _created_at_ms: i64,
-    ) -> BoxFuture<'_, Result<Option<(SessionProof, String)>, Error>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
-/// The launchers this installation has, one per agent.
-#[derive(Default)]
-pub struct NativeLaunchers {
-    pub codex: Option<Arc<dyn NativeLauncher>>,
-    pub claude: Option<Arc<dyn NativeLauncher>>,
-}
-
-impl NativeLaunchers {
-    /// The launcher of `provider`: `PreconditionFailed` when this installation has none set
-    /// up, which no retry changes.
-    pub fn select(&self, provider: HostProvider) -> Result<Arc<dyn NativeLauncher>, Error> {
-        match provider {
-            HostProvider::Codex => self.codex.clone(),
-            HostProvider::Claude => self.claude.clone(),
-        }
-        .ok_or(Error::PreconditionFailed)
-    }
-}
-
 /// What launching holds between calls: the line of launches, the first "never started" read
-/// of each uncertain launch, and what a launch reads from and starts on. The service holds
-/// one.
+/// of each uncertain launch, and the connections a launch reads from. The service holds one;
+/// each launch asks the agent registry for its agent.
 pub struct State {
     /// The launches waiting for, or holding, a slot.
     queue: queue::LaunchQueue,
     /// The first "never started" read of each uncertain launch, for the two-read rule.
     never_started: check::NeverStartedReads,
-    launchers: NativeLaunchers,
-    models: NativeModels,
-    skills: NativeSkills,
     source: Arc<crate::settings::State>,
     sends_allowed: bool,
 }
@@ -128,18 +65,12 @@ impl State {
     pub fn new(
         launches_allowed: bool,
         stopping: watch::Receiver<bool>,
-        launchers: NativeLaunchers,
-        models: NativeModels,
-        skills: NativeSkills,
         source: Arc<crate::settings::State>,
         sends_allowed: bool,
     ) -> Self {
         Self {
             queue: queue::LaunchQueue::new(launches_allowed, stopping),
             never_started: check::NeverStartedReads::default(),
-            launchers,
-            models,
-            skills,
             source,
             sends_allowed,
         }
@@ -236,8 +167,14 @@ impl Launch<'_> {
         )
         .await?;
         let input = prepared.value.select(selection)?;
+        let agent = &self
+            .core
+            .providers()?
+            .agents()
+            .get(input.provider)?
+            .provider;
         Ok(Snapshot {
-            value: prepare::preview(input)?,
+            value: prepare::preview(input, agent.launcher())?,
             cursor: prepared.cursor,
         })
     }
@@ -608,7 +545,12 @@ async fn execute(
     if !state.sends_allowed {
         return Err(Error::Forbidden);
     }
-    let host = state.launchers.select(provider)?;
+    let agent = core.providers()?.agents().get(provider)?.provider.clone();
+    // An agent without its program is refused before anything is saved, which no retry
+    // changes.
+    if !agent.has_program() {
+        return Err(Error::PreconditionFailed);
+    }
     let preparer = Arc::new(prepare::Preparer::new(core, state));
     let (reader, lined) = (actor.clone(), review.clone());
     // Prepared afresh for each try the line makes, so a later one checks the MR as it is then.
@@ -643,7 +585,7 @@ async fn execute(
         .queue
         .enter(
             Arc::new(core.clone()),
-            host,
+            agent,
             provider,
             actor,
             request,

@@ -1,23 +1,61 @@
-//! Checking an uncertain launch against what its host's own record shows, and when a
+//! Checking an uncertain launch against what its agent's own record shows, and when a
 //! conversation that shows no turn proves it never started.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use reviewq_protocol::api::launch::LaunchState;
-use reviewq_protocol::ids::DeliveryId;
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId};
 use reviewq_protocol::tools::deadlines::LONG;
+use reviewq_utils::fs::AbsolutePath;
 use tokio::time::Instant;
 
-use super::attempts::LaunchReceipt;
-use super::progress::{LaunchReadback, NativeLaunchResult};
+use super::State;
+use super::attempts::{LaunchLocator, LaunchReceipt};
+use super::progress::NativeLaunchResult;
 use super::queue::LaunchStore;
-use super::{NativeLauncher, State};
 use crate::actor::Actor;
 use crate::events::Snapshot;
+use crate::providers::agents::capabilities::LaunchConfirmation;
+use crate::providers::agents::provider::{AgentLauncher, SessionProof};
 use crate::sessions::ObservedInput;
-use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::sessions::identity::LeadTarget;
 use crate::{Core, Error};
+
+/// What an agent is asked about an attempt whose outcome ReviewQ does not know: the attempt,
+/// the lead it registered when it registered one, the locator the agent recorded, and the
+/// attempt's own columns, which an agent reads when its locator lacks them.
+#[derive(Clone)]
+pub struct LaunchCheck {
+    pub delivery: DeliveryId,
+    /// When the attempt was admitted, in Unix milliseconds.
+    pub created_at_ms: i64,
+    /// The run's lead the attempt registered, for a check by the lead's turn.
+    pub target: Option<LeadTarget>,
+    pub locator: Option<LaunchLocator>,
+    /// The attempt's checkout, for a check by job.
+    pub checkout: Option<AbsolutePath>,
+    pub agent_id: Option<AgentSessionId>,
+    /// The job the agent was seen running, or else the job it acknowledged.
+    pub agent_job_id: Option<String>,
+    /// The home folder the attempt started in: the locator's, else the recorded session's.
+    pub agent_home: Option<AbsolutePath>,
+}
+
+/// What the agent's own record shows of an uncertain attempt.
+pub enum LaunchCheckResult {
+    /// The job the agent started for the attempt, with the session it runs.
+    JobFound {
+        proof: Box<SessionProof>,
+        job: String,
+    },
+    /// The attempt's first turn started in the lead's conversation, as this input.
+    TurnStarted(ObservedInput),
+    /// The lead's conversation holds no turn at all.
+    NoTurn,
+    /// The agent cannot tell now.
+    Unknown,
+}
 
 /// When each uncertain attempt's conversation was first read as never started, on the
 /// process's monotonic clock. A first turn written just before the attempt became uncertain
@@ -31,45 +69,47 @@ pub(super) struct NeverStartedReads(Mutex<HashMap<DeliveryId, Instant>>);
 impl NeverStartedReads {
     const LIMIT: usize = 1024;
 
-    /// What the conversation `target` proves of the uncertain attempt `id`, read by `host`:
-    /// `NeverStarted` only for a read made `LONG` or more after an earlier read that
+    /// What the lead's conversation proves of the uncertain attempt `check` names, read by
+    /// `launcher`: `NoTurn` only for a read made `LONG` or more after an earlier read that
     /// also showed it; until then `Unknown`. A read that shows the turn forgets the earlier
     /// note, so a turn seen in between always confirms the launch.
     pub(super) async fn read(
         &self,
-        host: &dyn NativeLauncher,
-        target: LeadTarget,
-        id: DeliveryId,
-    ) -> Result<LaunchReadback<ObservedInput>, Error> {
+        launcher: &dyn AgentLauncher,
+        check: LaunchCheck,
+    ) -> Result<LaunchCheckResult, Error> {
+        let id = check.delivery.clone();
         // The wait is measured from the end of the first read to the start of this one, so a
         // slow read never shortens it.
         let started = Instant::now();
-        let readback = host.reconcile(target, id.clone()).await;
+        let readback = launcher.check_launch(check).await;
         let mut first = self.0.lock().map_err(|_| Error::Internal)?;
         Ok(match readback? {
-            LaunchReadback::NeverStarted => {
+            LaunchCheckResult::NoTurn => {
                 if first.len() >= Self::LIMIT && !first.contains_key(&id) {
                     first.clear();
                 }
                 let since = *first.entry(id.clone()).or_insert_with(Instant::now);
                 if started.duration_since(since) >= LONG {
                     first.remove(&id);
-                    LaunchReadback::NeverStarted
+                    LaunchCheckResult::NoTurn
                 } else {
-                    LaunchReadback::Unknown
+                    LaunchCheckResult::Unknown
                 }
             }
-            LaunchReadback::Started(input) => {
+            LaunchCheckResult::TurnStarted(input) => {
                 first.remove(&id);
-                LaunchReadback::Started(input)
+                LaunchCheckResult::TurnStarted(input)
             }
-            LaunchReadback::Unknown => LaunchReadback::Unknown,
+            LaunchCheckResult::JobFound { .. } | LaunchCheckResult::Unknown => {
+                LaunchCheckResult::Unknown
+            }
         })
     }
 }
 
-/// The saved attempt `receipt`, with what the host can prove of an uncertain one recorded. A
-/// store or host that cannot answer now leaves the attempt as it was saved, so a reply about
+/// The saved attempt `receipt`, with what the agent can prove of an uncertain one recorded. A
+/// store or agent that cannot answer now leaves the attempt as it was saved, so a reply about
 /// a saved attempt is never an error, and `busy` from a start always means nothing was saved.
 pub(super) async fn check_uncertain(
     core: &Core,
@@ -92,17 +132,20 @@ async fn prove(
     if value.state != LaunchState::Uncertain {
         return Ok(receipt);
     }
-    if value.provider == HostProvider::Claude {
-        let Some(locator) = value.claude.clone() else {
+    let agent = &core.providers()?.agents().get(value.provider)?.provider;
+    if agent.descriptor().capabilities.launch_confirmation == LaunchConfirmation::Job {
+        if value.agent_home.is_none() {
             return Ok(receipt);
-        };
-        let Ok(host) = state.launchers.select(value.provider) else {
+        }
+        if !agent.has_program() {
             return Ok(receipt);
-        };
+        }
         let Some(_slot) = state.queue.try_slot() else {
             return Ok(receipt);
         };
-        let Ok(Some((proof, job))) = host.reconcile_job(locator, value.created_at_ms).await else {
+        let Ok(LaunchCheckResult::JobFound { proof, job }) =
+            agent.launcher().check_launch(value.check(None)).await
+        else {
             return Ok(receipt);
         };
         return match core
@@ -110,7 +153,7 @@ async fn prove(
                 actor,
                 value.review.clone(),
                 value.submission.clone(),
-                proof,
+                *proof,
                 job,
             )
             .await
@@ -119,8 +162,9 @@ async fn prove(
             result => result,
         };
     }
-    // A Codex review's first turn is sent only once its run is registered, and the run is let
-    // go only when the attempt ends rejected, so an attempt without one never reached Codex.
+    // A review confirmed by its first turn has that turn sent only once its run is registered,
+    // and the run is let go only when the attempt ends rejected, so an attempt without one
+    // never reached the agent.
     if value.run.is_none() {
         return core
             .finish_launch(value.id.clone(), NativeLaunchResult::NeverStarted)
@@ -131,9 +175,9 @@ async fn prove(
             .finish_launch(value.id.clone(), NativeLaunchResult::Confirmed)
             .await;
     }
-    let Ok(host) = state.launchers.select(value.provider) else {
+    if !agent.has_program() {
         return Ok(receipt);
-    };
+    }
     let selected = core
         .sessions()
         .resolve_selection(actor.clone(), value.review.clone(), value.run.clone())
@@ -145,20 +189,19 @@ async fn prove(
     }) else {
         return Ok(receipt);
     };
-    let input = match state
-        .never_started
-        .read(host.as_ref(), target.clone(), value.id.clone())
-        .await
-    {
-        Ok(LaunchReadback::Started(input)) => input,
+    let check = value.check(Some(target.clone()));
+    let input = match state.never_started.read(agent.launcher(), check).await {
+        Ok(LaunchCheckResult::TurnStarted(input)) => input,
         // Two reads `LONG` apart showed the review never started, so the attempt ends
         // rejected and the review can be launched again. After the first, it stays uncertain.
-        Ok(LaunchReadback::NeverStarted) => {
+        Ok(LaunchCheckResult::NoTurn) => {
             return core
                 .finish_launch(value.id.clone(), NativeLaunchResult::NeverStarted)
                 .await;
         }
-        Ok(LaunchReadback::Unknown) | Err(_) => return Ok(receipt),
+        Ok(LaunchCheckResult::JobFound { .. } | LaunchCheckResult::Unknown) | Err(_) => {
+            return Ok(receipt);
+        }
     };
     let current = core
         .launch_receipt(
@@ -186,9 +229,9 @@ mod tests {
     use reviewq_protocol::ids::DeliveryId;
     use reviewq_utils::fs::AbsolutePath;
 
-    use super::NeverStartedReads;
+    use super::{LaunchCheck, LaunchCheckResult, NeverStartedReads};
     use crate::Error;
-    use crate::launch::{LaunchInput, LaunchProgress, LaunchReadback, NativeLaunchResult};
+    use crate::launch::{LaunchInput, LaunchProgress, NativeLaunchResult};
     use crate::providers::agents::identity::{AgentBinding, AgentIdentity, SessionTarget};
     use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
     use crate::sessions::ObservedInput;
@@ -208,36 +251,34 @@ mod tests {
             unreachable!()
         }
 
+        fn skill_prompt(&self, _: &str, _: Option<&str>) -> String {
+            unreachable!()
+        }
+
         fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
             unreachable!()
         }
-    }
 
-    impl crate::launch::NativeLauncher for Host {
-        fn reconcile(
-            &self,
-            _: LeadTarget,
-            _: DeliveryId,
-        ) -> BoxFuture<'_, Result<LaunchReadback<ObservedInput>, Error>> {
+        fn check_launch(&self, _: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
             let started = *self.started.lock().unwrap();
             Box::pin(async move {
                 Ok(if started {
-                    LaunchReadback::Started(ObservedInput {
+                    LaunchCheckResult::TurnStarted(ObservedInput {
                         turn_id: "turn".parse().unwrap(),
                         entry_id: "entry".parse().unwrap(),
                     })
                 } else {
-                    LaunchReadback::NeverStarted
+                    LaunchCheckResult::NoTurn
                 })
             })
         }
     }
 
-    fn label<T>(readback: LaunchReadback<T>) -> &'static str {
+    fn label(readback: LaunchCheckResult) -> &'static str {
         match readback {
-            LaunchReadback::Started(_) => "started",
-            LaunchReadback::NeverStarted => "never started",
-            LaunchReadback::Unknown => "unknown",
+            LaunchCheckResult::TurnStarted(_) => "started",
+            LaunchCheckResult::NoTurn => "never started",
+            LaunchCheckResult::JobFound { .. } | LaunchCheckResult::Unknown => "unknown",
         }
     }
 
@@ -267,10 +308,20 @@ mod tests {
         let host = Host {
             started: Mutex::new(false),
         };
+        let check = LaunchCheck {
+            delivery: id,
+            created_at_ms: 0,
+            target: Some(lead),
+            locator: None,
+            checkout: None,
+            agent_id: None,
+            agent_job_id: None,
+            agent_home: None,
+        };
         let reads = NeverStartedReads::default();
         let read = async |by: Duration| {
             tokio::time::advance(by).await;
-            label(reads.read(&host, lead.clone(), id.clone()).await.unwrap())
+            label(reads.read(&host, check.clone()).await.unwrap())
         };
         assert_eq!(read(Duration::ZERO).await, "unknown");
         assert_eq!(read(Duration::from_secs(54)).await, "unknown");

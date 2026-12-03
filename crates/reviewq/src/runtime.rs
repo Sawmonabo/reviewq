@@ -12,9 +12,8 @@ use reviewq_agents::providers::{
     AGENT_PROVIDERS, chosen_home, claude, codex, default_executable, transcript_format,
 };
 use reviewq_core::actor::Actor;
-use reviewq_core::launch::{NativeLauncher, NativeLaunchers, NativeModels};
 use reviewq_core::providers::Registries;
-use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentLauncher, AgentProvider};
+use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentProvider};
 use reviewq_core::providers::agents::registry::AgentRegistry;
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
@@ -23,7 +22,6 @@ use reviewq_core::providers::issue_trackers::registry::IssueTrackerRegistry;
 use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::sessions::{ClaudeCompanion, DELIVERY, NativeHost, deliver_one};
-use reviewq_core::settings::NativeSkills;
 use reviewq_core::transcripts::file::FileTranscripts;
 use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
@@ -245,18 +243,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(|(executable, home)| claude::cli::Cli::new(executable, home, claude_home_is_explicit))
         .transpose()?
         .map(Arc::new);
-    let skills = NativeSkills {
-        codex: codex.clone().map(|host| host as Arc<dyn AgentLauncher>),
-        claude: claude_cli
-            .clone()
-            .map(|host| host as Arc<dyn AgentLauncher>),
-    };
-    let models = NativeModels {
-        codex: codex.clone().map(|host| host as Arc<dyn AgentLauncher>),
-        claude: claude_cli
-            .clone()
-            .map(|host| host as Arc<dyn AgentLauncher>),
-    };
     let claude_interrupt = claude_cli
         .clone()
         .map(|cli| cli as Arc<dyn AgentInterrupts>);
@@ -289,10 +275,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             })
             .collect::<Result<_, _>>()?,
     )?;
-    let launchers = NativeLaunchers {
-        codex: codex.map(|host| host as Arc<dyn NativeLauncher>),
-        claude: claude_cli.map(|host| host as Arc<dyn NativeLauncher>),
-    };
     store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
     let terminal_provider =
         |executable: Option<PathBuf>, profile: Option<PathBuf>, profile_is_explicit| {
@@ -352,9 +334,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             sends_allowed,
             source_poll_interval: (!options.validation)
                 .then_some(Duration::from_secs(settings.poll_seconds)),
-            skills,
-            models,
-            launchers,
             launches_allowed: !options.validation,
             claude,
             claude_interrupt,

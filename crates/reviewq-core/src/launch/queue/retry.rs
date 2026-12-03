@@ -17,16 +17,17 @@ use super::{
 };
 use crate::Error;
 use crate::actor::Actor;
+use crate::launch::LaunchInput;
 use crate::launch::attempts::LaunchClaim;
 use crate::launch::circuit_breaker::{CircuitBreaker, Probe, own_pause};
 use crate::launch::progress::{LaunchStart, run_launch};
-use crate::launch::{LaunchInput, NativeLauncher};
+use crate::providers::agents::provider::AgentProvider;
 use crate::sessions::identity::HostProvider;
 
 /// What a launch runs with.
 pub(super) struct Launch {
     pub(super) store: Arc<dyn LaunchStore>,
-    pub(super) host: Arc<dyn NativeLauncher>,
+    pub(super) agent: Arc<dyn AgentProvider>,
     pub(super) provider: HostProvider,
     pub(super) actor: Actor,
     pub(super) request: LaunchRequest,
@@ -329,9 +330,9 @@ where
     Ok(match claim {
         LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
         LaunchClaim::Admitted { id, created_at_ms } => {
-            let (store, host) = (launch.store.clone(), launch.host.clone());
+            let (store, agent) = (launch.store.clone(), launch.agent.clone());
             LaunchStart::Finished(
-                run_launch(store, host, launch.actor.clone(), id, created_at_ms, input)
+                run_launch(store, agent, launch.actor.clone(), id, created_at_ms, input)
                     .await
                     // `Busy` is how it answers an attempt the host never started, which it
                     // withdrew; any other failure may have reached it.

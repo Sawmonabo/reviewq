@@ -46,7 +46,7 @@ pub(super) async fn checkout_skills(
         entry
             .core
             .settings()
-            .checkout_skills(actor, request, &entry.source, &entry.skills)
+            .checkout_skills(actor, request, &entry.source)
             .await?,
     )
 }
@@ -77,7 +77,7 @@ pub(super) async fn save(
     let stored = entry
         .core
         .settings()
-        .save(actor, request, &entry.source, &entry.skills)
+        .save(actor, request, &entry.source)
         .await?;
     entry.refresh_wakeup.notify_one();
     reply(stored.view()?)

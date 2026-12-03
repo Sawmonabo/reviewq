@@ -23,7 +23,7 @@ use crate::{Core, Error, queue};
 pub use active::{ActiveConnections, ConnectionLease, State};
 pub use checkout::read_checkout;
 pub use connections::{ConnectionSummary, Connections, SavedConnections, TokenChange};
-pub use skills::{NativeSkill, NativeSkills};
+pub use skills::NativeSkill;
 
 mod active;
 mod catalog;
@@ -101,7 +101,6 @@ impl Settings<'_> {
         actor: Actor,
         request: dto::SaveSettings,
         sources: &State,
-        skills: &NativeSkills,
     ) -> Result<Saved, Error> {
         let expected = request.expected_revision;
         let workspace = workspace::draft(
@@ -137,7 +136,7 @@ impl Settings<'_> {
             verify_connection(sources, &saved.value, expected, jira_draft),
         )?;
         let verified = verify_workspace(sources, &gitlab, &jira, workspace).await?;
-        verify_skills(skills, &verified).await?;
+        verify_skills(self.core.providers()?.agents(), &verified).await?;
         Ok(Saved(
             self.activate_connections(actor, expected, gitlab, jira, verified)
                 .await?,

@@ -23,19 +23,20 @@ use super::queue::pending::{
     self, ACTORS, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch,
 };
 use super::receipts::{authorize, previous, receipt_by_id};
-use super::{Invocation, LaunchInput, NativeLaunchResult};
+use super::{Invocation, LaunchCheck, LaunchInput, NativeLaunchResult};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::{Snapshot, snapshot};
+use crate::providers::agents::capabilities::LaunchConfirmation;
 use crate::providers::agents::provider::SessionProof;
 use crate::rows::parse;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::{ClaudeContext, ObservedInput, RegisterLead};
 use crate::settings;
 
-/// An attempt that never reached the host: a Codex review's first turn is sent only once its
-/// run is registered, and a Claude job starts only once its locator is saved.
+/// An attempt that never reached the agent: a first turn is sent only once its run is
+/// registered, and a job starts only once its locator is saved.
 const NEVER_REACHED: &str = "state='pending' AND agent_turn_id IS NULL
                     AND run_id IS NULL AND agent_locator IS NULL";
 
@@ -50,10 +51,11 @@ pub(super) struct StoredSelection {
     pub(super) context: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-pub(super) struct StoredClaudeLocator {
+/// The two keys of an agent's locator that a receipt reads: the home folder's path bytes, and
+/// the job the agent acknowledged, if any.
+#[derive(Deserialize)]
+pub(super) struct LocatorKeys {
     pub(super) agent_home: Vec<u8>,
-    pub(super) name: String,
     pub(super) job: Option<String>,
 }
 
@@ -79,23 +81,43 @@ pub struct LaunchReceipt {
     pub run: Option<RunId>,
     pub session: Option<SessionKey>,
     pub native: Option<AgentSessionId>,
+    /// The job the agent was seen running, or else the job it acknowledged in its locator.
     pub job: Option<String>,
-    pub claude: Option<ClaudeLaunchLocator>,
+    /// The private locator the agent recorded before it started anything.
+    pub locator: Option<LaunchLocator>,
+    /// For an attempt its job confirms, the home folder it started in: the locator's, else
+    /// the recorded session's.
+    pub agent_home: Option<AbsolutePath>,
+    /// The attempt's checkout, read with `agent_home`.
+    pub checkout: Option<AbsolutePath>,
     pub observed_input: Option<ObservedInput>,
     pub provider: HostProvider,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
 
-/// Private launch correlation recorded before starting the native job.
-#[derive(Clone)]
-pub struct ClaudeLaunchLocator {
-    pub profile: AbsolutePath,
-    pub checkout: AbsolutePath,
-    pub name: Option<String>,
-    pub native: Option<AgentSessionId>,
-    pub job: Option<String>,
+impl LaunchReceipt {
+    /// What the agent is asked about this attempt, with the lead it registered, if known.
+    pub(super) fn check(&self, target: Option<LeadTarget>) -> LaunchCheck {
+        LaunchCheck {
+            delivery: self.id.clone(),
+            created_at_ms: self.created_at_ms,
+            target,
+            locator: self.locator.clone(),
+            checkout: self.checkout.clone(),
+            agent_id: self.native.clone(),
+            agent_job_id: self.job.clone(),
+            agent_home: self.agent_home.clone(),
+        }
+    }
 }
+
+/// An agent's private record of a launch, saved before it starts anything so a later check
+/// can find what it started: JSON the agent writes and reads. Core reads three of its keys:
+/// `agent_home`, the home folder's path bytes as an array of numbers; `name`; and `job`,
+/// the job the agent acknowledged, or null.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LaunchLocator(pub String);
 
 pub(super) enum LaunchClaim {
     Existing(Box<Snapshot<LaunchReceipt>>),
@@ -135,6 +157,15 @@ impl LaunchStore for Core {
         digest: [u8; 32],
     ) -> BoxFuture<'_, Result<LaunchClaim, Error>> {
         Box::pin(async move {
+            let needs_turn = self
+                .providers()?
+                .agents()
+                .get(input.provider)?
+                .provider
+                .descriptor()
+                .capabilities
+                .launch_confirmation
+                == LaunchConfirmation::Turn;
             self.store()
                 .write(move |tx| {
                     let db = &**tx;
@@ -192,7 +223,7 @@ impl LaunchStore for Core {
                         input.effort,
                         invocation(&input)?,
                         created_at_ms,
-                        needs_turn(input.provider),
+                        needs_turn,
                     ],
                 )?;
                     check(db, &actor, &id)?;
@@ -211,25 +242,20 @@ impl LaunchStore for Core {
         })
     }
 
-    fn record_claude_locator(
+    fn record_locator(
         &self,
         actor: Actor,
         id: DeliveryId,
-        profile: AbsolutePath,
-        name: String,
-        job: Option<String>,
+        locator: LaunchLocator,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
-            if let Some(job) = &job {
+            let keys: LocatorKeys =
+                serde_json::from_str(&locator.0).map_err(|_| Error::Internal)?;
+            if let Some(job) = &keys.job {
                 validate_job(job)?;
             }
-            let before_spawn = job.is_none();
-            let locator = serde_json::to_string(&StoredClaudeLocator {
-                agent_home: bytes(&profile).to_vec(),
-                name,
-                job,
-            })
-            .map_err(|_| Error::Internal)?;
+            let before_spawn = keys.job.is_none();
+            let locator = locator.0;
             self.store()
                 .write(move |tx| {
                     // The first save, made just before the spawn, checks the attempt is still
@@ -357,12 +383,14 @@ impl LaunchStore for Core {
                     .ok_or(Error::NotFound)?;
                 let value = stored.value;
                 let native = proof.binding.identity().clone();
-                let locator = value.claude.as_ref().ok_or(Error::Conflict)?;
-                if native.provider() != HostProvider::Claude
-                    || native.profile() != &locator.profile
-                    || proof.binding.cwd() != &locator.checkout
-                    || locator.native.as_ref().is_some_and(|expected| expected != native.native_id())
-                    || locator.job.as_ref().is_some_and(|expected| expected != &job)
+                let (Some(home), Some(checkout)) = (&value.agent_home, &value.checkout) else {
+                    return Err(Error::Conflict);
+                };
+                if native.provider() != value.provider
+                    || native.profile() != home
+                    || proof.binding.cwd() != checkout
+                    || value.native.as_ref().is_some_and(|expected| expected != native.native_id())
+                    || value.job.as_ref().is_some_and(|expected| expected != &job)
                 {
                     return Err(Error::Conflict);
                 }
@@ -690,11 +718,6 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
         return Err(Error::StaleRevision);
     }
     Ok(Bound { review, settings })
-}
-
-/// Whether `provider` confirms a launch with its session's first turn. Today only Codex does.
-fn needs_turn(provider: HostProvider) -> bool {
-    provider == HostProvider::Codex
 }
 
 fn bytes(path: &AbsolutePath) -> &[u8] {

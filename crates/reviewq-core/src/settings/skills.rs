@@ -1,8 +1,6 @@
 //! A repository's default skills: the skills an agent offers in a checkout the settings page
 //! drafts, and the check that each saved skill exists in its checkout.
 
-use std::sync::Arc;
-
 use reviewq_protocol::api::sessions::HostProviderDto;
 use reviewq_protocol::api::settings as dto;
 use reviewq_utils::fs::AbsolutePath;
@@ -14,7 +12,8 @@ use super::workspace::{self, WorkspaceScope};
 use crate::Error;
 use crate::actor::Actor;
 use crate::events::Snapshot;
-use crate::providers::agents::provider::AgentLauncher;
+use crate::providers::agents::provider::AgentProvider;
+use crate::providers::agents::registry::AgentRegistry;
 use crate::sessions::identity::HostProvider;
 
 /// The most skills one agent may offer in a checkout the settings page drafts.
@@ -27,24 +26,6 @@ pub struct NativeSkill {
     pub path: AbsolutePath,
 }
 
-#[derive(Default)]
-pub struct NativeSkills {
-    pub codex: Option<Arc<dyn AgentLauncher>>,
-    pub claude: Option<Arc<dyn AgentLauncher>>,
-}
-
-impl NativeSkills {
-    /// The skill reader of `provider`: `PreconditionFailed` when this installation has none
-    /// set up, which no retry changes.
-    pub fn reader(&self, provider: HostProvider) -> Result<&dyn AgentLauncher, Error> {
-        match provider {
-            HostProvider::Codex => self.codex.as_deref(),
-            HostProvider::Claude => self.claude.as_deref(),
-        }
-        .ok_or(Error::PreconditionFailed)
-    }
-}
-
 impl Settings<'_> {
     /// The skills an agent offers in a drafted checkout, after the drafted Git hosting
     /// connection and the checkout are verified, under the cursor of the settings they were
@@ -54,14 +35,13 @@ impl Settings<'_> {
         actor: Actor,
         request: dto::CheckoutSkillsRequest,
         sources: &State,
-        skills: &NativeSkills,
     ) -> Result<Snapshot<dto::CheckoutSkills>, Error> {
         let expected = request.expected_revision;
         let provider = match request.provider {
             HostProviderDto::Codex => HostProvider::Codex,
             HostProviderDto::Claude => HostProvider::Claude,
         };
-        let reader = skills.reader(provider)?;
+        let agent = with_program(self.core.providers()?.agents(), provider)?;
         let checkout = workspace::path(request.checkout)?;
         let project = request
             .project_id
@@ -79,7 +59,7 @@ impl Settings<'_> {
         let verified = sources
             .verify_draft_checkout(&gitlab, project, checkout)
             .await?;
-        let offered = reader.skills(verified.root.clone()).await?;
+        let offered = agent.launcher().skills(verified.root.clone()).await?;
         if offered.len() > MAX_CHECKOUT_SKILLS {
             return Err(Error::PayloadTooLarge);
         }
@@ -101,10 +81,11 @@ impl Settings<'_> {
 }
 
 /// Refuses a workspace whose default skill is not offered in its repository's checkout:
-/// `InvalidRequest` when the repository has no checkout, `NotFound` when the agent does not
-/// offer the skill there. Repositories are checked in order, Codex before Claude.
+/// `InvalidRequest` when the repository has no checkout, `PreconditionFailed` when its agent
+/// lacks its program, `NotFound` when the agent does not offer the skill there. Repositories
+/// are checked in order, Codex before Claude.
 pub(super) async fn verify_skills(
-    skills: &NativeSkills,
+    agents: &AgentRegistry,
     scope: &WorkspaceScope,
 ) -> Result<(), Error> {
     for repository in &scope.repositories {
@@ -120,8 +101,8 @@ pub(super) async fn verify_skills(
         ] {
             if let Some(skill) = skill {
                 let checkout = repository.checkout.as_ref().ok_or(Error::InvalidRequest)?;
-                let offered = skills
-                    .reader(provider)?
+                let offered = with_program(agents, provider)?
+                    .launcher()
                     .skills(checkout.root.clone())
                     .await?;
                 if !offered.iter().any(|option| &option.skill == skill) {
@@ -131,4 +112,17 @@ pub(super) async fn verify_skills(
         }
     }
     Ok(())
+}
+
+/// The registered agent `provider`: `PreconditionFailed` when it lacks its program, so it
+/// offers no skills, which no retry changes.
+fn with_program(
+    agents: &AgentRegistry,
+    provider: HostProvider,
+) -> Result<&dyn AgentProvider, Error> {
+    let agent = agents.get(provider)?.provider.as_ref();
+    if !agent.has_program() {
+        return Err(Error::PreconditionFailed);
+    }
+    Ok(agent)
 }

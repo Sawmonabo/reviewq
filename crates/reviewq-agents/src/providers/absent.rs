@@ -3,7 +3,9 @@
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::launch::{LaunchInput, LaunchProgress, NativeLaunchResult};
+use reviewq_core::launch::{
+    LaunchCheck, LaunchCheckResult, LaunchInput, LaunchProgress, NativeLaunchResult,
+};
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::provider::{
@@ -113,10 +115,21 @@ impl AgentLauncher for AbsentPart {
         Box::pin(async { Err(Error::PreconditionFailed) })
     }
 
+    /// A caller asks `has_program` before it prepares a launch, so that this is not reached.
+    /// If it is, the prompt is the arguments alone.
+    fn skill_prompt(&self, _: &str, args: Option<&str>) -> String {
+        args.unwrap_or_default().to_owned()
+    }
+
     /// A caller asks `has_program` before it saves an attempt, so that this is not reached.
     /// If it is, `NotStarted` deletes the fresh attempt's row and nothing is sent.
     fn launch(&self, _: LaunchInput, _: LaunchProgress) -> BoxFuture<'_, NativeLaunchResult> {
         Box::pin(async { NativeLaunchResult::NotStarted })
+    }
+
+    /// A caller asks `has_program` before it checks an attempt, so that this is not reached.
+    fn check_launch(&self, _: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 }
 
