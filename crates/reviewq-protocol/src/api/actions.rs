@@ -50,9 +50,9 @@ labelled!(
 labelled!(
     /// Why an action waits, needs input or ended; the API carries it as the action's `reason`.
     ActionReason {
-        NewDeclaration => "new_native_declaration",
-        NewInput => "new_native_input",
-        PublicationWorkActive => "publication_native_work_active",
+        NewDeclaration => "new_declaration",
+        NewInput => "new_input",
+        PublicationWorkActive => "publication_work_active",
         PublicationDeliveryRejected => "publication_delivery_rejected",
         PublicationDeliveryUncertain => "publication_delivery_uncertain",
         PublicationHeadOrScopeChanged => "publication_head_or_scope_changed",

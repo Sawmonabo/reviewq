@@ -80,10 +80,10 @@ pub(crate) fn answer(db: &Connection, request: &GateRequest) -> Result<GateAnswe
         .map_or(0, |row| row.stop_blocks);
     let pending_question: bool = db
         .prepare_cached(
-            "SELECT s.host_questions=1 OR s.host_activity IS 'blocked'
+            "SELECT s.questions_pending=1 OR s.state IS 'blocked'
                OR EXISTS(SELECT 1 FROM claude_companions c WHERE c.session_key=s.session_key
                     AND (c.permission_turn_id IS NOT NULL OR c.permission_unbound=1))
-               OR EXISTS(SELECT 1 FROM native_async_questions q WHERE q.session_key=s.session_key
+               OR EXISTS(SELECT 1 FROM agent_questions q WHERE q.session_key=s.session_key
                     AND q.state IN ('pending','submitting','uncertain'))
              FROM sessions s WHERE s.session_key=?1",
         )?

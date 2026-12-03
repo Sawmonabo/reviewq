@@ -95,14 +95,14 @@ pub enum MessagePurpose {
     ReportFeedback,
     Publication,
     ThreadFollowup,
-    CodexRecovery,
+    Recovery,
 }
 
 impl MessagePurpose {
     pub fn requires_new_turn(self) -> bool {
         matches!(
             self,
-            Self::Publication | Self::ThreadFollowup | Self::CodexRecovery
+            Self::Publication | Self::ThreadFollowup | Self::Recovery
         )
     }
 }
@@ -155,7 +155,7 @@ pub struct MessagePosition {
 pub enum RecordedPurpose {
     User,
     ReportFeedback,
-    CodexRecovery,
+    Recovery,
     ThreadFollowup,
     Publication,
 }
@@ -284,7 +284,7 @@ fn read_page(
         .map_or((None, ""), |(p, id)| (Some(p.created_at_ms), id.as_str()));
     let mut statement = db.prepare_cached(
         "SELECT message_id, submission_id, purpose, state, body, receipt_id, report_hash,
-            current_receipt_id, quoted_text, quoted_offset, native_turn_id, native_input_id,
+            current_receipt_id, quoted_text, quoted_offset, agent_turn_id, agent_input_id,
             actor_key IS NOT NULL, created_at_ms, updated_at_ms, outcome_detail, followup_batch_id,
             rowid
          FROM messages
@@ -329,7 +329,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
     let purpose = match text(row, 2)? {
         "user" => RecordedPurpose::User,
         "report_feedback" => RecordedPurpose::ReportFeedback,
-        "codex_recovery" => RecordedPurpose::CodexRecovery,
+        "recovery" => RecordedPurpose::Recovery,
         "thread_followup" => RecordedPurpose::ThreadFollowup,
         "publication" => RecordedPurpose::Publication,
         _ => return Err(Error::Internal),
@@ -358,7 +358,7 @@ fn decode(row: &Row<'_>) -> Result<RecordedMessage, Error> {
         service_admitted: row.get(12)?,
         outcome_detail: row
             .get::<_, Option<String>>(15)?
-            .filter(|detail| detail != super::delivery::AWAITING_NATIVE_INPUT),
+            .filter(|detail| detail != super::delivery::AWAITING_INPUT),
         followup_batch_id: row.get(16)?,
         updated_at_ms: row.get(14)?,
     })

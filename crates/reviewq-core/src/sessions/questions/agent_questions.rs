@@ -25,7 +25,7 @@ use crate::transcripts::session;
 
 pub(in crate::sessions) const OPERATION: &str = "async_question_answer";
 const FIELDS: &str =
-    "q.request_id,q.native_turn_id,q.native_item_id,q.source_generation,q.source_position,
+    "q.request_id,q.agent_turn_id,q.agent_item_id,q.source_generation,q.source_position,
                        q.source_line_sha256,q.occurred_at_ms,q.state";
 
 pub(in crate::sessions) fn list(
@@ -35,7 +35,7 @@ pub(in crate::sessions) fn list(
     active: bool,
 ) -> Result<Vec<ObservedAsyncQuestion>, Error> {
     let mut statement = db.prepare_cached(&format!(
-        "SELECT {FIELDS} FROM native_async_questions q
+        "SELECT {FIELDS} FROM agent_questions q
          WHERE (q.run_id,q.session_key)=(?1,?2) AND (?3 IS NULL OR q.request_id=?3)
            AND (NOT ?4 OR q.state IN ('pending','submitting','uncertain'))
          ORDER BY (q.state IN ('pending','submitting','uncertain')) DESC,q.occurred_at_ms DESC,q.request_id LIMIT 8",
@@ -64,10 +64,10 @@ pub(crate) fn remember(
         _ => return Err(Error::InvalidRequest),
     };
     let changed = db.execute(
-        "INSERT INTO native_async_questions(run_id,session_key,request_id,native_turn_id,native_item_id,
+        "INSERT INTO agent_questions(run_id,session_key,request_id,agent_turn_id,agent_item_id,
             source_generation,source_position,source_line_sha256,occurred_at_ms,state)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-         ON CONFLICT(session_key,native_turn_id,native_item_id) DO UPDATE SET state='answered'
+         ON CONFLICT(session_key,agent_turn_id,agent_item_id) DO UPDATE SET state='answered'
          WHERE excluded.state='answered' AND state IN ('pending','submitting','uncertain')
            AND (run_id,request_id,source_generation,source_position,source_line_sha256,occurred_at_ms)=
              (excluded.run_id,excluded.request_id,excluded.source_generation,excluded.source_position,
@@ -124,7 +124,7 @@ pub(super) fn admit(
     // New answers store the service delivery ID. Historical imports hold their original submission ID
     // and cannot become dispatch authority because they have no matching admitted delivery.
     let changed = tx.execute(
-        "UPDATE native_async_questions SET state='submitting',answer_submission_id=?4
+        "UPDATE agent_questions SET state='submitting',answer_submission_id=?4
          WHERE (run_id,session_key,request_id)=(?1,?2,?3) AND state='pending' AND answer_submission_id IS NULL",
         params![target.run_id().as_str(), target.session_key().as_str(), question.key.request, delivery.as_str()],
     )?;
@@ -151,7 +151,7 @@ pub(super) fn replay(
     }
     let state = db
         .query_row(
-            "SELECT state FROM native_async_questions
+            "SELECT state FROM agent_questions
          WHERE (run_id,session_key,request_id,answer_submission_id)=(?1,?2,?3,?4)",
             params![
                 target.run_id().as_str(),
@@ -203,7 +203,7 @@ pub(in crate::sessions) fn for_delivery(
     delivery: &DeliveryId,
 ) -> Result<Option<AsyncQuestionDispatch>, Error> {
     let mut statement = db.prepare_cached(&format!(
-        "SELECT {FIELDS} FROM native_async_questions q
+        "SELECT {FIELDS} FROM agent_questions q
          WHERE (q.run_id,q.session_key,q.answer_submission_id)=(?1,?2,?3) AND q.state='submitting'",
     ))?;
     let mut rows = statement.query(params![
@@ -251,7 +251,7 @@ pub(in crate::sessions) fn advance(
         _ => return Ok(()),
     };
     if tx.execute(
-        "UPDATE native_async_questions SET state=?4
+        "UPDATE agent_questions SET state=?4
          WHERE (run_id,session_key,answer_submission_id)=(?1,?2,?3)
            AND state IN ('submitting','uncertain') AND state IS NOT ?4",
         params![

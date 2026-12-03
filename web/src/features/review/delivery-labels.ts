@@ -15,5 +15,5 @@ export function pendingDelivery(state: DeliveryState) {
 
 /** The words for why a message was delivered; a recovery names the agent it recovers. */
 export function purposeLabel(purpose: RecordedPurpose, shortName: string) {
-  return purpose === "codex_recovery" ? `${shortName} recovery` : readable(purpose);
+  return purpose === "recovery" ? `${shortName} recovery` : readable(purpose);
 }

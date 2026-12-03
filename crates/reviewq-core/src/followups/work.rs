@@ -147,14 +147,14 @@ async fn prepare(
     let ready = match native.followup_readiness(check.lead.clone()).await {
         Ok(Readiness::Ready(ready)) => ready,
         Ok(Readiness::Held(reason)) => return Err(reason.reason()),
-        Err(_) => return Err("native_provider_unavailable"),
+        Err(_) => return Err("agent_unavailable"),
     };
     if ready.model.is_empty()
         || ready.model.len() > 128
         || ready.effort.is_empty()
         || ready.effort.len() > 64
     {
-        return Err("native_settings_unproved");
+        return Err("settings_unproved");
     }
     let mut prompt = format!(
         concat!(

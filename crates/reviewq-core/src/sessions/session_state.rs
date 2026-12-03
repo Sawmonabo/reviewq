@@ -36,8 +36,8 @@ pub(crate) enum MetadataUpdate {
 
 pub(crate) fn read_metadata(db: &Connection, session: &str) -> Result<SessionMetadata, Error> {
     Ok(db.query_row(
-        "SELECT s.native_name, coalesce(s.native_status, s.host_activity), s.native_started_at_ms,
-                coalesce(s.native_model, c.model), coalesce(s.native_effort, c.effort)
+        "SELECT s.agent_name, coalesce(s.agent_status, s.state), s.agent_started_at_ms,
+                coalesce(s.agent_model, c.model), coalesce(s.agent_effort, c.effort)
          FROM sessions s LEFT JOIN claude_companions c USING(session_key)
          WHERE s.session_key=?1",
         [session],
@@ -73,19 +73,19 @@ pub(crate) fn record_metadata(
     );
     let changed = db.execute(
         "WITH observed AS (
-            SELECT CASE WHEN ?7 THEN ?2 ELSE coalesce(?2,native_name) END AS name,
-                CASE WHEN ?7 THEN ?3 ELSE coalesce(?3,native_status) END AS status,
-                CASE WHEN ?7 THEN ?4 ELSE coalesce(?4,native_started_at_ms) END AS started_at_ms,
-                coalesce(?5,native_model) AS model,
-                CASE WHEN ?5 IS NOT NULL AND ?5 IS NOT native_model THEN ?6
-                    ELSE coalesce(?6,native_effort) END AS effort
+            SELECT CASE WHEN ?7 THEN ?2 ELSE coalesce(?2,agent_name) END AS name,
+                CASE WHEN ?7 THEN ?3 ELSE coalesce(?3,agent_status) END AS status,
+                CASE WHEN ?7 THEN ?4 ELSE coalesce(?4,agent_started_at_ms) END AS started_at_ms,
+                coalesce(?5,agent_model) AS model,
+                CASE WHEN ?5 IS NOT NULL AND ?5 IS NOT agent_model THEN ?6
+                    ELSE coalesce(?6,agent_effort) END AS effort
             FROM sessions WHERE session_key=?1
          ) UPDATE sessions
-            SET native_name=observed.name, native_status=observed.status,
-                native_started_at_ms=observed.started_at_ms, native_model=observed.model,
-                native_effort=observed.effort
+            SET agent_name=observed.name, agent_status=observed.status,
+                agent_started_at_ms=observed.started_at_ms, agent_model=observed.model,
+                agent_effort=observed.effort
          FROM observed WHERE session_key=?1 AND
-            (native_name,native_status,native_started_at_ms,native_model,native_effort)
+            (agent_name,agent_status,agent_started_at_ms,agent_model,agent_effort)
               IS DISTINCT FROM (observed.name,observed.status,observed.started_at_ms,observed.model,observed.effort)",
         params![
             session,

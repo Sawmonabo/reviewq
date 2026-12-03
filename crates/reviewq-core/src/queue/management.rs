@@ -187,7 +187,7 @@ pub(super) fn runs(
     drop(found);
     super::focus::hydrate(tx, std::iter::once(&mut item))?;
     let mut statement = tx.prepare_cached(
-        "SELECT r.run_id,r.started_at_ms,r.lead_session_key,s.provider,s.native_name
+        "SELECT r.run_id,r.started_at_ms,r.lead_session_key,s.provider,s.agent_name
         FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
         WHERE r.review_id=?1 ORDER BY r.started_at_ms DESC,r.run_id DESC LIMIT ?2 OFFSET ?3",
     )?;

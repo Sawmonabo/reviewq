@@ -21,7 +21,7 @@ labelled!(
     RecordedPurpose {
         User => "user",
         ReportFeedback => "report_feedback",
-        CodexRecovery => "codex_recovery",
+        Recovery => "recovery",
         ThreadFollowup => "thread_followup",
         Publication => "publication",
     }

@@ -38,13 +38,13 @@ pub(crate) fn load(
 ) -> Result<TranscriptSession, Error> {
     let access = queue::scope(connection, actor)?;
     let mut query = connection.prepare_cached(
-        "SELECT r.review_id,s.provider,s.profile,s.native_id,s.cwd,s.source_path,
-                p.session_key,p.native_id,p.source_path,
-                (SELECT root.native_id FROM sessions root WHERE root.session_key=r.lead_session_key AND root.run_id=r.run_id)
+        "SELECT r.review_id,s.provider,s.agent_home,s.agent_id,s.cwd,s.source_path,
+                p.session_key,p.agent_id,p.source_path,
+                (SELECT root.agent_id FROM sessions root WHERE root.session_key=r.lead_session_key AND root.run_id=r.run_id)
          FROM sessions s JOIN runs r ON r.run_id=s.run_id
          LEFT JOIN sessions p ON p.session_key=s.parent_session_key AND p.run_id=r.run_id
          WHERE s.run_id=?1 AND s.session_key=?2 AND
-         (s.parent_session_key IS NULL OR p.provider=s.provider AND p.profile=s.profile)",
+         (s.parent_session_key IS NULL OR p.provider=s.provider AND p.agent_home=s.agent_home)",
     )?;
     let mut rows = query.query(params![run.as_str(), session.as_str()])?;
     let row = rows.next()?.ok_or(Error::NotFound)?;
@@ -96,7 +96,7 @@ pub(crate) fn user_turns(
         .map_err(|_| Error::Internal)?;
     let mut result = BTreeMap::new();
     let mut select = db.prepare_cached(
-        "SELECT m.native_input_id,m.native_turn_id FROM json_each(?3) j JOIN messages m ON m.native_input_id=j.value
+        "SELECT m.agent_input_id,m.agent_turn_id FROM json_each(?3) j JOIN messages m ON m.agent_input_id=j.value
          WHERE m.run_id=?1 AND m.session_key=?2 AND m.state='started' AND m.actor_key IS NOT NULL",
     )?;
     let mut rows = select.query(params![run.as_str(), session.as_str(), ids])?;

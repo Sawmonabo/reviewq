@@ -78,7 +78,7 @@ pub struct RunDetail {
 /// The registered lead of `run_id`, or `None` for a run with none.
 pub fn lead_for_run(connection: &Connection, run_id: &RunId) -> Result<Option<LeadTarget>, Error> {
     let mut statement = connection.prepare_cached(
-        "SELECT r.review_id, r.lead_session_key, s.provider, s.profile, s.native_id, s.cwd
+        "SELECT r.review_id, r.lead_session_key, s.provider, s.agent_home, s.agent_id, s.cwd
          FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
          WHERE r.run_id=?1 AND s.parent_session_key IS NULL",
     )?;
@@ -125,7 +125,7 @@ pub(super) fn overview(
         (position.started_at_ms, position.run_id.as_str())
     });
     let mut statement = connection.prepare_cached(
-        "SELECT r.run_id, r.started_at_ms, r.lead_session_key, s.provider, s.native_name
+        "SELECT r.run_id, r.started_at_ms, r.lead_session_key, s.provider, s.agent_name
          FROM runs r JOIN sessions s ON s.run_id=r.run_id AND s.session_key=r.lead_session_key
          WHERE r.review_id=?1 AND (r.started_at_ms, r.run_id) < (?2, ?3)
          ORDER BY r.started_at_ms DESC, r.run_id DESC LIMIT ?4",
@@ -203,9 +203,9 @@ pub(super) fn run_detail(
     let lead_metadata =
         crate::sessions::session_state::read_metadata(connection, lead.session_key().as_str())?;
     let mut statement = connection.prepare_cached(
-        "SELECT s.session_key, s.parent_session_key, s.provider, s.native_id, s.cwd,
-                s.native_name, coalesce(s.native_status, s.host_activity), s.native_started_at_ms,
-                coalesce(s.native_model, c.model), coalesce(s.native_effort, c.effort)
+        "SELECT s.session_key, s.parent_session_key, s.provider, s.agent_id, s.cwd,
+                s.agent_name, coalesce(s.agent_status, s.state), s.agent_started_at_ms,
+                coalesce(s.agent_model, c.model), coalesce(s.agent_effort, c.effort)
          FROM sessions s LEFT JOIN claude_companions c USING(session_key)
          WHERE s.run_id=?1 AND s.session_key>?2 ORDER BY s.session_key LIMIT ?3",
     )?;

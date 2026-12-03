@@ -224,7 +224,7 @@ fn project_message(
         purpose: match value.purpose {
             Purpose::User => RecordedPurpose::User,
             Purpose::ReportFeedback => RecordedPurpose::ReportFeedback,
-            Purpose::CodexRecovery => RecordedPurpose::CodexRecovery,
+            Purpose::Recovery => RecordedPurpose::Recovery,
             Purpose::ThreadFollowup => RecordedPurpose::ThreadFollowup,
             Purpose::Publication => RecordedPurpose::Publication,
         },

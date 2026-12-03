@@ -9,7 +9,7 @@ use crate::rows::parse;
 /// review `r`.
 pub(crate) const AWAITING_IDLE: &str = "
     b.state='executing' AND b.authority_verified=1 AND b.native_turn_id IS NOT NULL
-    AND (r.state='open' AND b.holds_slot=1 AND b.hold_reason='followup_native_input_required'
+    AND (r.state='open' AND b.holds_slot=1 AND b.hold_reason='followup_input_required'
          OR r.state IN ('closed','merged'))";
 
 pub(super) fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, Error> {

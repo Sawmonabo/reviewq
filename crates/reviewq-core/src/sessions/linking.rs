@@ -217,7 +217,7 @@ pub(crate) fn register(
     )?;
     let (phase, questions) = activity_columns(input.activity);
     tx.execute(
-        "INSERT INTO sessions(session_key, run_id, provider, profile, native_id, cwd, source_path, host_activity, host_questions)
+        "INSERT INTO sessions(session_key, run_id, provider, agent_home, agent_id, cwd, source_path, state, questions_pending)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             input.session_key.as_str(),
@@ -257,7 +257,7 @@ pub(in crate::sessions) fn lead_for_agent_session(
     identity: &AgentIdentity,
 ) -> Result<Option<LeadTarget>, Error> {
     let existing = tx.query_row(
-        "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND profile=?2 AND native_id=?3",
+        "SELECT run_id,parent_session_key FROM sessions WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
         params![identity.provider().as_str(), bytes(identity.profile()), identity.native_id().as_str()],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
     ).optional()?;

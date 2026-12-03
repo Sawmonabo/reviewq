@@ -65,10 +65,10 @@ pub(crate) fn record_discovered_subagents(
         let (phase, questions) = activity_columns(child.activity);
         let source = child.source.as_ref().map(bytes);
         let changed = db.execute(
-            "INSERT INTO sessions(session_key,run_id,provider,profile,native_id,cwd,source_path,
-               host_activity,host_questions,parent_session_key)
+            "INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,source_path,
+               state,questions_pending,parent_session_key)
              VALUES(?1,?2,'codex',?3,?4,?5,?6,?7,?8,?9)
-             ON CONFLICT(provider,profile,native_id) DO UPDATE SET
+             ON CONFLICT(provider,agent_home,agent_id) DO UPDATE SET
                source_path=coalesce(excluded.source_path,sessions.source_path)
              WHERE sessions.run_id=excluded.run_id AND sessions.parent_session_key=excluded.parent_session_key
                AND sessions.cwd=excluded.cwd
@@ -82,7 +82,7 @@ pub(crate) fn record_discovered_subagents(
         let bound = db
             .query_row(
                 "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='codex'
-               AND profile=?2 AND native_id=?3 AND cwd=?4 AND parent_session_key=?5",
+               AND agent_home=?2 AND agent_id=?3 AND cwd=?4 AND parent_session_key=?5",
                 params![run, profile, id, cwd, parent_key],
                 |row| row.get::<_, String>(0),
             )
@@ -121,7 +121,7 @@ pub(in crate::sessions) fn record_reported_subagent(
     let run = lead.run_id().as_str();
     let parent = if let Some(parent) = child.parent {
         db.query_row(
-            "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND profile=?2 AND native_id=?3",
+            "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND agent_home=?2 AND agent_id=?3",
             params![run,profile,parent.as_str()], |row| row.get::<_, String>(0),
         ).optional()?.ok_or(Error::NotFound)?
     } else {
@@ -145,30 +145,30 @@ pub(in crate::sessions) fn record_reported_subagent(
         return Err(Error::Conflict);
     }
     let changed = db.execute(
-        "INSERT INTO sessions(session_key,run_id,provider,profile,native_id,cwd,source_path,host_activity,parent_session_key)
+        "INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,source_path,state,parent_session_key)
          VALUES(?1,?2,'claude',?3,?4,?5,?6,?7,?8)
-         ON CONFLICT(provider,profile,native_id) DO UPDATE SET host_activity=excluded.host_activity
+         ON CONFLICT(provider,agent_home,agent_id) DO UPDATE SET state=excluded.state
          WHERE sessions.run_id=excluded.run_id AND sessions.parent_session_key=excluded.parent_session_key
            AND sessions.cwd=excluded.cwd AND sessions.source_path=excluded.source_path
-           AND (sessions.host_activity IS DISTINCT FROM excluded.host_activity OR NOT EXISTS (
-                SELECT 1 FROM claude_children c WHERE c.session_key=sessions.session_key
-                  AND c.companion_generation=?9
+           AND (sessions.state IS DISTINCT FROM excluded.state OR NOT EXISTS (
+                SELECT 1 FROM session_subagents c WHERE c.session_key=sessions.session_key
+                  AND c.generation=?9
            ))
            AND NOT EXISTS (
-                SELECT 1 FROM claude_children c WHERE c.session_key=sessions.session_key
-                  AND c.companion_generation=?9 AND c.sequence>=?10
+                SELECT 1 FROM session_subagents c WHERE c.session_key=sessions.session_key
+                  AND c.generation=?9 AND c.sequence>=?10
            )",
         params![key,run,profile,id,cwd,source,phase,parent,child.generation,sequence],
     )?;
     let bound = db.query_row(
-        "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND profile=?2 AND native_id=?3
+        "SELECT session_key FROM sessions WHERE run_id=?1 AND provider='claude' AND agent_home=?2 AND agent_id=?3
            AND cwd=?4 AND source_path=?5 AND parent_session_key=?6",
         params![run,profile,id,cwd,source,parent], |row| row.get::<_,String>(0),
     ).optional()?.ok_or(Error::Conflict)?;
     let accepted = db.execute(
-        "INSERT INTO claude_children(session_key,companion_generation,sequence) VALUES(?1,?2,?3)
-         ON CONFLICT(session_key) DO UPDATE SET companion_generation=excluded.companion_generation,sequence=excluded.sequence
-         WHERE companion_generation<>excluded.companion_generation OR sequence<excluded.sequence",
+        "INSERT INTO session_subagents(session_key,generation,sequence) VALUES(?1,?2,?3)
+         ON CONFLICT(session_key) DO UPDATE SET generation=excluded.generation,sequence=excluded.sequence
+         WHERE generation<>excluded.generation OR sequence<excluded.sequence",
         params![bound, child.generation, sequence],
     )?;
     let metadata_changed =

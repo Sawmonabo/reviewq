@@ -24,7 +24,7 @@ pub use answers::{QuestionAnswer, answer_digest};
 pub(in crate::sessions) mod agent_questions;
 mod answers;
 
-const FIELDS: &str = "request_id,native_turn_id,native_item_id,source_generation,source_position,
+const FIELDS: &str = "request_id,agent_turn_id,agent_item_id,source_generation,source_position,
                      blocking,answer_digest,state,attempt_id";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -455,7 +455,7 @@ impl QuestionStore for Core {
                 };
                 let changed = tx.execute(
                     "UPDATE question_attempts SET state=?7,updated_at_ms=?8
-                     WHERE session_key=?1 AND request_id=?2 AND native_turn_id=?3 AND native_item_id=?4
+                     WHERE session_key=?1 AND request_id=?2 AND agent_turn_id=?3 AND agent_item_id=?4
                        AND source_generation=?5 AND source_position=?6 AND state!=?7 AND attempt_id=?9
                        AND ((?7='answered' AND answer_digest IS NOT NULL AND state IN ('submitting','closed','uncertain'))
                            OR (?7='closed' AND state IN ('submitting','uncertain'))

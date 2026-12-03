@@ -19,7 +19,8 @@ use crate::providers::git_hosting::MrIdentity;
 use crate::queue;
 use crate::rows::{parse, text};
 use crate::sessions::delivery::{
-    self, Delivery, emit_delivery, find_receipt, insert_intent, request_digest, validate_target,
+    self, Delivery, emit_delivery, find_receipt, insert_intent, purpose_label, request_hasher,
+    validate_target,
 };
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::sessions::linking::bytes;
@@ -50,13 +51,13 @@ pub enum ReadinessHold {
 impl ReadinessHold {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::ProviderUnavailable => "native_provider_unavailable",
-            Self::SessionNotLoaded => "native_session_not_loaded",
-            Self::ActiveWork => "native_work_active",
-            Self::PendingInput => "native_input_required",
-            Self::UnknownSettings => "native_settings_unproved",
-            Self::PresenceUnavailable => "native_companion_unavailable",
-            Self::IdleSendUnavailable => "native_idle_only_delivery_unavailable",
+            Self::ProviderUnavailable => "agent_unavailable",
+            Self::SessionNotLoaded => "session_not_loaded",
+            Self::ActiveWork => "work_active",
+            Self::PendingInput => "input_required",
+            Self::UnknownSettings => "settings_unproved",
+            Self::PresenceUnavailable => "presence_unavailable",
+            Self::IdleSendUnavailable => "idle_only_delivery_unavailable",
         }
     }
 }
@@ -78,7 +79,7 @@ impl ReadinessBinding {
         match self {
             Self::Action(_) => MessagePurpose::Publication,
             Self::Followup(_) => MessagePurpose::ThreadFollowup,
-            Self::Recovery(_) => MessagePurpose::CodexRecovery,
+            Self::Recovery(_) => MessagePurpose::Recovery,
         }
     }
 }
@@ -246,9 +247,7 @@ pub(crate) fn admit_automatic_message(
     let (operation, batch, action, recovery) = match &guard.binding {
         ReadinessBinding::Action(id) => ("publication_retry", None, Some(id.as_str()), None),
         ReadinessBinding::Followup(id) => ("followup_dispatch", Some(id.as_str()), None, None),
-        ReadinessBinding::Recovery(auth) => {
-            ("codex_recovery", None, None, Some(auth.episode.as_str()))
-        }
+        ReadinessBinding::Recovery(auth) => ("recovery", None, None, Some(auth.episode.as_str())),
     };
     if guard.ready.model.is_empty()
         || guard.ready.model.len() > 128
@@ -282,8 +281,8 @@ pub(crate) fn admit_automatic_message(
     }
     let (id, _) = insert_intent(tx, &actor, &input, operation, &digest, None, batch)?;
     tx.execute(
-        "INSERT INTO workflow_dispatch(delivery_id,review_id,action_id,batch_id,settings_revision,head_sha,
-              model,effort,latest_user_entry_id,latest_user_turn_id,authority_revision,recovery_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        "INSERT INTO message_readiness(delivery_id,review_id,action_id,batch_id,settings_revision,head_sha,
+              model,effort,latest_user_item_id,latest_user_turn_id,authority_revision,recovery_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![id.as_str(),input.target.review_id().as_str(),action,batch,guard.settings.as_sqlite_integer(),
             guard.head.as_str(),guard.ready.model,guard.ready.effort,
             guard.ready.latest_user_entry_id.as_ref().map(|id|id.as_str()),
@@ -309,7 +308,7 @@ pub(in crate::sessions) fn authorize_followup_dispatch(
         let ids = serde_json::to_string(&ids).map_err(|_| Error::Internal)?;
         let pending: bool = db.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM json_each(?3) pending CROSS JOIN sessions s
-             WHERE s.run_id=?1 AND s.provider='codex' AND s.profile=?2 AND s.native_id=pending.value)",
+             WHERE s.run_id=?1 AND s.provider='codex' AND s.agent_home=?2 AND s.agent_id=pending.value)",
         )?.query_row(params![target.run_id().as_str(), bytes(identity.profile()), ids], |row| row.get(0))?;
         if pending {
             return Err(Error::PreconditionFailed);
@@ -319,32 +318,53 @@ pub(in crate::sessions) fn authorize_followup_dispatch(
 }
 
 fn workflow_digest(guard: &MessageReadiness, input: &SubmitMessage) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(request_digest(input));
     let binding = match &guard.binding {
         ReadinessBinding::Action(action) => action.as_str(),
         ReadinessBinding::Followup(batch) => batch,
         ReadinessBinding::Recovery(auth) => auth.episode.as_str(),
     };
-    for field in [
-        binding,
-        guard.head.as_str(),
-        guard.ready.model.as_str(),
-        guard.ready.effort.as_str(),
-        guard
-            .ready
-            .latest_user_entry_id
-            .as_ref()
-            .map_or("", |id| id.as_str()),
-        guard
-            .ready
-            .latest_user_turn_id
-            .as_ref()
-            .map_or("", |id| id.as_str()),
-    ] {
+    let ready = &guard.ready;
+    automatic_message_digest(
+        [
+            input.target.review_id().as_str(),
+            input.target.run_id().as_str(),
+            input.target.session_key().as_str(),
+            purpose_label(input.purpose),
+            input.text.as_str(),
+        ],
+        [
+            binding,
+            guard.head.as_str(),
+            ready.model.as_str(),
+            ready.effort.as_str(),
+            ready
+                .latest_user_entry_id
+                .as_ref()
+                .map_or("", |id| id.as_str()),
+            ready
+                .latest_user_turn_id
+                .as_ref()
+                .map_or("", |id| id.as_str()),
+        ],
+        guard.settings.get(),
+    )
+}
+
+/// The digest an automatic message's receipt holds: the message's review, run, session, purpose
+/// and text, then its readiness row's binding (action, batch or recovery episode), head, model,
+/// effort, latest user item and turn (empty when absent), and settings revision. Admission
+/// compares a replay with it; converting an older database recomputes stored digests with it.
+pub fn automatic_message_digest(
+    message: [&str; 5],
+    readiness: [&str; 6],
+    settings_revision: u64,
+) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(request_hasher(message).finalize());
+    for field in readiness {
         update_framed(&mut digest, field.as_bytes());
     }
-    digest.update(guard.settings.get().to_be_bytes());
+    digest.update(settings_revision.to_be_bytes());
     digest.finalize().into()
 }
 
@@ -353,8 +373,8 @@ pub(in crate::sessions) fn read_guard(
     id: &DeliveryId,
 ) -> Result<Option<MessageReadiness>, Error> {
     let mut statement = db.prepare_cached(
-        "SELECT action_id,batch_id,settings_revision,head_sha,model,effort,latest_user_entry_id,latest_user_turn_id,authority_revision,recovery_id
-         FROM workflow_dispatch WHERE delivery_id=?1",
+        "SELECT action_id,batch_id,settings_revision,head_sha,model,effort,latest_user_item_id,latest_user_turn_id,authority_revision,recovery_id
+         FROM message_readiness WHERE delivery_id=?1",
     )?;
     let mut rows = statement.query([id.as_str()])?;
     let Some(row) = rows.next()? else {
@@ -412,7 +432,7 @@ pub(in crate::sessions) fn current(
          AND NOT EXISTS(SELECT 1 FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
              WHERE m.run_id=?3 AND m.session_key=?4 AND m.purpose IN ('user','report_feedback')
                AND m.state IN ('queued','dispatching','uncertain'))
-         AND NOT EXISTS(SELECT 1 FROM sessions WHERE run_id=?3 AND (host_questions=1 OR host_activity='blocked'))",
+         AND NOT EXISTS(SELECT 1 FROM sessions WHERE run_id=?3 AND (questions_pending=1 OR state='blocked'))",
         params![target.review_id().as_str(),guard.head.as_str(),
                 target.run_id().as_str(),target.session_key().as_str()],|row|row.get(0),
     )?;
@@ -613,7 +633,7 @@ pub(crate) fn pending_agent_input(
     let ambiguous = db
         .query_row(
             "SELECT o.uncertain_turn_id FROM messages m JOIN outbox o ON o.delivery_id=m.message_id
-         JOIN workflow_dispatch w USING(delivery_id)
+         JOIN message_readiness w USING(delivery_id)
          WHERE m.run_id=?1 AND m.session_key=?2 AND m.state IN ('dispatching','uncertain')
            AND (o.uncertain_turn_id=?3 OR o.uncertain_turn_id IS NULL)
          ORDER BY o.uncertain_turn_id DESC LIMIT 1",

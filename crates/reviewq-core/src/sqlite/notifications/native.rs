@@ -121,7 +121,7 @@ fn record(
     // An idle read from the thread itself, as after a later turn completed, replaces it.
     if phase == Some("idle") && observed.metadata == SessionMetadata::default() {
         let stored: Option<String> = db.query_row(
-            "SELECT host_activity FROM sessions WHERE session_key=?1",
+            "SELECT state FROM sessions WHERE session_key=?1",
             [target.session_key().as_str()],
             |row| row.get(0),
         )?;

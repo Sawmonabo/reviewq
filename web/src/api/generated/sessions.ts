@@ -104,7 +104,7 @@ export type InterruptOutcome = "interrupted" | "deferred" | "rejected" | "uncert
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RecordedPurpose".
  */
-export type RecordedPurpose = "user" | "report_feedback" | "codex_recovery" | "thread_followup" | "publication";
+export type RecordedPurpose = "user" | "report_feedback" | "recovery" | "thread_followup" | "publication";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RequestInputSlot".

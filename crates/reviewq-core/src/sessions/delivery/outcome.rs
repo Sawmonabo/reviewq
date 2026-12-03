@@ -8,7 +8,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{ErrorCode, params};
 
 use super::{
-    AWAITING_NATIVE_INPUT, ClaimKind, DeliveryClaim, DeliveryObservation, DeliveryOutcome,
+    AWAITING_INPUT, ClaimKind, DeliveryClaim, DeliveryObservation, DeliveryOutcome,
     DeliveryReceipt, DeliveryWork, emit_delivery, matching_claim, outcome_label,
 };
 use crate::Error;
@@ -172,16 +172,16 @@ fn record_delivery_outcome(
             _ => (None, None),
         };
         let changed = tx.execute(
-            "UPDATE messages SET state=?2, updated_at_ms=?3, native_turn_id=?4, native_input_id=?5,
+            "UPDATE messages SET state=?2, updated_at_ms=?3, agent_turn_id=?4, agent_input_id=?5,
                 outcome_detail=CASE
-                    WHEN ?7 THEN 'native_turn_start_unproved'
+                    WHEN ?7 THEN 'turn_start_unproved'
                     WHEN ?8 THEN ?9
                     WHEN ?2='started' OR outcome_detail=?9 THEN NULL
                     ELSE outcome_detail END
              WHERE message_id=?1 AND state=?6",
             params![
                 claim.delivery_id.as_str(), state, timestamp, turn, item, prior, new_raced_input,
-                acknowledged, AWAITING_NATIVE_INPUT,
+                acknowledged, AWAITING_INPUT,
             ],
         ).map_err(|error| {
             if error.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {

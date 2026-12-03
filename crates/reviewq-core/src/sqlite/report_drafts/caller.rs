@@ -23,7 +23,7 @@ pub fn lead_of_registered_session(
          JOIN runs u ON u.run_id=s.run_id AND u.lead_session_key=s.session_key
          JOIN reviews r ON r.review_id=u.review_id
          JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
-         WHERE s.provider=?1 AND s.native_id=?2
+         WHERE s.provider=?1 AND s.agent_id=?2
          LIMIT 2",
     )?;
     let keys: Vec<String> = statement
@@ -50,7 +50,7 @@ pub fn runs_with_subagent(
 ) -> Result<Vec<RunId>, Error> {
     subagent_runs(
         db,
-        "SELECT DISTINCT run_id FROM sessions WHERE native_id=?1 AND provider=?2
+        "SELECT DISTINCT run_id FROM sessions WHERE agent_id=?1 AND provider=?2
            AND parent_session_key IS NOT NULL LIMIT 2",
         provider,
         agent_id,
@@ -66,7 +66,7 @@ pub fn subagent_recordings(
 ) -> Result<Vec<RunId>, Error> {
     subagent_runs(
         db,
-        "SELECT run_id FROM sessions WHERE native_id=?1 AND provider=?2
+        "SELECT run_id FROM sessions WHERE agent_id=?1 AND provider=?2
            AND parent_session_key IS NOT NULL LIMIT 2",
         provider,
         agent_id,
@@ -101,7 +101,7 @@ pub(crate) fn hook(
         HookSession::Codex(thread) => (
             "SELECT s.run_id, s.session_key, r.lead_session_key=s.session_key
              FROM sessions s JOIN runs r USING(run_id)
-             WHERE s.native_id=?1 AND s.provider='codex' LIMIT 2",
+             WHERE s.agent_id=?1 AND s.provider='codex' LIMIT 2",
             thread.as_str(),
         ),
     };

@@ -43,23 +43,11 @@ pub mod transcripts;
 /// The one step of the owner `sqlite`: the tables of every feature without an owner of its
 /// own, in today's order. The store runs its own tables before it.
 const SQLITE_STEPS: &[&str] = &[concat!(
-    include_str!("sqlite/schema/reviews.sql"),
-    "\n",
     include_str!("sqlite/schema/notifications.sql"),
     "\n\n",
-    include_str!("sqlite/schema/workflow_receipts.sql"),
-    "\n",
-    include_str!("sqlite/schema/recovery.sql"),
-    "\n",
     include_str!("sqlite/schema/launches.sql"),
     "\n",
-    include_str!("sqlite/schema/claude.sql"),
-    "\n",
     include_str!("sqlite/schema/projection_evidence.sql"),
-    "\n",
-    include_str!("sqlite/schema/queue.sql"),
-    "\n",
-    include_str!("sqlite/schema/questions.sql"),
 )];
 
 /// The running core. Cheap to clone; every clone is the same core.
@@ -144,34 +132,35 @@ pub struct Options {
 
 /// Every owner's schema after the store's own, in run order. With `companions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
-/// `queue`, `reports`, `followups`, `actions`, `decisions`, `notifications` and `transcripts`
-/// run before `sqlite`: none of them makes an index or trigger on another's tables, and a view
-/// or a foreign key may name a table a later step makes.
+/// `queue`, `sessions`, `reports`, `followups`, `actions`, `decisions`, `notifications` and
+/// `transcripts` run before `sqlite`: none of them makes an index or trigger on another's
+/// tables, and a view or a foreign key may name a table a later step makes.
 fn schemas(companions: Option<&Arc<CompanionWatch>>) -> Vec<Schema> {
     let queue = queue::SCHEMA;
-    let sqlite = Schema::new("sqlite", SQLITE_STEPS);
-    let (queue, sqlite) = match companions {
+    let sessions = sessions::SCHEMA;
+    let (queue, sessions) = match companions {
         Some(companions) => {
             let companions = Arc::clone(companions);
             (
                 queue.with_functions(Arc::new(queue::sql_functions)),
-                sqlite.with_functions(Arc::new(move |connection| {
+                sessions.with_functions(Arc::new(move |connection| {
                     watch::register(connection, &companions)
                 })),
             )
         }
-        None => (queue, sqlite),
+        None => (queue, sessions),
     };
     vec![
         settings::SCHEMA,
         queue,
+        sessions,
         reports::SCHEMA,
         followups::SCHEMA,
         actions::SCHEMA,
         decisions::SCHEMA,
         notifications::SCHEMA,
         transcripts::SCHEMA,
-        sqlite,
+        Schema::new("sqlite", SQLITE_STEPS),
     ]
 }
 

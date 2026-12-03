@@ -325,21 +325,20 @@ impl RecoveryStore for Core {
                     return Err(Error::Conflict);
                 }
                 let changed = tx.execute(
-                    "UPDATE managed_interrupts SET state=?4,updated_at_ms=?5 WHERE run_id=?1
-                     AND lead_session_key=?2 AND native_turn_id=?3 AND state IN ('reserved','uncertain')
-                     AND native_job_id IS ?6",
+                    "UPDATE interrupts SET state=?4 WHERE run_id=?1
+                     AND lead_session_key=?2 AND agent_turn_id=?3 AND state IN ('reserved','uncertain')
+                     AND agent_job_id IS ?5",
                     params![
                         claim.target.run_id().as_str(),
                         claim.target.session_key().as_str(),
                         claim.turn.as_str(),
                         state.to_string(),
-                        unix_millis().ok_or(Error::Internal)?,
                         claim.job,
                     ],
                 )?;
                 if changed!=1 {
                     let current:String=tx.query_row(
-                        "SELECT state FROM managed_interrupts WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3",
+                        "SELECT state FROM interrupts WHERE run_id=?1 AND lead_session_key=?2 AND agent_turn_id=?3",
                         params![claim.target.run_id().as_str(),claim.target.session_key().as_str(),claim.turn.as_str()],|row|row.get(0),
                     )?;
                     if current!=state.to_string() {return Err(Error::Conflict);}
@@ -488,7 +487,7 @@ pub(crate) fn observe_failure(
     )?;
     db.execute(
         "UPDATE recovery_episodes SET state=CASE WHEN resumed_turn_id=?3 THEN 'complete' ELSE 'cancelled' END,
-            reason=CASE WHEN resumed_turn_id=?3 THEN 'recovery_resumed_turn_failed' ELSE 'recovery_native_turn_changed' END,
+            reason=CASE WHEN resumed_turn_id=?3 THEN 'recovery_resumed_turn_failed' ELSE 'recovery_turn_changed' END,
             revision=revision+1,due_at_ms=NULL WHERE run_id=?1 AND lead_session_key=?2 AND state IN ('waiting','disabled','started')",
         params![lead.run_id().as_str(),lead.session_key().as_str(),failure.turn.as_str()],
     )?;

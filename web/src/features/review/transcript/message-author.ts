@@ -10,6 +10,6 @@ export function messageAuthor(row: MessageRow, child: boolean): Author | undefin
   if (!user) return;
   if (row.delivery?.purpose === "thread_followup")
     return { label: "ReviewQ follow-up", symbol: "RQ" };
-  if (row.delivery?.purpose === "codex_recovery") return { label: "ReviewQ", symbol: "RQ" };
+  if (row.delivery?.purpose === "recovery") return { label: "ReviewQ", symbol: "RQ" };
   return { label: child ? "Incoming message" : "You", symbol: "Y" };
 }

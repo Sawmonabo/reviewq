@@ -199,28 +199,28 @@ CREATE TABLE discussion_epochs (
 
 CREATE VIEW review_activity_evidence AS
     SELECT r.review_id, r.state='open' AS is_open,
-      x.run_id, x.lead_session_key, lead.host_activity,
+      x.run_id, x.lead_session_key, lead.state AS host_activity,
       coalesce(r.author_id=(SELECT CAST(identity_id AS INTEGER) FROM connections WHERE kind='git_hosting')
          OR EXISTS (SELECT 1 FROM settings_reviewers u WHERE u.reviewer_id=r.author_id),0) AS own,
       s.personal_approval, coalesce(s.our_comments,0) AS our_comments,
       (SELECT count(*) FROM notifications n WHERE n.review_id=r.review_id AND n.source='gitlab'
          AND n.kind IN ('reply','edited_reply') AND n.read_at_ms IS NULL AND n.dismissed=0) AS unread_replies,
-      (EXISTS (SELECT 1 FROM review_active_sessions n JOIN runs nr USING(run_id)
-         WHERE nr.review_id=r.review_id AND n.host_questions=1
+      (EXISTS (SELECT 1 FROM active_sessions n JOIN runs nr USING(run_id)
+         WHERE nr.review_id=r.review_id AND n.questions_pending=1
           AND (nr.run_id=x.run_id OR EXISTS (SELECT 1 FROM notifications q
              WHERE q.session_key=n.session_key AND q.run_id=n.run_id AND q.kind='agent_question'
                AND q.occurred_at_ms>=x.started_at_ms)))
-       OR EXISTS (SELECT 1 FROM native_async_questions q
+       OR EXISTS (SELECT 1 FROM agent_questions q
                   WHERE q.run_id=x.run_id AND q.state='pending')) AS has_questions,
-      EXISTS (SELECT 1 FROM review_active_sessions n JOIN runs nr USING(run_id)
-         WHERE nr.review_id=r.review_id AND n.host_questions=1 AND n.host_activity='blocked'
+      EXISTS (SELECT 1 FROM active_sessions n JOIN runs nr USING(run_id)
+         WHERE nr.review_id=r.review_id AND n.questions_pending=1 AND n.state='blocked'
           AND (nr.run_id=x.run_id OR EXISTS (SELECT 1 FROM notifications q
              WHERE q.session_key=n.session_key AND q.run_id=n.run_id AND q.kind='agent_question'
                AND q.occurred_at_ms>=x.started_at_ms))) AS blocking_question,
-      EXISTS (SELECT 1 FROM review_active_sessions n WHERE n.run_id=x.run_id
-         AND n.host_activity='working') AS family_working,
-      EXISTS (SELECT 1 FROM review_active_sessions n WHERE n.run_id=x.run_id
-         AND n.host_activity='failed') AS family_failed,
+      EXISTS (SELECT 1 FROM active_sessions n WHERE n.run_id=x.run_id
+         AND n.state='working') AS family_working,
+      EXISTS (SELECT 1 FROM active_sessions n WHERE n.run_id=x.run_id
+         AND n.state='failed') AS family_failed,
       action.state AS action_state, action.intent AS action_intent,
       EXISTS (SELECT 1 FROM report_delivery_failures f WHERE f.run_id=x.run_id
          AND f.state='unresolved') AS report_failed,
@@ -251,19 +251,19 @@ CREATE VIEW review_activity_evidence AS
       coalesce(d.reviewed_at_ms IS NOT NULL OR report.full_mr_reviewed_sha IS NOT NULL,0) AS hide_reviewed,
       coalesce(d.reviewed_sha<>r.head_sha OR report.full_mr_reviewed_sha<>r.head_sha,
          d.reviewed_sha<>r.head_sha,report.full_mr_reviewed_sha<>r.head_sha,0) AS changed_after_handoff,
-      coalesce((SELECT s.session_key FROM review_active_sessions s JOIN runs z USING(run_id)
+      coalesce((SELECT s.session_key FROM active_sessions s JOIN runs z USING(run_id)
           WHERE z.review_id=r.review_id
-          AND (s.run_id=x.run_id OR (s.host_questions=1 AND EXISTS (
+          AND (s.run_id=x.run_id OR (s.questions_pending=1 AND EXISTS (
              SELECT 1 FROM notifications q WHERE q.run_id=s.run_id AND q.session_key=s.session_key
                 AND q.kind='agent_question' AND q.occurred_at_ms>=x.started_at_ms)))
-          AND (s.host_questions=1 OR s.host_activity IN ('blocked','working','failed')
-               OR EXISTS (SELECT 1 FROM native_async_questions q WHERE q.run_id=x.run_id
+          AND (s.questions_pending=1 OR s.state IN ('blocked','working','failed')
+               OR EXISTS (SELECT 1 FROM agent_questions q WHERE q.run_id=x.run_id
                    AND q.session_key=s.session_key AND q.state='pending'))
-          ORDER BY CASE WHEN s.host_activity='blocked' AND s.host_questions=1 THEN 0
-                        WHEN s.host_activity='blocked' THEN 1
-                        WHEN s.session_key=x.lead_session_key AND s.host_activity='working' THEN 2
-                        WHEN s.host_activity='working' THEN 3 WHEN s.host_questions=1 THEN 4
-                        WHEN EXISTS (SELECT 1 FROM native_async_questions q WHERE q.run_id=x.run_id
+          ORDER BY CASE WHEN s.state='blocked' AND s.questions_pending=1 THEN 0
+                        WHEN s.state='blocked' THEN 1
+                        WHEN s.session_key=x.lead_session_key AND s.state='working' THEN 2
+                        WHEN s.state='working' THEN 3 WHEN s.questions_pending=1 THEN 4
+                        WHEN EXISTS (SELECT 1 FROM agent_questions q WHERE q.run_id=x.run_id
                             AND q.session_key=s.session_key AND q.state='pending') THEN 5 ELSE 6 END,
                    s.session_key LIMIT 1), x.lead_session_key) AS focus_session,
       max(coalesce(x.started_at_ms,0),coalesce(action.updated_at_ms,0),coalesce(report.published_at_ms,0),
@@ -272,7 +272,7 @@ CREATE VIEW review_activity_evidence AS
     FROM reviews r
     LEFT JOIN runs x ON x.run_id=(SELECT run_id FROM runs WHERE review_id=r.review_id
          ORDER BY started_at_ms DESC,run_id DESC LIMIT 1)
-    LEFT JOIN review_active_sessions lead ON lead.session_key=x.lead_session_key
+    LEFT JOIN active_sessions lead ON lead.session_key=x.lead_session_key
     LEFT JOIN review_decisions d ON d.review_id=r.review_id
     LEFT JOIN review_handled_frontiers handled ON handled.review_id=r.review_id
     LEFT JOIN review_signals s ON s.review_id=r.review_id AND s.source_sha=r.head_sha

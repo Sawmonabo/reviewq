@@ -252,8 +252,8 @@ pub(super) fn reserve(
     // sent, gives way to this one, as the host still shows the question waiting, but keeps its
     // state: it may have arrived, and its transcript proof can still record it answered.
     let settled: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM question_attempts WHERE session_key=?1 AND native_turn_id=?2
-           AND native_item_id=?3 AND state IN ('answered','closed'))",
+        "SELECT EXISTS(SELECT 1 FROM question_attempts WHERE session_key=?1 AND agent_turn_id=?2
+           AND agent_item_id=?3 AND state IN ('answered','closed'))",
         params![
             session.target.session_key().as_str(),
             key.turn.as_str(),
@@ -265,7 +265,7 @@ pub(super) fn reserve(
         return Err(Error::Conflict);
     }
     let inserted = tx.execute(
-        "INSERT INTO question_attempts(session_key,request_id,native_turn_id,native_item_id,
+        "INSERT INTO question_attempts(session_key,request_id,agent_turn_id,agent_item_id,
              source_generation,source_position,blocking,actor_key,submission_id,answer_digest,state,updated_at_ms,attempt_id)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'submitting',?11,?12)
          ON CONFLICT DO NOTHING",

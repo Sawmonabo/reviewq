@@ -141,7 +141,7 @@ fn declare(
     let invalid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE run_id=?1 AND session_key=?2 AND actor_key IS NOT NULL
            AND ((purpose IN ('user','report_feedback') AND state IN ('queued','dispatching','uncertain'))
-             OR (native_turn_id=?3 AND native_input_id=?4 AND purpose NOT IN ('user','report_feedback'))))",
+             OR (agent_turn_id=?3 AND agent_input_id=?4 AND purpose NOT IN ('user','report_feedback'))))",
         params![run, session, call.turn_id.as_str(), request.as_str()], |row| row.get(0),
     )?;
     if invalid {
@@ -165,7 +165,7 @@ fn declare(
     let id = Uuid::new_v4().to_string();
     let time = unix_millis().ok_or(Error::Internal)?;
     db.execute(
-        "UPDATE actions SET state='cancelled', reason='new_native_declaration', due_at_ms=NULL,
+        "UPDATE actions SET state='cancelled', reason='new_declaration', due_at_ms=NULL,
             revision=revision+1, updated_at_ms=max(updated_at_ms,?2)
          WHERE action_id=(SELECT action_id FROM action_heads WHERE run_id=?1)
            AND state NOT IN ('completed','cancelled')",

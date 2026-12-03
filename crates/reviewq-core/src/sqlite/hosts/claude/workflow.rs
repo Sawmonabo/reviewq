@@ -26,15 +26,15 @@ pub(crate) fn context(
     let live = db
         .query_row(
             "SELECT c.generation, c.turn_id,
-           CASE WHEN s.host_activity='working' AND c.turn_id=c.latest_prompt_turn_id
+           CASE WHEN s.state='working' AND c.turn_id=c.latest_prompt_turn_id
                      AND (c.latest_prompt_manual=1 OR EXISTS (
                            SELECT 1 FROM messages m WHERE m.session_key=c.session_key AND m.run_id=s.run_id
-                             AND m.native_turn_id=c.latest_prompt_turn_id AND m.native_input_id=c.latest_prompt_id
+                             AND m.agent_turn_id=c.latest_prompt_turn_id AND m.agent_input_id=c.latest_prompt_id
                              AND m.state='started' AND m.actor_key IS NOT NULL AND m.purpose IN ('user','report_feedback')
                      )) THEN c.latest_prompt_id END,
-           coalesce(s.host_activity='working',0),
-           coalesce(s.host_activity='idle' AND s.host_questions=0 AND c.permission_turn_id IS NULL,0),
-           CASE WHEN s.host_activity='working' AND c.turn_id=c.latest_prompt_turn_id THEN c.latest_prompt_id END
+           coalesce(s.state='working',0),
+           coalesce(s.state='idle' AND s.questions_pending=0 AND c.permission_turn_id IS NULL,0),
+           CASE WHEN s.state='working' AND c.turn_id=c.latest_prompt_turn_id THEN c.latest_prompt_id END
          FROM claude_companions c JOIN sessions s USING(session_key)
          WHERE c.session_key=?1 AND reviewq_companion_live(c.seen_at_ms)",
             [key],
@@ -64,7 +64,7 @@ pub(crate) fn context(
         };
     let terminal = if let Some(turn) = turn {
         db.query_row(
-            "SELECT companion_generation,normal FROM claude_turns WHERE session_key=?1 AND turn_id=?2",
+            "SELECT generation,normal FROM session_turns WHERE session_key=?1 AND turn_id=?2",
             params![key, turn.as_str()],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
         )

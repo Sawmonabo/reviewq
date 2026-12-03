@@ -241,7 +241,7 @@ fn heartbeat(
     let (was_connected, binds): (bool, bool) = db
         .prepare_cached(
             "SELECT NOT reviewq_companion_gone(seen_at_ms), permission_unbound=1 AND ?2 IS NOT NULL
-               AND NOT EXISTS(SELECT 1 FROM claude_turns WHERE session_key=?1 AND turn_id=?2)
+               AND NOT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2)
              FROM claude_companions WHERE session_key=?1",
         )?
         .query_row(params![key, turn], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -303,7 +303,7 @@ fn heartbeat(
         } else if activity.phase == HostPhase::Failed {
             if let Some(turn) = &observation.turn {
                 let failed: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM claude_turns WHERE session_key=?1 AND turn_id=?2 AND companion_generation=?3 AND normal=0)",
+                    "SELECT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2 AND generation=?3 AND normal=0)",
                     params![key,turn.as_str(),observation.generation], |row|row.get(0),
                 )?;
                 failed.then(|| (NotificationKind::AgentFailure, turn.to_string()))
@@ -370,7 +370,7 @@ fn record_classic(
     let companion: Option<(bool, Option<String>)> = db
         .query_row(
             "SELECT reviewq_companion_live(c.seen_at_ms),
-               CASE WHEN s.host_activity IN ('working','blocked') THEN c.turn_id END
+               CASE WHEN s.state IN ('working','blocked') THEN c.turn_id END
              FROM claude_companions c JOIN sessions s USING(session_key)
              WHERE c.session_key=?1 AND NOT reviewq_companion_gone(c.seen_at_ms)",
             [key],
@@ -410,7 +410,7 @@ fn record_classic(
                 "UPDATE claude_companions SET permission_turn_id=?2,permission_step=turn_step,
                    permission_unbound=0
                  WHERE session_key=?1 AND permission_turn_id IS NOT ?2
-                   AND NOT EXISTS(SELECT 1 FROM claude_turns WHERE session_key=?1 AND turn_id=?2)",
+                   AND NOT EXISTS(SELECT 1 FROM session_turns WHERE session_key=?1 AND turn_id=?2)",
                 params![key, active],
             )?;
             if changed != 0 {

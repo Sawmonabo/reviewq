@@ -600,7 +600,7 @@ pub(crate) fn lead_calling(db: &Connection, run: &str) -> Result<bool, Error> {
     let lead: Option<String> = db
         .prepare_cached(
             "SELECT s.session_key FROM runs r JOIN sessions s ON s.session_key=r.lead_session_key
-             WHERE r.run_id=?1 AND s.host_activity IN ('idle','failed')",
+             WHERE r.run_id=?1 AND s.state IN ('idle','failed')",
         )?
         .query_row([run], |row| row.get(0))
         .optional()?;
@@ -616,7 +616,7 @@ pub(crate) fn lead_calling(db: &Connection, run: &str) -> Result<bool, Error> {
 fn started_at_open(run: &str, time: &str) -> String {
     format!(
         "(SELECT {time} FROM runs r JOIN sessions s ON s.session_key=r.lead_session_key
-          WHERE r.run_id={run} AND s.host_activity IN ('working','blocked'))"
+          WHERE r.run_id={run} AND s.state IN ('working','blocked'))"
     )
 }
 
@@ -625,9 +625,9 @@ fn started_at_open(run: &str, time: &str) -> String {
 fn lead_working(db: &Connection, run: &str) -> Result<bool, Error> {
     let lead: Option<(String, bool)> = db
         .prepare_cached(
-            "SELECT s.session_key, s.host_questions FROM runs r
+            "SELECT s.session_key, s.questions_pending FROM runs r
              JOIN sessions s ON s.session_key=r.lead_session_key
-             WHERE r.run_id=?1 AND coalesce(s.host_activity, '') NOT IN ('working','blocked')",
+             WHERE r.run_id=?1 AND coalesce(s.state, '') NOT IN ('working','blocked')",
         )?
         .query_row([run], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;

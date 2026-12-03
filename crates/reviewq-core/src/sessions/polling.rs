@@ -125,7 +125,7 @@ pub(in crate::sessions) fn offer(
         .query_row(
             "SELECT c.delivery_id,c.fence,c.generation,c.authorized_at_ms IS NOT NULL,
                 o.due_at_ms<=?2,m.state
-         FROM claude_deliveries c JOIN outbox o USING(delivery_id)
+         FROM polling_leases c JOIN outbox o USING(delivery_id)
          JOIN messages m ON m.message_id=c.delivery_id
          WHERE c.session_key=?1 AND c.finished_kind IS NULL",
             params![key, now],
@@ -187,7 +187,7 @@ pub(in crate::sessions) fn offer(
         return Ok(None);
     };
     tx.execute(
-        "INSERT INTO claude_deliveries(delivery_id,session_key,fence,generation)
+        "INSERT INTO polling_leases(delivery_id,session_key,fence,generation)
          VALUES(?1,?2,?3,?4)",
         params![id, key, claim.fence.as_sqlite_integer(), generation],
     )?;
@@ -210,7 +210,7 @@ pub(in crate::sessions) fn read(
     )?;
     let anchor = db
         .query_row(
-            "SELECT anchor_generation,anchor_offset,anchor_digest FROM claude_deliveries
+            "SELECT anchor_generation,anchor_offset,anchor_digest FROM polling_leases
          WHERE delivery_id=?1 AND session_key=?2 AND fence=?3 AND generation=?4 AND finished_kind IS NULL",
             params![
                 offer.id.as_str(),
@@ -274,7 +274,7 @@ pub(in crate::sessions) fn authorize(
         return Err(Error::InvalidRequest);
     }
     let changed = db.execute(
-        "UPDATE claude_deliveries SET
+        "UPDATE polling_leases SET
             authorized_at_ms=?2,anchor_generation=?3,anchor_offset=?4,anchor_digest=?5
          WHERE delivery_id=?1 AND fence=?6 AND authorized_at_ms IS NULL AND finished_kind IS NULL",
         params![
@@ -349,7 +349,7 @@ pub(in crate::sessions) fn finish(
     }
     if let Some(finished) = finished {
         tx.execute(
-            "UPDATE claude_deliveries SET finished_kind=?3 WHERE delivery_id=?1 AND fence=?2",
+            "UPDATE polling_leases SET finished_kind=?3 WHERE delivery_id=?1 AND fence=?2",
             params![offer.id.as_str(), offer.fence.as_sqlite_integer(), finished],
         )?;
     }
@@ -368,8 +368,8 @@ pub(in crate::sessions) fn replay(
         &lead,
     )?;
     let previous = db.query_row(
-        "SELECT c.finished_kind,m.native_turn_id,m.native_input_id
-         FROM claude_deliveries c JOIN messages m ON m.message_id=c.delivery_id
+        "SELECT c.finished_kind,m.agent_turn_id,m.agent_input_id
+         FROM polling_leases c JOIN messages m ON m.message_id=c.delivery_id
          WHERE c.delivery_id=?1 AND c.fence=?2 AND c.generation=?3 AND c.session_key=?4 AND m.run_id=?5",
         params![offer.id.as_str(),offer.fence.as_sqlite_integer(),offer.generation,lead.session_key().as_str(),lead.run_id().as_str()],
         |row| Ok((row.get::<_, Option<String>>(0)?,row.get::<_, Option<String>>(1)?,row.get::<_, Option<String>>(2)?)),
@@ -398,7 +398,7 @@ pub(crate) fn fresh(
     generation: &str,
 ) -> Result<(bool, Option<ReadyWorkflow>), Error> {
     let value = db.query_row(
-        "SELECT s.host_activity='idle' AND s.host_questions=0,c.model,c.effort,c.latest_prompt_id,
+        "SELECT s.state='idle' AND s.questions_pending=0,c.model,c.effort,c.latest_prompt_id,
                 c.latest_prompt_turn_id
          FROM claude_companions c JOIN sessions s USING(session_key)
          WHERE c.session_key=?1 AND c.generation=?2 AND reviewq_companion_live(c.seen_at_ms) AND s.run_id=?3",

@@ -84,7 +84,7 @@ pub(super) async fn restarted_companion(store: &Core) {
     authorized.await.unwrap();
     let send = store.claude_delivery(lead.clone(), offer).await.unwrap();
     assert_eq!(send.anchor, Some(anchor));
-    sql(store, "DELETE FROM claude_deliveries").await;
+    sql(store, "DELETE FROM polling_leases").await;
     sql(store, "DELETE FROM outbox").await;
     sql(store, "DELETE FROM messages").await;
     // A host on an earlier boot is proven dead, so a newer generation takes over at once, and
@@ -188,7 +188,7 @@ fn report(generation: &str, sequence: u64, phase: HostPhase, turn: &str) -> Clau
 /// The lead's shown activity and the turns of its permission alerts.
 async fn shown(store: &Core) -> (String, Option<String>) {
     let shown = store.store().read(|db| {
-        let sql = "SELECT host_activity, (SELECT group_concat(event_ref) FROM notifications
+        let sql = "SELECT state, (SELECT group_concat(event_ref) FROM notifications
             WHERE kind='agent_permission') FROM sessions WHERE session_key='claude:lead'";
         Ok::<_, Error>(db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?)
     });

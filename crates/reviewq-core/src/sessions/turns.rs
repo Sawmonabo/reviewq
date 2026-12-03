@@ -40,8 +40,8 @@ impl QuestionCallbacks for Core {
                 let active: bool = db.prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM claude_companions c JOIN sessions s USING(session_key)
                      WHERE c.session_key=?1 AND c.generation=?2 AND c.turn_id=?3
-                       AND reviewq_companion_live(c.seen_at_ms) AND s.host_activity IN ('working','blocked')
-                       AND NOT EXISTS(SELECT 1 FROM claude_turns t WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id))",
+                       AND reviewq_companion_live(c.seen_at_ms) AND s.state IN ('working','blocked')
+                       AND NOT EXISTS(SELECT 1 FROM session_turns t WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id))",
                 )?.query_row(params![
                     lead.session_key().as_str(), address.generation, address.turn.as_str(),
                 ], |row| row.get(0))?;
@@ -85,15 +85,15 @@ pub(in crate::sessions) fn record_turn(
         return Err(Error::Conflict);
     }
     let written = db.execute(
-        "INSERT INTO claude_turns(session_key,turn_id,companion_generation,normal)
+        "INSERT INTO session_turns(session_key,turn_id,generation,normal)
          VALUES(?1,?2,?3,?4)
          ON CONFLICT(session_key,turn_id) DO NOTHING",
         params![key, id, result.generation, result.normal],
     )?;
     if written == 0 {
         let same: bool = db.query_row(
-            "SELECT companion_generation=?3 AND normal=?4
-             FROM claude_turns WHERE session_key=?1 AND turn_id=?2",
+            "SELECT generation=?3 AND normal=?4
+             FROM session_turns WHERE session_key=?1 AND turn_id=?2",
             params![key, id, result.generation, result.normal],
             |row| row.get(0),
         )?;

@@ -6,6 +6,7 @@ use reviewq_protocol::api::sessions::TerminalHandoff;
 use reviewq_protocol::ids::{
     AgentSessionId, DeliveryId, ReportHash, RunId, SessionKey, SubmissionId, TurnId,
 };
+use reviewq_store::Schema;
 use reviewq_store::events::Topic;
 use reviewq_utils::fs::AbsolutePath;
 
@@ -73,6 +74,8 @@ mod turns;
 pub const MAX_RECOVERY_LIMIT: u16 = 128;
 /// A committed change to the delivery outbox, which wakes the delivery dispatcher.
 pub const DELIVERY: Topic = Topic::new("hosts.delivery");
+/// The sessions feature's tables, view and indexes.
+pub(crate) const SCHEMA: Schema = Schema::new("sessions", &[include_str!("sessions/tables.sql")]);
 
 pub trait NativeHost:
     AgentQuestions + LiveTranscript + DirectSend + HookTrust + AgentInterrupts + Send + Sync

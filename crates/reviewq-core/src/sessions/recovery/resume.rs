@@ -34,7 +34,7 @@ const READY: &str = "
       WHERE m.run_id=e.run_id AND m.state IN ('queued','dispatching','uncertain')
         AND (e.delivery_id IS NULL OR m.message_id<>e.delivery_id))
    AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.run_id=e.run_id
-        AND (s.host_questions=1 OR s.host_activity IN ('blocked','working')))
+        AND (s.questions_pending=1 OR s.state IN ('blocked','working')))
    AND NOT EXISTS(SELECT 1 FROM action_heads h JOIN actions a USING(run_id,action_id)
        WHERE h.run_id=e.run_id AND a.state IN ('working','checking','retry_wait'))
    AND NOT EXISTS(SELECT 1 FROM followup_batches b WHERE b.run_id=e.run_id AND b.authority_verified=1
@@ -210,7 +210,7 @@ pub(in crate::sessions) fn refresh_allowance(
     let ReadinessBinding::Recovery(auth) = &guard.binding else {
         return Err(Error::Conflict);
     };
-    if claim.purpose != MessagePurpose::CodexRecovery {
+    if claim.purpose != MessagePurpose::Recovery {
         return Err(Error::Conflict);
     }
     db.execute(
@@ -311,12 +311,12 @@ pub async fn run_due_recoveries(
                 }
                 Err(Error::StaleRevision | Error::Conflict) => {
                     store
-                        .defer_recovery(candidate, "recovery_native_turn_changed", true)
+                        .defer_recovery(candidate, "recovery_turn_changed", true)
                         .await
                 }
                 Err(_) => {
                     store
-                        .defer_recovery(candidate, "recovery_native_capacity_unproved", false)
+                        .defer_recovery(candidate, "recovery_capacity_unproved", false)
                         .await
                 }
             },

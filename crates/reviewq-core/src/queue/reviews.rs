@@ -300,7 +300,7 @@ fn native_review(connection: &Connection, native: &AgentIdentity) -> Result<Revi
     let review = connection
         .query_row(
             "SELECT runs.review_id FROM sessions JOIN runs USING(run_id)
-         WHERE provider=?1 AND profile=?2 AND native_id=?3",
+         WHERE provider=?1 AND agent_home=?2 AND agent_id=?3",
             params![
                 native.provider().as_str(),
                 native.profile().as_path().as_os_str().as_bytes(),

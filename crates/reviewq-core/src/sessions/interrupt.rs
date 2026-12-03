@@ -8,7 +8,6 @@ use reviewq_protocol::ids::{RunId, SessionKey, TurnId};
 use reviewq_protocol::labelled;
 use reviewq_store::WriteTransaction;
 use reviewq_store::events::head;
-use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
@@ -77,8 +76,8 @@ pub(in crate::sessions) fn claim(
     let job = managed_job(db, &target)?;
     let prior: Option<(String, Option<String>)> = db
         .query_row(
-            "SELECT state,native_job_id FROM managed_interrupts
-         WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3",
+            "SELECT state,agent_job_id FROM interrupts
+         WHERE run_id=?1 AND lead_session_key=?2 AND agent_turn_id=?3",
             params![run.as_str(), session.as_str(), turn.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -96,11 +95,10 @@ pub(in crate::sessions) fn claim(
             active_claude_turn(db, &target, &turn)?;
         }
         db.execute(
-            "INSERT INTO managed_interrupts(run_id,lead_session_key,native_turn_id,native_job_id,state,updated_at_ms)
-             VALUES(?1,?2,?3,?4,'reserved',?5)
-             ON CONFLICT(run_id,lead_session_key,native_turn_id)
-               DO UPDATE SET state='reserved',updated_at_ms=excluded.updated_at_ms",
-            params![run.as_str(), session.as_str(), turn.as_str(), job, unix_millis().ok_or(Error::Internal)?],
+            "INSERT INTO interrupts(run_id,lead_session_key,agent_turn_id,agent_job_id,state)
+             VALUES(?1,?2,?3,?4,'reserved')
+             ON CONFLICT(run_id,lead_session_key,agent_turn_id) DO UPDATE SET state='reserved'",
+            params![run.as_str(), session.as_str(), turn.as_str(), job],
         )?;
         InterruptState::Reserved
     } else {
@@ -133,8 +131,8 @@ pub(in crate::sessions) fn check(db: &Connection, claim: &InterruptClaim) -> Res
         return Err(Error::Conflict);
     }
     let reserved: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM managed_interrupts WHERE run_id=?1 AND lead_session_key=?2
-         AND native_turn_id=?3 AND native_job_id IS ?4 AND state='reserved')",
+        "SELECT EXISTS(SELECT 1 FROM interrupts WHERE run_id=?1 AND lead_session_key=?2
+         AND agent_turn_id=?3 AND agent_job_id IS ?4 AND state='reserved')",
         params![
             current.run_id().as_str(),
             current.session_key().as_str(),
@@ -207,8 +205,8 @@ fn fresh_claude_turn(db: &Connection, target: &LeadTarget) -> Result<Option<Turn
             "SELECT c.turn_id FROM claude_companions c JOIN sessions s USING(session_key)
          WHERE s.run_id=?1 AND c.session_key=?2 AND c.turn_id IS NOT NULL
            AND reviewq_companion_live(c.seen_at_ms)
-           AND s.host_activity IN ('working','blocked')
-           AND NOT EXISTS(SELECT 1 FROM claude_turns t
+           AND s.state IN ('working','blocked')
+           AND NOT EXISTS(SELECT 1 FROM session_turns t
              WHERE t.session_key=c.session_key AND t.turn_id=c.turn_id)",
             params![target.run_id().as_str(), target.session_key().as_str()],
             |row| row.get(0),

@@ -23,9 +23,9 @@ pub(crate) fn record_activity(
 ) -> Result<bool, Error> {
     let before = db
         .prepare_cached(
-            "SELECT s.run_id, s.host_activity, r.lead_session_key IS s.session_key
+            "SELECT s.run_id, s.state, r.lead_session_key IS s.session_key
              FROM sessions s LEFT JOIN runs r ON r.run_id=s.run_id
-             WHERE s.session_key=?1 AND (s.host_activity,s.host_questions) IS DISTINCT FROM (?2,?3)",
+             WHERE s.session_key=?1 AND (s.state,s.questions_pending) IS DISTINCT FROM (?2,?3)",
         )?
         .query_row(params![session, phase, questions], |row| {
             Ok((
@@ -38,10 +38,8 @@ pub(crate) fn record_activity(
     let Some((run, previous, lead)) = before else {
         return Ok(false);
     };
-    db.prepare_cached(
-        "UPDATE sessions SET host_activity=?2,host_questions=?3 WHERE session_key=?1",
-    )?
-    .execute(params![session, phase, questions])?;
+    db.prepare_cached("UPDATE sessions SET state=?2,questions_pending=?3 WHERE session_key=?1")?
+        .execute(params![session, phase, questions])?;
     if lead {
         let in_turn = |phase: Option<&str>| matches!(phase, Some("working" | "blocked"));
         if in_turn(phase) && !in_turn(previous.as_deref()) {

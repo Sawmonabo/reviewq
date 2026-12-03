@@ -30,18 +30,18 @@ pub(super) fn hydrate<'a>(
     let selected = serde_json::to_string(&keys).map_err(|_| Error::Internal)?;
     let mut statement = db.prepare_cached(
         "SELECT p.value->>0,s.provider,
-                (l.run_id IS NOT NULL OR s.native_model IS NOT NULL OR s.native_effort IS NOT NULL
+                (l.run_id IS NOT NULL OR s.agent_model IS NOT NULL OR s.agent_effort IS NOT NULL
                     OR c.model IS NOT NULL OR c.effort IS NOT NULL),
-                CASE WHEN s.native_model IS NOT NULL OR s.native_effort IS NOT NULL
-                       THEN s.native_model
+                CASE WHEN s.agent_model IS NOT NULL OR s.agent_effort IS NOT NULL
+                       THEN s.agent_model
                      WHEN c.model IS NOT NULL OR c.effort IS NOT NULL THEN c.model
                      ELSE l.observed_model END,
-                CASE WHEN s.native_model IS NOT NULL OR s.native_effort IS NOT NULL
-                       THEN s.native_effort
+                CASE WHEN s.agent_model IS NOT NULL OR s.agent_effort IS NOT NULL
+                       THEN s.agent_effort
                      WHEN c.model IS NOT NULL OR c.effort IS NOT NULL THEN c.effort
                      ELSE l.observed_effort END,
                 l.requested_model,l.requested_effort,v.reviewed_sha,
-                (SELECT a.host_activity FROM review_active_sessions a WHERE a.session_key=s.session_key),
+                (SELECT a.state FROM active_sessions a WHERE a.session_key=s.session_key),
                 (SELECT json_group_array(provider) FROM (
                     SELECT DISTINCT ss.provider FROM runs rr
                     JOIN sessions ss ON ss.run_id=rr.run_id AND ss.session_key=rr.lead_session_key
@@ -49,7 +49,7 @@ pub(super) fn hydrate<'a>(
                 )),
                 (SELECT count(*) FROM notifications n WHERE n.review_id=(p.value->>1)
                     AND n.read_at_ms IS NULL AND n.dismissed=0
-                    AND NOT (n.source='gitlab' AND n.kind IN ('reply','edited_reply'))), lead.native_name
+                    AND NOT (n.source='gitlab' AND n.kind IN ('reply','edited_reply'))), lead.agent_name
          FROM json_each(?1) p
          LEFT JOIN runs r ON r.run_id=(p.value->>2) AND r.review_id=(p.value->>1)
          LEFT JOIN sessions s ON s.session_key=(p.value->>3) AND s.run_id=r.run_id

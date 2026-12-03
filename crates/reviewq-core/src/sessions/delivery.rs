@@ -18,7 +18,7 @@ use crate::sessions::{AsyncQuestionDispatch, MessageBody, MessagePurpose, Report
 use crate::{Core, Error};
 
 pub(super) use admission::{admit, find_receipt, insert_intent, read_receipt, replay};
-pub(super) use admission::{request_digest, validate_target};
+pub(super) use admission::{request_hasher, validate_target};
 pub(super) use claims::{authorize_dispatch, claim};
 pub(super) use outcome::{finish, finish_claude_drop};
 pub use send_loop::{
@@ -40,10 +40,10 @@ const _: () = assert!(
             + reviewq_protocol::tools::deadlines::LONG.as_millis()
 );
 const INPUT_OBSERVATION_MS: i64 = 8_000;
-pub(super) const AWAITING_NATIVE_INPUT: &str = "awaiting_native_input";
+pub(super) const AWAITING_INPUT: &str = "awaiting_input";
 const RECEIPT_COLUMNS: &str =
     "d.message_id, d.submission_id, r.review_id, d.run_id, d.session_key, d.state,
-     d.created_at_ms, d.updated_at_ms, d.native_turn_id, d.native_input_id, coalesce(o.fence, 0),
+     d.created_at_ms, d.updated_at_ms, d.agent_turn_id, d.agent_input_id, coalesce(o.fence, 0),
      d.purpose, o.claim_kind, o.due_at_ms, coalesce(o.retry_count, 0),
      d.receipt_id, d.report_hash, d.current_receipt_id, o.reconcile_cursor, o.uncertain_turn_id, o.uncertain_input_id, d.operation, d.outcome_detail";
 const RECEIPT_JOIN: &str = "messages d JOIN runs r ON r.run_id=d.run_id
@@ -232,7 +232,7 @@ impl Core {
     /// did not. Answers it left reserved become uncertain.
     pub async fn recover_on_start(&self) -> Result<(), Error> {
         self.store().write(|tx| {
-            tx.execute("UPDATE managed_interrupts SET state='uncertain' WHERE state='reserved'",[])?;
+            tx.execute("UPDATE interrupts SET state='uncertain' WHERE state='reserved'",[])?;
             // No answer is still being sent after a restart. One left reserved may have been
             // sent, and a question the host still shows waiting takes a new answer in its place.
             tx.execute(
@@ -242,7 +242,7 @@ impl Core {
             )?;
             let recovered = tx.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
-                 WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM claude_deliveries WHERE finished_kind IS NULL)",
+                 WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM polling_leases WHERE finished_kind IS NULL)",
                 [unix_millis().ok_or(Error::Internal)?],
             )?;
             if recovered > 0 {
@@ -400,7 +400,7 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
         "report_feedback" => MessagePurpose::ReportFeedback,
         "publication" => MessagePurpose::Publication,
         "thread_followup" => MessagePurpose::ThreadFollowup,
-        "codex_recovery" => MessagePurpose::CodexRecovery,
+        "recovery" => MessagePurpose::Recovery,
         _ => return Err(Error::Internal),
     };
     let claim = match row.get::<_, Option<String>>(12)?.as_deref() {
@@ -437,9 +437,8 @@ fn delivery_row(row: &Row<'_>) -> Result<Delivery, Error> {
         updated_at_ms: row.get(7)?,
     };
     let fence = DeliveryFence::try_from(row.get::<_, i64>(10)?).map_err(|_| Error::Internal)?;
-    let input_deadline_ms = (row.get::<_, Option<String>>(22)?.as_deref()
-        == Some(AWAITING_NATIVE_INPUT))
-    .then(|| receipt.updated_at_ms.saturating_add(INPUT_OBSERVATION_MS));
+    let input_deadline_ms = (row.get::<_, Option<String>>(22)?.as_deref() == Some(AWAITING_INPUT))
+        .then(|| receipt.updated_at_ms.saturating_add(INPUT_OBSERVATION_MS));
     Ok(Delivery {
         receipt,
         fence,
@@ -536,7 +535,7 @@ pub(super) fn purpose_label(purpose: MessagePurpose) -> &'static str {
         MessagePurpose::ReportFeedback => "report_feedback",
         MessagePurpose::Publication => "publication",
         MessagePurpose::ThreadFollowup => "thread_followup",
-        MessagePurpose::CodexRecovery => "codex_recovery",
+        MessagePurpose::Recovery => "recovery",
     }
 }
 

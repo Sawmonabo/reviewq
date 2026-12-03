@@ -1,23 +1,3 @@
-CREATE TABLE native_async_questions (
-    run_id TEXT NOT NULL,
-    session_key TEXT NOT NULL,
-    request_id TEXT NOT NULL,
-    native_turn_id TEXT NOT NULL,
-    native_item_id TEXT NOT NULL,
-    source_generation TEXT NOT NULL,
-    source_position INTEGER NOT NULL CHECK (source_position >= 0),
-    source_line_sha256 TEXT NOT NULL CHECK (length(source_line_sha256) = 64),
-    occurred_at_ms INTEGER NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'submitting', 'answered', 'closed', 'unavailable', 'uncertain')),
-    answer_submission_id TEXT,
-    PRIMARY KEY (session_key, native_turn_id, native_item_id),
-    UNIQUE (session_key, request_id),
-    FOREIGN KEY (run_id, session_key) REFERENCES sessions(run_id, session_key)
-) STRICT, WITHOUT ROWID;
-
-CREATE INDEX native_async_question_pending ON native_async_questions(run_id, occurred_at_ms DESC, session_key)
-    WHERE state='pending';
-
 CREATE TABLE run_request_evidence (
     run_id TEXT PRIMARY KEY,
     lead_session_key TEXT NOT NULL,

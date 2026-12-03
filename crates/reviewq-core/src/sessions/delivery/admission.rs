@@ -201,14 +201,14 @@ pub(in crate::sessions) fn find_receipt(
 }
 
 pub(in crate::sessions) fn request_digest(input: &SubmitMessage) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(b"reviewq.message.v1");
+    let mut digest = request_hasher([
+        input.target.review_id().as_str(),
+        input.target.run_id().as_str(),
+        input.target.session_key().as_str(),
+        purpose_label(input.purpose),
+        input.text.as_str(),
+    ]);
     let mut field = |value: &str| update_framed(&mut digest, value.as_bytes());
-    field(input.target.review_id().as_str());
-    field(input.target.run_id().as_str());
-    field(input.target.session_key().as_str());
-    field(purpose_label(input.purpose));
-    field(input.text.as_str());
     if let Some(reference) = &input.report_ref {
         field(reference.receipt_id.as_str());
         field(reference.report_hash.as_str());
@@ -218,4 +218,14 @@ pub(in crate::sessions) fn request_digest(input: &SubmitMessage) -> [u8; 32] {
         }
     }
     digest.finalize().into()
+}
+
+/// The request digest's start: review, run, session, purpose and text, in that order.
+pub(in crate::sessions) fn request_hasher(fields: [&str; 5]) -> Sha256 {
+    let mut digest = Sha256::new();
+    digest.update(b"reviewq.message.v1");
+    for field in fields {
+        update_framed(&mut digest, field.as_bytes());
+    }
+    digest
 }

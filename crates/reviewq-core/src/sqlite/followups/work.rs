@@ -43,10 +43,10 @@ pub(crate) const CODEX_CONTEXT_READY: &str = "NOT EXISTS (
   SELECT 1 FROM sessions lead WHERE lead.run_id=b.run_id
     AND lead.session_key=b.lead_session_key AND lead.provider='codex' AND (
       EXISTS(SELECT 1 FROM sessions child WHERE child.run_id=lead.run_id
-         AND child.provider=lead.provider AND child.profile=lead.profile AND child.parent_session_key IS NOT NULL
-         AND child.host_activity='working' AND child.native_status IS NOT 'not_loaded')
-      OR EXISTS(SELECT 1 FROM sessions s JOIN native_async_questions q USING(run_id,session_key)
-         WHERE s.run_id=lead.run_id AND s.provider=lead.provider AND s.profile=lead.profile
+         AND child.provider=lead.provider AND child.agent_home=lead.agent_home AND child.parent_session_key IS NOT NULL
+         AND child.state='working' AND child.agent_status IS NOT 'not_loaded')
+      OR EXISTS(SELECT 1 FROM sessions s JOIN agent_questions q USING(run_id,session_key)
+         WHERE s.run_id=lead.run_id AND s.provider=lead.provider AND s.agent_home=lead.agent_home
            AND q.state IN ('pending','submitting','uncertain'))))";
 
 #[derive(Deserialize, Serialize)]
