@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- The service serves this page with data-door "on" when it runs as the installed service. -->
-<html lang="en" data-door="off">
+<!-- The service serves this page with data-installed "on" when it runs as the installed service. -->
+<html lang="en" data-installed="off">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -446,7 +446,7 @@
           }
         }
 
-        show(document.documentElement.dataset.door === "on" ? "idle" : "off");
+        show(document.documentElement.dataset.installed === "on" ? "idle" : "off");
         startButton.addEventListener("click", () => void start());
         for (const button of copyButtons)
           button.addEventListener("click", () =>

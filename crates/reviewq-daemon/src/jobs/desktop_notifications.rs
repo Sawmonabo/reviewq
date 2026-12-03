@@ -8,8 +8,9 @@ use reviewq_core::Error;
 use reviewq_core::notifications::{DESKTOP, DesktopClaim, DesktopFallback, DesktopReason};
 use reviewq_platform::desktop::{DesktopOutcome, windows::WindowsDesktop};
 use reviewq_platform::folders::find_executable;
-use reviewq_transport::{BrowserDesktop, BrowserOffer};
 use tokio::task::JoinHandle;
+
+use crate::http::desktop_channel::{BrowserDesktop, BrowserOffer};
 
 struct Desktop {
     store: Arc<Core>,

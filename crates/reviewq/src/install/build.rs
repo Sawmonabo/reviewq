@@ -237,11 +237,11 @@ fn check_web(web: &Path, names: &Regex) -> Result<(), Failure> {
     }
     // The service swaps this one literal to show the stopped page's Start button.
     if fs::read_to_string(web.join("stopped.html"))?
-        .matches(r#"data-door="off""#)
+        .matches(r#"data-installed="off""#)
         .count()
         != 1
     {
-        return Err(r#"stopped.html must contain data-door="off" exactly once"#.into());
+        return Err(r#"stopped.html must contain data-installed="off" exactly once"#.into());
     }
     for path in inventory.iter().filter(|path| path.ends_with(".js")) {
         let code = fs::read_to_string(web.join(path))?;

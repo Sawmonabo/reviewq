@@ -27,16 +27,17 @@ use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, wsl};
 use reviewq_protocol::api::system::SystemMode;
-use reviewq_transport::{
-    BrowserDesktop, DrawingRenderer, ServiceEndpoint, ServiceIdentity, StartupState,
-};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Notify, Semaphore, watch};
 
-use endpoint::{RUNTIME, data_dir_id, executable_file, publish};
+use diagrams::DrawingRenderer;
+use endpoint::{RUNTIME, ServiceEndpoint, ServiceIdentity, data_dir_id, executable_file, publish};
+use http::ApiState;
+use http::desktop_channel::BrowserDesktop;
 use installation::{AfterStart, Installation};
 use runtime_settings::Settings;
+use startup::StartupState;
 
 pub mod agent_key;
 mod diagrams;
@@ -257,29 +258,36 @@ pub async fn run(options: Options) -> Result<(), Error> {
             .flatten()
             .map(|browser| Arc::new(browser) as Arc<dyn DrawingRenderer>)
     };
-    let router = reviewq_transport::router(
-        store.clone(),
-        reviewq_transport::ServiceRuntime {
-            source_poll_interval: (!validation)
-                .then_some(Duration::from_secs(settings.poll_seconds)),
-            dispatcher,
-            browser_desktop: browser_desktop.clone(),
-            system: Some(Arc::new(system::System::new(
-                &data_dir,
-                installation.clone(),
-                shutdown.clone(),
-            ))),
-            endpoint: endpoint.clone(),
-            core: Core::clone(&store),
-            agent_verifier,
-            web: &web,
-            retained_assets: retained_assets.as_deref(),
-            drawing_renderer,
-            commits: store.store().watch_events(),
-            shutdown: wait.clone(),
+    let state = Arc::new(ApiState {
+        core: Core::clone(&store),
+        refresh_wakeup: Notify::new(),
+        drawings: diagrams::Cache::new(drawing_renderer, wait.clone()),
+        browser_desktop: browser_desktop.clone(),
+        system: Some(Arc::new(system::System::new(
+            &data_dir,
+            installation.clone(),
+            shutdown.clone(),
+        ))),
+        stopped_page: web.join("stopped.html"),
+        commits: store.store().watch_events(),
+        shutdown: wait.clone(),
+        startup: startup.clone(),
+        event_slots: Arc::new(Semaphore::new(32)),
+        auth: http::auth::Auth::new(endpoint.clone())?,
+        dispatcher,
+    });
+    tokio::spawn(jobs::resume_launches::resume_saved_launches(
+        state.clone(),
+        startup.clone(),
+    ));
+    if !validation {
+        tokio::spawn(jobs::refresh_queue::poll_source(
+            state.clone(),
+            Duration::from_secs(settings.poll_seconds),
             startup,
-        },
-    )?;
+        ));
+    }
+    let router = http::router::router(state, &web, retained_assets.as_deref(), agent_verifier)?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     installation.publish_bridge(&endpoint)?;
     publish(&data_dir, &endpoint)?;

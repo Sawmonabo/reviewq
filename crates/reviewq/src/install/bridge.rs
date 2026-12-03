@@ -4,7 +4,7 @@ use std::path::Path;
 use reviewq_core::providers::agents::installer::files::{
     conflict, exists, read_json, sync, write_json,
 };
-use reviewq_transport::{BridgeDescriptor, ServiceEndpoint};
+use reviewq_daemon::endpoint::{BridgeDescriptor, ServiceEndpoint};
 
 use super::{Failure, paths::Paths};
 

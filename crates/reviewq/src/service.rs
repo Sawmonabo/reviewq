@@ -3,12 +3,11 @@ use std::time::Duration;
 
 use reviewq_core::providers::agents::installer::UnitSetting;
 use reviewq_core::providers::agents::installer::files::refused;
-use reviewq_daemon::endpoint::read_endpoint_with_build;
+use reviewq_daemon::endpoint::{ServiceIdentity, read_endpoint_with_build};
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::{process::run_command, systemd};
-use reviewq_transport::ServiceIdentity;
 use tokio::process::Command;
 
 use crate::install::{self, Failure, paths::Paths};

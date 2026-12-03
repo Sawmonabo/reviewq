@@ -476,9 +476,9 @@ fn report_preserved(entries: Vec<PathBuf>) {
 async fn authorize_recovery(
     paths: &Paths,
     release: &Release,
-    identity: &reviewq_transport::ServiceIdentity,
+    identity: &reviewq_daemon::endpoint::ServiceIdentity,
     inventory: &mut Inventory,
-) -> Result<reviewq_transport::ServiceIdentity, Failure> {
+) -> Result<reviewq_daemon::endpoint::ServiceIdentity, Failure> {
     let pending = inventory
         .pending
         .as_mut()
@@ -509,7 +509,7 @@ async fn activate(
     next: &Release,
     unit: &[u8],
     store_id: Option<&str>,
-) -> Result<reviewq_transport::ServiceIdentity, Failure> {
+) -> Result<reviewq_daemon::endpoint::ServiceIdentity, Failure> {
     start_door::stop().await?;
     if service::state().await?.1 {
         service::switch("stop").await?;

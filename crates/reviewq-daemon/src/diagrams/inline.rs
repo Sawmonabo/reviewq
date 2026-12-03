@@ -1,0 +1,111 @@
+use std::sync::Arc;
+
+use reviewq_core::actor::Actor;
+use reviewq_core::transcripts::{
+    self, ContentReference, FileContentRef, LiveContentRef, VisibleItem, VisiblePart, content,
+};
+use reviewq_protocol::api::transcripts::TranscriptPart;
+use reviewq_protocol::ids::{ReportHash, RunId, SessionKey};
+
+use crate::diagrams::{self, Owner};
+use crate::http::ApiState;
+
+pub(crate) struct InlineDisplay<'a> {
+    pub entry: &'a Arc<ApiState>,
+    pub actor: &'a Actor,
+    pub run: &'a RunId,
+    pub session: &'a SessionKey,
+    pub font: Option<ReportHash>,
+}
+
+impl InlineDisplay<'_> {
+    fn enrich(
+        &self,
+        projected: &mut TranscriptPart,
+        complete: bool,
+        witness: impl FnOnce(&str) -> Option<ContentReference>,
+    ) {
+        if !self.entry.drawings.enabled() {
+            return;
+        }
+        let (text, display) = match projected {
+            TranscriptPart::AssistantText { text, display, .. }
+            | TranscriptPart::UserPrompt { text, display, .. }
+            | TranscriptPart::Assignment { text, display, .. }
+            | TranscriptPart::Plan { text, display, .. } => (text.as_str(), display),
+            TranscriptPart::ToolCall { .. }
+            | TranscriptPart::ToolResult { .. }
+            | TranscriptPart::UserQuestion { .. } => return,
+        };
+        if !text.contains("mermaid") {
+            return;
+        }
+        if let Some(reference) = witness(text).and_then(|source| {
+            content::reference(&self.entry.core, self.run, self.session, &source).ok()
+        }) {
+            let owner = Owner::Native {
+                run: self.run.to_string(),
+                session: self.session.to_string(),
+                source: reference.as_str().to_owned(),
+                window: None,
+            };
+            *display = if complete {
+                diagrams::observe(self.entry, self.actor, owner, text, self.font.as_ref())
+            } else {
+                diagrams::known(self.entry, self.actor, owner, text)
+            };
+        }
+    }
+}
+
+impl transcripts::InlineDisplay for InlineDisplay<'_> {
+    fn add(
+        &self,
+        projected: &mut TranscriptPart,
+        entry: &VisibleItem,
+        generation: &str,
+        part: Option<&VisiblePart>,
+    ) {
+        let full = part.map_or(
+            entry.text_bytes == Some(entry.text.len() as u64),
+            |visible| visible.content.is_none(),
+        );
+        if !full {
+            let reference = part
+                .and_then(|part| part.content.as_ref())
+                .or(entry.content.as_ref());
+            let bytes = part.map(|part| part.text_bytes).or(entry.text_bytes);
+            if bytes.is_some_and(|bytes| bytes <= 64 * 1024) {
+                self.enrich(projected, false, |_| reference.cloned());
+            }
+            return;
+        }
+        self.enrich(projected, true, |text| {
+            let index = part.map(|part| part.index);
+            if let Some(file) = entry.content.as_ref().and_then(ContentReference::file) {
+                return Some(ContentReference::File(FileContentRef {
+                    part: index,
+                    ..file.clone()
+                }));
+            }
+            Some(ContentReference::Live(LiveContentRef {
+                generation: generation.to_owned(),
+                entry: entry.id.clone(),
+                turn: entry.turn.clone()?,
+                part: index,
+                hash: diagrams::digest(text),
+            }))
+        });
+    }
+
+    fn add_part(&self, projected: &mut TranscriptPart, file: &FileContentRef, part: &VisiblePart) {
+        if part.content.is_none() {
+            self.enrich(projected, true, |_| {
+                Some(ContentReference::File(FileContentRef {
+                    part: Some(part.index),
+                    ..file.clone()
+                }))
+            });
+        }
+    }
+}

@@ -3,7 +3,6 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use futures_util::future::BoxFuture;
 use reviewq_protocol::api::system::{self as dto, SystemMode};
 use reviewq_protocol::ids::numbers::SafeCount;
 use reviewq_protocol::timestamp::Timestamp;
@@ -45,32 +44,6 @@ impl Display for SystemRefusal {
             Self::Blocked(message) => message,
         })
     }
-}
-
-/// The running service's own controls. Each change is refused with `SystemRefusal` unless the
-/// process is the installed service and no install holds the install lock.
-pub trait SystemControl: Send + Sync {
-    /// How this process was started; it never changes while it runs.
-    fn mode(&self) -> SystemMode;
-
-    fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>>;
-
-    /// Turns starting at login on or off without starting or stopping the service, and returns
-    /// the state read back from systemd.
-    fn set_start_at_login(
-        &self,
-        enabled: bool,
-    ) -> BoxFuture<'_, Result<Result<bool, SystemRefusal>, Error>>;
-
-    /// Stops the service: it finishes its open replies, this one included, then exits.
-    fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>>;
-
-    /// Checks that an uninstall can run, then starts it as a job outside the service, which
-    /// it stops.
-    fn uninstall(
-        &self,
-        delete_data: bool,
-    ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>>;
 }
 
 /// The System page's facts: the process's own `facts` and `mode`, the dashboard `address` and

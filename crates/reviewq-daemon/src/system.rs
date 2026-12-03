@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::installer::files::Refusal;
-use reviewq_core::system::{SystemControl, SystemFacts, SystemRefusal};
+use reviewq_core::system::{SystemFacts, SystemRefusal};
 use reviewq_platform::systemd;
 use reviewq_protocol::api::system::SystemMode;
 use tokio::sync::watch;
@@ -55,12 +55,15 @@ impl System {
     }
 }
 
-impl SystemControl for System {
-    fn mode(&self) -> SystemMode {
+/// The running service's own controls. Each change is refused with `SystemRefusal` unless the
+/// process is the installed service and no install holds the install lock.
+impl System {
+    /// How this process was started; it never changes while it runs.
+    pub(crate) fn mode(&self) -> SystemMode {
         self.mode
     }
 
-    fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>> {
+    pub(crate) fn facts(&self) -> BoxFuture<'_, Result<SystemFacts, Error>> {
         Box::pin(async move {
             let installation = self.installation.clone();
             let data_bytes = tokio::task::spawn_blocking(move || installation.data_size())
@@ -82,7 +85,9 @@ impl SystemControl for System {
         })
     }
 
-    fn set_start_at_login(
+    /// Turns starting at login on or off without starting or stopping the service, and returns
+    /// the state read back from systemd.
+    pub(crate) fn set_start_at_login(
         &self,
         enabled: bool,
     ) -> BoxFuture<'_, Result<Result<bool, SystemRefusal>, Error>> {
@@ -101,7 +106,8 @@ impl SystemControl for System {
         })
     }
 
-    fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
+    /// Stops the service: it finishes its open replies, this one included, then exits.
+    pub(crate) fn quit(&self) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {
         Box::pin(async move {
             let (unit, lock) = match self.hold()? {
                 Ok(held) => held,
@@ -114,7 +120,9 @@ impl SystemControl for System {
         })
     }
 
-    fn uninstall(
+    /// Checks that an uninstall can run, then starts it as a job outside the service, which
+    /// it stops.
+    pub(crate) fn uninstall(
         &self,
         delete_data: bool,
     ) -> BoxFuture<'_, Result<Result<(), SystemRefusal>, Error>> {

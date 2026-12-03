@@ -1,10 +1,5 @@
-//! HTTP and MCP protocol adapters.
+//! The start door's router.
 
-mod entry;
-mod start_door;
-
-pub use entry::{
-    BridgeDescriptor, BrowserDesktop, BrowserOffer, ControlRequest, DrawingRenderer,
-    ServiceEndpoint, ServiceIdentity, ServiceRuntime, StartupState, Store, router,
-};
 pub use start_door::start_door;
+
+mod start_door;

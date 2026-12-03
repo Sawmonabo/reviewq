@@ -3,11 +3,17 @@
 
 use reviewq_core::Core;
 use reviewq_core::actor::Actor;
-use reviewq_transport::StartupState;
 use tokio::sync::watch;
 
 use crate::Error;
 use crate::installation::{Installation, StartupPermission};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum StartupState {
+    Verifying,
+    Recovered,
+    Operational,
+}
 
 /// Recovers the refresh, the delivery claims, the launches and, when desktop notifications are
 /// on, the desktop claims once the installer allows it, moves `state` to `Recovered`, then

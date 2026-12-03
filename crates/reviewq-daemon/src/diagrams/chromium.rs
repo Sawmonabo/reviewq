@@ -20,7 +20,6 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::reports::{DrawingOutput, MAX_DRAWING_BYTES};
 use reviewq_protocol::ids::ReportHash;
-use reviewq_transport::DrawingRenderer;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -28,6 +27,8 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower_http::services::{ServeDir, ServeFile};
+
+use super::DrawingRenderer;
 
 const JOBS: &str = "diagram-jobs";
 const FONT_OBSERVATION: Duration = Duration::from_secs(120);

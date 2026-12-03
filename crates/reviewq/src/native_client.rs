@@ -6,11 +6,10 @@ use reqwest::Client;
 use reviewq_core::providers::agents::commands::{
     DaemonClient, DaemonReply, DaemonRequest, RequestLimit,
 };
-use reviewq_daemon::endpoint::{has_descriptor, read_endpoint};
+use reviewq_daemon::endpoint::{ServiceEndpoint, ServiceIdentity, has_descriptor, read_endpoint};
 use reviewq_daemon::runtime_settings;
 use reviewq_platform::browser;
 use reviewq_protocol::ids::numbers::EventCursor;
-use reviewq_transport::{ServiceEndpoint, ServiceIdentity};
 use serde::Deserialize;
 
 use crate::cli::Open;

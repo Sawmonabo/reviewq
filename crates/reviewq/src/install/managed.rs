@@ -4,10 +4,10 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::installer::InstallContext;
+use reviewq_daemon::endpoint::ServiceEndpoint;
 use reviewq_daemon::installation::{Installation, InstallationLock, StartupPermission};
 use reviewq_platform::desktop::windows::WindowsDesktop;
 use reviewq_protocol::api::system::SystemMode;
-use reviewq_transport::ServiceEndpoint;
 use tokio::sync::watch;
 
 use super::data::Folders;

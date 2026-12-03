@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use reqwest::{Client, Request, Response};
-use reviewq_transport::ServiceEndpoint;
+use reviewq_daemon::endpoint::ServiceEndpoint;
 
 use super::Failure;
 

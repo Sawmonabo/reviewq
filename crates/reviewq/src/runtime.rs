@@ -4,13 +4,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use data_encoding::HEXLOWER;
-use reviewq_daemon::endpoint::{default_data_dir, read_endpoint, validate_data_dir};
+use reviewq_daemon::endpoint::{
+    ServiceEndpoint, default_data_dir, read_endpoint, validate_data_dir,
+};
 use reviewq_daemon::http::listener::raise_open_files;
 use reviewq_daemon::installation::Installation;
 use reviewq_daemon::runtime_settings::{self, Settings};
 use reviewq_daemon::{Options, agent_key};
 use reviewq_platform::process;
-use reviewq_transport::ServiceEndpoint;
 
 use crate::cli::Serve;
 use crate::install;
