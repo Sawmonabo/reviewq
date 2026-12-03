@@ -1,8 +1,8 @@
-//! Interrupting a lead's running turn: the claim that one interrupt owns that turn, the
-//! check right before the agent is asked to stop, and the recorded result.
+//! Interrupting a lead's running turn: the turn an interrupt would stop, the claim that one
+//! interrupt owns that turn, the check right before the agent is asked to stop, and the
+//! recorded result.
 
-use std::sync::Arc;
-
+use reviewq_protocol::api::sessions::InterruptOutcome;
 use reviewq_protocol::ids::numbers::EventCursor;
 use reviewq_protocol::ids::{RunId, SessionKey, TurnId};
 use reviewq_protocol::labelled;
@@ -10,12 +10,14 @@ use reviewq_store::WriteTransaction;
 use reviewq_store::events::head;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::Error;
 use crate::actor::Actor;
+use crate::events::{Snapshot, snapshot};
 use crate::rows::parse;
+use crate::sessions::Sessions;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::linking::allow_target;
-use crate::sessions::recovery::{ManagedInterruptTarget, RecoveryStore, cancel_interrupted, emit};
+use crate::sessions::recovery::{cancel_interrupted, emit};
+use crate::{Core, Error};
 
 labelled!(InterruptState { Reserved=>"reserved", Interrupted=>"interrupted", Deferred=>"deferred", Rejected=>"rejected", Uncertain=>"uncertain" });
 
@@ -29,41 +31,195 @@ pub struct InterruptClaim {
     pub cursor: EventCursor,
 }
 
+/// The handle an agent gets with a claim, to check it again right before it stops the turn.
 pub struct InterruptGuard {
-    store: Arc<dyn RecoveryStore>,
+    core: Core,
     claim: InterruptClaim,
 }
 
 impl InterruptGuard {
-    pub fn new(store: Arc<dyn RecoveryStore>, claim: InterruptClaim) -> Self {
-        Self { store, claim }
-    }
-
     pub fn claim(&self) -> &InterruptClaim {
         &self.claim
     }
 
-    pub async fn check(&self) -> Result<(), crate::Error> {
-        self.store.check_interrupt(self.claim.clone()).await
+    /// `Conflict` unless the claim still holds the reserved turn of the run's current lead.
+    pub async fn check(&self) -> Result<(), Error> {
+        let claim = self.claim.clone();
+        self.core.store().read(move |db| check(db, &claim)).await
     }
 }
 
-pub(in crate::sessions) fn target(
+impl Sessions<'_> {
+    /// The turn an interrupt of the lead `session` of `run` would stop. The lead's agent is
+    /// asked only while sends are allowed and it has its program; otherwise there is none.
+    pub async fn interrupt_target(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        sends_allowed: bool,
+    ) -> Result<Snapshot<Option<TurnId>>, Error> {
+        actor.require_operator()?;
+        let Snapshot { value, cursor } = self
+            .core
+            .store()
+            .read(move |db| snapshot(db, target(db, &actor, &run, &session)?))
+            .await?;
+        let turn = match value {
+            Some((lead, running)) if sends_allowed => {
+                let agent = &self
+                    .core
+                    .providers()?
+                    .agents()
+                    .get(lead.binding().identity().provider())?
+                    .provider;
+                if agent.has_program() {
+                    agent.interrupts().interruptible_turn(lead, running).await?
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        Ok(Snapshot {
+            value: turn,
+            cursor,
+        })
+    }
+
+    /// Interrupts the lead's turn `expected`. An acquired claim asks the lead's agent to stop
+    /// it when the agent has its program, and records what it answered, or `Deferred`. A
+    /// claim that waits on an earlier attempt is recorded `Interrupted` once the agent shows
+    /// the turn stopped. Each entry checks that sends are allowed before it calls this.
+    pub async fn interrupt(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        expected: TurnId,
+    ) -> Result<Snapshot<InterruptOutcome>, Error> {
+        actor.require_operator()?;
+        let claim = self
+            .core
+            .store()
+            .write(move |tx| claim(tx, actor, run, session, expected))
+            .await?;
+        // Nothing between the claim and its record fails: an agent the registry cannot give
+        // is one without its program.
+        let agent = self
+            .core
+            .providers()
+            .ok()
+            .and_then(|providers| {
+                providers
+                    .agents()
+                    .get(claim.target.binding().identity().provider())
+                    .ok()
+            })
+            .map(|registered| registered.provider.as_ref())
+            .filter(|agent| agent.has_program())
+            .map(|agent| agent.interrupts());
+        let state = if claim.acquired {
+            let observed = match agent {
+                Some(agent) => agent
+                    .interrupt(InterruptGuard {
+                        core: self.core.clone(),
+                        claim: claim.clone(),
+                    })
+                    .await
+                    .unwrap_or(InterruptState::Deferred),
+                None => InterruptState::Deferred,
+            };
+            self.finish_interrupt(claim, observed).await?
+        } else if matches!(
+            claim.state,
+            InterruptState::Uncertain | InterruptState::Reserved
+        ) && match agent {
+            Some(agent) => agent
+                .observe_interrupt(claim.clone())
+                .await
+                .unwrap_or(false),
+            None => false,
+        } {
+            self.finish_interrupt(claim, InterruptState::Interrupted)
+                .await?
+        } else {
+            Snapshot {
+                value: claim.state,
+                cursor: claim.cursor,
+            }
+        };
+        Ok(Snapshot {
+            value: match state.value {
+                InterruptState::Interrupted => InterruptOutcome::Interrupted,
+                InterruptState::Rejected => InterruptOutcome::Rejected,
+                InterruptState::Deferred => InterruptOutcome::Deferred,
+                _ => InterruptOutcome::Uncertain,
+            },
+            cursor: state.cursor,
+        })
+    }
+
+    /// Records `state` for the claimed turn. With no row changed, the stored state answers
+    /// when it is `state`, else `Conflict`.
+    async fn finish_interrupt(
+        &self,
+        claim: InterruptClaim,
+        state: InterruptState,
+    ) -> Result<Snapshot<InterruptState>, Error> {
+        self.core.store().write(move |tx| {
+            if state==InterruptState::Reserved || !claim.acquired && state!=InterruptState::Interrupted {
+                return Err(Error::Conflict);
+            }
+            let changed = tx.execute(
+                "UPDATE interrupts SET state=?4 WHERE run_id=?1
+                 AND lead_session_key=?2 AND agent_turn_id=?3 AND state IN ('reserved','uncertain')
+                 AND agent_job_id IS ?5",
+                params![
+                    claim.target.run_id().as_str(),
+                    claim.target.session_key().as_str(),
+                    claim.turn.as_str(),
+                    state.to_string(),
+                    claim.job,
+                ],
+            )?;
+            if changed!=1 {
+                let current:String=tx.query_row(
+                    "SELECT state FROM interrupts WHERE run_id=?1 AND lead_session_key=?2 AND agent_turn_id=?3",
+                    params![claim.target.run_id().as_str(),claim.target.session_key().as_str(),claim.turn.as_str()],|row|row.get(0),
+                )?;
+                if current!=state.to_string() {return Err(Error::Conflict);}
+            } else {
+                emit(tx,&claim.target)?;
+            }
+            snapshot(tx, state)
+        })
+        .await
+    }
+}
+
+/// The lead in the actor's reach and the turn its presence shows running, when the launch
+/// rule allows an interrupt: a launch confirmed by its turn has no job, and its running turn
+/// is the agent's to tell; a launch confirmed by its job has the turn its plugin reported.
+fn target(
     db: &Connection,
     actor: &Actor,
     run: &RunId,
     session: &SessionKey,
-) -> Result<Option<ManagedInterruptTarget>, Error> {
+) -> Result<Option<(LeadTarget, Option<TurnId>)>, Error> {
     let lead = scoped(db, actor, run, session)?;
     match crate::launch::interrupt_job(db, &lead) {
-        Ok(None) => Ok(Some(ManagedInterruptTarget::Codex(lead))),
-        Ok(Some(_)) => Ok(fresh_claude_turn(db, &lead)?.map(ManagedInterruptTarget::Claude)),
+        Ok(None) => Ok(Some((lead, None))),
+        Ok(Some(_)) => {
+            let running = fresh_claude_turn(db, &lead)?;
+            Ok(Some((lead, running)))
+        }
         Err(Error::Forbidden) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-pub(in crate::sessions) fn claim(
+fn claim(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     run: RunId,
@@ -119,7 +275,7 @@ pub(in crate::sessions) fn claim(
     })
 }
 
-pub(in crate::sessions) fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error> {
+fn check(db: &Connection, claim: &InterruptClaim) -> Result<(), Error> {
     let current = scoped(
         db,
         &Actor::local_operator(),

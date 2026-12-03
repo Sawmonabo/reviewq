@@ -26,6 +26,7 @@ use super::{Core, document};
 use crate::Error;
 use crate::providers::agents::transcript::TranscriptFormat;
 use crate::sessions::identity::HostProvider;
+use crate::sessions::{ObservedAgentQuestion, QuestionForm};
 
 pub mod content;
 pub mod documents;
@@ -174,6 +175,48 @@ impl FileTranscripts {
     ) -> BoxFuture<'_, Result<Option<FinalResponse>, Error>> {
         self.inspect(session, move |source, cancel| {
             read::final_response(&source, cancel)
+        })
+    }
+
+    /// The forms of the questions the session's agent asked through its answer tool: each of
+    /// `known`, then the newest others the file holds, from `request` when the caller names
+    /// one. While the file cannot be read, each of `known` shows as not proven.
+    pub async fn agent_questions(
+        &self,
+        session: TranscriptSession,
+        known: Vec<ObservedAgentQuestion>,
+        request: Option<String>,
+    ) -> Result<Vec<QuestionForm>, Error> {
+        let unavailable: Vec<_> = known
+            .iter()
+            .map(ObservedAgentQuestion::unverified)
+            .collect();
+        match self
+            .inspect(session, move |source, cancel| {
+                source
+                    .format
+                    .agent_questions(&source, &known, request.as_deref(), cancel)
+            })
+            .await
+        {
+            Ok(Some(forms)) => Ok(forms),
+            Ok(None) => Ok(unavailable),
+            Err(_) if !unavailable.is_empty() => Ok(unavailable),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The form of the pending question `evidence`, proven against the session's file before
+    /// it is answered.
+    pub fn prove_agent_question(
+        &self,
+        session: TranscriptSession,
+        evidence: ObservedAgentQuestion,
+    ) -> BoxFuture<'_, Result<Option<QuestionForm>, Error>> {
+        self.inspect(session, move |source, cancel| {
+            source
+                .format
+                .prove_agent_question(&source, &evidence, cancel)
         })
     }
 

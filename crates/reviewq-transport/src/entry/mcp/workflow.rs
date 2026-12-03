@@ -1,15 +1,16 @@
-//! `answer_agent_question`, whose body still answers through the service's question route.
+//! `answer_agent_question`, whose body is still the transport's.
 
 use reviewq_agents::tools::managing::{CHOICE_RUNS, alternatives, dashboard, run_summary};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
+use reviewq_core::sessions::Submission;
 use reviewq_protocol::tools::managing::AnswerAgentQuestion;
 use serde_json::{Value, json};
 
 use super::services;
+use crate::entry::Entry;
 use crate::entry::pages::parse;
-use crate::entry::{Entry, questions};
 
 /// `answer_agent_question`: answers a question of the session the call names, or of the only
 /// run's lead.
@@ -55,18 +56,22 @@ pub(super) async fn answer(
         let selected = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
         (selected.run_id, selected.lead_session_key)
     };
-    let result = questions::respond(
-        entry,
-        actor,
-        run,
-        session,
-        questions::Submission {
-            request: args.request_id.as_str().to_owned(),
-            id: parse(args.submission_id.as_str())?,
-            answers: args.answers,
-            address: None,
-        },
-    )
-    .await?;
-    serde_json::to_value(result.data).map_err(|_| Error::Internal)
+    let result = entry
+        .core
+        .sessions()
+        .answer_question(
+            actor,
+            run,
+            session,
+            Submission {
+                request: args.request_id.as_str().to_owned(),
+                id: parse(args.submission_id.as_str())?,
+                answers: args.answers,
+                address: None,
+            },
+            &entry.transcripts,
+            entry.sends_allowed,
+        )
+        .await?;
+    serde_json::to_value(result.value).map_err(|_| Error::Internal)
 }

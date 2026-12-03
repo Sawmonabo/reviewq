@@ -1,5 +1,4 @@
-//! The managing tool whose body still calls the service's own routes: `get_review` reads a
-//! run's questions through them.
+//! `get_review`, whose body is still the transport's.
 
 use reviewq_agents::tools::managing::reviews::{offset_page, versions};
 use reviewq_agents::tools::managing::{
@@ -16,8 +15,8 @@ use reviewq_protocol::tools::managing::{GetReview, ReportRead};
 use serde_json::{Value, json};
 
 use super::services;
+use crate::entry::Entry;
 use crate::entry::pages::parse;
-use crate::entry::{Entry, questions};
 
 /// `get_review`: a review with its runs, and for the selected run its sessions, report,
 /// questions, action, message delivery and recovery.
@@ -107,15 +106,19 @@ pub(super) async fn get(entry: &Entry, actor: Actor, args: GetReview) -> Result<
             }))
         };
         let report = read_report(entry, actor.clone(), run.clone(), args.report).await?;
-        let questions = questions::read(
-            entry,
-            actor.clone(),
-            run.clone(),
-            session.clone(),
-            question_id,
-        )
-        .await?
-        .data;
+        let questions = entry
+            .core
+            .sessions()
+            .questions(
+                actor.clone(),
+                run.clone(),
+                session.clone(),
+                question_id,
+                &entry.transcripts,
+                entry.sends_allowed,
+            )
+            .await?
+            .value;
         let action = entry
             .core
             .actions()

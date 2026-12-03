@@ -13,8 +13,8 @@ use crate::sessions::linking::allow_target;
 use crate::sessions::readiness::{self, ReadinessBinding, ReadinessRequirements};
 use crate::sessions::{
     DeliveryClaim, DeliveryObservation, DeliveryReceipt, DeliveryRecoveryCursor, DeliveryWork,
-    MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, NativeHost, RecoverableDelivery,
-    RecoverableDeliveryState, ReportRef, Sessions, SubmitMessage, lead_for_run,
+    MAX_RECOVERY_LIMIT, MessageBody, MessageReplay, RecoverableDelivery, RecoverableDeliveryState,
+    ReportRef, Sessions, SubmitMessage, lead_for_run,
 };
 use crate::{Core, Error, settings};
 
@@ -139,13 +139,17 @@ impl DispatchGuard {
     }
 }
 
+/// Claims `candidate`, a delivery to a session of `agent`, sends it through the agent's
+/// `direct_send` part or reads whether it started a turn, and records the outcome.
 pub async fn deliver_one(
     core: Core,
-    host: &dyn NativeHost,
+    agent: HostProvider,
     candidate: RecoverableDelivery,
     sources: Arc<settings::State>,
 ) -> Result<(), Error> {
     let deadline = Instant::now() + DELIVERY_LIMIT - FINISH_RESERVE;
+    let registered = core.providers()?.agents().get(agent)?;
+    let host = registered.provider.direct_send().ok_or(Error::Internal)?;
     let Some(claim) = core
         .sessions()
         .claim_delivery(candidate.cursor.delivery_id, candidate.state)

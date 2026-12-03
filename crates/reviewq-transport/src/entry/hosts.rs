@@ -9,10 +9,10 @@ use axum::response::{IntoResponse, Response};
 use reviewq_agents::link::{HooksNotice, Linked, protocol};
 use reviewq_core::Error;
 use reviewq_core::events::Snapshot;
-use reviewq_core::providers::agents::provider::HookApproval;
+use reviewq_core::providers::agents::provider::{AgentProvider, HookApproval};
 use reviewq_core::reports::reminder::standing_rule;
-use reviewq_core::sessions::identity::LeadTarget;
-use reviewq_core::sessions::{ClaudeContext, LiveHooks, NativeHost, link_codex, link_proven};
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
+use reviewq_core::sessions::{ClaudeContext, LiveHooks, link_proven};
 use reviewq_protocol::api::queue::ReviewSelection;
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::Success;
@@ -49,20 +49,17 @@ pub(super) async fn link(
     let command: LinkCommand = bridge.command(&bytes, 4_096)?;
     protocol(command.protocol_version)?;
     let source = entry.source.reader().await?;
-    let host = entry.host.as_deref().ok_or(Error::Unavailable)?;
+    let codex = present_codex(&entry)?;
     let thread: AgentSessionId = command
         .thread_id
         .parse()
         .map_err(|_| Error::InvalidRequest)?;
-    let linked = link_codex(
-        &entry.core,
-        source.as_ref(),
-        host,
-        thread.clone(),
-        command.target,
-    )
-    .await?;
-    let notice = codex_hooks_notice(&entry, host, thread).await;
+    let proof = codex.sessions().prove(thread.clone()).await?;
+    if proof.binding.identity().provider() != HostProvider::Codex {
+        return Err(Error::Forbidden.into());
+    }
+    let linked = link_proven(&entry.core, source.as_ref(), proof, command.target).await?;
+    let notice = codex_hooks_notice(&entry, codex, thread).await;
     link_response(linked, notice)
 }
 
@@ -73,8 +70,9 @@ pub(super) async fn codex_registration(
 ) -> Result<Json<Success<ReviewSelection>>, ApiError> {
     let input: CodexAddress = bridge.command(&bytes, 4096)?;
     protocol(input.protocol_version)?;
-    let host = entry.host.as_deref().ok_or(Error::Unavailable)?;
-    let proof = host
+    let codex = present_codex(&entry)?;
+    let proof = codex
+        .sessions()
         .prove(input.thread_id.parse().map_err(|_| Error::InvalidRequest)?)
         .await?;
     let registered = entry.core.sessions().lead(proof.binding).await?;
@@ -196,7 +194,7 @@ fn link_response(
 }
 
 /// What a Codex link tells the person about ReviewQ's hooks in the conversation `thread`,
-/// after asking `host` to trust them: `Pending` when Codex does not trust them. When it does,
+/// after asking `codex` to trust them: `Pending` when Codex does not trust them. When it does,
 /// `Restart` only when ReviewQ has a reason to believe the conversation lacks them and no
 /// ReviewQ hook has reported from it: its daemon holds it without them even after a reload
 /// and a look after a pause, or the daemon cannot show it and Codex created it before
@@ -207,13 +205,16 @@ fn link_response(
 /// nothing more when the hooks are not trusted, and in the common case one hook list.
 async fn codex_hooks_notice(
     entry: &Entry,
-    host: &dyn NativeHost,
+    codex: &dyn AgentProvider,
     thread: AgentSessionId,
 ) -> Option<HooksNotice> {
-    let trusted = matches!(
-        host.approve_hooks().await,
-        Ok(HookApproval::Approved(_) | HookApproval::AlreadyTrusted)
-    );
+    let trusted = match codex.hook_trust() {
+        Some(trust) => matches!(
+            trust.approve_hooks().await,
+            Ok(HookApproval::Approved(_) | HookApproval::AlreadyTrusted)
+        ),
+        None => false,
+    };
     if !trusted {
         return Some(HooksNotice::Pending);
     }
@@ -222,7 +223,25 @@ async fn codex_hooks_notice(
     if entry.codex_hook_reports.contains(&thread) {
         return None;
     }
-    restart_owed(host.hooks_live(thread).await).then_some(HooksNotice::Restart)
+    let shown = match entry.host.as_deref() {
+        Some(host) => host.hooks_live(thread).await,
+        None => Err(Error::Unavailable),
+    };
+    restart_owed(shown).then_some(HooksNotice::Restart)
+}
+
+/// Codex from the registry, when it is set up here; `Unavailable` otherwise.
+fn present_codex(entry: &Entry) -> Result<&dyn AgentProvider, Error> {
+    let codex = &entry
+        .core
+        .providers()?
+        .agents()
+        .get(HostProvider::Codex)?
+        .provider;
+    if !codex.present() {
+        return Err(Error::Unavailable);
+    }
+    Ok(codex.as_ref())
 }
 
 /// Whether trusted hooks call for the restart notice in a conversation the daemon showed as

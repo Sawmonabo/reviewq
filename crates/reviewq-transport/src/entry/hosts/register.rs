@@ -4,8 +4,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use reviewq_core::Error;
+use reviewq_core::sessions::Registration;
 use reviewq_core::sessions::identity::HostProvider;
-use reviewq_core::sessions::{authorize_registration, register_proven};
 use reviewq_protocol::api::sessions::{
     HostProviderDto, RegisterSessionRequest, RegisteredSession, RegisteredSessionResponse,
 };
@@ -28,48 +28,16 @@ pub(in crate::entry) async fn register(
         serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     let review_id = parse(input.review_id.as_str())?;
     let native: AgentSessionId = parse(input.agent_session_id.as_str())?;
-    let (revision, review) = authorize_registration(&entry.core, actor, review_id).await?;
-    let source = entry.source.current().await?;
-    if source.revision != revision {
-        return Err(Error::StaleRevision.into());
-    }
-    let checkout = source
-        .scope
-        .repositories
-        .iter()
-        .find(|repository| repository.project == review.identity.project_id())
-        .and_then(|repository| repository.checkout.as_ref())
-        .map(|checkout| checkout.root.as_path().to_string_lossy().into_owned());
-    let (provider, proof) = match input.provider {
-        HostProviderDto::Codex => (
-            HostProvider::Codex,
-            entry
-                .host
-                .as_ref()
-                .ok_or(Error::Unavailable)?
-                .prove(native.clone())
-                .await?,
-        ),
-        HostProviderDto::Claude => (
-            HostProvider::Claude,
-            entry
-                .claude
-                .as_ref()
-                .ok_or(Error::Unavailable)?
-                .inspect_lead(native.clone())
-                .await?,
-        ),
+    let provider = match input.provider {
+        HostProviderDto::Codex => HostProvider::Codex,
+        HostProviderDto::Claude => HostProvider::Claude,
     };
-    if proof.binding.identity().provider() != provider
-        || proof.binding.identity().native_id() != &native
-    {
-        return Err(Error::Conflict.into());
-    }
-    let registered = register_proven(&entry.core, proof, review, revision).await?;
-    if let (HostProvider::Codex, Some(host)) = (provider, &entry.host) {
-        let _ = host.approve_hooks().await;
-    }
-    let lead = registered.value;
+    let registered = entry
+        .core
+        .sessions()
+        .register(actor, &entry.source, review_id, provider, native)
+        .await?;
+    let Registration { lead, checkout } = registered.value;
     Ok(Json(success(
         RegisteredSession {
             review_id: input.review_id,

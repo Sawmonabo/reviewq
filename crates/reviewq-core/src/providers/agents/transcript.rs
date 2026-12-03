@@ -14,8 +14,8 @@ use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::broadcast;
 
 use super::identity::AgentBinding;
-use crate::Result;
 use crate::sessions::identity::HostProvider;
+use crate::sessions::{ObservedAgentQuestion, QuestionForm};
 use crate::transcripts::file::locate::{FileSource, IdentityRecord};
 use crate::transcripts::file::records::{
     BodyField, BodySink, Part, Projection, Record, RowReader, Window,
@@ -28,6 +28,7 @@ use crate::transcripts::{
     SourceAnchor, TranscriptSession, VisiblePage, document,
 };
 use crate::transcripts::{PlanTask, TerminalFailure};
+use crate::{Error, Result};
 
 /// The transcript reads of an agent that serves its transcript through its own connection.
 /// An agent has all of them or none.
@@ -189,6 +190,29 @@ pub trait TranscriptFormat: Send + Sync {
         _cancel: &AtomicBool,
     ) -> bool {
         true
+    }
+
+    /// The forms of the questions the agent asked through its answer tool: each of `known`,
+    /// then the newest others the file holds, from `request` when the caller names one.
+    fn agent_questions(
+        &self,
+        _source: &FileSource,
+        _known: &[ObservedAgentQuestion],
+        _request: Option<&str>,
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<QuestionForm>> {
+        Ok(Vec::new())
+    }
+
+    /// The form of the pending question `evidence`, proven against the file before it is
+    /// answered. `NotFound` for an agent that asks no question through a tool.
+    fn prove_agent_question(
+        &self,
+        _source: &FileSource,
+        _evidence: &ObservedAgentQuestion,
+        _cancel: &AtomicBool,
+    ) -> Result<QuestionForm> {
+        Err(Error::NotFound)
     }
 
     /// The failure that ended the last turn, read back from `complete`.

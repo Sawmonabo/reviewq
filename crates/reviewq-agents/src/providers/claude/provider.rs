@@ -73,7 +73,7 @@ impl AgentProvider for ClaudeCode {
     }
 
     fn sessions(&self) -> &dyn AgentSessions {
-        &ClaudeSessions
+        self
     }
 
     fn launcher(&self) -> &dyn AgentLauncher {
@@ -99,8 +99,26 @@ impl AgentProvider for ClaudeCode {
     }
 }
 
+/// A tool call is read as the reader that holds nothing reads it; a session is proven from its
+/// transcript in the home folder, without the program.
+impl AgentSessions for ClaudeCode {
+    fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup, Error> {
+        ClaudeSessions.read_caller(claim)
+    }
+
+    fn prove(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
+        Box::pin(async move {
+            validate_id(&session)?;
+            let home = self.claude.home.clone();
+            self.claude
+                .blocking_read(move |stopped| inspect_claude_lead(home, session, stopped))
+                .await
+        })
+    }
+}
+
 /// Claude Code's sessions as its tool calls name them. It holds nothing, so tool calls are read
-/// whether or not Claude Code is set up here.
+/// whether or not Claude Code is set up here, and it proves no session: Claude Code itself does.
 pub struct ClaudeSessions;
 
 impl AgentSessions for ClaudeSessions {
@@ -121,6 +139,11 @@ impl AgentSessions for ClaudeSessions {
             turn: binding.turn_id,
             find: Arc::new(move |db| find(db, &session, subagent.as_ref())),
         })
+    }
+
+    /// Claude Code is not set up here, so no session can be proven.
+    fn prove(&self, _: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 }
 
@@ -147,15 +170,6 @@ impl PolledSend for Claude {
 impl ClaudeCompanion for Claude {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool {
         profile == &self.home
-    }
-
-    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
-        Box::pin(async move {
-            validate_id(&session)?;
-            let home = self.home.clone();
-            self.blocking_read(move |stopped| inspect_claude_lead(home, session, stopped))
-                .await
-        })
     }
 
     fn prove_child(

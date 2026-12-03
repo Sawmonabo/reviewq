@@ -59,7 +59,7 @@ pub(crate) const SCHEMA: Schema =
 /// What a transcript read reads from: the agent's file, the agent's live transcript while
 /// the agent is connected, and the shared change watchers. The service holds one.
 pub struct State {
-    files: Arc<FileTranscripts>,
+    pub(crate) files: Arc<FileTranscripts>,
     live: Option<Arc<dyn LiveTranscript>>,
     watchers: Watchers,
 }

@@ -5,10 +5,6 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_core::Error;
-use reviewq_core::providers::agents::provider::AgentInterrupts;
-use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
-use reviewq_core::sessions::recovery as app;
-use reviewq_protocol::api::sessions::InterruptOutcome;
 use reviewq_protocol::api::sessions::recovery::{
     CancelRecovery, CancelRecoveryResponse, InterruptReceipt, InterruptRequest, InterruptResponse,
     InterruptTarget, InterruptTargetResponse, RecoveryPreferencesResponse, RecoveryStateResponse,
@@ -109,29 +105,18 @@ async fn interrupt_target(
     Path((run, session)): Path<(String, String)>,
 ) -> Result<Json<InterruptTargetResponse>, ApiError> {
     let actor = entry.auth.browser_actor(&headers, false)?;
-    let stored = entry
-        .store
-        .interrupt_target(actor, parse(&run)?, parse(&session)?)
+    let turn = entry
+        .core
+        .sessions()
+        .interrupt_target(actor, parse(&run)?, parse(&session)?, entry.sends_allowed)
         .await?;
-    let turn = match (entry.sends_allowed, stored.value) {
-        (true, Some(app::ManagedInterruptTarget::Codex(lead))) => match &entry.host {
-            Some(host) => host.interruptible_turn(lead).await?,
-            None => None,
-        },
-        (true, Some(app::ManagedInterruptTarget::Claude(turn)))
-            if entry.claude_interrupt.is_some() =>
-        {
-            Some(turn)
-        }
-        _ => None,
-    };
     Ok(Json(success(
         InterruptTarget {
             run_id: RunId::new(&run).map_err(|_| Error::InvalidRequest)?,
             session_key: SessionKey::new(&session).map_err(|_| Error::InvalidRequest)?,
-            turn_id: turn,
+            turn_id: turn.value,
         },
-        stored.cursor,
+        turn.cursor,
     )?))
 }
 
@@ -146,72 +131,21 @@ async fn interrupt(
     }
     let actor = entry.auth.browser_actor(&headers, true)?;
     let input: InterruptRequest = read(&bytes)?;
-    let claim = entry
-        .store
-        .claim_interrupt(
+    let outcome = entry
+        .core
+        .sessions()
+        .interrupt(
             actor,
             parse(&run)?,
             parse(&session)?,
             parse(input.expected_turn_id.as_str())?,
         )
         .await?;
-    let state = if claim.acquired {
-        let observed = match interrupter(&entry, &claim) {
-            Some(agent) => agent
-                .interrupt(InterruptGuard::new(entry.store.clone(), claim.clone()))
-                .await
-                .unwrap_or(InterruptState::Deferred),
-            None => InterruptState::Deferred,
-        };
-        entry.store.finish_interrupt(claim, observed).await?
-    } else if matches!(
-        claim.state,
-        InterruptState::Uncertain | InterruptState::Reserved
-    ) && stopped_job(&entry, &claim).await
-    {
-        entry
-            .store
-            .finish_interrupt(claim, InterruptState::Interrupted)
-            .await?
-    } else {
-        reviewq_core::events::Snapshot {
-            value: claim.state,
-            cursor: claim.cursor,
-        }
-    };
     let receipt = InterruptReceipt {
         turn_id: input.expected_turn_id,
-        state: match state.value {
-            InterruptState::Interrupted => InterruptOutcome::Interrupted,
-            InterruptState::Rejected => InterruptOutcome::Rejected,
-            InterruptState::Deferred => InterruptOutcome::Deferred,
-            _ => InterruptOutcome::Uncertain,
-        },
+        state: outcome.value,
     };
-    Ok(Json(success(receipt, state.cursor)?))
-}
-
-async fn stopped_job(entry: &Entry, claim: &InterruptClaim) -> bool {
-    match interrupter(entry, claim) {
-        Some(agent) => agent
-            .observe_interrupt(claim.clone())
-            .await
-            .unwrap_or(false),
-        None => false,
-    }
-}
-
-/// The agent that stops the claimed turn: the one that launched its job, or the one hosting
-/// its session.
-fn interrupter<'a>(entry: &'a Entry, claim: &InterruptClaim) -> Option<&'a dyn AgentInterrupts> {
-    if claim.job.is_some() {
-        entry.claude_interrupt.as_deref()
-    } else {
-        entry
-            .host
-            .as_deref()
-            .map(|host| host as &dyn AgentInterrupts)
-    }
+    Ok(Json(success(receipt, outcome.cursor)?))
 }
 
 fn read<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {

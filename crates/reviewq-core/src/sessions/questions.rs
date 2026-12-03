@@ -11,15 +11,19 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
-use crate::actor::Actor;
+use crate::actor::{Actor, ActorScope};
+use crate::events::Snapshot;
+use crate::providers::agents::capabilities::QuestionAnswers;
+use crate::providers::agents::identity::AgentIdentity;
+use crate::providers::agents::provider::{AgentProvider, AgentQuestions};
 use crate::sessions::{MessageBody, Sessions};
 use crate::transcripts::navigation::item_reference;
-use crate::transcripts::{Bookmark, SourceAnchor, TranscriptSession, session};
+use crate::transcripts::{self, Bookmark, SourceAnchor, TranscriptSession, session};
 use crate::{Core, Error};
 use answers::{check, emit, offset, receipt, replay, reserve};
 
 pub(crate) use agent_questions::remember as remember_async;
-pub use answers::{QuestionAnswer, answer_digest};
+pub use answers::{QuestionAnswer, Submission, answer_digest};
 
 pub(in crate::sessions) mod agent_questions;
 mod answers;
@@ -162,6 +166,20 @@ impl ObservedAgentQuestion {
             locator: None,
         }
     }
+
+    /// Its state while its file has not proven it: a pending question shows as unavailable.
+    pub fn unverified_state(&self) -> QuestionState {
+        if self.state == QuestionState::Pending {
+            QuestionState::Unavailable
+        } else {
+            self.state
+        }
+    }
+
+    /// Its form while its file has not proven it.
+    pub fn unverified(&self) -> QuestionForm {
+        self.form(self.unverified_state())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -205,6 +223,108 @@ pub enum QuestionAdmission {
 }
 
 impl Sessions<'_> {
+    /// The question forms of the session `session` of `run`, from `request` when the caller
+    /// names one: the agent's own when it can serve them here, else the answer attempts of an
+    /// agent that keeps its requests, which also shows the questions its transcript holds.
+    pub async fn questions(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        request: Option<String>,
+        transcripts: &transcripts::State,
+        sends_allowed: bool,
+    ) -> Result<Snapshot<dto::Forms>, Error> {
+        validate_request(request.as_deref())?;
+        let stored = self
+            .core
+            .transcripts()
+            .session(actor.clone(), run.clone(), session.clone())
+            .await?;
+        let identity = stored.value.binding.identity();
+        let agent = &self
+            .core
+            .providers()?
+            .agents()
+            .get(identity.provider())?
+            .provider;
+        let pending = keeps_requests(agent.as_ref());
+        let host = served(agent.as_ref(), identity);
+        let mut forms = match host {
+            Some(host) => {
+                host.questions(
+                    QuestionAccess::new(actor.clone(), stored.value.clone(), self.core.clone()),
+                    request.clone(),
+                )
+                .await?
+            }
+            None if pending => self
+                .question_attempts(actor.clone(), stored.value.clone(), request.clone())
+                .await?
+                .into_iter()
+                .map(|receipt| receipt.form())
+                .collect(),
+            None => Vec::new(),
+        };
+        if pending {
+            let known = self
+                .observed_agent_questions(actor.clone(), stored.value.clone(), request.clone())
+                .await?;
+            let observed = match transcripts
+                .files
+                .agent_questions(stored.value.clone(), known, request.clone())
+                .await
+            {
+                Ok(observed) => observed,
+                Err(_) if !forms.is_empty() => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            for form in observed {
+                if let Some(prior) = forms.iter_mut().find(|prior| prior.request == form.request) {
+                    *prior = form;
+                } else {
+                    forms.push(form);
+                }
+            }
+            forms.sort_by_key(|form| {
+                !matches!(
+                    form.state,
+                    QuestionState::Pending | QuestionState::Submitting
+                )
+            });
+            forms.truncate(8);
+        }
+        let local_operator = matches!(actor.scope(), ActorScope::LocalOperator);
+        let can_answer = sends_allowed && host.is_some() && (pending || local_operator);
+        if self
+            .core
+            .transcripts()
+            .session(actor, run.clone(), session.clone())
+            .await?
+            .value
+            != stored.value
+        {
+            return Err(Error::StaleRevision);
+        }
+        let available = host.is_some() || !forms.is_empty();
+        if available && request.is_some() && forms.is_empty() {
+            return Err(Error::NotFound);
+        }
+        let items = forms
+            .into_iter()
+            .map(|form| project(self.core, &run, &session, form, can_answer, local_operator))
+            .collect::<Result<_, _>>()?;
+        Ok(Snapshot {
+            value: dto::Forms {
+                run_id: run,
+                session_key: session,
+                available,
+                items,
+            },
+            cursor: stored.cursor,
+        })
+    }
+
     pub(crate) async fn current_session(
         &self,
         actor: Actor,
@@ -217,7 +337,7 @@ impl Sessions<'_> {
             .await
     }
 
-    pub async fn observed_agent_questions(
+    async fn observed_agent_questions(
         &self,
         actor: Actor,
         session: TranscriptSession,
@@ -232,7 +352,7 @@ impl Sessions<'_> {
             .await
     }
 
-    pub async fn admit_agent_answer(
+    async fn admit_agent_answer(
         &self,
         actor: Actor,
         session: TranscriptSession,
@@ -249,7 +369,7 @@ impl Sessions<'_> {
             .await
     }
 
-    pub async fn replay_agent_answer(
+    async fn replay_agent_answer(
         &self,
         actor: Actor,
         session: TranscriptSession,
@@ -374,9 +494,25 @@ pub(crate) fn active_async(
     agent_questions::list(db, session, None, true)
 }
 
+/// The agent's questions part when it can serve the questions of `identity`'s session here:
+/// it is set up and supports the session.
+fn served<'a>(
+    agent: &'a dyn AgentProvider,
+    identity: &AgentIdentity,
+) -> Option<&'a dyn AgentQuestions> {
+    let questions = agent.questions();
+    (agent.present() && questions.supports_questions(identity)).then_some(questions)
+}
+
+/// Whether the agent keeps a question's request, so that ReviewQ answers it later and lists
+/// it from its own attempts and the transcript.
+fn keeps_requests(agent: &dyn AgentProvider) -> bool {
+    agent.descriptor().capabilities.question_answers == QuestionAnswers::Pending
+}
+
 /// A question form as the routes and the agent tools reply with it. `can_answer` when sends
 /// are allowed and the session's agent can answer it here.
-pub fn project(
+fn project(
     core: &Core,
     run: &RunId,
     session: &SessionKey,
@@ -419,7 +555,7 @@ pub fn project(
 }
 
 /// A named question request is one ID's text.
-pub fn validate_request(request: Option<&str>) -> Result<(), Error> {
+fn validate_request(request: Option<&str>) -> Result<(), Error> {
     if request.is_some_and(|value| ResourceId::new(value).is_err()) {
         return Err(Error::InvalidRequest);
     }

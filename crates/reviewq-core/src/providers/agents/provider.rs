@@ -94,6 +94,10 @@ pub trait AgentSessions: Send + Sync {
     /// Reads who made a tool call from `claim` alone, with no lookup. `Forbidden` when the
     /// claim names no caller or no call, `InvalidRequest` when an ID in it does not parse.
     fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup>;
+
+    /// Checks that the session `session` exists here and reads its binding, state and
+    /// metadata. `Unavailable` when the agent cannot be asked.
+    fn prove(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof>>;
 }
 
 /// The models and skills a launch offers, and starting the session.
@@ -136,6 +140,15 @@ pub trait AgentQuestions: Send + Sync {
 /// Stopping a session's turn. The claim holds the turn and, for an agent launched as a job,
 /// the job.
 pub trait AgentInterrupts: Send + Sync {
+    /// The turn an interrupt of `lead` would stop, if any. `running` is the turn the session's
+    /// presence shows running, read with the lead; an agent that reports its presence answers
+    /// it.
+    fn interruptible_turn(
+        &self,
+        lead: LeadTarget,
+        running: Option<TurnId>,
+    ) -> BoxFuture<'_, Result<Option<TurnId>>>;
+
     /// Stops the claimed turn.
     fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState>>;
 

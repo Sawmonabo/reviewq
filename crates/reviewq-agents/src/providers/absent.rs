@@ -27,7 +27,7 @@ use reviewq_core::transcripts::{
     Content, LiveContentRef, LiveSignal, LiveStamp, Navigation, NavigationQuery, Plan, Position,
     SourceAnchor, TranscriptSession, VisiblePage, document,
 };
-use reviewq_protocol::ids::{DeliveryId, InputId};
+use reviewq_protocol::ids::{DeliveryId, InputId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use tokio::sync::broadcast;
 
@@ -37,7 +37,7 @@ use tokio::sync::broadcast;
 pub struct AbsentAgent {
     pub(crate) descriptor: &'static AgentDescriptor,
     /// The agent's own reader: it holds nothing and reads a tool call from the claim alone, so
-    /// it answers whether or not the agent is set up here.
+    /// it answers whether or not the agent is set up here. It proves no session.
     pub(crate) sessions: &'static dyn AgentSessions,
     pub(crate) direct_send: bool,
     pub(crate) polled_send: bool,
@@ -152,6 +152,14 @@ impl AgentQuestions for AbsentPart {
 }
 
 impl AgentInterrupts for AbsentPart {
+    fn interruptible_turn(
+        &self,
+        _: LeadTarget,
+        _: Option<TurnId>,
+    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+
     fn interrupt(&self, _: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
     }

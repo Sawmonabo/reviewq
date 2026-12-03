@@ -25,7 +25,6 @@ use crate::events::snapshot;
 use crate::queue;
 use crate::rows::parse;
 use crate::sessions::identity::HostProvider;
-use crate::sessions::interrupt::{self, InterruptClaim, InterruptState};
 use crate::sessions::linking::allow_target;
 use crate::settings;
 use crate::transcripts::TranscriptSession;
@@ -105,11 +104,6 @@ pub struct PreparedRecovery {
     pub reviewer: u64,
 }
 
-pub enum ManagedInterruptTarget {
-    Codex(LeadTarget),
-    Claude(TurnId),
-}
-
 pub trait RecoveryStore: Send + Sync {
     fn due_recovery(&self) -> BoxFuture<'_, Result<Vec<Candidate>, Error>>;
     fn defer_recovery(
@@ -119,25 +113,6 @@ pub trait RecoveryStore: Send + Sync {
         cancel: bool,
     ) -> BoxFuture<'_, Result<(), Error>>;
     fn reserve_recovery(&self, input: PreparedRecovery) -> BoxFuture<'_, Result<(), Error>>;
-    fn interrupt_target(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<Snapshot<Option<ManagedInterruptTarget>>, Error>>;
-    fn claim_interrupt(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-        turn: TurnId,
-    ) -> BoxFuture<'_, Result<InterruptClaim, Error>>;
-    fn check_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<(), Error>>;
-    fn finish_interrupt(
-        &self,
-        claim: InterruptClaim,
-        state: InterruptState,
-    ) -> BoxFuture<'_, Result<Snapshot<InterruptState>, Error>>;
 }
 
 impl RecoveryStore for Core {
@@ -185,80 +160,6 @@ impl RecoveryStore for Core {
             self.store()
                 .write(move |tx| resume::reserve(tx, input))
                 .await
-        })
-    }
-
-    fn interrupt_target(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-    ) -> BoxFuture<'_, Result<Snapshot<Option<ManagedInterruptTarget>>, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store()
-                .read(move |db| snapshot(db, interrupt::target(db, &actor, &run, &session)?))
-                .await
-        })
-    }
-
-    fn claim_interrupt(
-        &self,
-        actor: Actor,
-        run: RunId,
-        session: SessionKey,
-        turn: TurnId,
-    ) -> BoxFuture<'_, Result<InterruptClaim, Error>> {
-        Box::pin(async move {
-            actor.require_operator()?;
-            self.store()
-                .write(move |tx| interrupt::claim(tx, actor, run, session, turn))
-                .await
-        })
-    }
-
-    fn check_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store()
-                .read(move |db| interrupt::check(db, &claim))
-                .await
-        })
-    }
-
-    fn finish_interrupt(
-        &self,
-        claim: InterruptClaim,
-        state: InterruptState,
-    ) -> BoxFuture<'_, Result<Snapshot<InterruptState>, Error>> {
-        Box::pin(async move {
-            self.store().write(move |tx| {
-                if state==InterruptState::Reserved || !claim.acquired && state!=InterruptState::Interrupted {
-                    return Err(Error::Conflict);
-                }
-                let changed = tx.execute(
-                    "UPDATE interrupts SET state=?4 WHERE run_id=?1
-                     AND lead_session_key=?2 AND agent_turn_id=?3 AND state IN ('reserved','uncertain')
-                     AND agent_job_id IS ?5",
-                    params![
-                        claim.target.run_id().as_str(),
-                        claim.target.session_key().as_str(),
-                        claim.turn.as_str(),
-                        state.to_string(),
-                        claim.job,
-                    ],
-                )?;
-                if changed!=1 {
-                    let current:String=tx.query_row(
-                        "SELECT state FROM interrupts WHERE run_id=?1 AND lead_session_key=?2 AND agent_turn_id=?3",
-                        params![claim.target.run_id().as_str(),claim.target.session_key().as_str(),claim.turn.as_str()],|row|row.get(0),
-                    )?;
-                    if current!=state.to_string() {return Err(Error::Conflict);}
-                } else {
-                    emit(tx,&claim.target)?;
-                }
-                snapshot(tx, state)
-            })
-            .await
         })
     }
 }

@@ -4,13 +4,23 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::AgentInterrupts;
-use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
+use reviewq_protocol::ids::TurnId;
 
 use super::Cli;
 use crate::providers::claude::jobs::{Job, JobKind, JobState, claude_job};
 
 impl AgentInterrupts for Cli {
+    /// The plugin reports the running turn, so it is the one the session's presence shows.
+    fn interruptible_turn(
+        &self,
+        _: LeadTarget,
+        running: Option<TurnId>,
+    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>> {
+        Box::pin(async { Ok(running) })
+    }
+
     fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
         Box::pin(async move {
             use InterruptState::{Deferred, Interrupted, Rejected, Uncertain};

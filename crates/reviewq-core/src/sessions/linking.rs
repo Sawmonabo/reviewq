@@ -27,7 +27,7 @@ use crate::sessions::session_state::{
     HostActivity, MetadataUpdate, SessionMetadata, activity_columns, record_metadata,
     record_session_state, session_facts,
 };
-use crate::{Core, Error};
+use crate::{Core, Error, settings};
 
 /// The provider-verified review and lead to register in one transaction.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +82,13 @@ impl SelectedLead {
     }
 }
 
+/// A lead registered from the browser, with the checkout of its review's repository when the
+/// settings name one.
+pub struct Registration {
+    pub lead: LeadTarget,
+    pub checkout: Option<String>,
+}
+
 /// What an actor may read.
 pub(crate) enum ReadScope {
     /// The local operator: a retained review, or a discovered one in a configured project.
@@ -92,6 +99,53 @@ pub(crate) enum ReadScope {
 }
 
 impl Sessions<'_> {
+    /// Registers the session `agent_session` of `provider` as a lead of `review` from the
+    /// browser: the review is in the actor's reach under the settings in use, and the agent,
+    /// set up here, proves the session. An agent that must trust ReviewQ's hooks is then asked
+    /// to, and what it answers does not change the registration.
+    pub async fn register(
+        &self,
+        actor: Actor,
+        sources: &settings::State,
+        review: ReviewId,
+        provider: HostProvider,
+        agent_session: AgentSessionId,
+    ) -> Result<Snapshot<Registration>, Error> {
+        let (revision, review) = authorize_registration(self.core, actor, review).await?;
+        let source = sources.current().await?;
+        if source.revision != revision {
+            return Err(Error::StaleRevision);
+        }
+        let checkout = source
+            .scope
+            .repositories
+            .iter()
+            .find(|repository| repository.project == review.identity.project_id())
+            .and_then(|repository| repository.checkout.as_ref())
+            .map(|checkout| checkout.root.as_path().to_string_lossy().into_owned());
+        let agent = &self.core.providers()?.agents().get(provider)?.provider;
+        if !agent.present() {
+            return Err(Error::Unavailable);
+        }
+        let proof = agent.sessions().prove(agent_session.clone()).await?;
+        if proof.binding.identity().provider() != provider
+            || proof.binding.identity().native_id() != &agent_session
+        {
+            return Err(Error::Conflict);
+        }
+        let registered = register_proven(self.core, proof, review, revision).await?;
+        if let Some(trust) = agent.hook_trust() {
+            let _ = trust.approve_hooks().await;
+        }
+        Ok(Snapshot {
+            value: Registration {
+                lead: registered.value,
+                checkout,
+            },
+            cursor: registered.cursor,
+        })
+    }
+
     /// Registers a proven lead, or returns the existing lead for an identical registration.
     pub(crate) async fn register_lead(
         &self,
@@ -228,7 +282,7 @@ impl Sessions<'_> {
 
 /// The stored review `actor` may register a lead on, in a configured project, with the
 /// settings revision it was read under.
-pub async fn authorize_registration(
+async fn authorize_registration(
     core: &Core,
     actor: Actor,
     review: ReviewId,
@@ -254,7 +308,7 @@ pub async fn authorize_registration(
 }
 
 /// One binding operation for operator selection and host-issued terminal links.
-pub async fn register_proven(
+async fn register_proven(
     core: &Core,
     proof: SessionProof,
     review: ReviewSource,

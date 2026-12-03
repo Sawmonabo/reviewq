@@ -5,18 +5,12 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::sessions::{QuestionState, TerminalHandoff};
-use reviewq_protocol::ids::{AgentSessionId, ReportHash, TurnId};
+use reviewq_protocol::ids::{AgentSessionId, ReportHash};
 use reviewq_store::events::Topic;
 use reviewq_store::{Schema, SqlFunctions};
 use reviewq_utils::fs::AbsolutePath;
 
-use crate::events::Snapshot;
-use crate::providers::agents::provider::{
-    AgentInterrupts, AgentQuestions, DirectSend, HookTrust, PolledSend, SessionProof,
-};
-use crate::providers::agents::transcript::LiveTranscript;
-use crate::providers::git_hosting::provider::ReviewListing;
-use crate::sessions::identity::{HostProvider, LeadTarget};
+use crate::providers::agents::provider::{AgentQuestions, PolledSend, SessionProof};
 use crate::sessions::presence::PresenceWatch;
 use crate::transcripts::TranscriptSession;
 use crate::{Core, Error};
@@ -31,9 +25,8 @@ pub use delivery::{
     FollowupResume, ObservedInput, RecoverableDelivery, RecoverableDeliveryState, deliver_one,
 };
 pub use linking::{
-    HookSession, RegisterLead, SelectedLead, authorize_registration, lead_for_run,
-    lead_of_registered_session, link_proven, register_proven, run_lead, runs_with_subagent,
-    subagent_recordings,
+    HookSession, RegisterLead, Registration, SelectedLead, lead_for_run,
+    lead_of_registered_session, link_proven, run_lead, runs_with_subagent, subagent_recordings,
 };
 pub use messages::{
     MAX_MESSAGE_HISTORY_PAGE, MessageAttachment, MessageBody, MessageHistory, MessagePosition,
@@ -45,7 +38,7 @@ pub use presence::{PresenceEvent, WATCH_TICK};
 pub use questions::{
     AsyncQuestionDispatch, ObservedAgentQuestion, Question, QuestionAccess, QuestionAdmission,
     QuestionAnchor, QuestionAnswer, QuestionForm, QuestionKey, QuestionOption, QuestionReceipt,
-    answer_digest, request_id, visible,
+    Submission, answer_digest, request_id, visible,
 };
 pub use session_state::{HostActivity, SessionMetadata, SessionState};
 pub use subagents::{ClaudeChild, ProvenSubagent};
@@ -110,15 +103,8 @@ impl Core {
     }
 }
 
-pub trait NativeHost:
-    AgentQuestions + LiveTranscript + DirectSend + HookTrust + AgentInterrupts + Send + Sync
-{
-    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>>;
-    fn interruptible_turn(
-        &self,
-        target: LeadTarget,
-    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>>;
-
+/// What Codex's link route asks of Codex beyond the agent contract.
+pub trait NativeHost: Send + Sync {
     /// Whether the open conversation `thread` runs ReviewQ's approved hooks now. A host that
     /// holds it without them is asked once to reload them first.
     fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>>;
@@ -142,7 +128,6 @@ pub enum LiveHooks {
 /// Resolves the companion's identity against the service-selected Claude profile.
 pub trait ClaudeCompanion: AgentQuestions + PolledSend + Send + Sync {
     fn accepts_profile(&self, profile: &AbsolutePath) -> bool;
-    fn inspect_lead(&self, session: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>>;
     /// Proves the lead conversation `context` names from the rows of its file, at the place
     /// the context names or wherever it is found, or names only that place while Claude Code
     /// has written the conversation nowhere. `NotFound` when the named file holds another
@@ -185,19 +170,4 @@ pub trait NativeTerminal: Send + Sync {
         session: TranscriptSession,
         open: bool,
     ) -> BoxFuture<'_, Result<TerminalHandoff, Error>>;
-}
-
-/// Registers a verified Codex conversation in the current configured review scope.
-pub async fn link_codex(
-    core: &Core,
-    source: &dyn ReviewListing,
-    host: &dyn NativeHost,
-    native_id: AgentSessionId,
-    target: String,
-) -> Result<Snapshot<LeadTarget>, Error> {
-    let proof = host.prove(native_id).await?;
-    if proof.binding.identity().provider() != HostProvider::Codex {
-        return Err(Error::Forbidden);
-    }
-    link_proven(core, source, proof, target).await
 }

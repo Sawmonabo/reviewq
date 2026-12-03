@@ -6,8 +6,8 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
-    AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, SessionProof,
-    TrackedSession,
+    AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
+    LostSessionRecovery, SessionProof, TrackedSession,
 };
 use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::sessions::identity::LeadTarget;
@@ -53,7 +53,7 @@ impl AgentProvider for Codex {
     }
 
     fn sessions(&self) -> &dyn AgentSessions {
-        &CodexSessions
+        self
     }
 
     fn launcher(&self) -> &dyn AgentLauncher {
@@ -90,23 +90,32 @@ impl AgentProvider for Codex {
 }
 
 impl NativeHost for Codex {
-    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
-        Box::pin(self.prove_lead(native_id))
-    }
-
-    fn interruptible_turn(
-        &self,
-        target: LeadTarget,
-    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>> {
-        Box::pin(async move { self.active_managed_turn(&target).await })
-    }
-
     fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
         Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
     }
 }
 
+/// A tool call is read as the reader that holds nothing reads it; a thread is proven by Codex.
+impl AgentSessions for Codex {
+    fn read_caller(&self, claim: CallerClaim) -> Result<CallerLookup, Error> {
+        CodexSessions.read_caller(claim)
+    }
+
+    fn prove(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
+        Box::pin(self.prove_lead(thread))
+    }
+}
+
+/// Codex shows its running turn itself, so `running` is not read.
 impl AgentInterrupts for Codex {
+    fn interruptible_turn(
+        &self,
+        lead: LeadTarget,
+        _: Option<TurnId>,
+    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>> {
+        Box::pin(async move { self.active_managed_turn(&lead).await })
+    }
+
     fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
         let claim = guard.claim();
         Box::pin(self.stop_exact_turn(claim.target.clone(), claim.turn.clone()))

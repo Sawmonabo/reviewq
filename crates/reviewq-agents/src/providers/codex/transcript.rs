@@ -11,6 +11,7 @@ use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::AgentBinding;
 use reviewq_core::providers::agents::transcript::{FileLayout, ToolProof, TranscriptFormat};
 use reviewq_core::sessions::identity::HostProvider;
+use reviewq_core::sessions::{ObservedAgentQuestion, QuestionForm};
 use reviewq_core::transcripts::file::FileSource;
 use reviewq_core::transcripts::file::json::{ID_BYTES, invalid, object, string};
 use reviewq_core::transcripts::file::locate::{self, IdentityRecord, fs_error, same_cwd};
@@ -148,6 +149,25 @@ impl TranscriptFormat for CodexFormat {
         cancel: &AtomicBool,
     ) -> bool {
         questions::parts::bind_question_turn(record, source, start, budget, cancel)
+    }
+
+    fn agent_questions(
+        &self,
+        source: &FileSource,
+        known: &[ObservedAgentQuestion],
+        request: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<QuestionForm>, Error> {
+        questions::read(source, known, request, cancel)
+    }
+
+    fn prove_agent_question(
+        &self,
+        source: &FileSource,
+        evidence: &ObservedAgentQuestion,
+        cancel: &AtomicBool,
+    ) -> Result<QuestionForm, Error> {
+        questions::prove(source, evidence, cancel)
     }
 
     fn terminal_failure(

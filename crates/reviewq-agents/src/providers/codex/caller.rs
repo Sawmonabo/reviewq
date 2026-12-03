@@ -6,8 +6,11 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::providers::agents::provider::{AgentSessions, CallerClaim, CallerLookup};
+use reviewq_core::providers::agents::provider::{
+    AgentSessions, CallerClaim, CallerLookup, SessionProof,
+};
 use reviewq_core::reports::runs_called_from;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
 use reviewq_core::sessions::lead_for_run;
@@ -31,7 +34,7 @@ const TURN_ID: &str = "turn_id";
 const PARENT_THREAD_ID: &str = "parent_thread_id";
 
 /// Codex's threads as its tool calls name them. It holds nothing, so tool calls are read whether
-/// or not Codex is set up here.
+/// or not Codex is set up here, and it proves no thread: Codex itself does.
 pub struct CodexSessions;
 
 impl AgentSessions for CodexSessions {
@@ -60,6 +63,11 @@ impl AgentSessions for CodexSessions {
             turn: turn_field(turn_metadata, TURN_ID)?,
             find: Arc::new(move |db| find(db, &thread, parent.as_ref())),
         })
+    }
+
+    /// Codex is not set up here, so no thread can be proven.
+    fn prove(&self, _: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
+        Box::pin(async { Err(Error::Unavailable) })
     }
 }
 

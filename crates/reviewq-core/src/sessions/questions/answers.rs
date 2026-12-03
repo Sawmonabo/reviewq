@@ -3,25 +3,27 @@
 
 use std::collections::BTreeMap;
 
+use reviewq_protocol::api::sessions::questions as dto;
 use reviewq_protocol::api::sessions::{QuestionMode, QuestionState};
 use reviewq_protocol::events::ResourceKey;
-use reviewq_protocol::ids::{InputId, SubmissionId, TurnId};
+use reviewq_protocol::ids::{InputId, RunId, SessionKey, SubmissionId, TurnId};
 use reviewq_store::WriteTransaction;
 use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, Row, params};
 use sha2::{Digest, Sha256};
 
 use super::{
-    FIELDS, QuestionAccess, QuestionAdmission, QuestionAnchor, QuestionForm, QuestionKey,
-    QuestionReceipt,
+    FIELDS, ObservedAgentQuestion, QuestionAccess, QuestionAdmission, QuestionAnchor, QuestionForm,
+    QuestionKey, QuestionReceipt, keeps_requests, project, served, validate_request,
 };
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
+use crate::events::Snapshot;
 use crate::providers::agents::identity::AgentIdentity;
 use crate::rows::{parse, text};
-use crate::sessions::MessageBody;
 use crate::sessions::identity::HostProvider;
-use crate::transcripts::{TranscriptSession, session};
+use crate::sessions::{MessageBody, Sessions};
+use crate::transcripts::{self, TranscriptSession, session};
 
 pub struct QuestionAnswer {
     pub request: String,
@@ -183,6 +185,138 @@ impl QuestionAnswer {
             return Err(Error::Conflict);
         }
         Ok(())
+    }
+}
+
+/// An answer to one question request as a route or an agent tool received it.
+pub struct Submission {
+    pub request: String,
+    pub id: SubmissionId,
+    pub answers: BTreeMap<String, dto::Values>,
+    /// The turn and item the browser showed the question in; an agent tool names none.
+    pub address: Option<(TurnId, InputId)>,
+}
+
+impl Sessions<'_> {
+    /// Answers a question of the session `session` of `run`: a question its transcript showed
+    /// by a message to the session, any other through the agent. `Forbidden` unless sends are
+    /// allowed; an agent that holds its requests open takes answers only from the local
+    /// operator at the browser's address.
+    pub async fn answer_question(
+        &self,
+        actor: Actor,
+        run: RunId,
+        session: SessionKey,
+        input: Submission,
+        transcripts: &transcripts::State,
+        sends_allowed: bool,
+    ) -> Result<Snapshot<dto::Form>, Error> {
+        if !sends_allowed {
+            return Err(Error::Forbidden);
+        }
+        validate_request(Some(&input.request))?;
+        let stored = self
+            .core
+            .transcripts()
+            .session(actor.clone(), run.clone(), session.clone())
+            .await?;
+        let identity = stored.value.binding.identity();
+        let agent = &self
+            .core
+            .providers()?
+            .agents()
+            .get(identity.provider())?
+            .provider;
+        let known = if keeps_requests(agent.as_ref()) {
+            self.observed_agent_questions(
+                actor.clone(),
+                stored.value.clone(),
+                Some(input.request.clone()),
+            )
+            .await?
+            .pop()
+        } else {
+            if input.address.is_none() || !matches!(actor.scope(), ActorScope::LocalOperator) {
+                return Err(Error::Forbidden);
+            }
+            None
+        };
+        let host = served(agent.as_ref(), identity).ok_or(Error::Unavailable)?;
+        let answers = input
+            .answers
+            .into_iter()
+            .map(|(id, value)| (id, value.answers))
+            .collect();
+        let local_operator = matches!(actor.scope(), ActorScope::LocalOperator);
+        let answer = QuestionAnswer::new(
+            input.request,
+            input.id,
+            answers,
+            QuestionAccess::new(actor.clone(), stored.value, self.core.clone()),
+            input.address,
+        );
+        let form = match known {
+            Some(evidence) => {
+                self.answer_by_message(actor, answer, evidence, transcripts)
+                    .await?
+            }
+            None => host.answer_question(answer).await?,
+        };
+        Ok(Snapshot {
+            value: project(self.core, &run, &session, form, true, local_operator)?,
+            cursor: stored.cursor,
+        })
+    }
+
+    /// Answers the question `evidence` the transcript showed with a message to the session,
+    /// after the file proves it still pending; a repeated submission answers its first state.
+    async fn answer_by_message(
+        &self,
+        actor: Actor,
+        answer: QuestionAnswer,
+        evidence: ObservedAgentQuestion,
+        transcripts: &transcripts::State,
+    ) -> Result<QuestionForm, Error> {
+        answer.check_address(
+            &evidence.key.request,
+            &evidence.key.turn,
+            &evidence.key.item,
+        )?;
+        let digest = answer.digest()?;
+        let session = answer.session().clone();
+        if let Some(state) = self
+            .replay_agent_answer(
+                actor.clone(),
+                session.clone(),
+                answer.submission.clone(),
+                answer.request.clone(),
+                digest,
+            )
+            .await?
+        {
+            let bare = evidence.form(state);
+            let form = transcripts
+                .files
+                .agent_questions(session, vec![evidence], Some(answer.request))
+                .await
+                .ok()
+                .and_then(|mut forms| forms.pop())
+                .unwrap_or(bare);
+            return Ok(QuestionForm { state, ..form });
+        }
+        let mut form = transcripts
+            .files
+            .prove_agent_question(session.clone(), evidence.clone())
+            .await?
+            .ok_or(Error::Unavailable)?;
+        if form.state != QuestionState::Pending {
+            return Err(Error::PreconditionFailed);
+        }
+        let body = answer.async_body(&form)?;
+        form.state = self
+            .admit_agent_answer(actor, session, answer.submission, evidence, body, digest)
+            .await?;
+        Ok(form)
     }
 }
 

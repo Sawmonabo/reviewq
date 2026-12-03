@@ -87,9 +87,8 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
     fs::rename(rollout, rollout.with_extension("original")).unwrap();
     fs::write(rollout, &bytes).unwrap();
     let file = std::sync::Arc::new(FileTranscripts::new(codex_format));
-    let reader = CodexQuestionReads::new(file.clone());
-    let forms = reader
-        .async_questions(session.clone(), known.clone(), None)
+    let forms = file
+        .agent_questions(session.clone(), known.clone(), None)
         .await
         .unwrap();
     let [form] = forms.as_slice() else {
@@ -132,8 +131,8 @@ async fn answered_details_and_jump_survive_copy_to_new_generation() {
             Some(altered) => fs::write(rollout, altered).unwrap(),
             None => fs::remove_file(rollout).unwrap(),
         }
-        let forms = reader
-            .async_questions(session.clone(), known.clone(), None)
+        let forms = file
+            .agent_questions(session.clone(), known.clone(), None)
             .await
             .unwrap();
         assert_eq!(forms[0].state, QuestionState::Answered);

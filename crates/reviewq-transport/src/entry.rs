@@ -10,10 +10,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reviewq_agents::Dispatcher;
 use reviewq_agents::providers::codex;
-use reviewq_agents::providers::codex::transcript::questions::CodexQuestionReads;
 use reviewq_core::actor::Actor;
 use reviewq_core::events::EventLog;
-use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentSessions};
+use reviewq_core::providers::agents::provider::AgentSessions;
 use reviewq_core::providers::agents::services::{
     Polling, Presence, QuestionCallbacks, SessionCallbacks,
 };
@@ -64,25 +63,8 @@ use error::ApiError;
 use reviewq_protocol::ids::numbers::Revision;
 
 /// Shared application ports for one ReviewQ listener pair.
-pub trait Store:
-    EventLog
-    + SessionCallbacks
-    + Presence
-    + Polling
-    + QuestionCallbacks
-    + reviewq_core::sessions::recovery::RecoveryStore
-{
-}
-impl<
-    S: EventLog
-        + SessionCallbacks
-        + Presence
-        + Polling
-        + QuestionCallbacks
-        + reviewq_core::sessions::recovery::RecoveryStore,
-> Store for S
-{
-}
+pub trait Store: EventLog + SessionCallbacks + Presence + Polling + QuestionCallbacks {}
+impl<S: EventLog + SessionCallbacks + Presence + Polling + QuestionCallbacks> Store for S {}
 
 /// Native proof for the workflow routes.
 pub struct WorkflowIntegration {
@@ -97,16 +79,15 @@ pub(super) struct Entry {
     /// The line of launches and what a launch reads from.
     launch: reviewq_core::launch::State,
     refresh_wakeup: Notify,
+    /// Codex, for what its link route asks beyond the agent contract.
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
-    claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
     /// Who made a Claude Code tool call.
     claude_sessions: Arc<dyn AgentSessions>,
     /// Who made a Codex tool call.
     codex_sessions: Arc<dyn AgentSessions>,
     /// The transcript reads: the agent's file, the live transcript and the change watchers.
     transcripts: reviewq_core::transcripts::State,
-    async_questions: CodexQuestionReads,
     workflow: WorkflowIntegration,
     drawings: diagrams::Cache,
     terminal: Arc<dyn NativeTerminal>,
@@ -167,7 +148,6 @@ pub struct ServiceRuntime<'a> {
     pub source_poll_interval: Option<Duration>,
     pub launches_allowed: bool,
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
-    pub claude_interrupt: Option<Arc<dyn AgentInterrupts>>,
     pub claude_sessions: Arc<dyn AgentSessions>,
     pub codex_sessions: Arc<dyn AgentSessions>,
     pub workflow: WorkflowIntegration,
@@ -186,13 +166,10 @@ pub fn router(
     source: Arc<reviewq_core::settings::State>,
     host: Option<Arc<dyn NativeHost>>,
     file_transcripts: Arc<FileTranscripts>,
+    live_transcript: Option<Arc<dyn LiveTranscript>>,
     runtime: ServiceRuntime<'_>,
 ) -> Result<Router, Error> {
-    let async_questions = CodexQuestionReads::new(file_transcripts.clone());
-    let transcripts = reviewq_core::transcripts::State::new(
-        file_transcripts,
-        host.clone().map(|host| host as Arc<dyn LiveTranscript>),
-    );
+    let transcripts = reviewq_core::transcripts::State::new(file_transcripts, live_transcript);
     let entry = Arc::new(Entry {
         store,
         core: runtime.core,
@@ -206,11 +183,9 @@ pub fn router(
         refresh_wakeup: Notify::new(),
         host,
         claude: runtime.claude,
-        claude_interrupt: runtime.claude_interrupt,
         claude_sessions: runtime.claude_sessions,
         codex_sessions: runtime.codex_sessions,
         transcripts,
-        async_questions,
         workflow: runtime.workflow,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
         terminal: runtime.terminal,

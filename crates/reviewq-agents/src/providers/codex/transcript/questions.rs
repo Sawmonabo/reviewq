@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use reviewq_core::Error;
@@ -15,9 +14,7 @@ use reviewq_core::sessions::{
 };
 use reviewq_core::transcripts::file::json::date;
 use reviewq_core::transcripts::file::records::{ReadMode, Window};
-use reviewq_core::transcripts::file::{
-    Cancel, FileSource, FileTranscripts, locate, position, reader, records,
-};
+use reviewq_core::transcripts::file::{Cancel, FileSource, locate, position, reader, records};
 use reviewq_core::transcripts::{SourceAnchor, TranscriptSession};
 use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{InputId, ReportHash, TurnId};
@@ -38,50 +35,6 @@ const NATIVE_LOCATOR_BYTES: u64 = 2 * 1024 * 1024;
 const PROOF_BYTES: u64 = 64 * 1024 * 1024;
 const PROOF_RECORDS: usize = 16_384;
 const ANSWER_PREFIX: &str = "Answer to Codex question (";
-
-/// The questions Codex sessions ask, read from their rollout files in the file reads' slots.
-pub struct CodexQuestionReads {
-    file: Arc<FileTranscripts>,
-}
-
-impl CodexQuestionReads {
-    pub fn new(file: Arc<FileTranscripts>) -> Self {
-        Self { file }
-    }
-
-    /// The forms of the `known` questions, from `request` when the caller names one.
-    pub async fn async_questions(
-        &self,
-        session: TranscriptSession,
-        known: Vec<ObservedAgentQuestion>,
-        request: Option<String>,
-    ) -> Result<Vec<QuestionForm>, Error> {
-        let unavailable: Vec<_> = known.iter().map(unverified).collect();
-        match self
-            .file
-            .inspect(session, move |source, cancel| {
-                read(&source, &known, request.as_deref(), cancel)
-            })
-            .await
-        {
-            Ok(Some(forms)) => Ok(forms),
-            Ok(None) => Ok(unavailable),
-            Err(_) if !unavailable.is_empty() => Ok(unavailable),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// The form of one question, proven against the file, before it is answered.
-    pub fn prove_async_question(
-        &self,
-        session: TranscriptSession,
-        evidence: ObservedAgentQuestion,
-    ) -> impl Future<Output = Result<Option<QuestionForm>, Error>> + Send + '_ {
-        self.file.inspect(session, move |source, cancel| {
-            prove(&source, &evidence, cancel)
-        })
-    }
-}
 
 /// A rollout row as the question reads parse it whole.
 #[derive(Deserialize)]
@@ -238,19 +191,9 @@ pub async fn verify_pending_async_question(
     .map_err(|_| Error::Unavailable)?
 }
 
-fn unverified(evidence: &ObservedAgentQuestion) -> QuestionForm {
-    evidence.form(unverified_state(evidence.state))
-}
-
-fn unverified_state(state: QuestionState) -> QuestionState {
-    if state == QuestionState::Pending {
-        QuestionState::Unavailable
-    } else {
-        state
-    }
-}
-
-fn read(
+/// The forms of the `known` questions, then the newest others the file holds, from `request`
+/// when the caller names one.
+pub(super) fn read(
     source: &FileSource,
     known: &[ObservedAgentQuestion],
     request: Option<&str>,
@@ -274,9 +217,9 @@ fn read(
                     candidates.push((forms.len(), can_be_pending));
                     proofs.push(ReplyProof::new(&evidence.key));
                 }
-                found.located(source, unverified_state(evidence.state))
+                found.located(source, evidence.unverified_state())
             }
-            Ok(None) | Err(_) => unverified(evidence),
+            Ok(None) | Err(_) => evidence.unverified(),
         };
         forms.push(form);
     }
@@ -315,7 +258,7 @@ fn read(
             if request.is_none_or(|request| key.request == request)
                 && !known.iter().any(|row| row.key.request == key.request)
             {
-                let state = unverified_state(found.evidence.state);
+                let state = found.evidence.unverified_state();
                 forms.push(found.located(source, state));
             }
         }
@@ -404,7 +347,8 @@ fn question_locations(
     Ok(found)
 }
 
-fn prove(
+/// The form of the pending question `evidence`, proven against the file.
+pub(super) fn prove(
     source: &FileSource,
     evidence: &ObservedAgentQuestion,
     cancel: &AtomicBool,

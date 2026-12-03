@@ -13,8 +13,9 @@ use reviewq_agents::providers::{
 };
 use reviewq_core::actor::Actor;
 use reviewq_core::providers::Registries;
-use reviewq_core::providers::agents::provider::{AgentInterrupts, AgentProvider};
+use reviewq_core::providers::agents::provider::AgentProvider;
 use reviewq_core::providers::agents::registry::AgentRegistry;
+use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistry;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::http::HttpClient;
@@ -243,9 +244,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(|(executable, home)| claude::cli::Cli::new(executable, home, claude_home_is_explicit))
         .transpose()?
         .map(Arc::new);
-    let claude_interrupt = claude_cli
-        .clone()
-        .map(|cli| cli as Arc<dyn AgentInterrupts>);
     // The registry holds every listed agent, in the list's order, and the same objects as the
     // holders above. An agent this installation lacks is registered absent: Codex without its
     // program or home folder, Claude Code without its home folder. Claude Code without its
@@ -275,7 +273,26 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             })
             .collect::<Result<_, _>>()?,
     )?;
+    let live_transcript = codex.clone().map(|codex| codex as Arc<dyn LiveTranscript>);
     store.install_providers(Registries::new(agents, git_hosting, issue_trackers)?)?;
+    // One send loop for each agent ReviewQ sends to itself, while sends are allowed and the
+    // agent has its program.
+    let senders = store
+        .providers()?
+        .agents()
+        .iter()
+        .filter(|agent| {
+            sends_allowed && agent.provider.has_program() && agent.provider.direct_send().is_some()
+        })
+        .map(|agent| agent.provider.descriptor().id.parse::<HostProvider>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let hooks_codex = Arc::clone(
+        &store
+            .providers()?
+            .agents()
+            .get(HostProvider::Codex)?
+            .provider,
+    );
     let terminal_provider =
         |executable: Option<PathBuf>, profile: Option<PathBuf>, profile_is_explicit| {
             executable
@@ -330,13 +347,13 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         source.clone(),
         host.clone(),
         file_transcripts,
+        live_transcript,
         reviewq_transport::ServiceRuntime {
             sends_allowed,
             source_poll_interval: (!options.validation)
                 .then_some(Duration::from_secs(settings.poll_seconds)),
             launches_allowed: !options.validation,
             claude,
-            claude_interrupt,
             claude_sessions: Arc::new(claude::provider::ClaudeSessions),
             codex_sessions: Arc::new(codex::CodexSessions),
             terminal,
@@ -412,12 +429,11 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
     }
     .await;
     let mut workers = Vec::new();
-    let hooks_host = host.clone();
     if matches!(&start, Ok(true)) {
-        if let Some(host) = host.filter(|_| sends_allowed) {
+        for agent in senders {
             workers.push(tokio::spawn(dispatch_deliveries(
                 (*store).clone(),
-                host,
+                agent,
                 store.subscribe(&[DELIVERY]),
                 source.clone(),
             )));
@@ -442,8 +458,8 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
                 endpoint.mcp_url(),
             )));
         }
-        if let Some((host, paths)) = hooks_host.zip(installed) {
-            workers.push(tokio::spawn(check_codex_hooks(host, paths)));
+        if let Some(paths) = installed.filter(|_| hooks_codex.has_program()) {
+            workers.push(tokio::spawn(check_codex_hooks(hooks_codex, paths)));
         }
         activate.send_replace(StartupState::Operational);
         println!("ReviewQ http://{browser}/");
@@ -466,14 +482,17 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
 
 /// Trusts ReviewQ's Codex hooks again when a Codex update or a moved entry left them
 /// untrusted. A running install trusts them itself and says so, so this waits for it.
-async fn check_codex_hooks(host: Arc<dyn NativeHost>, paths: install::paths::Paths) {
+async fn check_codex_hooks(codex: Arc<dyn AgentProvider>, paths: install::paths::Paths) {
     paths.wait_unlocked().await;
-    let _ = host.approve_hooks().await;
+    if let Some(trust) = codex.hook_trust() {
+        let _ = trust.approve_hooks().await;
+    }
 }
 
+/// Sends the messages waiting for sessions of `agent`, at most `CONCURRENCY` at a time.
 async fn dispatch_deliveries(
     core: Core,
-    host: Arc<dyn NativeHost>,
+    agent: HostProvider,
     mut commits: Subscription,
     sources: Arc<reviewq_core::settings::State>,
 ) {
@@ -486,7 +505,7 @@ async fn dispatch_deliveries(
         if running.len() < CONCURRENCY {
             match core
                 .sessions()
-                .recoverable_deliveries(HostProvider::Codex, None, CONCURRENCY as u16)
+                .recoverable_deliveries(agent, None, CONCURRENCY as u16)
                 .await
             {
                 Ok(batch) => {
@@ -499,13 +518,12 @@ async fn dispatch_deliveries(
                             continue;
                         }
                         let core = core.clone();
-                        let host = host.clone();
                         let sources = sources.clone();
                         let task = running.spawn(async move {
                             if !matches!(
                                 tokio::time::timeout(
                                     reviewq_core::sessions::DELIVERY_LIMIT,
-                                    deliver_one(core, host.as_ref(), candidate, sources)
+                                    deliver_one(core, agent, candidate, sources)
                                 )
                                 .await,
                                 Ok(Ok(()))
@@ -520,7 +538,7 @@ async fn dispatch_deliveries(
             }
         }
         let due = if running.len() < CONCURRENCY && !retry {
-            match core.sessions().next_delivery_due(HostProvider::Codex).await {
+            match core.sessions().next_delivery_due(agent).await {
                 Ok(due) => due,
                 Err(_) => {
                     retry = true;
