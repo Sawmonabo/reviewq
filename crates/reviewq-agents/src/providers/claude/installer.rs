@@ -181,6 +181,7 @@ impl AgentInstaller for ClaudeInstaller {
             plugin_file!("plugin/hooks/settings.js"),
             plugin_file!("plugin/hooks/tools.js"),
             plugin_file!("plugin/hooks/workflow.js"),
+            plugin_file!("plugin/state.d.ts"),
         ];
         files.extend(tool_modules::files(release.tools));
         files.push(manage_skill(
@@ -664,6 +665,32 @@ fn string(path: &Path) -> Result<&str, InstallFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code's plugin check refuses a `$.state` key the scripts keep that the manifest's
+    /// types file does not declare, and `install` runs that check: every key the presence
+    /// script names is declared, and the manifest names the file.
+    #[test]
+    fn every_state_key_the_plugin_keeps_is_declared_in_its_types() {
+        let script = include_str!("plugin/plugin/hooks/presence.js");
+        let types = include_str!("plugin/plugin/state.d.ts");
+        let declared = types.split_once("interface PluginState").unwrap().1;
+        let keys: Vec<&str> = script
+            .lines()
+            .filter_map(|line| {
+                line.split_once("{ plugin: \"reviewq\", key: \"")?
+                    .1
+                    .split('"')
+                    .next()
+            })
+            .collect();
+        assert!(!keys.is_empty());
+        for key in keys {
+            assert!(declared.contains(&format!("      {key}: ")), "{key}");
+        }
+        let manifest: Value =
+            serde_json::from_str(include_str!("plugin/plugin/.claude-plugin/plugin.json")).unwrap();
+        assert_eq!(manifest["types"], "./state.d.ts");
+    }
 
     /// The unit names Claude Code's home only when `CLAUDE_CONFIG_DIR` named it, and unsets
     /// the variable otherwise.
