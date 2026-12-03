@@ -31,7 +31,7 @@ enum Selection {
 }
 
 /// The cursor a page returns for the rest of its read.
-pub fn encode(core: &Core, cursor: DraftPosition) -> Result<PageCursor, Error> {
+pub(crate) fn encode(core: &Core, cursor: DraftPosition) -> Result<PageCursor, Error> {
     let position = Position {
         run: cursor.run.as_str().to_owned(),
         selection: match cursor.selection {
@@ -51,7 +51,7 @@ pub fn encode(core: &Core, cursor: DraftPosition) -> Result<PageCursor, Error> {
 
 /// The cursor an agent passed back. A cursor ReviewQ did not issue is a field error at
 /// `/cursor`, so the agent reads again from the first page.
-pub fn decode(core: &Core, value: &PageCursor) -> Result<DraftPosition, Error> {
+pub(crate) fn decode(core: &Core, value: &PageCursor) -> Result<DraftPosition, Error> {
     let refused = || {
         Error::InvalidFields(vec![FieldError::new(
             "/cursor",

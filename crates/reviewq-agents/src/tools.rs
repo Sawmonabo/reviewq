@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-pub mod draft_cursor;
+mod draft_cursor;
 pub(crate) mod managing;
 pub mod reviewing;
 

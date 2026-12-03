@@ -111,7 +111,7 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         if request.is_some_and(|page| page.cursor.is_some()) {
-            return Err(ErrorData::invalid_params("invalid tool cursor", None));
+            return Err(ErrorData::invalid_params("Invalid tool cursor.", None));
         }
         Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
     }
@@ -130,7 +130,7 @@ impl ServerHandler for Server {
             .get::<Parts>()
             .and_then(|parts| parts.extensions.get::<Actor>())
             .cloned()
-            .ok_or_else(|| ErrorData::invalid_request("agent authorization required", None))?;
+            .ok_or_else(|| ErrorData::invalid_request("Agent authorization required.", None))?;
         let arrived = context
             .extensions
             .get::<Parts>()
@@ -145,7 +145,7 @@ impl ServerHandler for Server {
             self.call(request, meta, actor, Dispatcher::cut(&name, arrived)),
         );
         let text = tokio::select! {
-            _ = cancelled.cancelled() => return Err(ErrorData::internal_error("request cancelled", None)),
+            _ = cancelled.cancelled() => return Err(ErrorData::internal_error("Request cancelled.", None)),
             result = answered => match result {
                 Ok(output) => return Ok(output.into()),
                 Err(error) => tool_error_text(error),
