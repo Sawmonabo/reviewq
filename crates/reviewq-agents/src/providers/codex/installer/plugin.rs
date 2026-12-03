@@ -18,6 +18,7 @@ use reviewq_core::providers::agents::installer::{
 use reviewq_platform::process::run_command;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use reviewq_utils::process::TextOutput;
+use reviewq_utils::text::with_full_stop;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -375,7 +376,7 @@ impl Codex<'_> {
         if failed.is_empty() {
             return Ok(());
         }
-        Err(format!("Codex failed {}", failed.join("; ")).into())
+        Err(with_full_stop(&format!("Codex failed {}", failed.join("; "))).into())
     }
 
     /// ReviewQ's plugin as Codex lists it, asked for ReviewQ's marketplace alone: Codex's
@@ -515,7 +516,10 @@ pub(super) async fn repair_after_start(
         eprintln!("{line}");
     }
     if let Err(error) = repaired {
-        eprintln!("ReviewQ could not repair its Codex plugin: {error}");
+        eprintln!(
+            "ReviewQ could not repair its Codex plugin. {}",
+            with_full_stop(&error.to_string())
+        );
     }
 }
 
@@ -556,8 +560,9 @@ async fn retired(
             printed.push((
                 Stream::Err,
                 format!(
-                    "ReviewQ could not remove its Codex plugin from {}: {error}",
-                    home.display()
+                    "ReviewQ could not remove its Codex plugin from {}. {}",
+                    home.display(),
+                    with_full_stop(&error.to_string())
                 ),
             ));
             false
@@ -599,7 +604,8 @@ async fn retire(
             asked = false;
             let reason = listing
                 .err()
-                .map(|error| format!(" ({error})"))
+                // The reason sits inside the sentence, so its own full stop is dropped.
+                .map(|error| format!(" ({})", error.to_string().trim_end_matches('.')))
                 .unwrap_or_default();
             printed.push((
                 Stream::Err,

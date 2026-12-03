@@ -3,6 +3,8 @@
 
 use std::string::FromUtf8Error;
 
+use crate::text::with_full_stop;
+
 /// Why a bounded wait ended without its result.
 #[derive(Debug, thiserror::Error)]
 pub enum WaitError {
@@ -31,7 +33,8 @@ pub enum Error {
     #[error("The deadline passed.")]
     Deadline,
     /// The command did not succeed: "{program} did not complete successfully." or, with a
-    /// reason, "{program} did not complete successfully: {reason}".
+    /// reason, "{program} did not complete successfully: {reason}." The reason is the command's
+    /// own words, so it follows a colon and the sentence ends with one full stop.
     #[error("{program} did not complete successfully{}", reason_suffix(.reason))]
     Failed { program: String, reason: String },
     /// The output is not UTF-8.
@@ -45,6 +48,6 @@ fn reason_suffix(reason: &str) -> String {
     if reason.is_empty() {
         ".".to_owned()
     } else {
-        format!(": {reason}")
+        format!(": {}", with_full_stop(reason))
     }
 }

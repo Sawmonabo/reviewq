@@ -251,7 +251,10 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
     let preserved = retention
         .finish(&paths, &next, &mut record.known)
         .map_err(|error| {
-            format!("ReviewQ is active, but release cleanup was interrupted: {error}")
+            format!(
+                "ReviewQ is active, but release cleanup was interrupted. {}",
+                with_full_stop(&error.to_string())
+            )
         })?;
     super::journal::save(&paths, &record)?;
     report_preserved(preserved);

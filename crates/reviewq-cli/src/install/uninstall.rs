@@ -260,7 +260,7 @@ async fn remove(paths: &Folders, options: &Options) -> Result<Vec<Left>, Failure
         conflicts.extend(kept_hooks);
         let mut message = preserved_entries(&conflicts).to_string();
         if options.delete_data {
-            message.push_str(". Nothing was deleted.");
+            message.push_str(" Nothing was deleted.");
         }
         return Err(message.into());
     }
@@ -484,7 +484,7 @@ fn left_in_place(left: &[Left], notice: bool) -> String {
         .collect::<Vec<_>>();
     if !notice {
         return format!(
-            "ReviewQ is uninstalled, but left in place: {}",
+            "ReviewQ is uninstalled, but left in place: {}.",
             kept.join(", ")
         );
     }
@@ -528,8 +528,9 @@ async fn retire_agents(
     let key = paths.data_dir.join(agent_key::FILE);
     let removed = agent_key::remove(&key).map_err(|error| {
         format!(
-            "ReviewQ could not remove its agent key at {}: {error}",
-            key.display()
+            "ReviewQ could not remove its agent key at {}. {}",
+            key.display(),
+            with_full_stop(&error.to_string())
         )
     })?;
     if removed {
@@ -541,7 +542,7 @@ async fn retire_agents(
 /// The uninstall's failure when `entries` were left in place for the user to resolve.
 fn preserved_entries(entries: &[PathBuf]) -> Failure {
     format!(
-        "Preserved modified installation entries: {}",
+        "Preserved modified installation entries: {}.",
         names(entries).join(", ")
     )
     .into()

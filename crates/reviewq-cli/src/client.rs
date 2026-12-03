@@ -184,7 +184,7 @@ pub(crate) struct Refused(pub(crate) String);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "ReviewQ returned {}", self.0)
+        write!(formatter, "ReviewQ returned {}.", self.0)
     }
 }
 

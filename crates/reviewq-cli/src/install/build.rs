@@ -48,7 +48,7 @@ pub(crate) async fn build_release(
         .mode(0o700)
         .create(requested)?;
     if requested.symlink_metadata()?.file_type().is_symlink() {
-        return Err("Package output is a symlink".into());
+        return Err("Package output is a symlink.".into());
     }
     // The bundle check takes only a canonical path, and a build driver may link the folder.
     let output = requested.canonicalize()?;
@@ -111,7 +111,7 @@ pub(crate) async fn build_release(
                 || fs::read(directory.join("manifest.json")).ok().as_ref() != Some(&manifest)
             {
                 return Err(format!(
-                    "A different release already exists at {}",
+                    "A different release already exists at {}.",
                     directory.display()
                 )
                 .into());
@@ -190,7 +190,7 @@ fn files(root: &Path, prefix: &str, names: &Regex) -> Result<Vec<String>, Failur
         let name = name
             .to_str()
             .filter(|name| names.is_match(name))
-            .ok_or_else(|| format!("Unsupported package filename {}", name.to_string_lossy()))?;
+            .ok_or_else(|| format!("Unsupported package filename {}.", name.to_string_lossy()))?;
         let relative = if prefix.is_empty() {
             name.to_owned()
         } else {
@@ -202,7 +202,7 @@ fn files(root: &Path, prefix: &str, names: &Regex) -> Result<Vec<String>, Failur
         } else if kind.is_file() {
             inventory.push(relative);
         } else {
-            return Err(format!("Expected a regular package file at {relative}").into());
+            return Err(format!("Expected a regular package file at {relative}.").into());
         }
     }
     Ok(inventory)
@@ -221,19 +221,19 @@ fn check_web(web: &Path, names: &Regex) -> Result<(), Failure> {
     for entry in ["index.html", "diagram-producer.html"] {
         let page = fs::read_to_string(web.join(entry))?;
         if !module.is_match(&page) {
-            return Err(format!("Missing production module entry {entry}").into());
+            return Err(format!("Missing production module entry {entry}.").into());
         }
         for found in reference.captures_iter(&page) {
             let named = &found[1];
             let path = named[1..].split(['?', '#']).next().unwrap_or_default();
             if !inventory.contains(path) {
-                return Err(format!("Missing web entry reference {named}").into());
+                return Err(format!("Missing web entry reference {named}.").into());
             }
         }
     }
     for entry in FIXED.iter().filter_map(|path| path.strip_prefix("web/")) {
         if !inventory.contains(entry) {
-            return Err(format!("Missing web file {entry}").into());
+            return Err(format!("Missing web file {entry}.").into());
         }
     }
     // The service swaps this one literal to show the stopped page's Start button.
@@ -261,7 +261,7 @@ fn check_web(web: &Path, names: &Regex) -> Result<(), Failure> {
         for found in lazy.captures_iter(&code) {
             let nearby = format!("{folder}{}", &found[1]);
             if !inventory.contains(&nearby) {
-                return Err(format!("Missing lazy web asset {nearby}").into());
+                return Err(format!("Missing lazy web asset {nearby}.").into());
             }
         }
     }

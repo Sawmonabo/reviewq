@@ -104,7 +104,7 @@ pub(crate) async fn location(paths: &Folders) -> Result<(), Failure> {
             && location != *path
         {
             return Err(refused(format!(
-                "Preserved the unrelated unit at {}",
+                "Preserved the unrelated unit at {}.",
                 location.display()
             )));
         }

@@ -107,7 +107,7 @@ impl Bundle {
                 || !hash_string(&entry.sha256, 64)
                 || entry.mode > 0o777
             {
-                return Err(format!("Invalid release entry {}", entry.path).into());
+                return Err(format!("Invalid release entry {}.", entry.path).into());
             }
             previous = &entry.path;
         }
@@ -136,7 +136,7 @@ impl Bundle {
                         0o600
                     }
             {
-                return Err(format!("Invalid release entry {}", entry.path).into());
+                return Err(format!("Invalid release entry {}.", entry.path).into());
             }
         }
         if required_files()?.any(|path| {
@@ -161,7 +161,7 @@ impl Bundle {
                 || info.permissions().mode() & 0o777 != entry.mode
                 || HEXLOWER.encode(&sha256_reader(&mut file)?) != entry.sha256
             {
-                return Err(format!("Release contents changed at {}", entry.path).into());
+                return Err(format!("Release contents changed at {}.", entry.path).into());
             }
             expected.insert(entry.path.clone());
         }
@@ -202,14 +202,14 @@ fn walk(root: &Path, directory: &Path, output: &mut BTreeSet<String>) -> Result<
             .to_str()
             .ok_or("Non-UTF-8 bundle path.")?;
         if !relative(name) {
-            return Err(format!("Unsupported release path {name}").into());
+            return Err(format!("Unsupported release path {name}.").into());
         }
         match entry.file_type()? {
             kind if kind.is_dir() => {
                 let before = output.len();
                 walk(root, &path, output)?;
                 if output.len() == before {
-                    return Err(format!("Empty release directory {name}").into());
+                    return Err(format!("Empty release directory {name}.").into());
                 }
             }
             kind if kind.is_file() => {
@@ -218,7 +218,7 @@ fn walk(root: &Path, directory: &Path, output: &mut BTreeSet<String>) -> Result<
                     return Err("Release directory contains too many files.".into());
                 }
             }
-            _ => return Err(format!("Nonregular release entry {name}").into()),
+            _ => return Err(format!("Nonregular release entry {name}.").into()),
         }
     }
     Ok(())

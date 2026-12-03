@@ -8,6 +8,7 @@ use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reviewq_utils::fs::write_atomic;
+use reviewq_utils::text::with_full_stop;
 use sha2::{Digest, Sha256};
 
 use crate::Error;
@@ -40,8 +41,9 @@ pub fn verifier(data_dir: &Path) -> Result<[u8; 32], Error> {
             eprintln!("ReviewQ is replacing its agent key: {reason}.");
             remove(&path).map_err(|error| {
                 format!(
-                    "ReviewQ cannot replace its agent key at {}: {error}",
-                    path.display()
+                    "ReviewQ cannot replace its agent key at {}. {}",
+                    path.display(),
+                    with_full_stop(&error.to_string())
                 )
             })?;
         }
@@ -58,8 +60,9 @@ pub fn verifier(data_dir: &Path) -> Result<[u8; 32], Error> {
         });
     created.map_err(|error| {
         format!(
-            "ReviewQ could not create its agent key at {}: {error}",
-            path.display()
+            "ReviewQ could not create its agent key at {}. {}",
+            path.display(),
+            with_full_stop(&error.to_string())
         )
     })?;
     Ok(Sha256::digest(key).into())

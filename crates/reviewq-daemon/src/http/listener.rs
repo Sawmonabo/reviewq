@@ -6,6 +6,7 @@ use axum::Router;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use reviewq_utils::text::with_full_stop;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
@@ -106,7 +107,10 @@ pub fn raise_open_files() {
         maximum: limit.maximum,
     };
     if let Err(error) = setrlimit(Resource::Nofile, raised) {
-        eprintln!("ReviewQ could not raise its open-file limit from {soft} to {wanted}: {error}");
+        eprintln!(
+            "ReviewQ could not raise its open-file limit from {soft} to {wanted}. {}",
+            with_full_stop(&error.to_string())
+        );
     }
 }
 
@@ -142,7 +146,10 @@ async fn accept(listener: &TcpListener, failed: &mut Option<Instant>) -> TcpStre
             Ok((socket, _)) => return socket,
             Err(error) => {
                 if failed.is_none_or(|last| last.elapsed() >= EPISODE) {
-                    eprintln!("ReviewQ could not accept a connection and keeps retrying: {error}");
+                    eprintln!(
+                        "ReviewQ could not accept a connection and keeps retrying. {}",
+                        with_full_stop(&error.to_string())
+                    );
                 }
                 *failed = Some(Instant::now());
                 tokio::time::sleep(Duration::from_millis(250)).await;

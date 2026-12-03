@@ -40,7 +40,7 @@ pub fn refused(message: impl Into<String>) -> InstallFailure {
 /// The refusal of an entry at `path` that ReviewQ does not own.
 pub fn conflict(path: &Path) -> InstallFailure {
     refused(format!(
-        "Preserved a conflicting entry at {}",
+        "Preserved a conflicting entry at {}.",
         path.display()
     ))
 }

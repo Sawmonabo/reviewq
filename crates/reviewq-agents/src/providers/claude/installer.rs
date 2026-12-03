@@ -41,7 +41,7 @@ const MARKETPLACE: &str = "hosts/claude/.claude-plugin/marketplace.json";
 /// What selects the `claude` program that checks a release's plugin, or `skip`.
 const RELEASE_CLAUDE: &str = "REVIEWQ_PACKAGE_CLAUDE";
 /// The refusal of a release whose plugin or marketplace is not ReviewQ's.
-const IDENTITY: &str = "Invalid ReviewQ Claude plugin or marketplace identity";
+const IDENTITY: &str = "Invalid ReviewQ Claude plugin or marketplace identity.";
 
 pub(crate) static INSTALLER: ClaudeInstaller = ClaudeInstaller;
 
@@ -650,7 +650,7 @@ async fn check_release(marketplace: &Path) -> Result<(), InstallFailure> {
             .await?,
         )?;
         if result["success"] != true {
-            return Err("Claude strict validation failed".into());
+            return Err("Claude strict validation failed.".into());
         }
     }
     println!("Claude strict marketplace and plugin validation passed ({version})");

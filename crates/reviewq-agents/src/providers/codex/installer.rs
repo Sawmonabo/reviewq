@@ -49,7 +49,7 @@ const MARKETPLACE: &str = "hosts/codex/marketplace/";
 const MARKETPLACE_LIST: &str = "hosts/codex/marketplace/.agents/plugins/marketplace.json";
 const PLUGIN: &str = "hosts/codex/marketplace/plugins/reviewq/.codex-plugin/plugin.json";
 /// The refusal of a release whose plugin or marketplace is not ReviewQ's.
-const IDENTITY: &str = "Invalid ReviewQ Codex plugin or marketplace identity";
+const IDENTITY: &str = "Invalid ReviewQ Codex plugin or marketplace identity.";
 
 pub(crate) static INSTALLER: CodexInstaller = CodexInstaller;
 
@@ -97,7 +97,8 @@ impl AgentInstaller for CodexInstaller {
                     lines.push((
                         Stream::Err,
                         format!(
-                            "ReviewQ could not configure its Codex hooks: {error} Reviews still file and close without them."
+                            "ReviewQ could not configure its Codex hooks. {} Reviews still file and close without them.",
+                            with_full_stop(&error.to_string())
                         ),
                     ));
                     false
@@ -105,7 +106,10 @@ impl AgentInstaller for CodexInstaller {
                 Err(error) => {
                     lines.push((
                         Stream::Err,
-                        format!("ReviewQ preserved its previous Codex hooks: {error}"),
+                        format!(
+                            "ReviewQ preserved its previous Codex hooks. {}",
+                            with_full_stop(&error.to_string())
+                        ),
                     ));
                     false
                 }
@@ -128,7 +132,10 @@ impl AgentInstaller for CodexInstaller {
                     ),
                     Err(error) => (
                         Stream::Err,
-                        format!("ReviewQ could not install its Codex plugin: {error}"),
+                        format!(
+                            "ReviewQ could not install its Codex plugin. {}",
+                            with_full_stop(&error.to_string())
+                        ),
                     ),
                 });
             }
@@ -372,7 +379,7 @@ async fn retire_hooks(
 
 /// Asks the Codex the context names to remove its trust in this installation's hooks.
 async fn revoke(cx: &InstallContext) -> Result<HookRevocation, InstallFailure> {
-    let executable = cx.agent_command.as_deref().ok_or("Codex is unavailable")?;
+    let executable = cx.agent_command.as_deref().ok_or("Codex is unavailable.")?;
     let command = hooks::command(cx)?;
     Ok(revoke_hooks(executable, &cx.agent_home, &command).await?)
 }
@@ -380,7 +387,8 @@ async fn revoke(cx: &InstallContext) -> Result<HookRevocation, InstallFailure> {
 /// The line for a `hooks.json` that still holds a hook of ReviewQ's it could not remove.
 fn kept_hook(file: &std::path::Path, reason: &InstallFailure) -> String {
     format!(
-        "ReviewQ could not remove a Codex hook of its own from {}: {reason} Remove the hook there that runs ReviewQ's launcher and leave the others.",
-        file.display()
+        "ReviewQ could not remove a Codex hook of its own from {}. {} Remove the hook there that runs ReviewQ's launcher and leave the others.",
+        file.display(),
+        with_full_stop(&reason.to_string())
     )
 }
