@@ -160,6 +160,16 @@ impl Codex {
 
     /// Codex, serving its routes over `core` and `store`.
     pub(crate) fn serving(self, core: WeakCore, store: AgentStore) -> Arc<Self> {
+        // An answer whose carrier ended gets one read of its rollout from the settling task.
+        let (settling, home) = (core.clone(), self.home.clone());
+        self.connection
+            .on_carrier_end(Box::new(move |thread, request| {
+                if let (Ok(core), Ok(provider), Ok(thread)) =
+                    (settling.upgrade(), DESCRIPTOR.provider_id(), thread.parse())
+                {
+                    core.settle_answers_later(provider, home.clone(), thread, request.to_owned());
+                }
+            }));
         Arc::new_cyclic(|codex| Self {
             routes: routes::routes(core, store, codex.clone()),
             ..self

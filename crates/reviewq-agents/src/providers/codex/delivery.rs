@@ -329,7 +329,7 @@ impl Codex {
         DeliveryObservation::Read(arrival, Box::new(next))
     }
 
-    async fn arrival(
+    pub(super) async fn arrival(
         &self,
         lead: &LeadTarget,
         delivery: &DeliveryId,
@@ -434,7 +434,7 @@ impl Codex {
 
 /// What came back for a written delivery: Codex's success reply and the turn it names, which
 /// proves arrival on a daemon whose record names no delivery ID, or its error reply.
-async fn reply(sent: Sent, outstanding: Outstanding) -> AgentReply {
+pub(super) async fn reply(sent: Sent, outstanding: Outstanding) -> AgentReply {
     let proves_arrival = !sent.session.server.records_client_ids;
     let reply = match sent.reply.await {
         Ok(Ok((frame, _))) => agent_reply(frame, proves_arrival),

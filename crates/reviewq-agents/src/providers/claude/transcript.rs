@@ -27,6 +27,7 @@ use reviewq_core::transcripts::{PlanTask, TranscriptParent, VisibleKind, Visible
 use reviewq_protocol::ids::{AgentSessionId, InputId};
 use struson::reader::{JsonReader, JsonStreamReader};
 
+pub(crate) use questions::{AwaitedResult, awaited_result};
 use questions::{QUESTION_LOOKAHEAD_BYTES, attach_outcomes};
 
 use crate::providers::claude::descriptor::DESCRIPTOR;

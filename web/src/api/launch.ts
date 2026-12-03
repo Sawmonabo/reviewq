@@ -67,7 +67,6 @@ export async function registerRun(body: RegisterSessionRequest) {
 const LAUNCH_STATES = {
   queued: true,
   pending: true,
-  uncertain: true,
   confirmed: true,
   rejected: true,
 } satisfies Record<LaunchState, true>;

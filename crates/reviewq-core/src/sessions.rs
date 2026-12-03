@@ -67,6 +67,7 @@ pub(crate) mod session_state;
 pub(crate) mod subagents;
 pub mod terminal;
 mod turns;
+pub(crate) mod unused_run;
 
 /// Maximum size of a startup delivery scan page.
 pub const MAX_RECOVERY_LIMIT: u16 = 128;
@@ -78,6 +79,7 @@ pub(crate) const SCHEMA: Schema = Schema::new(
     &[
         include_str!("sessions/tables.sql"),
         include_str!("sessions/arrival_rule.sql"),
+        include_str!("sessions/settling.sql"),
     ],
 );
 

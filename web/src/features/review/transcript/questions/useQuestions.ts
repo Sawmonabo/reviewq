@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Form, QuestionState } from "../../../../api/generated/sessions";
+import { ApiResponseError } from "../../../../api/client";
 import { answerQuestion, readQuestions } from "../../../../api/transcripts";
 import type { SessionAddress } from "../../../../api/transcripts";
 import { useResource } from "../../../../hooks/useResource";
@@ -14,11 +15,19 @@ type Attempt = {
   readonly status: QuestionState;
   readonly drafts: readonly string[];
   readonly error?: string;
+  /** Its send failed before the service answered, and the same submission is sent again. */
+  readonly offersTerminal?: true;
+  /** The service answered its send. */
+  readonly answered?: true;
 };
 type QuestionView = {
   readonly form: Form;
   readonly error: string | undefined;
 };
+
+/** How long the tab waits before it sends an answer again: 1 s, doubling to 30 s. */
+const FIRST_RESEND_MS = 1000;
+const LAST_RESEND_MS = 30_000;
 
 const registries = new WeakMap<DraftStore, Map<string, AttemptStore<Attempt>>>();
 
@@ -39,17 +48,14 @@ export function useQuestions(
   const items = resource.data?.items;
   function stateFor(form: Form, failed = false): QuestionView {
     const attempt = snapshot.get(questionKey(form));
-    const status =
-      attempt &&
-      needsResponse(form.status) &&
-      !(form.status === "uncertain" && attempt.status === "submitting")
-        ? attempt.status
-        : form.status;
+    const own = attempt && needsResponse(form.status) && !reopened(form, attempt);
+    const status = own ? attempt.status : form.status;
     return {
       form: {
         ...form,
         status,
         answerable: form.answerable && status === "pending" && !failed,
+        ...(own && attempt.offersTerminal ? { offersTerminal: true } : {}),
       },
       error: attempt?.error,
     };
@@ -62,7 +68,7 @@ export function useQuestions(
     (form: Form) => {
       const key = questionKey(form);
       const attempt = attempts.getSnapshot().get(key);
-      if (!attempt || needsResponse(form.status)) return;
+      if (!attempt || (needsResponse(form.status) && !reopened(form, attempt))) return;
       finish(store, attempt, form.status === "answered" && !form.answeredElsewhere);
       attempts.set(key, undefined);
     },
@@ -80,7 +86,7 @@ export function useQuestions(
       current.runId !== runId ||
       current.sessionKey !== sessionKey ||
       !canAnswer(current) ||
-      attempts.getSnapshot().has(key)
+      (attempts.getSnapshot().get(key)?.status ?? "pending") !== "pending"
     )
       return;
     const privateForm = current.questions.some((question) => question.isSecret);
@@ -90,32 +96,49 @@ export function useQuestions(
     for (const draft of locked) store.freeze(draft);
     const started: Attempt = { status: "submitting", drafts: locked };
     attempts.set(key, started);
-    try {
-      const result = await answerQuestion(target, current, {
-        submissionId: crypto.randomUUID(),
-        answers: Object.fromEntries(
-          Object.entries(values).map(([id, answers]) => [id, { answers: [...answers] }]),
-        ),
-      });
-      if (result.mode !== current.mode || result.blocking !== current.blocking)
-        throw new Error("The question changed.");
-      if (attempts.getSnapshot().get(key) !== started) return;
-      if (result.status === "pending" || !needsResponse(result.status)) {
-        finish(store, started, result.status === "answered" && !result.answeredElsewhere);
-        attempts.set(
-          key,
-          result.status === "pending" ? undefined : { status: result.status, drafts: [] },
-        );
-      } else attempts.set(key, { ...started, status: result.status });
-    } catch (failure) {
-      if (attempts.getSnapshot().get(key) === started)
-        attempts.set(key, {
-          ...started,
-          status: "uncertain",
-          error: privateForm ? "ReviewQ could not confirm the answer." : describeError(failure),
-        });
-    } finally {
-      resource.retry();
+    // One submission, sent again until the service answers it: the service takes it once.
+    const answer = {
+      submissionId: crypto.randomUUID(),
+      answers: Object.fromEntries(
+        Object.entries(values).map(([id, answers]) => [id, { answers: [...answers] }]),
+      ),
+    };
+    let sending = started;
+    let wait = FIRST_RESEND_MS;
+    for (;;) {
+      try {
+        const result = await answerQuestion(target, current, answer);
+        if (result.mode !== current.mode || result.blocking !== current.blocking)
+          throw new ApiResponseError("conflict", "The question changed.", false);
+        if (attempts.getSnapshot().get(key) !== sending) return;
+        if (result.status === "pending" || !needsResponse(result.status)) {
+          finish(store, started, result.status === "answered" && !result.answeredElsewhere);
+          attempts.set(
+            key,
+            result.status === "pending" ? undefined : { status: result.status, drafts: [] },
+          );
+        } else attempts.set(key, { ...started, status: result.status, answered: true });
+        resource.retry();
+        return;
+      } catch (failure) {
+        if (attempts.getSnapshot().get(key) !== sending) return;
+        // The service answered with a refusal: the question takes an answer again.
+        if (failure instanceof ApiResponseError && !failure.retryable) {
+          const error = privateForm
+            ? "ReviewQ could not confirm the answer."
+            : describeError(failure);
+          finish(store, started, false);
+          attempts.set(key, { status: "pending", drafts: [], error });
+          resource.retry();
+          return;
+        }
+        // Not answered: the same submission is sent again, and the terminal is offered.
+        sending = { ...started, offersTerminal: true };
+        attempts.set(key, sending);
+      }
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      wait = Math.min(wait * 2, LAST_RESEND_MS);
+      if (attempts.getSnapshot().get(key) !== sending) return;
     }
   }
 
@@ -148,7 +171,7 @@ export function questionResources({ runId, sessionKey }: SessionAddress) {
 }
 
 export function needsResponse(status: QuestionState) {
-  return status === "pending" || status === "submitting" || status === "uncertain";
+  return status === "pending" || status === "submitting";
 }
 
 export function canAnswer(form: Form) {
@@ -159,6 +182,11 @@ export function canAnswer(form: Form) {
     ((form.mode === "agent" && form.blocking) ||
       form.questions.every((question) => !question.isSecret))
   );
+}
+
+/** The service reads the question waiting again after it answered this tab's send. */
+function reopened(form: Form, attempt: Attempt) {
+  return form.status === "pending" && attempt.answered === true;
 }
 
 function finish(store: DraftStore, attempt: Attempt, accepted: boolean) {

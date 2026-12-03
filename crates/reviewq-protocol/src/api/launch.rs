@@ -173,7 +173,6 @@ labelled!(
         Pending => "pending",
         Confirmed => "confirmed",
         Rejected => "rejected",
-        Uncertain => "uncertain",
     }
 );
 

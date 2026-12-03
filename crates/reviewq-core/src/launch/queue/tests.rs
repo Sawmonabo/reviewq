@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
@@ -13,14 +14,17 @@ use reviewq_protocol::ids::{DeliveryId, ReviewId, SubmissionId};
 use reviewq_protocol::tools::ToolNames;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::params;
+use tokio::sync::oneshot;
 
 use super::pending::{LaunchRecord, LaunchRequest, LaunchRequester, QueuedCancel, QueuedLaunch};
 use super::{Blocked, LaunchQueue, LaunchQueueState, LaunchStore, SLOTS, WaitCause};
 use crate::actor::Actor;
 use crate::events::Snapshot;
 use crate::launch::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
-use crate::launch::progress::{LaunchOutcome, LaunchProgress, LaunchStart};
-use crate::launch::{Invocation, LaunchCheck, LaunchCheckResult, LaunchInput};
+use crate::launch::progress::{
+    LaunchEnd, LaunchHandOver, LaunchOutcome, LaunchProgress, LaunchStart, LaunchVerdict,
+};
+use crate::launch::{Invocation, LaunchCheck, LaunchInput, LaunchRead};
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{
@@ -32,7 +36,6 @@ use crate::providers::agents::transcript::TranscriptFormat;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
 use crate::reports::reminder::Rules;
-use crate::sessions::ObservedInput;
 use crate::settings::workspace::CheckoutBinding;
 use crate::{Core, Error};
 
@@ -72,9 +75,9 @@ impl LaunchStore for Store {
     fn finish_launch(
         &self,
         id: DeliveryId,
-        state: LaunchOutcome,
+        end: LaunchEnd,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
-        assert!(matches!(state, LaunchOutcome::Confirmed));
+        assert!(matches!(end, LaunchEnd::Confirmed));
         Box::pin(async move {
             Ok(Snapshot {
                 value: LaunchReceipt {
@@ -133,36 +136,30 @@ impl LaunchStore for Store {
         unreachable!()
     }
 
-    fn record_launch_input(
-        &self,
-        _: DeliveryId,
-        _: ObservedInput,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        unreachable!()
-    }
-
     fn register_launch(
         &self,
         _: Actor,
         _: DeliveryId,
         _: SessionProof,
         _: Option<ObservedLaunchSettings>,
+        _: Option<ProcessIdentity>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         unreachable!()
     }
 
-    fn confirm_job_launch(
+    fn drop_unreached_run(
         &self,
-        _: Actor,
-        _: ReviewId,
-        _: SubmissionId,
-        _: SessionProof,
-        _: String,
-    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
+        _: DeliveryId,
+    ) -> BoxFuture<'_, Result<Option<Snapshot<LaunchReceipt>>, Error>> {
         unreachable!()
     }
 
-    fn withdraw_launch(&self, _: DeliveryId) -> BoxFuture<'_, Result<bool, Error>> {
+    fn hand_over(
+        &self,
+        _: DeliveryId,
+        _: LaunchHandOver,
+        _: Option<oneshot::Sender<LaunchVerdict>>,
+    ) {
         unreachable!()
     }
 
@@ -240,7 +237,7 @@ impl AgentLauncher for Host {
         unreachable!()
     }
 
-    fn check_launch(&self, _: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
+    fn settle_launch(&self, _: LaunchCheck) -> BoxFuture<'_, LaunchRead> {
         unreachable!()
     }
 
@@ -465,7 +462,7 @@ async fn an_outage_costs_one_try_per_wait() {
 
 /// A launch saved in line survives a restart: its attempt that never reached the host is
 /// withdrawn and it stays in line, to be entered once more, while one whose attempt may have
-/// started leaves the line and reads as uncertain. A repeat of the same request keeps its
+/// started leaves the line and stays pending, for the settling task to read. A repeat of the same request keeps its
 /// time in line, and another request under the same submission is a conflict. A launch
 /// cancelled while it waits stays refused after a restart, and its end does not lift that.
 #[test]
@@ -557,7 +554,7 @@ fn a_saved_line_survives_a_restart() {
             let LaunchRecord::Saved(started) = record(STARTED).await.unwrap() else {
                 panic!("an attempt that may have started is read from its receipt");
             };
-            assert_eq!(started.value.state, LaunchState::Uncertain);
+            assert_eq!(started.value.state, LaunchState::Pending);
             let saved = store.queued_launches().await.unwrap();
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].request.submission.as_str(), IN_LINE);

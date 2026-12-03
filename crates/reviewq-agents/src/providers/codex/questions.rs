@@ -1,26 +1,22 @@
 //! The questions Codex asks, as its transcript and its connection write them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::AgentQuestions;
 use reviewq_core::retry::until_recorded;
+use reviewq_core::sessions::visible;
 use reviewq_core::sessions::{
     Question, QuestionAccess, QuestionAdmission, QuestionAnswer, QuestionForm, QuestionKey,
     QuestionOption, QuestionReceipt,
 };
-use reviewq_core::sessions::{request_id, visible};
 use reviewq_core::transcripts::TranscriptSession;
-use reviewq_protocol::api::sessions::QuestionMode;
 use reviewq_protocol::api::sessions::QuestionState;
-use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use super::Codex;
 use super::connection::AnswerError;
@@ -29,14 +25,12 @@ use super::transcript::{self, proof};
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
 
+pub(super) mod live;
+
 const MAX_QUESTIONS: usize = 16;
 const MAX_OPTIONS: usize = 32;
 pub(crate) const ASYNC_FORM_BYTES: u64 = 48 * 1024;
 pub(crate) const QUESTION_TOOL: &str = "request_user_input";
-const MAX_FORMS: usize = 64;
-const MAX_RESULT_SECONDS: u64 = 8;
-const FRAME_BUDGET: usize = 48 * 1024;
-const CACHE_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Deserialize)]
 #[serde(transparent)]
@@ -84,248 +78,6 @@ pub(crate) struct ToolQuestion {
 struct ToolOption {
     label: String,
     description: String,
-}
-
-#[derive(Default)]
-pub(super) struct Questions(HashMap<String, Live>);
-
-impl Questions {
-    pub(super) fn pending_threads(&mut self) -> Vec<AgentSessionId> {
-        self.prune();
-        let mut threads: Vec<_> = self
-            .0
-            .values()
-            .filter(|live| {
-                matches!(
-                    live.form.state,
-                    QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
-                )
-            })
-            .filter_map(|live| live.thread.parse().ok())
-            .collect();
-        threads.sort_unstable();
-        threads.dedup();
-        threads
-    }
-
-    pub(super) fn frames(&mut self, frame: &Value) {
-        match frame.get("method").and_then(Value::as_str) {
-            Some("item/tool/requestUserInput") => {
-                if let Some(id) = frame.get("id").filter(|id| valid_server_request_id(id))
-                    && let Some(params) = frame.get("params")
-                    && let Ok(encoded) = serde_json::to_vec(params)
-                    && encoded.len() <= FRAME_BUDGET
-                    && let Ok(input) = serde_json::from_slice::<UserInputRequest>(&encoded)
-                {
-                    self.insert(id.clone(), input);
-                }
-            }
-            Some("serverRequest/resolved") => {
-                let Some(thread) = frame.pointer("/params/threadId").and_then(Value::as_str) else {
-                    return;
-                };
-                let Some(id) = frame.pointer("/params/requestId") else {
-                    return;
-                };
-                for live in self
-                    .0
-                    .values_mut()
-                    .filter(|live| live.thread == thread && &live.server_request_id == id)
-                {
-                    live.form.state = match live.form.state {
-                        QuestionState::Pending
-                        | QuestionState::Submitting
-                        | QuestionState::Uncertain => QuestionState::Closed,
-                        existing => existing,
-                    };
-                }
-            }
-            Some("turn/completed") => {
-                let Some(thread) = frame.pointer("/params/threadId").and_then(Value::as_str) else {
-                    return;
-                };
-                let Some(turn) = frame.pointer("/params/turn/id").and_then(Value::as_str) else {
-                    return;
-                };
-                for live in self
-                    .0
-                    .values_mut()
-                    .filter(|live| live.thread == thread && live.form.turn.as_str() == turn)
-                {
-                    if live.form.state == QuestionState::Pending {
-                        live.form.state = QuestionState::Closed;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn insert(&mut self, server_request_id: Value, input: UserInputRequest) {
-        self.prune();
-        if self.0.len() >= MAX_FORMS
-            || !visible(&input.thread_id, 256, false)
-            || self.0.values().any(|live| {
-                live.thread == input.thread_id
-                    && live.server_request_id == server_request_id
-                    && (live.form.state != QuestionState::Unavailable || live.submission.is_some())
-            })
-        {
-            return;
-        }
-        let (Ok(turn), Ok(item)) = (input.turn_id.parse(), input.item_id.parse()) else {
-            return;
-        };
-        let Some(questions) = project_questions(input.questions) else {
-            return;
-        };
-        let request = request_id(&input.thread_id, &input.turn_id, &input.item_id);
-        if self.0.get(&request).is_some_and(|prior| {
-            prior.form.state != QuestionState::Unavailable || prior.submission.is_some()
-        }) {
-            return;
-        }
-        self.0.insert(
-            request.clone(),
-            Live {
-                thread: input.thread_id,
-                server_request_id,
-                seen: Instant::now(),
-                submission: None,
-                form: QuestionForm {
-                    request,
-                    turn,
-                    item,
-                    blocking: input.is_blocking,
-                    mode: QuestionMode::Agent,
-                    answered_elsewhere: false,
-                    state: QuestionState::Pending,
-                    questions,
-                    locator: None,
-                },
-            },
-        );
-    }
-
-    pub(super) fn list(&mut self, thread: &str, request: Option<&str>) -> Vec<QuestionForm> {
-        self.prune();
-        let mut results: Vec<_> = self
-            .0
-            .values()
-            .filter(|live| {
-                live.thread == thread && request.is_none_or(|request| live.form.request == request)
-            })
-            .collect();
-        results.sort_unstable_by_key(|live| {
-            (
-                !matches!(
-                    live.form.state,
-                    QuestionState::Pending | QuestionState::Submitting
-                ),
-                std::cmp::Reverse(live.seen),
-            )
-        });
-        results
-            .into_iter()
-            .take(8)
-            .map(|live| live.form.clone())
-            .collect()
-    }
-
-    pub(super) fn prepare(
-        &mut self,
-        answer: QuestionAnswer,
-        expected: QuestionForm,
-    ) -> Result<(QuestionForm, Option<Value>), Error> {
-        self.prune();
-        let live = self
-            .0
-            .get_mut(&answer.request)
-            .filter(|live| live.thread == answer.identity().agent_session_id().as_str())
-            .ok_or(Error::NotFound)?;
-        if live.form.state != QuestionState::Pending {
-            return Ok((live.form.clone(), None));
-        }
-        if live.form != expected || live.submission.is_some() {
-            return Err(Error::Conflict);
-        }
-        answer.validate(&live.form)?;
-        live.submission = Some(Submission {
-            expires: Instant::now() + Duration::from_secs(MAX_RESULT_SECONDS),
-        });
-        live.form.state = QuestionState::Submitting;
-        let answers = answer
-            .answers
-            .into_iter()
-            .map(|(id, values)| (id, json!({"answers":values})))
-            .collect::<serde_json::Map<_, _>>();
-        Ok((
-            live.form.clone(),
-            Some(json!({"id":live.server_request_id, "result":{"answers":answers}})),
-        ))
-    }
-
-    pub(super) fn disconnect(&mut self) {
-        for live in self.0.values_mut() {
-            live.form.state = match live.form.state {
-                QuestionState::Pending => QuestionState::Unavailable,
-                QuestionState::Submitting => QuestionState::Uncertain,
-                existing => existing,
-            };
-        }
-    }
-
-    pub(super) fn next(&mut self) -> (bool, Option<tokio::time::Instant>) {
-        self.prune();
-        let expiration = self
-            .0
-            .values()
-            .filter_map(|live| match live.form.state {
-                QuestionState::Pending => Some(live.seen + CACHE_LIFETIME),
-                QuestionState::Submitting => live.submission.as_ref().map(|value| value.expires),
-                _ => None,
-            })
-            .min()
-            .map(tokio::time::Instant::from_std);
-        (expiration.is_some(), expiration)
-    }
-
-    fn prune(&mut self) {
-        let now = Instant::now();
-        self.0.retain(|_, live| now - live.seen <= CACHE_LIFETIME);
-        for live in self.0.values_mut() {
-            if live.form.state == QuestionState::Submitting
-                && live
-                    .submission
-                    .as_ref()
-                    .is_some_and(|value| value.expires <= now)
-            {
-                live.form.state = QuestionState::Uncertain;
-            }
-        }
-    }
-}
-
-struct Live {
-    thread: String,
-    server_request_id: Value,
-    form: QuestionForm,
-    seen: Instant,
-    submission: Option<Submission>,
-}
-
-struct Submission {
-    expires: Instant,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UserInputRequest {
-    thread_id: String,
-    turn_id: String,
-    item_id: String,
-    is_blocking: bool,
-    questions: Vec<ToolQuestion>,
 }
 
 impl AgentQuestions for Codex {
@@ -482,11 +234,14 @@ impl AgentQuestions for Codex {
                 }
             }
             let path = thread.path.ok_or(Error::Unavailable)?;
-            // An earlier answer left uncertain may have arrived although Codex still shows the
-            // question waiting. Its transcript proof runs first, so one that arrived is
-            // recorded answered, and the store then refuses to reserve this one.
+            // An earlier answer closed without proof may have arrived although Codex still
+            // shows the question waiting. Its transcript proof runs first, so one that arrived
+            // is recorded answered, and the store then refuses to reserve this one.
             for mut earlier in answer.access.attempts(Some(form.request.clone())).await? {
-                if earlier.state == QuestionState::Uncertain && earlier.matches(&form) {
+                if earlier.state == QuestionState::Closed
+                    && earlier.digest.is_some()
+                    && earlier.matches(&form)
+                {
                     self.reconcile_question(&answer.access, &mut earlier, path.clone())
                         .await?;
                 }
@@ -525,6 +280,30 @@ impl AgentQuestions for Codex {
                     self.receipt_form(&access, receipt)
                 }
                 Answered::Form(form) => Ok(form),
+            }
+        })
+    }
+
+    /// One read of the rollout: answered when it holds the call's output for this answer.
+    fn settle_answer(
+        &self,
+        access: QuestionAccess,
+        receipt: QuestionReceipt,
+    ) -> BoxFuture<'_, QuestionState> {
+        Box::pin(async move {
+            let Some(path) = self.question_readback_path(access.session()).await else {
+                return QuestionState::Closed;
+            };
+            let read = proof::codex_question_answered(
+                access.session().clone(),
+                path,
+                receipt.key,
+                receipt.digest,
+            )
+            .await;
+            match read {
+                Ok(Some(QuestionState::Answered)) => QuestionState::Answered,
+                _ => QuestionState::Closed,
             }
         })
     }
@@ -686,11 +465,8 @@ async fn answer_in_slot(
             (Some(QuestionState::Unavailable), current)
         }
         Ok(current) => (None, current),
-        Err(failure) => {
-            let state = match failure {
-                AnswerError::BeforeSend => QuestionState::Unavailable,
-                AnswerError::Uncertain => QuestionState::Uncertain,
-            };
+        Err(AnswerError::BeforeSend) => {
+            let state = QuestionState::Unavailable;
             (Some(state), QuestionForm { state, ..form })
         }
     };
@@ -706,26 +482,18 @@ async fn answer_in_slot(
 }
 
 fn needs_question_proof(receipt: &QuestionReceipt, focused: bool) -> bool {
-    receipt.state.can_settle()
+    receipt.state == QuestionState::Submitting
         || (focused && receipt.state == QuestionState::Closed && receipt.digest.is_some())
 }
 
 fn display_status(durable: QuestionState, live: Option<QuestionState>) -> QuestionState {
     match (durable, live) {
-        (QuestionState::Submitting, Some(QuestionState::Submitting)) => QuestionState::Submitting,
-        (QuestionState::Submitting | QuestionState::Uncertain, Some(QuestionState::Closed)) => {
-            QuestionState::Closed
-        }
-        (QuestionState::Submitting, _) => QuestionState::Uncertain,
-        // Codex still shows the question waiting, so it takes a new answer; the uncertain one
-        // keeps its own record until its transcript proof settles it.
-        (QuestionState::Uncertain, Some(QuestionState::Pending)) => QuestionState::Pending,
+        (QuestionState::Submitting, Some(QuestionState::Closed)) => QuestionState::Closed,
+        // Codex still shows the question waiting, so it takes a new answer; the closed one
+        // keeps its own record, which a later proof may still make answered.
+        (QuestionState::Closed, Some(QuestionState::Pending)) => QuestionState::Pending,
         (durable, _) => durable,
     }
-}
-
-fn valid_server_request_id(value: &Value) -> bool {
-    value.as_i64().is_some() || value.as_str().is_some_and(|id| visible(id, 256, false))
 }
 
 fn project_titled(values: Vec<TitledQuestion>) -> Option<Vec<Question>> {

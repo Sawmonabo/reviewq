@@ -433,7 +433,7 @@ pub(super) async fn start(
         let (reader, since) = (actor.clone(), entered.since_ms());
         // Waited for until it ends, the cut comes, or it goes back in line to wait out a
         // passing failure, which the agent reads as queued rather than waiting through it.
-        let settled = launch.settled(actor, entered);
+        let settled = launch.settled(entered);
         if let Ok(Some(stored)) = timeout_at(until - ANSWER_MARGIN, settled).await {
             return measured(&launch_output(services, stored?.value)?);
         }

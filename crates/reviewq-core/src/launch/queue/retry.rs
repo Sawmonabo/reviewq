@@ -2,14 +2,15 @@
 //! host's circuit breaker while that is open, then tries; a passing failure before anything
 //! reached the host sends it back to the breaker, where it also waits its own pause before it tries
 //! again. Every wait ends early when the service stops, the launch is withdrawn, or it has
-//! waited a day.
+//! waited a day. A start handed to the settling task at its launcher's cut gives its slot
+//! back and waits for the settling task's verdict.
 
 use std::sync::Arc;
 use std::task::Poll;
 
 use reviewq_protocol::ids::ProviderId;
 use reviewq_utils::text::with_full_stop;
-use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 use tokio::time::Instant;
 
 use super::pending::LaunchRequest;
@@ -21,7 +22,7 @@ use crate::actor::Actor;
 use crate::launch::LaunchInput;
 use crate::launch::attempts::LaunchClaim;
 use crate::launch::circuit_breaker::{CircuitBreaker, Probe, own_pause};
-use crate::launch::progress::{LaunchStart, run_launch};
+use crate::launch::progress::{LaunchStart, LaunchVerdict, Ran, run_launch};
 use crate::providers::agents::provider::AgentProvider;
 
 /// What a launch runs with.
@@ -49,6 +50,12 @@ enum Outcome {
     /// Not started while the service stops, waiting out this cause if any: it keeps its saved
     /// place for the next start.
     Stopped(Option<WaitCause>),
+}
+
+/// How a try that reached its host's start left the launch: ended, or with the settling task.
+enum Tried {
+    Start(Box<LaunchStart>),
+    Handed(oneshot::Receiver<LaunchVerdict>),
 }
 
 /// Why a wait ended before what it waited for.
@@ -237,7 +244,7 @@ where
         if !end.start() {
             return (Outcome::Withdrawn, waited);
         }
-        let tried = try_once(
+        let tried = match try_once(
             permit,
             launch,
             prepare,
@@ -245,7 +252,13 @@ where
             &breaker,
             &mut probe,
         )
-        .await;
+        .await
+        {
+            Ok(Tried::Start(start)) => Ok(*start),
+            // Handed over, it holds no slot while the settling task reads the agent's record.
+            Ok(Tried::Handed(verdict)) => verdict_of(verdict, launch, &mut watch.stopping).await,
+            Err(failure) => Err(failure),
+        };
         let blocked = match tried {
             Err(Failure::Stopped) => return (Outcome::Stopped(cause), waited),
             Err(Failure::Unstarted(blocked)) if blocked.error.retryable() => blocked,
@@ -290,9 +303,36 @@ where
     }
 }
 
+/// What the settling task decided of a launch handed to it: the end it recorded, or, on the
+/// agent's refusal that ran nothing, a passing failure on the agent's host, which sends the
+/// launch back to its host's breaker. A stop ends the wait.
+async fn verdict_of(
+    verdict: oneshot::Receiver<LaunchVerdict>,
+    launch: &Launch,
+    stopping: &mut watch::Receiver<bool>,
+) -> Result<LaunchStart, Failure> {
+    let stopped = async {
+        if stopping.wait_for(|stopping| *stopping).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        verdict = verdict => match verdict {
+            Ok(LaunchVerdict::Ended(receipt)) => Ok(LaunchStart::Finished(*receipt)),
+            Ok(LaunchVerdict::Retry) => Err(Failure::Unstarted(Blocked {
+                error: Error::Busy,
+                on: WaitCause::Provider(launch.provider.clone()),
+            })),
+            Err(_) => Err(Failure::Stopped),
+        },
+        () = stopped => Err(Failure::Stopped),
+    }
+}
+
 /// One try of the launch holding `slot`: prepared, claimed, and started on its host. Once it
 /// is claimed it got past every step that waits on the Git host or ReviewQ, so a breaker open for
-/// either closes then, rather than after the host's start, which can take a while.
+/// either closes then, rather than after the host's start, which can take a while. A start
+/// handed to the settling task gives its slot back.
 async fn try_once<F>(
     slot: OwnedSemaphorePermit,
     launch: &Launch,
@@ -300,7 +340,7 @@ async fn try_once<F>(
     stopping: &watch::Receiver<bool>,
     breaker: &CircuitBreaker,
     probe: &mut Option<Probe>,
-) -> Result<LaunchStart, Failure>
+) -> Result<Tried, Failure>
 where
     F: Future<Output = Result<LaunchInput, Blocked>> + Send + 'static,
 {
@@ -328,22 +368,23 @@ where
         breaker.passed(probe.take());
     }
     Ok(match claim {
-        LaunchClaim::Existing(found) => LaunchStart::Existing(*found),
+        LaunchClaim::Existing(found) => Tried::Start(Box::new(LaunchStart::Existing(*found))),
         LaunchClaim::Admitted { id, created_at_ms } => {
             let (store, agent) = (launch.store.clone(), launch.agent.clone());
-            LaunchStart::Finished(
-                run_launch(store, agent, launch.actor.clone(), id, created_at_ms, input)
-                    .await
-                    // `Busy` is how it answers an attempt the host never started, which it
-                    // withdrew; any other failure may have reached it.
-                    .map_err(|error| match error {
-                        Error::Busy => Failure::Unstarted(Blocked {
-                            error,
-                            on: WaitCause::Provider(launch.provider.clone()),
-                        }),
-                        error => Failure::Reached(error),
-                    })?,
-            )
+            match run_launch(store, agent, launch.actor.clone(), id, created_at_ms, input)
+                .await
+                // `Busy` is how it answers an attempt the host never started, which it
+                // withdrew; any other failure may have reached it.
+                .map_err(|error| match error {
+                    Error::Busy => Failure::Unstarted(Blocked {
+                        error,
+                        on: WaitCause::Provider(launch.provider.clone()),
+                    }),
+                    error => Failure::Reached(error),
+                })? {
+                Ran::Finished(receipt) => Tried::Start(Box::new(LaunchStart::Finished(*receipt))),
+                Ran::Handed(verdict) => Tried::Handed(verdict),
+            }
         }
     })
 }

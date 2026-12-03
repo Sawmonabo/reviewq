@@ -4,12 +4,16 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress,
-    ObservedLaunchSettings,
+    Invocation, LaunchAsk, LaunchCheck, LaunchHandOver, LaunchInput, LaunchOutcome, LaunchProgress,
+    LaunchRead, ObservedLaunchSettings,
 };
 use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SkillOption};
-use reviewq_core::sessions::ObservedInput;
+use reviewq_core::sessions::arrival::from_reply;
+use reviewq_core::sessions::{
+    AgentReply, Arrival, ArrivedInput, NextRead, NoProofCause, SettleRead,
+};
+use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::ids::DeliveryId;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_utils::fs::AbsolutePath;
@@ -19,11 +23,15 @@ use tokio::time::{Instant, sleep};
 
 use super::Codex;
 use super::connection::{CallError, Tools};
-use super::delivery::turn_marker;
+use super::delivery::reply;
 use super::session::Item;
 use super::session::{Thread, ThreadState, canonical_cwd};
 
 use crate::providers::codex::descriptor::DESCRIPTOR;
+use crate::providers::codex::transcript::turns::codex_first_turn;
+
+#[cfg(test)]
+mod tests;
 
 /// The first pause before sending a first turn refused as busy again; each later pause
 /// doubles, up to `TURN_RETRY_LAST_PAUSE`.
@@ -33,6 +41,10 @@ const TURN_RETRY_LAST_PAUSE: Duration = Duration::from_secs(2);
 /// How long a request that only helps, such as writing the conversation's name, may wait to
 /// be written. It never holds the launch for long.
 const ASIDE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long a launch waits for its first turn's reply before it hands the attempt to the
+/// settling task, which keeps the reply and reads Codex's record.
+const HAND_OVER_AFTER: Duration = Duration::from_secs(5);
 
 /// How many conversations a launch starts at most, each after the one before it was given up
 /// because ReviewQ's tools did not connect in it. A review never runs without them.
@@ -44,14 +56,15 @@ const TOOL_TRIES: u32 = 3;
 const TOOL_RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// How sending the review's first turn ended.
-#[derive(Clone, Copy, Eq, PartialEq)]
 enum TurnStart {
     /// It was never written to Codex.
     Unsent,
-    /// Codex answered it with an error.
-    Refused,
-    /// Codex took it, or its reply did not come.
-    MaybeSent,
+    /// It was written: its reply, or `AgentReply::None` at the connection's end, and the
+    /// server process that holds it.
+    Written {
+        reply: BoxFuture<'static, AgentReply>,
+        server: Option<ProcessIdentity>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -81,21 +94,25 @@ impl AgentLauncher for Codex {
         Box::pin(self.start_review(input, progress))
     }
 
-    /// What the lead's conversation shows of the attempt: its first turn, or no turn at all.
-    /// A check that names no lead cannot tell.
-    fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
+    /// What Codex's record shows of a launch the settling task holds: the arrival rule's
+    /// result for its first turn, or, for a launch the upgrade found open, its conversation's
+    /// first turn.
+    fn settle_launch(&self, check: LaunchCheck) -> BoxFuture<'_, LaunchRead> {
         Box::pin(async move {
             let Some(target) = check.target else {
-                return Ok(LaunchCheckResult::Unknown);
+                return LaunchRead::Absent { empty: false };
             };
-            if let Some(input) = self.launch_input(target.clone(), check.delivery).await? {
-                return Ok(LaunchCheckResult::TurnStarted(input));
+            match check.ask {
+                LaunchAsk::Rule(read) => {
+                    let mut next = read.next.clone();
+                    let arrival = self
+                        .arrival(&target, &check.delivery, read, &mut next)
+                        .await;
+                    LaunchRead::Arrival(arrival, Box::new(next))
+                }
+                LaunchAsk::Converted => self.first_turn(&target, &check.delivery).await,
+                LaunchAsk::Listed => LaunchRead::Absent { empty: false },
             }
-            Ok(if self.never_turned(&target).await {
-                LaunchCheckResult::NoTurn
-            } else {
-                LaunchCheckResult::Unknown
-            })
         })
     }
 }
@@ -139,7 +156,14 @@ impl Codex {
             model: model.clone(),
             effort: reasoning_effort.clone(),
         };
-        let Ok(lead) = progress.register(proof, Some(observed)).await else {
+        // The server that holds the conversation, whose end ends the watch of a first turn
+        // nothing proves.
+        let server = self
+            .connection
+            .served()
+            .and_then(|served| served.server.process.clone());
+        let registered = server.clone();
+        let Ok(lead) = progress.register(proof, Some(observed), server).await else {
             return LaunchOutcome::NeverStarted;
         };
         if model.is_empty()
@@ -204,22 +228,73 @@ impl Codex {
         if let Some(effort) = input.effort {
             params["effort"] = json!(effort);
         }
-        let started = self.start_turn(params, &progress).await;
-        if started == TurnStart::Unsent {
+        let TurnStart::Written { mut reply, server } =
+            self.start_turn(params, &progress, registered).await
+        else {
             return LaunchOutcome::NeverStarted;
+        };
+        let read = SettleRead {
+            turn: None,
+            server,
+            watching: false,
+            latest_only: true,
+            next: NextRead::default(),
+        };
+        match tokio::time::timeout(HAND_OVER_AFTER, &mut reply).await {
+            Ok(replied) => self.first_look(&lead, &delivery, read, replied).await,
+            // The reply is late: the settling task keeps it, and the launch gives its slot back.
+            Err(_) => LaunchOutcome::Handed(Box::new(LaunchHandOver::Written {
+                reply: Some(reply),
+                read: Box::new(SettleRead {
+                    latest_only: false,
+                    ..read
+                }),
+            })),
         }
-        match self.launch_input(lead, delivery).await {
-            Ok(Some(input)) => {
-                if progress.record_observed_input(input).await.is_ok() {
-                    LaunchOutcome::Confirmed
-                } else {
-                    LaunchOutcome::Uncertain
+    }
+
+    /// The arrival rule's first look at a first turn whose reply came in time: Codex's record
+    /// read at once. A look that cannot decide yet hands the attempt to the settling task.
+    async fn first_look(
+        &self,
+        lead: &LeadTarget,
+        delivery: &DeliveryId,
+        mut read: SettleRead,
+        replied: AgentReply,
+    ) -> LaunchOutcome {
+        match from_reply(None, &replied) {
+            Some(Arrival::Arrived { input, .. }) => return LaunchOutcome::Arrived(input),
+            Some(Arrival::Pending { turn }) => read.turn = turn,
+            _ => {
+                if let AgentReply::Error(error) = replied {
+                    read.next.reply = Some(error);
                 }
             }
-            // Codex answered the start with an error and the conversation shows no turn of it,
-            // so the review did not start.
-            Ok(None) if started == TurnStart::Refused => LaunchOutcome::NeverStarted,
-            _ => LaunchOutcome::Uncertain,
+        }
+        let later = |read: SettleRead| SettleRead {
+            latest_only: false,
+            ..read
+        };
+        let mut next = read.next.clone();
+        let arrival = self.arrival(lead, delivery, read.clone(), &mut next).await;
+        // The settling task's reads go on from where this one got.
+        read.next = next;
+        match arrival {
+            Arrival::Arrived { input, .. } => LaunchOutcome::Arrived(input),
+            Arrival::Retry { .. } => LaunchOutcome::NotStarted,
+            Arrival::Refused { .. }
+            | Arrival::NoProof {
+                cause: NoProofCause::ServerGone,
+                ..
+            } => LaunchOutcome::NeverStarted,
+            Arrival::NoProof { .. } => LaunchOutcome::Unproved(Box::new(later(read))),
+            Arrival::Pending { turn } => {
+                read.turn = turn.or(read.turn);
+                LaunchOutcome::Handed(Box::new(LaunchHandOver::Written {
+                    reply: None,
+                    read: Box::new(later(read)),
+                }))
+            }
         }
     }
 
@@ -295,116 +370,99 @@ impl Codex {
         }
     }
 
-    /// Sends the review's first turn, `params`, within one deadline, `LONG` from now.
+    /// Sends the review's first turn, `params`, written within one deadline, `LONG` from now.
     /// A start that ReviewQ was too busy to send is known unsent, so it is sent again while
-    /// time remains, and so a turn is never sent twice.
-    async fn start_turn(&self, params: Value, progress: &LaunchProgress) -> TurnStart {
+    /// time remains, and so a turn is never sent twice. Once written, its reply has no
+    /// deadline: it comes, or the connection ends.
+    async fn start_turn(
+        &self,
+        params: Value,
+        progress: &LaunchProgress,
+        server: Option<ProcessIdentity>,
+    ) -> TurnStart {
         let turn_by = Instant::now() + LONG;
         let mut pause = TURN_RETRY_PAUSE;
         loop {
-            let started: Result<(Value, _), _> = self
+            let outstanding = self.connection.outstanding(progress.id());
+            let started = self
                 .connection
-                .launch(
-                    "turn/start",
-                    params.clone(),
-                    progress.clone(),
-                    Some(turn_by),
-                )
+                .submit_launch(params.clone(), progress.clone(), turn_by)
                 .await;
             match started {
+                Ok(sent) => {
+                    let server = sent.session.server.process.clone().or(server);
+                    return TurnStart::Written {
+                        reply: Box::pin(reply(sent, outstanding)),
+                        server,
+                    };
+                }
                 Err(
                     CallError::BeforeSend(Error::Busy | Error::Unavailable)
                     | CallError::Denied(Error::Busy),
                 ) if Instant::now() + pause < turn_by => {
+                    drop(outstanding);
                     sleep(pause).await;
                     pause = (pause * 2).min(TURN_RETRY_LAST_PAUSE);
                 }
                 Err(CallError::BeforeSend(_) | CallError::Denied(_)) => return TurnStart::Unsent,
-                Err(CallError::Remote(_)) => return TurnStart::Refused,
-                Ok(_) | Err(CallError::Uncertain) => return TurnStart::MaybeSent,
+                // Taken to be written, with no reply to come here, by the server that holds the
+                // conversation.
+                Err(CallError::Remote(_) | CallError::Uncertain) => {
+                    return TurnStart::Written {
+                        reply: Box::pin(async move {
+                            drop(outstanding);
+                            AgentReply::None
+                        }),
+                        server: server.clone(),
+                    };
+                }
             }
         }
     }
 
-    /// Whether the conversation of `lead` holds no turn at all, so the review's first turn
-    /// never reached it: one idle, or not loaded since Codex restarted, that lists no turn.
-    /// Codex 0.172 lists the turns of a saved conversation without loading it. A conversation
-    /// Codex cannot read, including one it has no record of, or that holds any turn, tells
-    /// nothing: when Codex first saves a conversation is not settled, so a missing record is
-    /// never taken to mean the turn did not arrive.
-    async fn never_turned(&self, lead: &LeadTarget) -> bool {
+    /// The one read of a launch the upgrade found open: its conversation's first turn from
+    /// Codex, with its entry when the turn holds the attempt's input; else, when Codex cannot be
+    /// asked or gives no usable answer, from the conversation's rollout. A conversation Codex
+    /// shows idle with no turn at all, or with no rollout, is empty; a rollout that cannot be
+    /// read shows nothing.
+    async fn first_turn(&self, lead: &LeadTarget, delivery: &DeliveryId) -> LaunchRead {
         let identity = lead.binding().identity();
         if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
-            return false;
+            return LaunchRead::Absent { empty: false };
         }
-        let Ok(thread) = self.read_thread(identity.agent_session_id()).await else {
-            return false;
-        };
-        matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded)
-            && self
-                .turns(&thread.id, None, false, 1, false)
-                .await
-                .is_ok_and(|page| page.data.is_empty())
-    }
-
-    async fn launch_input(
-        &self,
-        lead: LeadTarget,
-        id: DeliveryId,
-    ) -> Result<Option<ObservedInput>, Error> {
-        let identity = lead.binding().identity();
-        if !DESCRIPTOR.owns(identity.provider()) || identity.agent_home() != &self.home {
-            return Ok(None);
-        }
-        let thread = self.read_thread(identity.agent_session_id()).await?;
-        if thread.cwd != lead.binding().cwd().as_path()
-            && canonical_cwd(thread.cwd.clone()).await.as_ref().ok() != Some(lead.binding().cwd())
+        if let Ok(thread) = self.read_thread(identity.agent_session_id()).await
+            && let Ok(page) = self.turns(&thread.id, None, true, 1, true).await
         {
-            return Ok(None);
+            match page.data.into_iter().next() {
+                Some(turn) => {
+                    if let Ok(turn_id) = turn.id.parse() {
+                        let entry_id = turn.items.into_iter().find_map(|item| match item {
+                            Item::UserMessage {
+                                id,
+                                client_id: Some(marker),
+                                ..
+                            } if marker == delivery.as_str() => id.parse().ok(),
+                            _ => None,
+                        });
+                        return LaunchRead::Turn(ArrivedInput { turn_id, entry_id });
+                    }
+                }
+                None if matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded) => {
+                    return LaunchRead::Absent { empty: true };
+                }
+                None => {}
+            }
         }
-        let mut turns = self.turns(&thread.id, None, true, 1, true).await?;
-        let Some(turn) = turns.data.pop() else {
-            return Ok(None);
-        };
-        let Some(entry) = turn.items.into_iter().find_map(|item| match item {
-            Item::UserMessage {
-                id: entry,
-                client_id: Some(marker),
-                ..
-            } if marker == id.as_str() => Some(entry),
-            _ => None,
-        }) else {
-            return Ok(None);
-        };
-        let (Ok(turn_id), Ok(entry_id)) = (turn.id.parse(), entry.parse()) else {
-            return Ok(None);
-        };
-        if !proved_new_turn(&lead, &thread.path, turn.id, &id).await {
-            return Ok(None);
+        match codex_first_turn(lead.binding().clone()).await {
+            Ok(Some(turn)) => match turn.parse() {
+                Ok(turn_id) => LaunchRead::Turn(ArrivedInput {
+                    turn_id,
+                    entry_id: None,
+                }),
+                Err(_) => LaunchRead::Absent { empty: false },
+            },
+            Ok(None) => LaunchRead::Absent { empty: true },
+            Err(_) => LaunchRead::Absent { empty: false },
         }
-        Ok(Some(ObservedInput { turn_id, entry_id }))
     }
-}
-
-/// Whether Codex's own record shows that `turn` was started by the launch `delivery`, from the
-/// trigger the request carried.
-async fn proved_new_turn(
-    lead: &LeadTarget,
-    path: &Option<PathBuf>,
-    turn: String,
-    delivery: &DeliveryId,
-) -> bool {
-    let Some(path) = path.clone() else {
-        return false;
-    };
-    matches!(
-        crate::providers::codex::transcript::turns::codex_turn_started(
-            lead.binding().clone(),
-            path,
-            turn,
-            turn_marker(delivery)
-        )
-        .await,
-        Ok(Some(true))
-    )
 }

@@ -28,7 +28,7 @@ use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::super::live_transcript::signals::Live;
-use super::super::questions::Questions;
+use super::super::questions::live::Questions;
 use super::frame::send;
 use super::queue::{Guarded, Inbox};
 use super::reach::{Reach, Sightings};

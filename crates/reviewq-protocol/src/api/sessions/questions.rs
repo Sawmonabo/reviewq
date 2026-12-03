@@ -43,6 +43,14 @@ pub struct Form {
     pub status: QuestionState,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub answered_elsewhere: bool,
+    /// While an answer is being sent: its carrier has not confirmed it by the moment the
+    /// terminal is offered beside it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offers_terminal: bool,
+    /// While an answer is being sent: the composer is free again, though the answer waits for
+    /// its own end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub frees_composer: bool,
     pub questions: Vec<Question>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "TranscriptCursor")]

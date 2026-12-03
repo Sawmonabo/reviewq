@@ -36,7 +36,7 @@ These naming conventions follow the [Rust API guidelines](https://rust-lang.gith
 
 **When.** Apply the order to a file whenever a change touches it, moved or rebuilt.
 
-For a report submission, core accepts a checked run and typed request, asks the store to commit or return the previous receipt, and calls the provider after commit. An uncertain external outcome keeps its original submission ID. Callers can reconcile that receipt after restart. Keep raw provider errors inside their provider and expose the actionable cause and captured identity without leaking private content. The daemon's route maps the typed outcome to each client's documented status. [Data contracts](specs/data-contracts.md)
+For a report submission, core accepts a checked run and typed request, asks the store to commit or return the previous receipt, and calls the provider after commit. A pending external outcome keeps its submission ID; the service settles it after restart. Keep raw provider errors inside their provider and expose the actionable cause and captured identity without leaking private content. The daemon's route maps the typed outcome to each client's documented status. [Data contracts](specs/data-contracts.md)
 
 ## Checks
 

@@ -16,8 +16,6 @@ use reviewq_protocol::ids::{InputId, TurnId};
 use reviewq_protocol::labelled;
 use serde_json::Value;
 
-use crate::providers::agents::provider::HostProof;
-
 labelled!(
     /// What proved an arrival.
     ArrivedCause {
@@ -187,23 +185,5 @@ pub fn from_reply(written_turn: Option<&TurnId>, reply: &AgentReply) -> Option<A
             turn: written_turn.cloned(),
         }),
         AgentReply::Error(_) => None,
-    }
-}
-
-/// The arrival rule for a launch, which has no plugin `submit` and no queue to restore, so no
-/// watch follows it: arrived once the launched session's transcript holds the launch prompt's
-/// row, `row`; without one, ended without proof once its process is proven gone, and waiting
-/// until then. Which session was launched is the caller's to prove.
-pub fn launch_arrival(row: Option<ArrivedInput>, host: HostProof) -> Arrival {
-    match (row, host) {
-        (Some(input), _) => Arrival::Arrived {
-            input,
-            cause: ArrivedCause::Row,
-        },
-        (None, HostProof::Gone) => Arrival::NoProof {
-            cause: NoProofCause::ProcessGone,
-            reply: None,
-        },
-        (None, HostProof::Running | HostProof::Unknown) => Arrival::Pending { turn: None },
     }
 }

@@ -85,7 +85,7 @@ export type QuestionMode = "agent" | "async";
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "QuestionState".
  */
-export type QuestionState = "pending" | "submitting" | "answered" | "closed" | "unavailable" | "uncertain";
+export type QuestionState = "pending" | "submitting" | "answered" | "closed" | "unavailable";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "InterruptOutcome".
@@ -219,9 +219,19 @@ export interface Form {
   answerable: boolean;
   answeredElsewhere?: boolean;
   blocking: boolean;
+  /**
+   * While an answer is being sent: the composer is free again, though the answer waits for
+   * its own end.
+   */
+  freesComposer?: boolean;
   itemId: TranscriptItemId;
   locator?: TranscriptCursor;
   mode: QuestionMode;
+  /**
+   * While an answer is being sent: its carrier has not confirmed it by the moment the
+   * terminal is offered beside it.
+   */
+  offersTerminal?: boolean;
   questions: Question[];
   requestId: ResourceId;
   runId: RunId;

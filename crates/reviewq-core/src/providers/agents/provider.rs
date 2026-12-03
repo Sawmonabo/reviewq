@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::reports::CallerRole;
-use reviewq_protocol::api::sessions::TerminalHandoff;
+use reviewq_protocol::api::sessions::{QuestionState, TerminalHandoff};
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, SessionKey, TurnId};
 use reviewq_protocol::tools::calls::CallerBinding;
@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::Result;
-use crate::launch::{LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress};
+use crate::launch::{LaunchCheck, LaunchInput, LaunchOutcome, LaunchProgress, LaunchRead};
 use crate::notifications::Occurrence;
 use crate::providers::agents::descriptor::AgentDescriptor;
 use crate::providers::agents::identity::LeadTarget;
@@ -27,7 +27,7 @@ use crate::sessions::recovery::{AgentFailure, Candidate, RecoveryAuthorization};
 use crate::sessions::{
     ArrivedInput, DeliveryObservation, DispatchGuard, Dispatched, MessageBody,
     ObservedAgentQuestion, PresenceGeneration, QuestionAccess, QuestionAnswer, QuestionForm,
-    ReportRef, SessionActivity, SessionMetadata, SettleRead,
+    QuestionReceipt, ReportRef, SessionActivity, SessionMetadata, SettleRead,
 };
 use crate::settings::Skill;
 use crate::transcripts::{FilePosition, TranscriptSession};
@@ -169,8 +169,9 @@ pub trait AgentLauncher: Send + Sync {
     /// Starts a session, checking `progress` at each step that cannot be undone.
     fn launch(&self, input: LaunchInput, progress: LaunchProgress) -> BoxFuture<'_, LaunchOutcome>;
 
-    /// What the agent's own record shows of an attempt whose outcome ReviewQ does not know.
-    fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult>>;
+    /// What the agent's own record shows of an attempt the settling task holds, as `check`
+    /// asks.
+    fn settle_launch(&self, check: LaunchCheck) -> BoxFuture<'_, LaunchRead>;
 }
 
 /// The questions a session asks, and answering them.
@@ -186,6 +187,14 @@ pub trait AgentQuestions: Send + Sync {
     ) -> BoxFuture<'_, Result<Vec<QuestionForm>>>;
 
     fn answer_question(&self, answer: QuestionAnswer) -> BoxFuture<'_, Result<QuestionForm>>;
+
+    /// What the session's record shows of the stored answer `receipt`, once the carrier that
+    /// wrote it ended: `Answered` when it holds the answer's output, else `Closed`.
+    fn settle_answer(
+        &self,
+        access: QuestionAccess,
+        receipt: QuestionReceipt,
+    ) -> BoxFuture<'_, QuestionState>;
 }
 
 /// Stopping a session's turn. The claim holds the turn and, for an agent launched as a job,

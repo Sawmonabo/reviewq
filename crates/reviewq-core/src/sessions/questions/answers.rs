@@ -392,13 +392,13 @@ pub(super) fn reserve(
     if receipt.state != QuestionState::Submitting || key.anchor.generation.len() != 64 {
         return Err(Error::InvalidRequest);
     }
-    // One answer at a time is sent, and none once an answer is known to have arrived or the
-    // question to have closed. An earlier answer left uncertain, as by a restart while it was
-    // sent, gives way to this one, as the host still shows the question waiting, but keeps its
-    // state: it may have arrived, and its transcript proof can still record it answered.
+    // One answer at a time is sent, and none once an answer is known to have arrived. An
+    // earlier answer closed without proof, as one whose connection ended, gives way to this
+    // one, as the host still shows the question waiting, but keeps its state: a later output
+    // can still record it answered.
     let settled: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM question_attempts WHERE session_key=?1 AND agent_turn_id=?2
-           AND agent_item_id=?3 AND state IN ('answered','closed'))",
+           AND agent_item_id=?3 AND state='answered')",
         params![
             session.target.session_key().as_str(),
             key.turn.as_str(),
@@ -492,7 +492,6 @@ pub(super) fn question_state(value: &str) -> Result<QuestionState, Error> {
         "answered" => QuestionState::Answered,
         "closed" => QuestionState::Closed,
         "unavailable" => QuestionState::Unavailable,
-        "uncertain" => QuestionState::Uncertain,
         _ => return Err(Error::Internal),
     })
 }

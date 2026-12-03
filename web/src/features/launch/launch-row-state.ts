@@ -6,7 +6,7 @@ import type { LaunchTarget } from "./launch-target";
 
 /** Where one launch stands, as its row shows it. */
 export type LaunchRowState =
-  "running" | "starting" | "checking" | "queued" | "changed" | "rejected" | "unconfirmed";
+  "running" | "starting" | "checking" | "queued" | "changed" | "rejected";
 
 /** One part of the count above the rows. */
 type SummaryGroup = { readonly label: string; readonly tone: string };
@@ -27,7 +27,6 @@ export const ROW_STATES: Record<
   queued: { label: "Queued", tone: "", group: { label: "queued", tone: "wait" } },
   changed: { label: "Changed", tone: "amber", group: NEED_YOU },
   rejected: { label: "Rejected", tone: "red", group: NEED_YOU },
-  unconfirmed: { label: "Unconfirmed", tone: "amber", group: NEED_YOU },
 };
 
 /**
@@ -67,8 +66,7 @@ export function launchRowState(
   if (refusal) return refusalState(refusal.error);
   if (result?.state === "rejected") return "rejected";
   if (result === undefined) return undelivered ? "queued" : "checking";
-  if (result.state === "pending") return "starting";
-  return result.state === "queued" ? "queued" : "unconfirmed";
+  return result.state === "queued" ? "queued" : "starting";
 }
 
 /** The state of a launch the service refused: changed when the MR moved since the preview. */

@@ -108,7 +108,7 @@ impl Codex {
             .any(|question| {
                 matches!(
                     question.state,
-                    QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
+                    QuestionState::Pending | QuestionState::Submitting
                 )
             })
         {

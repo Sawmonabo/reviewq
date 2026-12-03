@@ -50,17 +50,8 @@ labelled!(
         Answered => "answered",
         Closed => "closed",
         Unavailable => "unavailable",
-        Uncertain => "uncertain",
     }
 );
-
-impl QuestionState {
-    /// Whether an answer attempt in this state may still settle: it was sent, or its outcome
-    /// is unknown.
-    pub fn can_settle(self) -> bool {
-        matches!(self, Self::Submitting | Self::Uncertain)
-    }
-}
 
 labelled!(
     QuestionMode {

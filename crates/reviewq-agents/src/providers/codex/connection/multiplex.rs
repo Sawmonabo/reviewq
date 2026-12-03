@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::super::live_transcript::signals::Live;
-use super::super::questions::Questions;
+use super::super::questions::live::Questions;
 use super::frame::{receive_frame, send};
 use super::queue::{AnswerRequest, Guarded, Inbox, Rpc};
 use super::{
@@ -281,11 +281,13 @@ impl<'a> Work<'a> {
             .and_then(|mut cache| cache.prepare(answer, form));
         let result = match prepared {
             Ok((form, Some(outbound))) => {
+                // A write that began may have reached the daemon: the answer is submitting,
+                // and this session's end hands it to the settling task.
                 if !matches!(
                     timeout(DEADLINE, send(self.socket, outbound)).await,
                     Ok(Ok(()))
                 ) {
-                    let _ = reply.send(Err(AnswerError::Uncertain));
+                    let _ = reply.send(Ok(form));
                     return Err(());
                 }
                 Ok(form)

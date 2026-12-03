@@ -34,13 +34,12 @@ const UNREAD_MEMBER: &str = "
       AND n.dismissed=0 AND n.notified_at_ms IS NULL";
 
 labelled!(
-    /// Where a desktop receipt stands: claimed for one send, delivered, failed (perhaps due
-    /// again), or uncertain.
+    /// Where a desktop receipt stands: claimed for one send, delivered (with a reason when its
+    /// helper gave no answer), or failed (perhaps due again).
     DesktopReceiptState {
         Claimed => "claimed",
         Delivered => "delivered",
         Failed => "failed",
-        Uncertain => "uncertain",
     }
 );
 
@@ -152,15 +151,25 @@ enum Sender {
     Windows(WindowsDesktop),
 }
 
-/// At start, every claim a stopped service left open is uncertain.
+/// At start, every claim a stopped service left open is delivered with its reason: its helper
+/// may have shown it, so it is never shown again, and its members are marked sent.
 pub(super) fn desktop_restart(tx: &mut WriteTransaction<'_>) -> Result<(), Error> {
+    let now = unix_millis().ok_or(Error::Internal)?;
+    let claimed = DesktopReceiptState::Claimed.as_str();
+    tx.execute(
+        &format!(
+            "UPDATE notifications SET notified_at_ms=?1 WHERE notification_id IN (
+               SELECT m.notification_id FROM desktop_members m JOIN desktop_receipts d USING(receipt_id)
+               WHERE d.state='{claimed}')"
+        ),
+        [now],
+    )?;
     let count = tx.execute(
         &format!(
-            "UPDATE desktop_receipts SET state='{uncertain}', reason='{interrupted}'
+            "UPDATE desktop_receipts SET state='{delivered}', reason='{interrupted}'
              WHERE state='{claimed}'",
-            uncertain = DesktopReceiptState::Uncertain.as_str(),
+            delivered = DesktopReceiptState::Delivered.as_str(),
             interrupted = DesktopReason::ServiceInterrupted.as_str(),
-            claimed = DesktopReceiptState::Claimed.as_str(),
         ),
         [],
     )?;
@@ -312,23 +321,25 @@ pub(super) fn next_desktop_due(db: &Connection) -> Result<Option<i64>, Error> {
     Ok(db.query_row(&sql, [], |row| row.get(0)).optional()?)
 }
 
-/// What a send's outcome makes of the receipt after `fence` sends: delivered; failed, due again
-/// in a minute per send while sends remain and the notification is still unread; or uncertain.
+/// What a send's outcome makes of the receipt after `fence` sends: delivered, with its reason
+/// when its helper gave no answer; or failed, due again in a minute per send while sends remain
+/// and the notification is still unread.
 fn next_receipt_state(
     outcome: &DesktopOutcome,
     fence: i64,
     now: i64,
 ) -> Result<(DesktopReceiptState, Option<DesktopReason>, Option<i64>), Error> {
     Ok(match outcome {
-        DesktopOutcome::Delivered => (DesktopReceiptState::Delivered, None, None),
+        DesktopOutcome::Delivered(reason) => (
+            DesktopReceiptState::Delivered,
+            reason.map(parse).transpose()?,
+            None,
+        ),
         DesktopOutcome::NotStarted(reason) => {
             let reason: DesktopReason = parse(reason)?;
             let due = (fence < MAX_SENDS && reason != DesktopReason::NoLongerUnread)
                 .then_some(now.saturating_add(RETRY_STEP_MS * fence));
             (DesktopReceiptState::Failed, Some(reason), due)
-        }
-        DesktopOutcome::Uncertain(reason) => {
-            (DesktopReceiptState::Uncertain, Some(parse(reason)?), None)
         }
     })
 }
@@ -418,7 +429,8 @@ mod tests {
 
     /// A failed desktop send stays due while any notification it groups is unread, even after
     /// the one it showed is read; the retry then shows the next unread one and, delivered, marks
-    /// the group sent. A claim left open by a stopped service becomes uncertain at start.
+    /// the group sent. A claim left open by a stopped service is delivered with its reason at
+    /// start.
     #[test]
     fn a_failed_group_is_retried_until_delivered() {
         tokio::runtime::Builder::new_current_thread()
@@ -506,7 +518,7 @@ mod tests {
                     .dispatch_desktop(|claim| async move {
                         assert_eq!(claim.notification, expected);
                         assert_eq!((claim.event_count, claim.fence), (1, 2));
-                        Ok(DesktopOutcome::Delivered)
+                        Ok(DesktopOutcome::Delivered(None))
                     })
                     .await
                     .unwrap();
@@ -547,7 +559,7 @@ mod tests {
                         1,
                         vec![
                             ("delivered".into(), None),
-                            ("uncertain".into(), Some("service_interrupted".into())),
+                            ("delivered".into(), Some("service_interrupted".into())),
                         ]
                     )
                 );

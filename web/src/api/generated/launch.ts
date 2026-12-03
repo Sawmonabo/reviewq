@@ -37,7 +37,7 @@ export type Invocation =
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "LaunchState".
  */
-export type LaunchState = "queued" | "pending" | "confirmed" | "rejected" | "uncertain";
+export type LaunchState = "queued" | "pending" | "confirmed" | "rejected";
 /**
  * What a launch in line waits out, as far as the step that failed tells.
  *

@@ -130,15 +130,16 @@ pub(crate) async fn notify() -> Result<(), Failure> {
         let endpoint =
             read_endpoint_with_build::<ControlEndpoint>(&paths.data_dir, &identity.build_digest)?;
         match windows.test(endpoint.browser()).await {
-            DesktopOutcome::Delivered => {
+            DesktopOutcome::Delivered(None) => {
                 println!("The Windows desktop notification service accepted the test.");
                 return Ok(());
             }
+            DesktopOutcome::Delivered(Some(_))
+            | DesktopOutcome::NotStarted("windows_notification_acknowledgement_unavailable") => {
+                return Err("Windows could not confirm the desktop test notification.".into());
+            }
             DesktopOutcome::NotStarted(_) => {
                 return Err("The Windows desktop notification service is unavailable.".into());
-            }
-            DesktopOutcome::Uncertain(_) => {
-                return Err("Windows could not confirm the desktop test notification.".into());
             }
         }
     }

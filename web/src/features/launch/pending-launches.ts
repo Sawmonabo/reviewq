@@ -1,6 +1,5 @@
 import { ApiResponseError } from "../../api/client";
 import type { LaunchWaitMs, Preview, Receipt, RunStartRequest } from "../../api/generated/launch";
-import type { LongDeadlineMs } from "../../api/generated/tools";
 import { cancelRun, prepareRun, startRun } from "../../api/launch";
 import { providers } from "../../api/providers";
 import { savedValue, saveValue } from "../../lib/view-preferences";
@@ -26,12 +25,12 @@ export type PendingLaunch = {
   readonly delivered?: true;
   /** When this tab first sent the start, by `Date.now()`, which a reload keeps. */
   readonly sentAt: number;
-  /** When the first receipt check that found the launch still uncertain finished, by `now`. */
-  readonly uncertainSince?: number;
+  /** When the first receipt check that found the launch still pending finished, by `now`. */
+  readonly pendingSince?: number;
   /**
    * A second receipt check, started `SECOND_CHECK_MS` or more after the first finished, also
-   * found the launch uncertain. The service had read the conversation twice by then, so the
-   * launch no longer holds a new launch of the review in this tab; another tab was never held.
+   * found the launch pending. The launch no longer holds a new launch of the review in this
+   * tab, while the service settles it from the agent's record; another tab was never held.
    */
   readonly released?: true;
   /**
@@ -52,13 +51,8 @@ export type PendingLaunch = {
  */
 type PendingLaunchState = "refused" | "delivered" | "to_prepare" | "to_send" | "empty";
 
-/**
- * How long after the first uncertain receipt check a second one can settle the launch. It is the
- * service's wait between its two reads of a turnless conversation, `deadlines::LONG` in
- * `crates/reviewq-protocol/src/tools/deadlines.rs`; its type comes from the schema, so a change
- * there fails the type check here.
- */
-const SECOND_CHECK_MS: LongDeadlineMs = 55_000;
+/** How long after the first pending receipt check a second one can release the launch's hold. */
+const SECOND_CHECK_MS = 60_000;
 
 /** The tab's monotonic clock, which a host waking from sleep or a clock change never steps. */
 const now = () => performance.now();
@@ -150,7 +144,7 @@ export function rememberPendingLaunch(value: PendingLaunch): boolean {
 /**
  * Whether the earlier launch `item` holds a new launch of its review: until its outcome is known,
  * unless it was refused, the service has no receipt of a submission this tab cannot retry, or
- * two receipt checks the service's wait apart found it still uncertain.
+ * two receipt checks `SECOND_CHECK_MS` apart found it still pending.
  */
 export function holdsNewLaunch(item: PendingLaunch, noReceipt: ReadonlySet<string>) {
   const state = pendingLaunchState(item);
@@ -221,7 +215,7 @@ export function settleLaunchReceipt(receipt: Receipt) {
 
 /**
  * Starts a receipt check now and returns how to record what it found, which a start's own reply
- * never counts as. Only a check started `SECOND_CHECK_MS` or more after the first uncertain one
+ * never counts as. Only a check started `SECOND_CHECK_MS` or more after the first pending one
  * finished releases the launch; an earlier one changes nothing.
  */
 export function startReceiptCheck() {
@@ -230,14 +224,14 @@ export function startReceiptCheck() {
     settleLaunchReceipt(receipt);
     const existing = pending.get(receipt.reviewId);
     if (
-      receipt.state !== "uncertain" ||
+      receipt.state !== "pending" ||
       existing?.submissionId !== receipt.submissionId ||
       existing.released
     )
       return;
-    if (existing.uncertainSince === undefined) {
-      pending.set(receipt.reviewId, { ...existing, uncertainSince: now() });
-    } else if (startedAt - existing.uncertainSince >= SECOND_CHECK_MS) {
+    if (existing.pendingSince === undefined) {
+      pending.set(receipt.reviewId, { ...existing, pendingSince: now() });
+    } else if (startedAt - existing.pendingSince >= SECOND_CHECK_MS) {
       pending.set(receipt.reviewId, { ...existing, released: true });
     } else return;
     publish();
@@ -250,9 +244,9 @@ export function startReceiptCheck() {
  */
 export function secondCheckDue(submissionId: string) {
   const item = snapshot.find((value) => value.submissionId === submissionId);
-  return item?.uncertainSince === undefined || item.released
+  return item?.pendingSince === undefined || item.released
     ? undefined
-    : item.uncertainSince + SECOND_CHECK_MS;
+    : item.pendingSince + SECOND_CHECK_MS;
 }
 
 /** How long from now until `due`, a time `secondCheckDue` gave. */
@@ -480,7 +474,7 @@ function publish() {
   snapshot = [...pending.values()];
   const saved = (requests: boolean) =>
     snapshot.map((item) => {
-      const { title, label, request, args, ...rest } = without(item, "uncertainSince", "released");
+      const { title, label, request, args, ...rest } = without(item, "pendingSince", "released");
       const options = requests || undelivered(item);
       return {
         ...rest,

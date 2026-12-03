@@ -104,7 +104,8 @@ pub trait ToolDispatch: Send + Sync {
 /// Sessions an agent's own routes report: launches waiting to be claimed and subagents.
 pub trait SessionCallbacks: Send + Sync {
     /// Whether a launch of the context's agent made in the last 30 seconds, in the context's
-    /// folder and home folder, may still become the context's session.
+    /// folder and home folder, may still become the context's session, which no run links yet.
+    /// Each launch there with no session is read once more from the agent's list.
     fn pending_launch(&self, context: HookContext) -> BoxFuture<'_, Result<bool>>;
 
     fn record_subagent(&self, lead: LeadTarget, child: ProvenSubagent)

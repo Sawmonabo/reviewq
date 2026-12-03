@@ -75,14 +75,34 @@ function signature(questions) {
 }
 
 // The dashboard's answers to `question`, or nothing once it cannot answer: the dialog then
-// stays the only way to answer.
+// stays the only way to answer. An ask that was refused or did not reach ReviewQ is made again
+// while the dialog is open, 1 s after the first and doubling to 60 s.
 async function remoteAnswer($, state, question, questions, active, heartbeat, signal) {
   question.waiting = true;
-  try {
-    await heartbeat();
+  let wait = 1000;
+  while (true) {
+    try {
+      await heartbeat();
+      if (!active()) return {};
+      const answers = await waitForQuestion($, state, question.address, questions, signal);
+      if (answers) return { answers };
+    } catch {
+      // Asked again below.
+    }
     if (!active()) return {};
-    return { answers: await waitForQuestion($, state, question.address, questions, signal) };
-  } catch {
-    return {};
+    await pause(wait, signal);
+    wait = Math.min(wait * 2, 60_000);
+    if (!active()) return {};
   }
+}
+
+// Resolves after `ms`, or at once when `signal` aborts.
+function pause(ms, signal) {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
 }

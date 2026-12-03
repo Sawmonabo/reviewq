@@ -30,8 +30,13 @@ mod recording;
 
 /// The notifications tables: the inbox revision, each notification, the desktop receipts and
 /// their members, and what was last seen on each merge request.
-pub(crate) const SCHEMA: Schema =
-    Schema::new("notifications", &[include_str!("notifications/tables.sql")]);
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "notifications",
+    &[
+        include_str!("notifications/tables.sql"),
+        include_str!("notifications/unanswered_popups.sql"),
+    ],
+);
 /// A committed change to what the desktop job should send, which wakes it.
 pub const DESKTOP: Topic = Topic::new("notifications.desktop");
 
@@ -71,7 +76,8 @@ impl Notifications<'_> {
         inbox::update(self.core, actor, request).await
     }
 
-    /// At start: a claim a stopped service left open is uncertain.
+    /// At start: a claim a stopped service left open is counted shown, with its reason, as its
+    /// helper may have shown it.
     pub async fn recover_desktop(&self) -> Result<(), Error> {
         self.core.store().write(desktop::desktop_restart).await
     }
@@ -96,7 +102,7 @@ impl Notifications<'_> {
         };
         let result = send(current.clone())
             .await
-            .unwrap_or(DesktopOutcome::Uncertain(
+            .unwrap_or(DesktopOutcome::NotStarted(
                 DesktopReason::BridgeUnknown.as_str(),
             ));
         self.finish_desktop(current, result).await?;

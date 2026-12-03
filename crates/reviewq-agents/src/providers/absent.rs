@@ -3,9 +3,7 @@
 
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
-use reviewq_core::launch::{
-    LaunchCheck, LaunchCheckResult, LaunchInput, LaunchOutcome, LaunchProgress,
-};
+use reviewq_core::launch::{LaunchCheck, LaunchInput, LaunchOutcome, LaunchProgress, LaunchRead};
 use reviewq_core::providers::agents::descriptor::AgentDescriptor;
 use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::identity::LeadTarget;
@@ -21,13 +19,14 @@ use reviewq_core::sessions::readiness::ReadyWorkflow;
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_core::sessions::{
     Arrival, DeliveryObservation, DispatchGuard, Dispatched, MessageBody, QuestionAccess,
-    QuestionAnswer, QuestionForm, ReportRef, SettleRead,
+    QuestionAnswer, QuestionForm, QuestionReceipt, ReportRef, SettleRead,
 };
 use reviewq_core::transcripts::search::{LiveSearchPage, LiveSearchQuery};
 use reviewq_core::transcripts::{
     Content, LiveContentRef, LiveSignal, LiveStamp, Navigation, NavigationQuery, Plan, Position,
     SourceAnchor, TranscriptSession, VisiblePage, document,
 };
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{DeliveryId, InputId, SessionKey, TranscriptItemId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::Connection;
@@ -149,9 +148,9 @@ impl AgentLauncher for AbsentPart {
         Box::pin(async { LaunchOutcome::NotStarted })
     }
 
-    /// A caller asks `has_program` before it checks an attempt, so that this is not reached.
-    fn check_launch(&self, _: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
-        Box::pin(async { Err(Error::Unavailable) })
+    /// An agent not set up here cannot be read; the settling task reads again later.
+    fn settle_launch(&self, _: LaunchCheck) -> BoxFuture<'_, LaunchRead> {
+        Box::pin(async { LaunchRead::Unread })
     }
 }
 
@@ -170,6 +169,11 @@ impl AgentQuestions for AbsentPart {
 
     fn answer_question(&self, _: QuestionAnswer) -> BoxFuture<'_, Result<QuestionForm, Error>> {
         Box::pin(async { Err(Error::Unavailable) })
+    }
+
+    /// An agent not set up here shows no record of the answer.
+    fn settle_answer(&self, _: QuestionAccess, _: QuestionReceipt) -> BoxFuture<'_, QuestionState> {
+        Box::pin(async { QuestionState::Closed })
     }
 }
 

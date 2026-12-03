@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { ApiResponseError } from "../../api/client";
 import type { Receipt } from "../../api/generated/launch";
+import { watchResources } from "../../api/events";
 import { launchReceipt } from "../../api/launch";
 import type { Edit, Open, Retriable, RowAction } from "./launch-actions";
 import { refusedActions } from "./launch-actions";
@@ -16,12 +17,7 @@ import {
   startReceiptCheck,
   watchPendingLaunches,
 } from "./pending-launches";
-import {
-  FOLLOW_MS,
-  UNCERTAIN_FIRST_MS,
-  UNCERTAIN_LAST_MS,
-  useReceiptPolling,
-} from "./useReceiptPolling";
+import { FOLLOW_MS, useReceiptPolling } from "./useReceiptPolling";
 import { useSecondReceiptCheck } from "./useSecondReceiptCheck";
 
 /**
@@ -78,13 +74,18 @@ export function LaunchReceiptCard({
     !missing &&
     !undelivered &&
     (unread || result.state === "queued" || result.state === "pending");
-  const uncertain = !refusal && result?.state === "uncertain";
   useReceiptPolling(following ? (unread ? 0 : FOLLOW_MS) : undefined, () => FOLLOW_MS, follow);
-  useReceiptPolling(
-    uncertain ? UNCERTAIN_FIRST_MS : undefined,
-    (previous) => Math.min(previous * 2, UNCERTAIN_LAST_MS),
-    follow,
-  );
+  // A launch the service rejected can still turn Running when its session shows itself later:
+  // each change of its review reads the receipt once.
+  const rejected = result?.state === "rejected";
+  const readOnChange = useEffectEvent(() => void follow());
+  useEffect(() => {
+    if (!rejected) return;
+    const watch = watchResources([{ kind: "review", id: item.reviewId }], (reason) => {
+      if (reason === "invalidate") readOnChange();
+    });
+    return () => watch.close();
+  }, [rejected, item.reviewId]);
 
   function resolved(receipt: Receipt, settle: (receipt: Receipt) => void) {
     onReceipt?.(receipt);
@@ -104,7 +105,7 @@ export function LaunchReceiptCard({
     } else if (settleLaunchRefusal(item, error)) setRefusal({ error });
   }
 
-  /** Check: one read of the receipt now. */
+  /** One read of the receipt now. */
   async function reconcile() {
     if (request.current) return;
     const controller = new AbortController();
@@ -174,9 +175,7 @@ export function LaunchReceiptCard({
       ? [{ label: "Cancel", run: () => void cancel() }]
       : status === "changed" || status === "rejected"
         ? refusedActions(item, onRetry, onEdit)
-        : status === "unconfirmed"
-          ? [{ label: busy ? "Checking…" : "Check", run: () => void reconcile(), disabled: busy }]
-          : [];
+        : [];
   if (missing) return null;
   return (
     <LaunchRow

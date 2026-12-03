@@ -120,7 +120,6 @@ pub(crate) fn run_launch_details(
             "pending" => LaunchState::Pending,
             "confirmed" => LaunchState::Confirmed,
             "rejected" => LaunchState::Rejected,
-            "uncertain" => LaunchState::Uncertain,
             _ => return Err(Error::Internal),
         },
         invocation: match selection.invocation {
@@ -365,7 +364,6 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
         state: match text(row, 2)? {
             "pending" => LaunchState::Pending,
             "confirmed" => LaunchState::Confirmed,
-            "uncertain" => LaunchState::Uncertain,
             "rejected" => LaunchState::Rejected,
             _ => return Err(Error::Internal),
         },
@@ -382,8 +380,10 @@ fn receipt(row: &Row<'_>) -> Result<LaunchReceipt, Error> {
                 turn_id: parse(&turn)?,
                 entry_id: parse(&entry)?,
             }),
-            (None, None) => None,
-            _ => return Err(Error::Internal),
+            // A turn without an entry is a launch its success reply proved, on an agent whose
+            // record names no input: no input was observed.
+            (_, None) => None,
+            (None, Some(_)) => return Err(Error::Internal),
         },
         created_at_ms: row.get(6)?,
         updated_at_ms: row.get(7)?,

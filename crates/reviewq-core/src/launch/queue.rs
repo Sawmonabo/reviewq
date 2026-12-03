@@ -14,22 +14,22 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
+use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::api::launch::LAUNCH_WAIT;
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::{DeliveryId, ReviewId, SubmissionId};
-use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 use self::pending::{LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch};
 use super::LaunchInput;
 use super::attempts::{LaunchClaim, LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 use super::circuit_breaker::CircuitBreakers;
-use super::progress::{LaunchOutcome, LaunchStart};
+use super::progress::{LaunchEnd, LaunchHandOver, LaunchStart, LaunchVerdict};
 use crate::Error;
 use crate::actor::{Actor, ActorScope};
 use crate::events::Snapshot;
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{AgentProvider, SessionProof};
-use crate::sessions::ObservedInput;
 
 pub(super) mod pending;
 mod retry;
@@ -109,38 +109,38 @@ pub(super) trait LaunchStore: Send + Sync {
         settings: Option<ObservedLaunchSettings>,
     ) -> BoxFuture<'_, Result<(), Error>>;
 
-    fn record_launch_input(
-        &self,
-        id: DeliveryId,
-        input: ObservedInput,
-    ) -> BoxFuture<'_, Result<(), Error>>;
-
+    /// Registers the run of the session `proof` names, with the agent's server process that
+    /// holds its conversation.
     fn register_launch(
         &self,
         actor: Actor,
         id: DeliveryId,
         proof: SessionProof,
         settings: Option<ObservedLaunchSettings>,
+        server: Option<ProcessIdentity>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>>;
-
-    fn confirm_job_launch(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        submission: SubmissionId,
-        proof: SessionProof,
-        job: String,
-    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
     fn finish_launch(
         &self,
         id: DeliveryId,
-        state: LaunchOutcome,
+        end: LaunchEnd,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>>;
 
-    /// Removes a pending attempt the host never started, which holds no agent session ID, so the
-    /// same submission can be admitted again: false, leaving it as it is, for any other.
-    fn withdraw_launch(&self, id: DeliveryId) -> BoxFuture<'_, Result<bool, Error>>;
+    /// Removes a pending attempt whose first turn never reached the host, with the run it
+    /// registered unless another row holds that run, so the same submission can be admitted
+    /// again: `None` once it is gone, and the receipt of one found settled.
+    fn drop_unreached_run(
+        &self,
+        id: DeliveryId,
+    ) -> BoxFuture<'_, Result<Option<Snapshot<LaunchReceipt>>, Error>>;
+
+    /// Hands the attempt `id` to the settling task, which sends its verdict to `verdict`.
+    fn hand_over(
+        &self,
+        id: DeliveryId,
+        over: LaunchHandOver,
+        verdict: Option<oneshot::Sender<LaunchVerdict>>,
+    );
 
     /// Makes every launch that cannot have outlived the process startable again. A launch
     /// still saved in line whose attempt never reached the host loses the attempt and stays
@@ -263,11 +263,6 @@ impl LaunchQueue {
             entry_lock: Arc::default(),
             stopping,
         }
-    }
-
-    /// A slot free now, for work that runs only when no launch waits.
-    pub(super) fn try_slot(&self) -> Option<SemaphorePermit<'_>> {
-        self.slots.try_acquire().ok()
     }
 
     /// Whether the service began to stop.

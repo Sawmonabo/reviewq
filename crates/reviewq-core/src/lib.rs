@@ -39,6 +39,7 @@ mod rows;
 pub mod search;
 pub mod sessions;
 pub mod settings;
+pub mod settling;
 pub mod system;
 pub mod transcripts;
 
@@ -74,6 +75,7 @@ impl Core {
             queue: queue::State::default(),
             settings: settings::State::default(),
             launch: launch::State::new(!options.validation, options.stopping),
+            settling: settling::Settling::default(),
             transcripts: transcripts::State::new(WeakCore(inner.clone()), directory),
         })))
     }
@@ -191,8 +193,10 @@ struct Inner {
     queue: queue::State,
     /// The Git hosting and issue tracker connections open for the current settings revision.
     settings: settings::State,
-    /// The line of launches and the first "never started" read of each uncertain launch.
+    /// The line of launches.
     launch: launch::State,
+    /// The steps the settling task reads until the agent's record settles them.
+    settling: settling::Settling,
     /// The transcript file reads and the shared change watchers.
     transcripts: transcripts::State,
 }

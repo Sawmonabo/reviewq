@@ -111,15 +111,20 @@ impl WindowsDesktop {
                 "tag": tag,
             }))
             .await;
+        // A helper past its wait gave no answer and may have shown it, so it is counted shown;
+        // one that reported a failure is tried again.
         match response {
-            Ok(status) if status.success() => DesktopOutcome::Delivered,
+            Ok(status) if status.success() => DesktopOutcome::Delivered(None),
             Ok(status) if status.code() == Some(20) => {
                 DesktopOutcome::NotStarted("windows_notification_unavailable")
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 DesktopOutcome::NotStarted("windows_notification_unavailable")
             }
-            _ => DesktopOutcome::Uncertain("windows_notification_acknowledgement_unavailable"),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                DesktopOutcome::Delivered(Some("windows_notification_acknowledgement_unavailable"))
+            }
+            _ => DesktopOutcome::NotStarted("windows_notification_acknowledgement_unavailable"),
         }
     }
 

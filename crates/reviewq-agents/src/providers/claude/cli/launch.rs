@@ -5,8 +5,8 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::launch::{
-    Invocation, LaunchCheck, LaunchCheckResult, LaunchInput, LaunchLocator, LaunchOutcome,
-    LaunchProgress,
+    Invocation, LaunchAsk, LaunchCheck, LaunchHandOver, LaunchInput, LaunchLocator, LaunchOutcome,
+    LaunchProgress, LaunchRead,
 };
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
 use reviewq_core::providers::agents::provider::{AgentLauncher, Model, SessionProof, SkillOption};
@@ -18,11 +18,13 @@ use tokio::io::AsyncReadExt;
 
 use super::Cli;
 use crate::providers::claude::descriptor::DESCRIPTOR;
-use crate::providers::claude::jobs::claude_launch_job;
+use crate::providers::claude::jobs::{LIST_LIMIT, claude_launch_job};
 use crate::providers::claude::transcript::locate::verified_claude_source;
 use crate::providers::claude::validate_id;
 
 const ACK_LIMIT: u64 = 32 * 1024;
+/// When a launcher still running is stopped.
+const LAUNCHER_TIME: Duration = Duration::from_secs(10);
 /// The first word of the line Claude Code prints when it starts a background job.
 const BACKGROUNDED: &str = "backgrounded";
 
@@ -125,40 +127,42 @@ impl AgentLauncher for Cli {
             let Ok(mut child) = command.spawn() else {
                 return LaunchOutcome::Rejected;
             };
-            // `claude --bg` must acknowledge its job within ten seconds, a bound that dozens of
-            // processes starting together on one machine could break, so a Claude Code launch
-            // takes a slot of the launch queue like any other.
-            let acknowledgement = if let Some(out) = child.stdout.take() {
-                tokio::time::timeout(Duration::from_secs(10), async {
-                    let mut bytes = Vec::new();
-                    out.take(ACK_LIMIT + 1).read_to_end(&mut bytes).await.ok()?;
-                    if bytes.len() as u64 > ACK_LIMIT || !child.wait().await.ok()?.success() {
-                        return None;
-                    }
-                    String::from_utf8(bytes).ok()
+            // The launcher ends by its own exit, or is stopped at ten seconds, a bound that
+            // dozens of processes starting together on one machine could break, so a Claude
+            // Code launch takes a slot of the launch queue like any other. Its exit code proves
+            // nothing; its first `ACK_LIMIT` bytes are kept for the acknowledgement.
+            let mut acknowledgement = Vec::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = tokio::time::timeout(LAUNCHER_TIME, async {
+                    let _ = (&mut out)
+                        .take(ACK_LIMIT)
+                        .read_to_end(&mut acknowledgement)
+                        .await;
+                    let _ = tokio::io::copy(&mut out, &mut tokio::io::sink()).await;
+                    let _ = child.wait().await;
                 })
-                .await
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
+                .await;
+            }
             drop(child);
-            let acknowledged = acknowledgement.as_deref().and_then(acknowledged_job);
+            let acknowledgement = String::from_utf8_lossy(&acknowledgement);
+            // Without an acknowledgement, the settling task's one read of the job list, by
+            // ReviewQ's name for the job, decides.
+            let Some(acknowledged) = acknowledged_job(&acknowledgement) else {
+                return LaunchOutcome::Handed(Box::new(LaunchHandOver::Ended));
+            };
             let locator = JobLocator {
                 home: self.home.clone(),
                 checkout: input.checkout.root,
                 agent_id: None,
                 name: Some(name.clone()),
-                job: acknowledged.map(str::to_owned),
+                job: Some(acknowledged.to_owned()),
             };
-            if let Some(job) = acknowledged {
-                let Ok(saved) = self.saved_locator(&name, Some(job)) else {
-                    return LaunchOutcome::Uncertain;
-                };
-                if progress.record_locator(saved).await.is_err() {
-                    return LaunchOutcome::Uncertain;
-                }
+            // A write that fails after the job may exist leaves the read to the settling task.
+            let Ok(saved) = self.saved_locator(&name, Some(acknowledged)) else {
+                return LaunchOutcome::Handed(Box::new(LaunchHandOver::Ended));
+            };
+            if progress.record_locator(saved).await.is_err() {
+                return LaunchOutcome::Handed(Box::new(LaunchHandOver::Ended));
             }
             let mut observed_job = None;
             for delay in [0, 150, 300, 600] {
@@ -166,52 +170,51 @@ impl AgentLauncher for Cli {
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                 }
                 match self
-                    .observe_launch_job(&locator, progress.created_at_ms())
+                    .observe_launch_job(&locator, progress.created_at_ms(), Some(LIST_LIMIT))
                     .await
                 {
                     Ok(Some(found)) => {
                         observed_job = Some(found);
                         break;
                     }
-                    Err(Error::Conflict) => return LaunchOutcome::Uncertain,
+                    Err(Error::Conflict) => break,
                     _ => {}
                 }
             }
             let Some((proof, job)) = observed_job else {
-                return LaunchOutcome::Uncertain;
+                return LaunchOutcome::Handed(Box::new(LaunchHandOver::Ended));
             };
             if progress
                 .record_session(proof.clone(), Some(job))
                 .await
                 .is_err()
+                || progress.register(proof, None, None).await.is_err()
             {
-                return LaunchOutcome::Uncertain;
+                return LaunchOutcome::Handed(Box::new(LaunchHandOver::Ended));
             }
-            if progress.register(proof, None).await.is_ok() && acknowledged.is_some() {
-                LaunchOutcome::Confirmed
-            } else {
-                LaunchOutcome::Uncertain
-            }
+            LaunchOutcome::Confirmed
         })
     }
 
-    /// The job the attempt started, when Claude Code lists it; a check without a home folder
-    /// cannot tell.
-    fn check_launch(&self, check: LaunchCheck) -> BoxFuture<'_, Result<LaunchCheckResult, Error>> {
+    /// One read of Claude Code's job list after the launcher's end, or at an unlinked
+    /// session's registration: the session listed for the attempt's job or ReviewQ's name for
+    /// it. A read that fails or runs out shows nothing.
+    fn settle_launch(&self, check: LaunchCheck) -> BoxFuture<'_, LaunchRead> {
         Box::pin(async move {
             let created_at_ms = check.created_at_ms;
-            let Some(locator) = JobLocator::of(check)? else {
-                return Ok(LaunchCheckResult::Unknown);
+            if !matches!(check.ask, LaunchAsk::Listed) {
+                return LaunchRead::Absent { empty: false };
+            }
+            let Ok(Some(locator)) = JobLocator::of(check) else {
+                return LaunchRead::Absent { empty: false };
             };
-            Ok(
-                match self.observe_launch_job(&locator, created_at_ms).await? {
-                    Some((proof, job)) => LaunchCheckResult::JobFound {
-                        proof: Box::new(proof),
-                        job,
-                    },
-                    None => LaunchCheckResult::Unknown,
+            match self.observe_launch_job(&locator, created_at_ms, None).await {
+                Ok(Some((proof, job))) => LaunchRead::Listed {
+                    proof: Box::new(proof),
+                    job,
                 },
-            )
+                _ => LaunchRead::Absent { empty: false },
+            }
         })
     }
 }
@@ -229,10 +232,13 @@ impl Cli {
         .map_err(|_| Error::Internal)
     }
 
+    /// The session Claude Code's job list shows running the launch `locator` names, and its job,
+    /// from a list of at most `limit` bytes when one is given.
     async fn observe_launch_job(
         &self,
         locator: &JobLocator,
         attempt_started_at_ms: i64,
+        limit: Option<usize>,
     ) -> Result<Option<(SessionProof, String)>, Error> {
         if locator.home != self.home {
             return Err(Error::Forbidden);
@@ -245,6 +251,7 @@ impl Cli {
             locator.job.as_deref(),
             locator.agent_id.as_ref().map(|id| id.as_str()),
             locator.name.as_deref(),
+            limit,
         )
         .await?
         else {
@@ -339,11 +346,15 @@ impl Cli {
     }
 }
 
+/// The job ID of the first line of `output` that reads `backgrounded · <id>`: Claude Code may
+/// print other lines above it.
 fn acknowledged_job(output: &str) -> Option<&str> {
-    let mut header = output.lines().next()?.split_whitespace();
-    if header.next()? != BACKGROUNDED || header.next()? != "·" {
-        return None;
-    }
-    let job = header.next()?;
-    (job.len() <= 64 && job.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(job)
+    output.lines().find_map(|line| {
+        let mut header = line.split_whitespace();
+        if header.next()? != BACKGROUNDED || header.next()? != "·" {
+            return None;
+        }
+        let job = header.next()?;
+        (job.len() <= 64 && job.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(job)
+    })
 }

@@ -213,6 +213,8 @@ fn form() -> Form {
         answerable: true,
         status: QuestionState::Pending,
         answered_elsewhere: false,
+        offers_terminal: false,
+        frees_composer: false,
         questions: vec![question()],
         locator: Some(TranscriptCursor::new("locator").unwrap()),
     }

@@ -1,8 +1,11 @@
 //! The outcome of each question a Claude row asks, read from the rows after it.
 
+use std::sync::atomic::AtomicBool;
+
+use reviewq_core::Error;
 use reviewq_core::sessions::{Question, request_id};
 use reviewq_core::transcripts::file::FileSource;
-use reviewq_core::transcripts::file::reader::Lines;
+use reviewq_core::transcripts::file::reader::{Lines, end_of_line, io_error};
 use reviewq_core::transcripts::file::records::Record;
 use reviewq_core::transcripts::{QuestionOutcome, VisiblePartKind};
 use reviewq_protocol::ids::InputId;
@@ -42,6 +45,16 @@ struct QuestionScan<'a, 'f> {
     questions: &'a [Question],
 }
 
+/// An answer in flight whose result the transcript may hold: its question call, the call's
+/// questions, and where the last read of the rows after it ended.
+pub(crate) struct AwaitedResult {
+    pub(crate) assistant: InputId,
+    pub(crate) call: InputId,
+    pub(crate) questions: Vec<Question>,
+    /// `None` before the first read.
+    pub(crate) from: Option<u64>,
+}
+
 impl QuestionScan<'_, '_> {
     fn read(self) -> Lookahead {
         let mut start = self.start;
@@ -65,6 +78,49 @@ impl QuestionScan<'_, '_> {
         }
         Lookahead::NotFound
     }
+}
+
+/// Reads the rows of `source` that the reads for `awaited` have not read yet for the result of
+/// its call, `QUESTION_LOOKAHEAD_BYTES` of them at most: from where the last read ended, or, for
+/// the first read, from that many bytes before the file's end. Gives the place the read reached,
+/// for the next read, and the outcome of the result it found; a result without an answer
+/// closes the question.
+pub(crate) fn awaited_result(
+    source: &FileSource,
+    awaited: &AwaitedResult,
+    cancel: &AtomicBool,
+) -> Result<(u64, Option<QuestionOutcome>), Error> {
+    let length = source.file.metadata().map_err(io_error)?.len();
+    let mut tail = QUESTION_LOOKAHEAD_BYTES;
+    let complete = end_of_line(&source.file, length, &mut tail, cancel)?;
+    let mut lines = Lines::new(&source.file, cancel);
+    // A row read whole whatever its size: the bound counts the rows' bytes instead.
+    let mut unlimited = u64::MAX;
+    let mut start = match awaited.from {
+        Some(from) if from <= complete => from,
+        _ => match complete.saturating_sub(QUESTION_LOOKAHEAD_BYTES) {
+            0 => 0,
+            back => lines.next(back - 1, complete, &mut unlimited)?,
+        },
+    };
+    let first = start;
+    while start < complete && start - first < QUESTION_LOOKAHEAD_BYTES {
+        let end = lines.next(start, complete, &mut unlimited)?;
+        if let Some(found) = result(
+            source,
+            lines.input(start, end),
+            &awaited.assistant,
+            &awaited.call,
+            &awaited.questions,
+        ) {
+            return Ok((
+                end,
+                Some(found.outcome().unwrap_or(QuestionOutcome::Closed)),
+            ));
+        }
+        start = end;
+    }
+    Ok((start, None))
 }
 
 pub(super) fn attach_outcomes(
@@ -217,5 +273,56 @@ mod tests {
         assert_eq!(selected["question-1"], ["North", "South"]);
         assert_eq!(selected["question-2"], ["Custom name, with a comma"]);
         assert_eq!(selected["question-3"], ["North, South"]);
+    }
+
+    /// An answer sent from ReviewQ whose hook never reports back ends when the transcript
+    /// holds the question's result: a read before the result finds nothing and keeps its
+    /// place, and the next read goes on from there and finds it.
+    #[test]
+    fn an_answer_in_flight_ends_at_its_transcript_result() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let input = json!({"questions": [{"header":"Config", "question":"Which config?",
+            "options":[{"label":"Staging"},{"label":"Production"}]}]});
+        let call = json!({
+            "type": "assistant", "uuid": "asking", "sessionId": "session", "isSidechain": false,
+            "message": {"role": "assistant", "content": [{
+                "type": "tool_use", "name": "AskUserQuestion", "id": "call", "input": input
+            }]}
+        });
+        writeln!(file, "{call}").unwrap();
+        let source = |file: &tempfile::NamedTempFile| FileSource {
+            file: file.reopen().unwrap(),
+            format: &CLAUDE,
+            session_id: "session".parse().unwrap(),
+            fingerprint: [0; 32],
+            root_session: None,
+            path: file.path().to_path_buf(),
+        };
+        let mut awaited = AwaitedResult {
+            assistant: "asking".parse().unwrap(),
+            call: "call".parse().unwrap(),
+            questions: crate::providers::claude::questions::project(input.to_string().as_bytes())
+                .unwrap(),
+            from: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let (reached, None) = awaited_result(&source(&file), &awaited, &cancel).unwrap() else {
+            panic!("a question with no result yet ended");
+        };
+        awaited.from = Some(reached);
+        let result = json!({
+            "type": "user", "uuid": "answer", "sessionId": "session", "isSidechain": false,
+            "sourceToolAssistantUUID": "asking",
+            "message": {"role": "user", "content": [{"type":"tool_result", "tool_use_id":"call",
+                         "content":"answered"}]},
+            "toolUseResult": {"answers": {"Which config?": "Staging"}},
+        });
+        writeln!(file, "{result}").unwrap();
+        let (_, Some(QuestionOutcome::Answered(selected))) =
+            awaited_result(&source(&file), &awaited, &cancel).unwrap()
+        else {
+            panic!("the question's result in the transcript did not end the answer");
+        };
+        assert_eq!(selected["question-1"], ["Staging"]);
     }
 }

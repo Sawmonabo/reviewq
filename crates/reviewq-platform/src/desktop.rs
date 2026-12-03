@@ -10,12 +10,12 @@ use url::Url;
 
 pub mod windows;
 
-/// What became of one desktop notification, with the reason stored for one that was not
-/// delivered.
+/// What became of one desktop notification: delivered, with the reason kept when its helper
+/// gave no answer within its wait, so it is counted shown and never shown again; or not shown,
+/// with the reason stored, which is tried again.
 pub enum DesktopOutcome {
-    Delivered,
+    Delivered(Option<&'static str>),
     NotStarted(&'static str),
-    Uncertain(&'static str),
 }
 
 /// The arguments of one `notify-send` call: the application name, the urgency when given,
@@ -34,7 +34,8 @@ pub fn notify_send_arguments(
 }
 
 /// Shows `body` with a link to `link` through the client at `executable`, and waits up to five
-/// seconds for it to say the desktop took it.
+/// seconds for it to say the desktop took it. A client that says no is tried again; one that
+/// says nothing in time may have shown it, so it is counted shown.
 pub async fn notify_send(executable: &Path, body: &str, link: &Url) -> DesktopOutcome {
     let body = format!(
         "{}\n<a href=\"{}\">Open ReviewQ</a>",
@@ -56,8 +57,9 @@ pub async fn notify_send(executable: &Path, body: &str, link: &Url) -> DesktopOu
         Err(_) => return DesktopOutcome::NotStarted("desktop_client_failed_to_start"),
     };
     match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-        Ok(Ok(status)) if status.success() => DesktopOutcome::Delivered,
-        _ => DesktopOutcome::Uncertain("desktop_acknowledgement_unavailable"),
+        Ok(Ok(status)) if status.success() => DesktopOutcome::Delivered(None),
+        Ok(_) => DesktopOutcome::NotStarted("desktop_acknowledgement_unavailable"),
+        Err(_) => DesktopOutcome::Delivered(Some("desktop_acknowledgement_unavailable")),
     }
 }
 

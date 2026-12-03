@@ -9,6 +9,7 @@ use reviewq_core::sessions::{
     DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm, WrittenTo,
 };
 use reviewq_platform::process::ProcessIdentity;
+use reviewq_protocol::api::sessions::QuestionState;
 use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
@@ -29,7 +30,7 @@ pub(super) use self::tool_startups::Tools;
 
 use super::UNUSABLE;
 use super::live_transcript::signals::Live;
-use super::questions::Questions;
+use super::questions::live::Questions;
 
 mod daemon;
 mod frame;
@@ -156,6 +157,14 @@ impl Connection {
         self.served.lock().ok().and_then(|served| served.clone())
     }
 
+    /// Names where an answer goes whose carrier ended: `hand` takes the conversation and the
+    /// question's request.
+    pub(super) fn on_carrier_end(&self, hand: super::questions::live::CarrierEnded) {
+        if let Ok(mut questions) = self.questions.lock() {
+            questions.on_carrier_end(hand);
+        }
+    }
+
     pub(super) fn questions(
         &self,
         thread: &str,
@@ -257,7 +266,31 @@ impl Connection {
         write_by: Instant,
     ) -> Result<Sent, CallError> {
         let (guard, question_source, steer) = delivery;
-        let effect = Some(Effect::Delivery(guard, question_source, steer));
+        let effect = Effect::Delivery(guard, question_source, steer);
+        self.submit_checked(method, params, effect, write_by).await
+    }
+
+    /// Submits a launch's first turn, checked against the attempt first, as `submit` does a
+    /// delivery: written only by `write_by`, its reply to come with no deadline.
+    pub(super) async fn submit_launch(
+        &self,
+        params: Value,
+        guard: LaunchProgress,
+        write_by: Instant,
+    ) -> Result<Sent, CallError> {
+        let effect = Effect::Launch(guard);
+        self.submit_checked("turn/start", params, effect, write_by)
+            .await
+    }
+
+    async fn submit_checked(
+        &self,
+        method: &'static str,
+        params: Value,
+        effect: Effect,
+        write_by: Instant,
+    ) -> Result<Sent, CallError> {
+        let effect = Some(effect);
         let (wrote, mut written) = oneshot::channel();
         let (receive, mark) = self
             .queue(method, params, effect, write_by, Some(wrote))
@@ -425,9 +458,9 @@ impl Effect {
     }
 }
 
+/// How an answer known unwritten ended: nothing reached the daemon.
 pub(super) enum AnswerError {
     BeforeSend,
-    Uncertain,
 }
 
 pub(super) enum CallError {
@@ -460,14 +493,19 @@ pub(super) struct AnswerSlot {
 impl AnswerSlot {
     /// Sends `answer` in the place held and waits for whether the daemon took it. It must be
     /// written by the slot's `write_by`, its guard check included. The loop answers
-    /// `BeforeSend` for an answer it never wrote and `Uncertain` for one whose write it
-    /// began; a caller still waiting at `answer_by` withdraws one never written.
+    /// `BeforeSend` for an answer it never wrote; a caller still waiting at `answer_by`
+    /// withdraws one never written. One whose write began is submitting, and its connection's
+    /// end hands it to the settling task.
     pub(super) async fn answer(
         self,
         answer: QuestionAnswer,
         form: QuestionForm,
     ) -> Result<QuestionForm, AnswerError> {
         let write_by = self.write_by;
+        let written = QuestionForm {
+            state: QuestionState::Submitting,
+            ..form.clone()
+        };
         let (reply, result) = oneshot::channel();
         let mark = Withdraw(RequestWrite::default());
         self.permit.send(Guarded::Answer(AnswerRequest {
@@ -480,7 +518,7 @@ impl AnswerSlot {
         match timeout_at(answer_by(write_by), result).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) | Err(_) if mark.0.withdraw() => Err(AnswerError::BeforeSend),
-            Ok(Err(_)) | Err(_) => Err(AnswerError::Uncertain),
+            Ok(Err(_)) | Err(_) => Ok(written),
         }
     }
 }

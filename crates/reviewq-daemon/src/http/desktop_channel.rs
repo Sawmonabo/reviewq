@@ -97,14 +97,15 @@ pub(crate) struct BrowserDisplay {
 }
 
 impl BrowserDisplay {
-    /// Once authorization reaches the socket, an unknown outcome suppresses fallback.
+    /// Once authorization reaches the socket, a lost report counts the popup shown, with its
+    /// reason, and suppresses fallback.
     pub(crate) async fn show(self) -> Option<DesktopOutcome> {
         let (outcome, result) = oneshot::channel();
         self.authorize.send(outcome).ok()?;
         Some(
             result
                 .await
-                .unwrap_or(DesktopOutcome::Uncertain(DISPLAY_UNKNOWN)),
+                .unwrap_or(DesktopOutcome::Delivered(Some(DISPLAY_UNKNOWN))),
         )
     }
 }
@@ -300,10 +301,12 @@ async fn deliver(socket: &mut WebSocket, offer: Offer) -> Result<(), SocketError
         }
     }
     .await;
-    let _ = outcome.send(if matches!(displayed, Ok(true)) {
-        DesktopOutcome::Delivered
-    } else {
-        DesktopOutcome::Uncertain(DISPLAY_UNKNOWN)
+    // Only the page's own report of a failure is tried again: a page whose report was lost may
+    // already have had its popup closed by the person, so it is counted shown.
+    let _ = outcome.send(match displayed {
+        Ok(true) => DesktopOutcome::Delivered(None),
+        Ok(false) => DesktopOutcome::NotStarted(DISPLAY_UNKNOWN),
+        Err(_) => DesktopOutcome::Delivered(Some(DISPLAY_UNKNOWN)),
     });
     displayed.map(|_| ())
 }
@@ -419,7 +422,7 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Some(DesktopOutcome::Uncertain(DISPLAY_UNKNOWN))
+            Some(DesktopOutcome::Delivered(Some(DISPLAY_UNKNOWN)))
         ));
     }
 }

@@ -243,17 +243,10 @@ impl ClaimKind {
 impl Core {
     /// Reopens claims left by the data directory's previous exclusive owner: a read for an
     /// attempt that may have reached the host, and a new dispatch for one that provably did
-    /// not. Answers it left reserved become uncertain.
+    /// not. Answers it left submitting stay so, for the settling task's one read.
     pub async fn recover_on_start(&self) -> Result<(), Error> {
         self.store().write(|tx| {
             tx.execute("UPDATE interrupts SET state='uncertain' WHERE state='reserved'",[])?;
-            // No answer is still being sent after a restart. One left reserved may have been
-            // sent, and a question the host still shows waiting takes a new answer in its place.
-            tx.execute(
-                "UPDATE question_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
-                 WHERE state='submitting'",
-                [unix_millis().ok_or(Error::Internal)?],
-            )?;
             let recovered = tx.execute(
                 "UPDATE outbox SET due_at_ms=min(due_at_ms, ?1), claim_kind=NULL
                  WHERE claim_kind IS NOT NULL AND delivery_id NOT IN (SELECT delivery_id FROM polling_leases WHERE state IN ('offered','authorized'))",

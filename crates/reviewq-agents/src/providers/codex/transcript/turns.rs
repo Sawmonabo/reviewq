@@ -1,4 +1,4 @@
-//! Codex settings and turn-creation evidence from its verified rollout.
+//! Codex settings and a conversation's first turn from its verified rollout.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -20,8 +20,6 @@ struct Metadata {
     kind: EventType,
     thread: Option<String>,
     turn: Option<String>,
-    attributed_turn: Option<String>,
-    trigger: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 }
@@ -56,21 +54,43 @@ pub(crate) async fn codex_exact_turn_settings(
     .map(Option::flatten)
 }
 
-pub(crate) async fn codex_turn_started(
-    binding: AgentBinding,
-    path: PathBuf,
-    turn: String,
-    marker: String,
-) -> Result<Option<bool>, Error> {
-    scan(binding, path, move |row| {
-        let exact = row.outer == RecordType::EventMsg
-            && matches!(row.kind, EventType::TaskStarted | EventType::TurnStarted)
-            && row.turn.as_ref() == Some(&turn);
-        exact.then(|| {
-            row.attributed_turn.as_ref() == Some(&turn) && row.trigger.as_ref() == Some(&marker)
-        })
+/// The first turn the conversation's rollout shows, read forward from its opening rows within
+/// the search budget. The rollout is found by walking Codex's layout, as a session's
+/// transcript is found with no stored path. `None` when there is no rollout, or one read to
+/// its end holds no turn; an error when the folder or the rollout cannot be read, two rollouts
+/// prove the binding, or the budget ran out first.
+pub(crate) async fn codex_first_turn(binding: AgentBinding) -> Result<Option<String>, Error> {
+    if !DESCRIPTOR.owns(binding.identity().provider()) {
+        return Err(Error::Forbidden);
+    }
+    let cancel = Cancel::new();
+    let stopped = cancel.flag();
+    tokio::task::spawn_blocking(move || {
+        let Some(source) = locate::discover(&CODEX, &binding, None, &stopped)? else {
+            return Ok(None);
+        };
+        let length = source
+            .file
+            .metadata()
+            .map_err(|_| Error::Unavailable)?
+            .len();
+        let mut budget = SEARCH_BYTES;
+        let mut start = 0;
+        while start < length {
+            let end = reader::next_line(&source.file, start, length, &mut budget, &stopped)?;
+            if let Ok(row) = read(reader::input(&source.file, start, end, &stopped))
+                && row.outer == RecordType::EventMsg
+                && matches!(row.kind, EventType::TaskStarted | EventType::TurnStarted)
+                && let Some(turn) = row.turn
+            {
+                return Ok(Some(turn));
+            }
+            start = end;
+        }
+        Ok(None)
     })
     .await
+    .map_err(|_| Error::Unavailable)?
 }
 
 /// Resolves the agent's turn boundary immediately preceding an opening item.
@@ -149,8 +169,6 @@ fn read(input: impl Read) -> Result<Metadata, Error> {
         kind: EventType::Other,
         thread: None,
         turn: None,
-        attributed_turn: None,
-        trigger: None,
         model: None,
         effort: None,
     };
@@ -166,15 +184,6 @@ fn read(input: impl Read) -> Result<Metadata, Error> {
             object(reader, |name, reader| match name {
                 "model" => string(reader, 128).map(|value| row.model = value),
                 "reasoning_effort" => string(reader, 64).map(|value| row.effort = value),
-                _ => reader.skip_value().map_err(invalid),
-            })
-        }
-        (Level::Payload, "turn_attribution")
-            if reader.peek().map_err(invalid)? == ValueType::Object =>
-        {
-            object(reader, |name, reader| match name {
-                "turn_id" => string(reader, ID_BYTES).map(|value| row.attributed_turn = value),
-                "turn_trigger" => string(reader, ID_BYTES).map(|value| row.trigger = value),
                 _ => reader.skip_value().map_err(invalid),
             })
         }

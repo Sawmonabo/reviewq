@@ -1,6 +1,8 @@
 //! Questions an agent asks the user: their forms, the receipts of answers, and the store
 //! of answer attempts.
 
+use std::sync::atomic::AtomicBool;
+
 use reviewq_protocol::api::sessions::questions as dto;
 use reviewq_protocol::api::sessions::{QuestionMode, QuestionState};
 use reviewq_protocol::ids::{
@@ -17,6 +19,7 @@ use crate::providers::agents::capabilities::QuestionAnswers;
 use crate::providers::agents::identity::AgentIdentity;
 use crate::providers::agents::provider::{AgentProvider, AgentQuestions};
 use crate::sessions::{MessageBody, Sessions};
+use crate::transcripts::file::FileSource;
 use crate::transcripts::navigation::item_reference;
 use crate::transcripts::{Bookmark, SourceAnchor, TranscriptSession, session};
 use crate::{Core, Error};
@@ -27,6 +30,7 @@ pub use answers::{QuestionAnswer, Submission, answer_digest};
 
 pub(in crate::sessions) mod agent_questions;
 mod answers;
+pub(crate) mod settling;
 
 const FIELDS: &str = "request_id,agent_turn_id,agent_item_id,source_generation,source_position,
                      blocking,answer_digest,state,attempt_id";
@@ -80,6 +84,11 @@ pub struct QuestionForm {
     pub mode: QuestionMode,
     pub state: QuestionState,
     pub answered_elsewhere: bool,
+    /// A `Submitting` answer whose carrier has not confirmed it by the moment the terminal is
+    /// offered beside it.
+    pub offers_terminal: bool,
+    /// A `Submitting` answer that no longer holds the composer, though it waits for its end.
+    pub frees_composer: bool,
     pub questions: Vec<Question>,
     pub locator: Option<SourceAnchor>,
 }
@@ -102,6 +111,19 @@ impl QuestionAccess {
 
     pub fn session(&self) -> &TranscriptSession {
         &self.session
+    }
+
+    /// Runs `read` on the session's transcript file in one of the read slots; `None` while the
+    /// file cannot be found.
+    pub async fn read_transcript<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(FileSource, &AtomicBool) -> Result<T, Error> + Send + 'static,
+    ) -> Result<Option<T>, Error> {
+        self.core
+            .transcripts()
+            .files()
+            .inspect(self.session.clone(), read)
+            .await
     }
 
     pub async fn attempts(&self, request: Option<String>) -> Result<Vec<QuestionReceipt>, Error> {
@@ -162,6 +184,8 @@ impl ObservedAgentQuestion {
             mode: QuestionMode::Async,
             state,
             answered_elsewhere: false,
+            offers_terminal: false,
+            frees_composer: false,
             questions: Vec::new(),
             locator: None,
         }
@@ -188,6 +212,7 @@ pub struct AsyncQuestionDispatch {
     pub question: ObservedAgentQuestion,
 }
 
+#[derive(Clone)]
 pub struct QuestionReceipt {
     pub attempt_id: ReceiptId,
     pub key: QuestionKey,
@@ -211,6 +236,9 @@ impl QuestionReceipt {
             mode: QuestionMode::Agent,
             state: self.state,
             answered_elsewhere: false,
+            // A stored answer that no live carrier holds has none to confirm it.
+            offers_terminal: self.state == QuestionState::Submitting,
+            frees_composer: false,
             questions: Vec::new(),
             locator: None,
         }
@@ -483,7 +511,6 @@ impl Sessions<'_> {
                 let state = match state {
                     QuestionState::Answered => "answered",
                     QuestionState::Closed => "closed",
-                    QuestionState::Uncertain => "uncertain",
                     QuestionState::Unavailable => "unavailable",
                     _ => return Err(Error::InvalidRequest),
                 };
@@ -491,9 +518,8 @@ impl Sessions<'_> {
                     "UPDATE question_attempts SET state=?7,updated_at_ms=?8
                      WHERE session_key=?1 AND request_id=?2 AND agent_turn_id=?3 AND agent_item_id=?4
                        AND source_generation=?5 AND source_position=?6 AND state!=?7 AND attempt_id=?9
-                       AND ((?7='answered' AND answer_digest IS NOT NULL AND state IN ('submitting','closed','uncertain'))
-                           OR (?7='closed' AND state IN ('submitting','uncertain'))
-                           OR (?7 IN ('uncertain','unavailable') AND state='submitting'))",
+                       AND ((?7='answered' AND answer_digest IS NOT NULL AND state IN ('submitting','closed'))
+                           OR (?7 IN ('closed','unavailable') AND state='submitting'))",
                     params![session.target.session_key().as_str(),key.request,key.turn.as_str(),
                         key.item.as_str(),key.anchor.generation,offset(key.anchor.opening)?,state,unix_millis().ok_or(Error::Internal)?,attempt_id.as_str()],
                 )?;
@@ -586,6 +612,8 @@ fn project(
             && (!value.questions.iter().any(|question| question.secret)
                 || (value.mode == QuestionMode::Agent && value.blocking && local_operator)),
         answered_elsewhere: value.answered_elsewhere,
+        offers_terminal: value.offers_terminal,
+        frees_composer: value.frees_composer,
         status: value.state,
         questions: value.questions.iter().map(dto::Question::from).collect(),
         locator,

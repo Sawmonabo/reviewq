@@ -1,6 +1,11 @@
 //! Claude Code's jobs as `claude agents --json` lists them, the one way the `claude` program
-//! is started, and how a session is reopened in a terminal.
+//! is started, and how a session is reopened in a terminal. The list is read as a stream that
+//! keeps only the job looked for; only the settling task's read of a launch reads a list of any
+//! size, and every other read refuses one past `LIST_LIMIT`.
 
+use std::collections::HashSet;
+use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -10,10 +15,19 @@ use reviewq_core::sessions::terminal::TerminalProgram;
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_protocol::api::sessions::TerminalHandoff;
 use serde::Deserialize;
+use serde::de::{SeqAccess, Visitor};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::mpsc;
 
 use super::descriptor::DESCRIPTOR;
+
+/// How long one read of the job list may take; the list process is stopped then.
+const LIST_TIME: Duration = Duration::from_secs(4);
+/// The size of each piece of the list handed to the parser.
+const PIECE: usize = 8 * 1024;
+/// The most bytes of the list a read other than the settling task's takes.
+pub(super) const LIST_LIMIT: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +61,82 @@ pub(super) enum JobState {
     Stopped,
     #[serde(other)]
     Other,
+}
+
+/// Tells the job looked for.
+type Matcher = Box<dyn Fn(&Job) -> bool + Send>;
+
+/// The job picked from the list, and whether another entry conflicts with it.
+struct Picked {
+    job: Job,
+    conflict: bool,
+}
+
+/// The list's bytes as the reading task hands them over, in pieces.
+struct Pieces {
+    received: mpsc::Receiver<Vec<u8>>,
+    piece: Vec<u8>,
+    at: usize,
+}
+
+impl Read for Pieces {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.at == self.piece.len() {
+            match self.received.blocking_recv() {
+                Some(piece) => (self.piece, self.at) = (piece, 0),
+                None => return Ok(0),
+            }
+        }
+        let count = buffer.len().min(self.piece.len() - self.at);
+        buffer[..count].copy_from_slice(&self.piece[self.at..self.at + count]);
+        self.at += count;
+        Ok(count)
+    }
+}
+
+/// Reads the list's array one job at a time, keeping the first job `matches` picks, and the
+/// job and session IDs of the jobs before it while aliases are checked.
+struct Picker {
+    matches: Matcher,
+    verify_aliases: bool,
+}
+
+impl<'de> Visitor<'de> for Picker {
+    type Value = Option<Picked>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a list of jobs")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut jobs: A) -> Result<Self::Value, A::Error> {
+        let mut picked: Option<Picked> = None;
+        let (mut ids, mut sessions) = (HashSet::new(), HashSet::new());
+        while let Some(job) = jobs.next_element::<Job>()? {
+            let alias = |first: &Job| {
+                self.verify_aliases
+                    && (first.id.is_some() && first.id == job.id
+                        || first.session_id.is_some() && first.session_id == job.session_id)
+            };
+            match &mut picked {
+                Some(first) => first.conflict |= (self.matches)(&job) || alias(&first.job),
+                None if (self.matches)(&job) => {
+                    let conflict = self.verify_aliases
+                        && (job.id.as_ref().is_some_and(|id| ids.contains(id))
+                            || job
+                                .session_id
+                                .as_ref()
+                                .is_some_and(|id| sessions.contains(id)));
+                    picked = Some(Picked { job, conflict });
+                }
+                None if self.verify_aliases => {
+                    ids.extend(job.id);
+                    sessions.extend(job.session_id);
+                }
+                None => {}
+            }
+        }
+        Ok(picked)
+    }
 }
 
 /// The `claude` program run in `cwd` with only the listed variables of the service's
@@ -109,38 +199,42 @@ pub(crate) async fn claude_job(
     cwd: &Path,
     session_id: &str,
 ) -> Result<Option<Job>, Error> {
-    let rows = jobs(command, cwd).await?;
-    select(
-        rows,
+    let session_id = session_id.to_owned();
+    find_job(
+        command,
         cwd,
-        |job| job.session_id.as_deref() == Some(session_id),
+        Box::new(move |job| job.session_id.as_deref() == Some(session_id.as_str())),
         false,
+        Some(LIST_LIMIT),
     )
+    .await
 }
 
-/// Finds the unique background job for a known launch address or its reserved name.
+/// Finds the unique background job for a known launch address or its reserved name, in a list
+/// of at most `limit` bytes when one is given.
 pub(super) async fn claude_launch_job(
     command: Command,
     cwd: &Path,
     job_id: Option<&str>,
     session_id: Option<&str>,
     name: Option<&str>,
+    limit: Option<usize>,
 ) -> Result<Option<Job>, Error> {
-    let rows = jobs(command, cwd).await?;
-    let job = select(
-        rows,
-        cwd,
-        |job| {
-            if let Some(id) = job_id {
-                job.id.as_deref() == Some(id)
-            } else if let Some(id) = session_id {
-                job.session_id.as_deref() == Some(id)
-            } else {
-                name.is_some_and(|name| job.name.as_deref() == Some(name))
-            }
-        },
-        true,
-    )?;
+    let (wanted_job, wanted_session, wanted_name) = (
+        job_id.map(str::to_owned),
+        session_id.map(str::to_owned),
+        name.map(str::to_owned),
+    );
+    let matches: Matcher = Box::new(move |job| {
+        if let Some(id) = &wanted_job {
+            job.id.as_ref() == Some(id)
+        } else if let Some(id) = &wanted_session {
+            job.session_id.as_ref() == Some(id)
+        } else {
+            wanted_name.is_some() && job.name == wanted_name
+        }
+    });
+    let job = find_job(command, cwd, matches, true, limit).await?;
     if job.as_ref().is_some_and(|job| {
         !matches!(job.kind, JobKind::Background)
             || session_id.is_some_and(|id| job.session_id.as_deref() != Some(id))
@@ -187,49 +281,64 @@ pub(super) async fn terminal(
         .await
 }
 
-async fn jobs(mut command: Command, cwd: &Path) -> Result<Vec<Job>, Error> {
+/// The one job `matches` picks from Claude Code's list of jobs in `cwd`, read within
+/// `LIST_TIME` as a stream that keeps only that job. Another job that `matches` also picks, or,
+/// with `verify_aliases`, one with the same job or session ID, is a `Conflict`. A list longer
+/// than `limit` bytes, when one is given, is `PayloadTooLarge`.
+async fn find_job(
+    mut command: Command,
+    cwd: &Path,
+    matches: Matcher,
+    verify_aliases: bool,
+    limit: Option<usize>,
+) -> Result<Option<Job>, Error> {
     let mut child = command
         .args(["agents", "--json", "--all", "--cwd"])
         .arg(cwd)
         .stdin(Stdio::null())
         .spawn()
         .map_err(|_| Error::Unavailable)?;
-    let output = child.stdout.take().ok_or(Error::Unavailable)?;
-    tokio::time::timeout(Duration::from_secs(4), async move {
-        let mut body = Vec::new();
-        output
-            .take(256 * 1024 + 1)
-            .read_to_end(&mut body)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        if body.len() > 256 * 1024 {
-            return Err(Error::PayloadTooLarge);
+    let mut output = child.stdout.take().ok_or(Error::Unavailable)?;
+    let (pieces, received) = mpsc::channel::<Vec<u8>>(4);
+    let parsed = tokio::task::spawn_blocking(move || {
+        let reader = Pieces {
+            received,
+            piece: Vec::new(),
+            at: 0,
+        };
+        pick(reader, matches, verify_aliases)
+    });
+    // On the bound the pieces' sender and the list process are dropped: the parser reads the
+    // end of its input and stops, and the process is stopped.
+    let picked = tokio::time::timeout(LIST_TIME, async move {
+        let (mut piece, mut total) = (vec![0; PIECE], 0);
+        loop {
+            let read = output
+                .read(&mut piece)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            total += read;
+            if limit.is_some_and(|limit| total > limit) {
+                return Err(Error::PayloadTooLarge);
+            }
+            if read == 0 || pieces.send(piece[..read].to_vec()).await.is_err() {
+                break;
+            }
         }
+        drop(pieces);
+        let picked = parsed.await.map_err(|_| Error::Unavailable)??;
         if !child.wait().await.is_ok_and(|value| value.success()) {
             return Err(Error::Unavailable);
         }
-        serde_json::from_slice::<Vec<Job>>(&body).map_err(|_| Error::Unavailable)
+        Ok(picked)
     })
     .await
-    .map_err(|_| Error::Unavailable)?
-}
-
-fn select(
-    mut rows: Vec<Job>,
-    cwd: &Path,
-    matches: impl Fn(&Job) -> bool,
-    verify_aliases: bool,
-) -> Result<Option<Job>, Error> {
-    let Some(index) = rows.iter().position(&matches) else {
+    .map_err(|_| Error::Unavailable)??;
+    let Some(Picked { job, conflict }) = picked else {
         return Ok(None);
     };
-    let job = rows.swap_remove(index);
-    if rows.iter().any(|other| {
-        matches(other)
-            || (verify_aliases
-                && (job.id.is_some() && job.id == other.id
-                    || job.session_id.is_some() && job.session_id == other.session_id))
-    }) || job.cwd != cwd
+    if conflict
+        || job.cwd != cwd
         || job.id.as_ref().is_some_and(|id| {
             id.is_empty() || id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
@@ -243,4 +352,23 @@ fn select(
         return Err(Error::Unavailable);
     }
     Ok(Some(job))
+}
+
+/// Picks the job from the list `reader` gives; a list that does not parse is `Unavailable`.
+fn pick(
+    reader: impl Read,
+    matches: Matcher,
+    verify_aliases: bool,
+) -> Result<Option<Picked>, Error> {
+    let mut list = serde_json::Deserializer::from_reader(std::io::BufReader::new(reader));
+    let picked = serde::Deserializer::deserialize_seq(
+        &mut list,
+        Picker {
+            matches,
+            verify_aliases,
+        },
+    )
+    .map_err(|_| Error::Unavailable)?;
+    list.end().map_err(|_| Error::Unavailable)?;
+    Ok(picked)
 }

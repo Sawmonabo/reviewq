@@ -4,6 +4,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use futures_util::future::BoxFuture;
+use reviewq_platform::process::ProcessIdentity;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::events::ResourceKey;
@@ -17,14 +18,16 @@ use reviewq_utils::clock::unix_millis;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use super::progress::{LaunchEnd, LaunchHandOver, LaunchVerdict};
 use super::queue::LaunchStore;
 use super::queue::pending::{
     self, ACTORS, LaunchRecord, LaunchRequest, QueuedCancel, QueuedLaunch,
 };
 use super::receipts::{authorize, previous, receipt_by_id};
-use super::{Invocation, LaunchCheck, LaunchInput, LaunchOutcome};
+use super::{Invocation, LaunchInput};
 use crate::Core;
 use crate::Error;
 use crate::actor::Actor;
@@ -100,22 +103,6 @@ pub struct LaunchReceipt {
     pub updated_at_ms: i64,
 }
 
-impl LaunchReceipt {
-    /// What the agent is asked about this attempt, with the lead it registered, if known.
-    pub(super) fn check(&self, target: Option<LeadTarget>) -> LaunchCheck {
-        LaunchCheck {
-            delivery: self.id.clone(),
-            created_at_ms: self.created_at_ms,
-            target,
-            locator: self.locator.clone(),
-            checkout: self.checkout.clone(),
-            agent_id: self.agent_session_id.clone(),
-            agent_job_id: self.job.clone(),
-            agent_home: self.agent_home.clone(),
-        }
-    }
-}
-
 /// An agent's private record of a launch, saved before it starts anything so a later check
 /// can find what it started: JSON the agent writes and reads. Core reads three of its keys:
 /// `agent_home`, the home folder's path bytes as an array of numbers; `name`; and `job`,
@@ -133,9 +120,9 @@ pub struct ObservedLaunchSettings {
     pub effort: Option<String>,
 }
 
-struct Bound {
-    review: ReviewId,
-    settings: Revision,
+pub(super) struct Bound {
+    pub(super) review: ReviewId,
+    pub(super) settings: Revision,
 }
 
 impl LaunchStore for Core {
@@ -333,32 +320,13 @@ impl LaunchStore for Core {
         })
     }
 
-    fn record_launch_input(
-        &self,
-        id: DeliveryId,
-        input: ObservedInput,
-    ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async move {
-            self.store().write(move |tx| {
-                let affected = tx.execute(
-                    "UPDATE launch_attempts SET agent_turn_id=?2,agent_input_id=?3,updated_at_ms=max(updated_at_ms,?4)
-                     WHERE id=?1 AND needs_turn=1 AND run_id IS NOT NULL
-                       AND state IN ('pending','uncertain') AND (agent_turn_id IS NULL OR
-                         (agent_turn_id=?2 AND agent_input_id=?3))",
-                    params![id.to_string(),input.turn_id.as_str(),input.entry_id.as_str(),unix_millis().ok_or(Error::Internal)?],
-                )?;
-                if affected != 1 { return Err(Error::Conflict); }
-                Ok(())
-            }).await
-        })
-    }
-
     fn register_launch(
         &self,
         actor: Actor,
         id: DeliveryId,
         proof: SessionProof,
         settings: Option<ObservedLaunchSettings>,
+        server: Option<ProcessIdentity>,
     ) -> BoxFuture<'_, Result<LeadTarget, Error>> {
         Box::pin(async move {
             self.record_launch_session(actor.clone(), id.clone(), proof.clone(), None, settings)
@@ -367,131 +335,118 @@ impl LaunchStore for Core {
             self.store()
                 .write(move |tx| {
                     let bound = check(tx, &actor, &id)?;
-                    register_bound(tx, actor, &id, bound, proof, terms)
+                    register_bound(tx, actor, &id, bound, proof, terms, server)
                 })
                 .await
-        })
-    }
-
-    fn confirm_job_launch(
-        &self,
-        actor: Actor,
-        review: ReviewId,
-        submission: SubmissionId,
-        proof: SessionProof,
-        job: String,
-    ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
-        Box::pin(async move {
-            validate_job(&job)?;
-            let terms = lead_terms(self, proof.binding.identity().provider())?;
-            self.store().write(move |tx| {
-                let stored = previous(tx, &actor, Some(&review), &submission, None)?
-                    .ok_or(Error::NotFound)?;
-                let value = stored.value;
-                let identity = proof.binding.identity().clone();
-                let (Some(home), Some(checkout)) = (&value.agent_home, &value.checkout) else {
-                    return Err(Error::Conflict);
-                };
-                if identity.provider() != &value.provider
-                    || identity.agent_home() != home
-                    || proof.binding.cwd() != checkout
-                    || value.agent_session_id.as_ref().is_some_and(|expected| expected != identity.agent_session_id())
-                    || value.job.as_ref().is_some_and(|expected| expected != &job)
-                {
-                    return Err(Error::Conflict);
-                }
-                if value.state != LaunchState::Uncertain {
-                    return Ok(Snapshot { cursor: stored.cursor, value });
-                }
-                let claimed: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM launch_attempts WHERE id<>?1 AND provider=?4 AND agent_home=?2 AND agent_id=?3)",
-                    params![value.id.as_str(), bytes(identity.agent_home()), identity.agent_session_id().as_str(), identity.provider().as_str()],
-                    |row| row.get(0),
-                )?;
-                if claimed {
-                    return Err(Error::Conflict);
-                }
-                // The provider already created this job. Reconcile the old attempt even
-                // if its original MR head or settings changed after launch.
-                let settings = settings::revision(tx)?;
-                register_bound(tx, actor, &value.id, Bound { review: review.clone(), settings }, proof, terms)?;
-                let time = unix_millis().ok_or(Error::Internal)?;
-                tx.execute(
-                    "UPDATE launch_attempts SET state='confirmed',agent_home=?2,agent_id=?3,agent_job_id=?4,
-                      updated_at_ms=max(updated_at_ms,?5) WHERE id=?1 AND state='uncertain'",
-                    params![value.id.as_str(), bytes(identity.agent_home()), identity.agent_session_id().as_str(), job, time],
-                )?;
-                crate::reports::passes::open_for_launch(tx, value.id.as_str(), time)?;
-                crate::events::record(tx, &[ResourceKey::Review(Some(review))])?;
-                snapshot(tx, receipt_by_id(tx, &value.id)?)
-            }).await
         })
     }
 
     fn finish_launch(
         &self,
         id: DeliveryId,
-        state: LaunchOutcome,
+        end: LaunchEnd,
     ) -> BoxFuture<'_, Result<Snapshot<LaunchReceipt>, Error>> {
-        Box::pin(async move {
-            self.store().write(move |tx| {
-                let state = match state {
-                    LaunchOutcome::Confirmed => "confirmed",
-                    LaunchOutcome::Rejected => "rejected",
-                    LaunchOutcome::Uncertain => "uncertain",
-                    LaunchOutcome::NeverStarted => "never-started",
-                    // `withdraw_launch` takes an attempt that was never started.
-                    LaunchOutcome::NotStarted => return Err(Error::InvalidRequest),
-                };
-                let time = unix_millis().ok_or(Error::Internal)?;
-                let changed = tx.execute(
-                    "UPDATE launch_attempts SET state=CASE ?2
-                        WHEN 'confirmed' THEN CASE WHEN run_id IS NULL OR (needs_turn=1 AND agent_turn_id IS NULL)
-                           THEN 'uncertain' ELSE 'confirmed' END
-                        WHEN 'rejected' THEN CASE WHEN agent_id IS NULL THEN 'rejected' ELSE 'uncertain' END
-                        WHEN 'never-started' THEN CASE WHEN agent_turn_id IS NULL THEN 'rejected' ELSE 'uncertain' END
-                        ELSE 'uncertain' END,
-                        -- A conversation the review never reached stays registered as a run of
-                        -- the review, as one the person opened would, and the attempt lets go of it.
-                        agent_id=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE agent_id END,
-                        agent_home=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE agent_home END,
-                        agent_job_id=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE agent_job_id END,
-                        run_id=CASE WHEN ?2='never-started' AND agent_turn_id IS NULL THEN NULL ELSE run_id END,
-                        updated_at_ms=max(updated_at_ms,?3)
-                     WHERE id=?1 AND (state='pending' OR (state='uncertain' AND ?2 IN ('confirmed','never-started')))",
-                    params![id.to_string(), state, time],
-                )?;
-                let value = receipt_by_id(tx, &id)?;
-                if changed != 0 {
-                    crate::reports::passes::open_for_launch(tx, id.as_str(), time)?;
-                    crate::events::record(tx, &[ResourceKey::Review(Some(value.review.clone()))])?;
-                }
-                snapshot(tx, value)
-            }).await
-        })
-    }
-
-    fn withdraw_launch(&self, id: DeliveryId) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             self.store()
                 .write(move |tx| {
-                    let review: Option<String> = tx
+                    let time = unix_millis().ok_or(Error::Internal)?;
+                    let run: Option<String> = tx
                         .query_row(
-                            "DELETE FROM launch_attempts
-                         WHERE id=?1 AND state='pending' AND agent_id IS NULL AND run_id IS NULL
-                         RETURNING review_id",
+                            "SELECT run_id FROM launch_attempts WHERE id=?1",
                             [id.as_str()],
                             |row| row.get(0),
                         )
-                        .optional()?;
-                    let Some(review) = review else {
-                        return Ok(false);
+                        .optional()?
+                        .flatten();
+                    let changed = match &end {
+                        LaunchEnd::Confirmed => tx.execute(
+                            "UPDATE launch_attempts SET state='confirmed',updated_at_ms=max(updated_at_ms,?2)
+                             WHERE id=?1 AND state='pending' AND run_id IS NOT NULL
+                               AND (needs_turn=0 OR agent_turn_id IS NOT NULL)",
+                            params![id.as_str(), time],
+                        )?,
+                        // A turn the arrival rule found confirms a pending attempt, or one it
+                        // ended without proof while it holds its conversation.
+                        LaunchEnd::Arrived(input) => tx.execute(
+                            "UPDATE launch_attempts SET state='confirmed',agent_turn_id=?2,agent_input_id=?3,
+                               updated_at_ms=max(updated_at_ms,?4)
+                             WHERE id=?1 AND needs_turn=1 AND run_id IS NOT NULL
+                               AND (state='pending' OR (state='rejected' AND agent_id IS NOT NULL))",
+                            params![
+                                id.as_str(),
+                                input.turn_id.as_str(),
+                                input.entry_id.as_ref().map(|entry| entry.as_str()),
+                                time
+                            ],
+                        )?,
+                        LaunchEnd::Unproved => tx.execute(
+                            "UPDATE launch_attempts SET state='rejected',updated_at_ms=max(updated_at_ms,?2)
+                             WHERE id=?1 AND state='pending' AND needs_turn=1 AND agent_turn_id IS NULL",
+                            params![id.as_str(), time],
+                        )?,
+                        // A conversation the review never reached stays registered as a run of
+                        // the review, as one the person opened would, and the attempt lets go
+                        // of it; one a read showed empty is removed with it.
+                        LaunchEnd::NeverStarted | LaunchEnd::Empty => tx.execute(
+                            "UPDATE launch_attempts SET state='rejected',agent_id=NULL,agent_home=NULL,
+                               agent_job_id=NULL,run_id=NULL,updated_at_ms=max(updated_at_ms,?2)
+                             WHERE id=?1 AND agent_turn_id IS NULL
+                               AND (state='pending' OR (state='rejected' AND agent_id IS NOT NULL))",
+                            params![id.as_str(), time],
+                        )?,
                     };
-                    crate::events::record(tx, &[ResourceKey::Review(Some(parse(&review)?))])?;
-                    Ok(true)
+                    if changed != 0
+                        && let (LaunchEnd::Empty, Some(run)) = (&end, &run)
+                    {
+                        crate::sessions::unused_run::remove_unused_run(tx, &parse(run)?)?;
+                    }
+                    let value = receipt_by_id(tx, &id)?;
+                    if changed != 0 {
+                        crate::reports::passes::open_for_launch(tx, id.as_str(), time)?;
+                        crate::events::record(tx, &[ResourceKey::Review(Some(value.review.clone()))])?;
+                    }
+                    snapshot(tx, value)
                 })
                 .await
         })
+    }
+
+    fn drop_unreached_run(
+        &self,
+        id: DeliveryId,
+    ) -> BoxFuture<'_, Result<Option<Snapshot<LaunchReceipt>>, Error>> {
+        Box::pin(async move {
+            self.store()
+                .write(move |tx| {
+                    let dropped: Option<(String, Option<String>)> = tx
+                        .query_row(
+                            "DELETE FROM launch_attempts
+                             WHERE id=?1 AND state='pending' AND agent_turn_id IS NULL
+                             RETURNING review_id, run_id",
+                            [id.as_str()],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((review, run)) = dropped else {
+                        return Ok(Some(snapshot(tx, receipt_by_id(tx, &id)?)?));
+                    };
+                    if let Some(run) = run {
+                        crate::sessions::unused_run::remove_unused_run(tx, &parse(&run)?)?;
+                    }
+                    crate::events::record(tx, &[ResourceKey::Review(Some(parse(&review)?))])?;
+                    Ok(None)
+                })
+                .await
+        })
+    }
+
+    fn hand_over(
+        &self,
+        id: DeliveryId,
+        over: LaunchHandOver,
+        verdict: Option<oneshot::Sender<LaunchVerdict>>,
+    ) {
+        super::settling::hand_over(self, id, over, verdict);
     }
 
     fn recover_launches(&self) -> BoxFuture<'_, Result<(), Error>> {
@@ -501,7 +456,7 @@ impl LaunchStore for Core {
                 let time = unix_millis().ok_or(Error::Internal)?;
                 // No launch outlives the process. One that never reached the host is rejected,
                 // so its review can be launched again. Any other may have started and is left
-                // for the host to settle. The review passes that name an attempt belong to its
+                // for the settling task. The review passes that name an attempt belong to its
                 // run, which one that never reached the host has none of.
                 // One still saved in line loses its attempt instead and stays in line, so the
                 // next start enters it again as if it never had a slot.
@@ -526,11 +481,9 @@ impl LaunchStore for Core {
                        WHERE l.actor=launch_queue.actor AND l.submission_id=launch_queue.submission_id)",
                     params![actors[0].as_slice(), actors[1].as_slice()],
                 )?;
-                let uncertain = tx.execute(
-                    "UPDATE launch_attempts SET state='uncertain',updated_at_ms=max(updated_at_ms,?1)
-                     WHERE state='pending'", [time]
-                )?;
-                if withdrawn + rejected + uncertain != 0 {
+                // Every other pending attempt stays pending, and the settling task reads the
+                // agent's record of it.
+                if withdrawn + rejected != 0 {
                     crate::events::record(tx, &[ResourceKey::Review(None)])?;
                 }
                 Ok(())
@@ -588,13 +541,14 @@ pub(crate) fn pending_launches(db: &Connection, context: &HookContext) -> Result
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
                        JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
                        WHERE l.provider=?6 AND l.checkout=?2 AND l.created_at_ms>?3
-                         AND l.agent_id=?1 AND l.agent_home=?4 AND l.state IN ('pending','confirmed','uncertain')
+                         AND l.agent_id=?1 AND l.agent_home=?4 AND l.state IN ('pending','confirmed')
                        UNION ALL
                        SELECT 1 FROM launch_attempts l JOIN reviews r USING(review_id)
                        JOIN settings_projects p ON p.origin=r.origin AND p.project_id=r.project_id
                        JOIN settings_repositories b ON b.project_id=r.project_id AND b.checkout=l.checkout AND b.common_dir=l.common_dir
                        WHERE l.provider=?6 AND l.checkout=?2 AND l.created_at_ms>?3
-                         AND l.agent_id IS NULL AND l.state='pending'
+                         AND l.agent_id IS NULL
+                         AND (l.state='pending' OR (l.state='rejected' AND l.agent_locator IS NOT NULL))
                          AND json_extract(l.agent_locator,'$.agent_home')=?5)",
         params![
             context.session_id.as_str(),
@@ -617,7 +571,7 @@ pub(crate) fn interrupt_job(db: &Connection, target: &LeadTarget) -> Result<Opti
         "SELECT count(*),count(DISTINCT agent_job_id),min(agent_job_id),coalesce(max(needs_turn),0)
          FROM launch_attempts
          WHERE run_id=?1 AND provider=?2 AND agent_id=?3
-           AND state IN ('pending','confirmed','uncertain')",
+           AND state IN ('pending','confirmed')",
         params![
             target.run_id().as_str(),
             address.provider().as_str(),
@@ -638,13 +592,16 @@ pub(crate) fn interrupt_job(db: &Connection, target: &LeadTarget) -> Result<Opti
     }
 }
 
-fn register_bound(
+/// Registers the run of the session `proof` names for the attempt `id`, pending or rejected
+/// without a session, with `server`, the agent's server process that holds its conversation.
+pub(super) fn register_bound(
     tx: &mut WriteTransaction<'_>,
     actor: Actor,
     id: &DeliveryId,
     bound: Bound,
     proof: SessionProof,
     (descriptor, facts): (&'static AgentDescriptor, SessionFacts),
+    server: Option<ProcessIdentity>,
 ) -> Result<LeadTarget, Error> {
     let found = tx.query_row(
         "SELECT run_id FROM launch_attempts WHERE id=?1",
@@ -686,12 +643,13 @@ fn register_bound(
         return Err(Error::Conflict);
     }
     let changed = tx.execute(
-        "UPDATE launch_attempts SET run_id=?2,updated_at_ms=max(updated_at_ms,?3)
-         WHERE id=?1 AND state IN ('pending','uncertain')",
+        "UPDATE launch_attempts SET run_id=?2,server_process=?4,updated_at_ms=max(updated_at_ms,?3)
+         WHERE id=?1 AND (state='pending' OR (state='rejected' AND needs_turn=0 AND agent_id IS NULL))",
         params![
             id.as_str(),
             registered.run_id().as_str(),
-            unix_millis().ok_or(Error::Internal)?
+            unix_millis().ok_or(Error::Internal)?,
+            server.as_ref().map(ProcessIdentity::to_text),
         ],
     )?;
     if changed != 1 {
@@ -700,7 +658,7 @@ fn register_bound(
     Ok(registered)
 }
 
-fn validate_job(job: &str) -> Result<(), Error> {
+pub(super) fn validate_job(job: &str) -> Result<(), Error> {
     if job.is_empty()
         || job.len() > 256
         || !job
@@ -731,7 +689,7 @@ fn check(db: &Connection, actor: &Actor, id: &DeliveryId) -> Result<Bound, Error
     Ok(Bound { review, settings })
 }
 
-fn bytes(path: &AbsolutePath) -> &[u8] {
+pub(super) fn bytes(path: &AbsolutePath) -> &[u8] {
     path.as_path().as_os_str().as_bytes()
 }
 

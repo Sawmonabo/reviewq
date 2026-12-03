@@ -65,7 +65,9 @@ impl Default for Loads {
 impl Connection {
     /// Starts a launch's new conversation with `params`. The place is waited for without a
     /// deadline: the launch already waited its turn in the line of launches, and each load
-    /// ahead holds its place only through steps that end by their own bounds.
+    /// ahead holds its place only through steps that end by their own bounds. An overloaded or
+    /// draining daemon ran nothing, so its refusal is `BeforeSend` and the launch is started
+    /// again from the line.
     pub(in crate::providers::codex) async fn start_thread<T: DeserializeOwned>(
         &self,
         params: Value,
@@ -77,6 +79,7 @@ impl Connection {
             None,
             Some(Effect::Launch(progress)),
             None,
+            true,
         )
         .await
     }
@@ -101,6 +104,7 @@ impl Connection {
                 Some(thread),
                 effect,
                 Some(by - LET_GO_LIMIT),
+                false,
             )
             .await
             .map_err(CallError::app)?;
@@ -170,7 +174,8 @@ impl Connection {
     /// ReviewQ's tools started in it, and returns the reply with that report. `known` is the
     /// conversation when the request names it. With `by`, the wait for a place, the write and
     /// the wait for the report all end then; without one, the place is waited for however long
-    /// that takes and the write by its default.
+    /// that takes and the write by its default. With `passing`, a refusal of an overloaded or
+    /// draining daemon is `BeforeSend`.
     async fn load<T: DeserializeOwned>(
         &self,
         method: &'static str,
@@ -178,6 +183,7 @@ impl Connection {
         known: Option<&str>,
         effect: Option<Effect>,
         by: Option<Instant>,
+        passing: bool,
     ) -> Result<(T, Tools), CallError> {
         let place = match by {
             Some(by) => timeout_at(by, self.loads.places.acquire())
@@ -191,6 +197,9 @@ impl Connection {
         }
         let (frame, session) = self.round_trip(method, params, effect, by).await?;
         let replied = Instant::now();
+        if let Some(error) = super::frame::passing_error(&frame).filter(|_| passing) {
+            return Err(CallError::BeforeSend(error));
+        }
         let value = rpc_result(frame).map_err(CallError::Remote)?;
         let thread = value
             .pointer("/thread/id")

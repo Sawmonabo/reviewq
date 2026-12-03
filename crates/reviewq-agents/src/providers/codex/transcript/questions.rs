@@ -213,7 +213,7 @@ pub(super) fn read(
             Ok(Some(found)) => {
                 if matches!(
                     evidence.state,
-                    QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
+                    QuestionState::Pending | QuestionState::Submitting
                 ) {
                     let can_be_pending = evidence.state == QuestionState::Pending
                         && evidence.key.anchor.generation == generation;
@@ -319,7 +319,7 @@ fn observe(
     for item in known.iter().filter(|item| {
         matches!(
             item.state,
-            QuestionState::Pending | QuestionState::Submitting | QuestionState::Uncertain
+            QuestionState::Pending | QuestionState::Submitting
         ) && item.key.anchor.generation == generation
     }) {
         let Some(mut found) = exact(source, &mut lines, &generation, complete, item)? else {

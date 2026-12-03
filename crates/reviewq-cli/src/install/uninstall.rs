@@ -568,7 +568,7 @@ async fn notify(paths: &Folders, body: &str) {
         let browser = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         if matches!(
             sender.show(browser, "ReviewQ", body, "uninstall").await,
-            DesktopOutcome::Delivered
+            DesktopOutcome::Delivered(None)
         ) {
             return;
         }

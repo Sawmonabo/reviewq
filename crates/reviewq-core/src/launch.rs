@@ -1,6 +1,6 @@
 //! Launching a review on an agent: preparing the exact launch against one verified MR,
 //! checkout and catalogue, the line every launch waits in, its attempt and receipt, and the
-//! check of an attempt whose outcome is not known.
+//! launches the settling task reads until the agent's record settles them.
 
 use std::sync::Arc;
 
@@ -21,31 +21,37 @@ use crate::{Core, Error};
 
 pub use attempts::{LaunchLocator, LaunchReceipt, ObservedLaunchSettings};
 pub(crate) use attempts::{interrupt_job, pending_launches};
-pub use check::{LaunchCheck, LaunchCheckResult};
 pub use prepare::{
     Invocation, InvocationDraft, LaunchInput, LaunchPreparation, LaunchSelection, selection,
 };
-pub use progress::{LaunchOutcome, LaunchProgress};
+pub use progress::{LaunchHandOver, LaunchOutcome, LaunchProgress};
 pub use queue::{Entered, InLine, LaunchQueueState, WaitCause};
 pub use receipts::{
     LaunchDetails, RequestEvidence, RequestInput, RequestInputSlot, project_receipt,
     project_request_evidence, project_run_launch,
 };
 pub(crate) use receipts::{request_evidence, run_launch_details};
+pub use settling::{LaunchAsk, LaunchCheck, LaunchRead};
 
 mod attempts;
-mod check;
 mod circuit_breaker;
 mod prepare;
 mod progress;
 mod queue;
 mod receipts;
+pub(crate) mod settling;
 #[cfg(test)]
 mod tests;
 
 /// Launch's own tables: the attempts, the saved line, and the request evidence an older build
 /// recorded, kept read-only.
-pub(crate) const SCHEMA: Schema = Schema::new("launch", &[include_str!("launch/tables.sql")]);
+pub(crate) const SCHEMA: Schema = Schema::new(
+    "launch",
+    &[
+        include_str!("launch/tables.sql"),
+        include_str!("launch/settling.sql"),
+    ],
+);
 
 /// What launching does for a caller.
 pub struct Launch<'a> {
@@ -150,7 +156,7 @@ impl Launch<'_> {
         let stored = match self.execute(actor.clone(), command).await? {
             Started::Saved(stored) => *stored,
             Started::Lined(entered) if matches!(entered.stage(), LaunchQueueState::Ended(_)) => {
-                self.ended(actor, entered)
+                self.ended(entered)
                     .await
                     .map_err(receipts::unsaved_refusal)?
             }
@@ -218,22 +224,16 @@ impl Launch<'_> {
             .await
     }
 
-    /// The attempt saved for `submission` of `actor` under the request digest `digest`, with
-    /// what the host can prove of an uncertain one recorded.
+    /// The attempt saved for `submission` of `actor` under the request digest `digest`.
     pub async fn saved(
         &self,
         actor: Actor,
         submission: SubmissionId,
         digest: [u8; 32],
     ) -> Result<Option<Snapshot<LaunchReceipt>>, Error> {
-        let found = self
-            .core
-            .launch_receipt(actor.clone(), None, submission, Some(digest))
-            .await?;
-        match found {
-            Some(found) => Ok(Some(check::check_uncertain(self.core, actor, found).await?)),
-            None => Ok(None),
-        }
+        self.core
+            .launch_receipt(actor, None, submission, Some(digest))
+            .await
     }
 
     /// Starts the launch `command` describes, unless its submission was saved before or is in
@@ -246,29 +246,22 @@ impl Launch<'_> {
     /// after it held a slot, or withdrawn.
     pub async fn settled(
         &self,
-        actor: Actor,
         entered: Entered,
     ) -> Option<Result<Snapshot<LaunchReceipt>, Error>> {
         Some(match entered.settled().await? {
-            Ok(progress::LaunchStart::Existing(found)) => {
-                check::check_uncertain(self.core, actor, found).await
-            }
-            Ok(progress::LaunchStart::Finished(receipt)) => Ok(receipt),
+            Ok(
+                progress::LaunchStart::Existing(receipt) | progress::LaunchStart::Finished(receipt),
+            ) => Ok(receipt),
             Err(error) => Err(error),
         })
     }
 
     /// The receipt of the launch `entered` once it ended, however long it waits for its slot.
-    pub async fn ended(
-        &self,
-        actor: Actor,
-        entered: Entered,
-    ) -> Result<Snapshot<LaunchReceipt>, Error> {
+    pub async fn ended(&self, entered: Entered) -> Result<Snapshot<LaunchReceipt>, Error> {
         match entered.ended().await? {
-            progress::LaunchStart::Existing(found) => {
-                check::check_uncertain(self.core, actor, found).await
+            progress::LaunchStart::Existing(receipt) | progress::LaunchStart::Finished(receipt) => {
+                Ok(receipt)
             }
-            progress::LaunchStart::Finished(receipt) => Ok(receipt),
         }
     }
 
@@ -288,9 +281,7 @@ impl Launch<'_> {
             .launch_record(actor.clone(), Some(review.clone()), submission.clone())
             .await?;
         if let queue::pending::LaunchRecord::Saved(found) = record {
-            return Ok(LaunchFound::Saved(Box::new(
-                check::check_uncertain(self.core, actor, *found).await?,
-            )));
+            return Ok(LaunchFound::Saved(found));
         }
         let unsaved = match self.stage(&actor, review, submission) {
             Some(InLine { stage, since_ms }) => Unsaved::of(stage, since_ms),
@@ -313,9 +304,7 @@ impl Launch<'_> {
                 )
                 .await?
             {
-                Some(found) => LaunchFound::Saved(Box::new(
-                    check::check_uncertain(self.core, actor, found).await?,
-                )),
+                Some(found) => LaunchFound::Saved(Box::new(found)),
                 None => LaunchFound::Unsaved(unsaved),
             },
         )
@@ -333,14 +322,11 @@ impl Launch<'_> {
     }
 }
 
-/// What launching holds between calls: the line of launches and the first "never started"
-/// read of each uncertain launch. Core holds one; each launch asks the agent registry for its
-/// agent and the settings for its connections.
+/// What launching holds between calls: the line of launches. Core holds one; each launch asks
+/// the agent registry for its agent and the settings for its connections.
 pub(crate) struct State {
     /// The launches waiting for, or holding, a slot.
     queue: queue::LaunchQueue,
-    /// The first "never started" read of each uncertain launch, for the two-read rule.
-    never_started: check::NeverStartedReads,
 }
 
 impl State {
@@ -350,7 +336,6 @@ impl State {
     pub(crate) fn new(launches_allowed: bool, stopping: watch::Receiver<bool>) -> Self {
         Self {
             queue: queue::LaunchQueue::new(launches_allowed, stopping),
-            never_started: check::NeverStartedReads::default(),
         }
     }
 }
@@ -435,7 +420,7 @@ pub enum Started {
 
 /// What is known of one launch.
 pub enum LaunchFound {
-    /// Its saved attempt, with what the host proves of an uncertain one recorded.
+    /// Its saved attempt.
     Saved(Box<Snapshot<LaunchReceipt>>),
     Unsaved(Unsaved),
 }
@@ -501,9 +486,7 @@ async fn execute(core: &Core, actor: Actor, command: LaunchCommand) -> Result<St
         )
         .await?
     {
-        return Ok(Started::Saved(Box::new(
-            check::check_uncertain(core, actor, found).await?,
-        )));
+        return Ok(Started::Saved(Box::new(found)));
     }
     if !core.sends_allowed() {
         return Err(Error::Forbidden);

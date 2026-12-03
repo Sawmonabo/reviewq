@@ -64,7 +64,7 @@ export function AgentInput({
       )}
       {composer && (
         <div className="agent-input" ref={message}>
-          <Composer {...composer} disabled={Boolean(blocking)} />
+          <Composer {...composer} disabled={Boolean(blocking) && !blocking?.form.freesComposer} />
         </div>
       )}
     </div>

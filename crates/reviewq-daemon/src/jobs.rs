@@ -74,10 +74,10 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    /// Starts the jobs `context` calls for: the resume of launches saved in line, the queue's
-    /// timed refresh, one delivery loop per sending agent, one pass per fetching agent, the
-    /// workflow tick, desktop notifications, then the installed service's repairs. Called once the service is
-    /// operational.
+    /// Starts the jobs `context` calls for: the resume of launches saved in line, the settling
+    /// task, the queue's timed refresh, one delivery loop per sending agent, one pass per
+    /// fetching agent, the workflow tick, desktop notifications, then the installed service's
+    /// repairs. Called once the service is operational.
     pub(crate) fn start(core: &Arc<Core>, context: JobContext) -> Self {
         let JobContext {
             validation,
@@ -91,6 +91,10 @@ impl Scheduler {
         } = context;
         let mut running = JoinSet::new();
         running.spawn(resume_launches::resume_saved_launches(Core::clone(core)));
+        running.spawn(reviewq_core::settling::run(
+            Core::clone(core),
+            shutdown.clone(),
+        ));
         if let Some(interval) = poll_interval {
             running.spawn(refresh_queue::poll_source(
                 Core::clone(core),

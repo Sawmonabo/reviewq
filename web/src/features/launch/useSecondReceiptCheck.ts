@@ -6,7 +6,7 @@ import { delayUntil, secondCheckDue, watchPendingLaunches } from "./pending-laun
  * settle it: one timer while the card is mounted and no check of it is `busy`, cleared when the
  * card unmounts or the launch settles. `check` starts a check and answers whether it did; a
  * timer that finds one already running waits for it to finish and then checks. It checks once
- * per uncertain launch, so a failed check never turns into polling.
+ * per pending launch, so a failed check never turns into polling.
  */
 export function useSecondReceiptCheck(submissionId: string, busy: boolean, check: () => boolean) {
   const due = useSyncExternalStore(watchPendingLaunches, () => secondCheckDue(submissionId));

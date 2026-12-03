@@ -23,6 +23,8 @@ impl SessionCallbacks for Core {
         context: crate::sessions::HookContext,
     ) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
+            // The session may be one a launch started: the agent's list says which.
+            self.settle_unlinked_launches(&context).await;
             self.store()
                 .read(move |db| crate::launch::pending_launches(db, &context))
                 .await

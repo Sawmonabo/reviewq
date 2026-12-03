@@ -4,13 +4,6 @@ import { useEffect, useEffectEvent } from "react";
 export const FOLLOW_MS = 2000;
 
 /**
- * How often a card reads again the receipt of an uncertain launch while the tab is shown, which
- * the service settles against the host's own record: 5 s, doubling to 60 s.
- */
-export const UNCERTAIN_FIRST_MS = 5000;
-export const UNCERTAIN_LAST_MS = 60_000;
-
-/**
  * Reads a receipt with `read` while `firstDelay` is set: the first read `firstDelay` from now,
  * each next one `nextDelay(previous wait)` after the last ended. A read is skipped while the tab
  * is hidden, and the polling starts again whenever `firstDelay` changes.
