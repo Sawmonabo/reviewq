@@ -5,7 +5,8 @@
 use std::error::Error;
 use std::io::{self, Write};
 
-use reviewq_protocol::tools::{TOOLS, Tool, ToolGroup};
+use reviewq_protocol::ids::provider::IdForm;
+use reviewq_protocol::tools::{TOOLS, Tool, ToolGroup, ToolNames};
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
@@ -17,12 +18,41 @@ const MANAGE_MODULES: [(&str, &str); 2] = [
     ("manageChanges", "tool-schema/manage-changes.js"),
 ];
 
+/// The provider names the released plugin modules are written with: those of the providers
+/// ReviewQ ships, which the running service builds from its registries. The note ID form is
+/// the Git hosting provider's, which this crate cannot reach.
+pub(super) fn release_names() -> ToolNames {
+    ToolNames {
+        git_hosting: "GitLab".into(),
+        issue_tracker: "Jira".into(),
+        answers_by_tool: "Codex".into(),
+        answers_elsewhere: "Claude".into(),
+        note_id: IdForm {
+            pattern: "[1-9][0-9]{0,18}",
+            example: "123456",
+            hint: "in digits only, such as 123456",
+            exact: concat!(
+                "[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|",
+                "922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|",
+                "92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|",
+                "92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|",
+                "92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|",
+                "9223372036854775[0-7][0-9]{2}|922337203685477580[0-6][0-9]{0}|9223372036854775807",
+            ),
+            description: "A positive upstream numeric identity in a compact projection.",
+        },
+    }
+}
+
 /// Writes the plugin file `mode` names to standard output.
 pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
     let mut output = io::stdout().lock();
+    let names = release_names();
     match mode {
         "--claude-tool-schema" => {
-            let tools: Vec<_> = group(ToolGroup::Reviewing).map(registered).collect();
+            let tools: Vec<_> = group(ToolGroup::Reviewing)
+                .map(|tool| registered(tool, &names))
+                .collect();
             writeln!(output, "{GENERATED}")?;
             // The management tools fill their own modules, which keeps each file small.
             for (name, path) in MANAGE_MODULES {
@@ -35,7 +65,7 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             let action = Tool::TrackPosting;
             let action = json!({
                 "name": action.name(),
-                "description": action.description(),
+                "description": action.description(&names),
                 "waitMs": plugin_wait_ms(action),
             });
             serde_json::to_writer_pretty(&mut output, &action)?;
@@ -52,7 +82,7 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             // The management tools as the MCP server lists them, with the plugin's wait.
             let tools: Vec<_> = group(ToolGroup::Managing)
                 .filter(|tool| tool.changes() == changes)
-                .map(registered)
+                .map(|tool| registered(tool, &names))
                 .collect();
             writeln!(output, "{GENERATED}")?;
             write!(output, "export const {name} = ")?;
@@ -65,7 +95,7 @@ pub(super) fn export(mode: &str) -> Result<(), Box<dyn Error>> {
             let fallback: Map<String, Value> = group(ToolGroup::Reviewing)
                 .chain(group(ToolGroup::Managing))
                 .filter_map(|tool| {
-                    let schema = tool.input_schema_in(SchemaSettings::draft07())?;
+                    let schema = tool.input_schema_in(SchemaSettings::draft07(), &names)?;
                     Some((tool.name().to_owned(), Value::Object(schema)))
                 })
                 .collect();
@@ -82,13 +112,14 @@ fn group(group: ToolGroup) -> impl Iterator<Item = Tool> {
     TOOLS.into_iter().filter(move |tool| tool.group() == group)
 }
 
-/// A tool as the plugin registers it: its name, description, wait and input schema.
-fn registered(tool: Tool) -> Value {
+/// A tool as the plugin registers it with `names`: its name, description, wait and input
+/// schema.
+fn registered(tool: Tool, names: &ToolNames) -> Value {
     json!({
         "name": tool.name(),
-        "description": tool.description(),
+        "description": tool.description(names),
         "waitMs": plugin_wait_ms(tool),
-        "inputSchema": tool.input_schema(),
+        "inputSchema": tool.input_schema(names),
     })
 }
 

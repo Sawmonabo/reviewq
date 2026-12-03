@@ -25,7 +25,7 @@ pub struct CallerBinding {
 }
 
 /// A tool route's body: `{binding,input}`. `input` stays raw JSON so that
-/// `validate_reviewing_input` reports every refused field instead of one decode error.
+/// `Validators::validate` reports every refused field instead of one decode error.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCallRequest {

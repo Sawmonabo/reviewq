@@ -1,12 +1,11 @@
 //! The tool list as plain data: every tool an agent can call, its group, route, description,
 //! input schema and time limit.
 
-use std::sync::LazyLock;
-
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value};
 
+use crate::ids::provider::IdForm;
 use crate::labelled;
 
 pub mod action;
@@ -26,9 +25,15 @@ pub mod validate;
 /// escaped. So a full page always fits, and a refusal, at most 51 short field errors, does too.
 pub const MAX_TOOL_RESULT_BYTES: usize = 1024 * 1024;
 
-/// The schema pattern of `save_finding`'s `replyToNote`, which field errors name in plain
-/// words: a note ID as `NoteId` accepts it, or an empty string, which removes it.
-pub(crate) const REPLY_TO_NOTE_PATTERN: &str = "^([1-9][0-9]{0,18})?$";
+/// The tokens a tool text names a provider by, which `ToolNames::fill` replaces.
+const TOKENS: [&str; 6] = [
+    "{git_hosting}",
+    "{issue_tracker}",
+    "{answers_by_tool}",
+    "{answers_elsewhere}",
+    "{note_id_example}",
+    "{note_id_hint}",
+];
 
 /// Every tool, in today's order: the six reviewing tools, the action tool, the eight
 /// management tools.
@@ -49,10 +54,6 @@ pub const TOOLS: [Tool; 15] = [
     Tool::AnswerAgentQuestion,
     Tool::SetThreadFollowups,
 ];
-
-/// Each tool's input schema, computed once, in `TOOLS` order. The action tool has none here.
-static INPUT_SCHEMAS: LazyLock<[Option<Map<String, Value>>; 15]> =
-    LazyLock::new(|| TOOLS.map(|tool| tool.input_schema_in(SchemaSettings::draft2020_12())));
 
 labelled!(
     /// Every tool an agent can call. The text is the tool name, which a stored tool call keeps.
@@ -125,11 +126,90 @@ impl Tool {
         matches!(self.group(), ToolGroup::Reviewing).then(|| self.name().replace('_', "-"))
     }
 
-    /// The description the model reads.
-    pub const fn description(self) -> &'static str {
+    /// The description the model reads, with the provider names of `names`.
+    pub fn description(self, names: &ToolNames) -> String {
+        names.fill(self.description_template())
+    }
+
+    /// The tool's input schema, the one every host registers and the validator checks, with
+    /// the provider names and note ID form of `names`, or `None` for the action tool, whose
+    /// schema the Claude plugin writes itself.
+    pub fn input_schema(self, names: &ToolNames) -> Option<Map<String, Value>> {
+        self.input_schema_in(SchemaSettings::draft2020_12(), names)
+    }
+
+    /// The deadline of a call of this tool and what the model reads when it passes.
+    pub fn deadline(self) -> deadlines::ToolDeadline {
+        deadlines::tool_deadline(self)
+    }
+
+    /// The tool a host registered as `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        name.parse().ok()
+    }
+
+    /// The tool's input schema in the draft `settings` name, as the call's input is read, with
+    /// the provider names and note ID form of `names`, or `None` for the action tool. The Claude
+    /// plugin's draft 7 fallback is checked against it.
+    pub fn input_schema_in(
+        self,
+        settings: SchemaSettings,
+        names: &ToolNames,
+    ) -> Option<Map<String, Value>> {
+        let mut schema = match self {
+            Self::SaveFinding => root::<reviewing::SaveFinding>(settings),
+            Self::SetFindingOutcome => root::<reviewing::SetFindingOutcome>(settings),
+            Self::SaveSection => root::<reviewing::SaveSection>(settings),
+            Self::ReadDraft => root::<reviewing::ReadDraft>(settings),
+            Self::SubmitReview => root::<reviewing::SubmitReview>(settings),
+            Self::WaitForUser => root::<reviewing::WaitForUser>(settings),
+            Self::TrackPosting => return None,
+            Self::SearchReviews => root::<managing::SearchReviews>(settings),
+            Self::GetReview => root::<managing::GetReview>(settings),
+            Self::GetFindings => root::<managing::GetFindings>(settings),
+            Self::ReadAgentTranscript => root::<managing::ReadAgentTranscript>(settings),
+            Self::SendAgentMessage => root::<managing::SendAgentMessage>(settings),
+            Self::StartReview => root::<managing::StartReview>(settings),
+            Self::AnswerAgentQuestion => root::<managing::AnswerAgentQuestion>(settings),
+            Self::SetThreadFollowups => root::<managing::SetThreadFollowups>(settings),
+        };
+        fill_descriptions(&mut schema, names);
         match self {
             Self::SaveFinding => {
-                "Saves one confirmed finding of this review, or changes a finding already saved. Call it as soon as a finding is confirmed rather than at the end. A new finding leaves out id and expectedRevision and must give title, severity, blocking, kind, issue, consequence and evidence; category, locations, proposedComment, replyToNote and details are optional. proposedComment is the comment you would post on GitLab, concise and brief; it can be added in a later call, but submit_review is refused while a finding still open has none. When the proposed comment answers an existing GitLab comment, name that comment's note ID in replyToNote; leave it out for a new comment. A change gives id, the expectedRevision you last read, and only the fields it changes. Saving posts nothing to GitLab. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct."
+                if let Some(field) = schema.pointer_mut("/properties/replyToNote")
+                    && let Some(field) = field.as_object_mut()
+                {
+                    field.insert("pattern".into(), names.reply_to_note_pattern().into());
+                }
+            }
+            Self::SetThreadFollowups => {
+                // The original note IDs of a thread: the definition keeps its place and keys.
+                for definitions in ["$defs", "definitions"] {
+                    if let Some(form) = schema
+                        .get_mut(definitions)
+                        .and_then(|found| found.get_mut("UpstreamIdDto"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        let note = names.note_id;
+                        form.insert("description".into(), note.description.into());
+                        form.insert("pattern".into(), format!("^({})$", note.exact).into());
+                    }
+                }
+            }
+            _ => {}
+        }
+        if matches!(self.group(), ToolGroup::Reviewing) {
+            adapt_strings(&mut schema);
+            schema = sorted(schema);
+        }
+        schema.as_object().cloned()
+    }
+
+    /// The description the model reads, with a token where it names a provider.
+    const fn description_template(self) -> &'static str {
+        match self {
+            Self::SaveFinding => {
+                "Saves one confirmed finding of this review, or changes a finding already saved. Call it as soon as a finding is confirmed rather than at the end. A new finding leaves out id and expectedRevision and must give title, severity, blocking, kind, issue, consequence and evidence; category, locations, proposedComment, replyToNote and details are optional. proposedComment is the comment you would post on {git_hosting}, concise and brief; it can be added in a later call, but submit_review is refused while a finding still open has none. When the proposed comment answers an existing {git_hosting} comment, name that comment's note ID in replyToNote; leave it out for a new comment. A change gives id, the expectedRevision you last read, and only the fields it changes. Saving posts nothing to {git_hosting}. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct."
             }
             Self::SetFindingOutcome => {
                 "Sets what became of a finding already saved, such as one from an earlier version of the report, once you have checked it again. Give its id, the expectedRevision you last read, an outcome and a one-line reason; discussionIds and checkedSha are optional. fixed, clarified_withdrawn and superseded retire the finding, while partly_addressed, still_present and unverified keep it active. A full review must set an outcome for, or change with save_finding, every finding that is active on the current version. Returns the finding's ID, its revision and how many findings and sections changed since the last published version. A refused call saves nothing and says what to correct."
@@ -154,7 +234,7 @@ impl Tool {
                 "Opens one review, named in target by its ticket, merge request or registration: its reviewing agents' runs, paged with offset and limit, its follow-ups and dashboard links. For the lead agent's run, or the run of the session sessionKey names, it also returns the agent's pending questions, its posting action, sessions and recovery, the delivery of the last message or of the one messageSubmissionId names, and one read of the run's published report chosen by report: summary, the default, gives a version's summary; versions lists the run's published versions newest first, each with its receiptId, publication time, verdict, reviewed commit and parent version, paged by cursor and limit; section gives a version's text from offset. summary and section read the current version unless receiptId names an older one. launchSubmissionId reads what became of a start_review call."
             }
             Self::GetFindings => {
-                "Reads the findings of one published report version of a review named in target: the lead agent's run, or the run of the session sessionKey names, at its current version or the older one receiptId names. state picks open findings, the ones the version shows, retired findings, the ones the version closed with an outcome such as fixed, or all, the default; kind picks functional or quality findings. Returns the version and its findings in ID order, each with its title, severity, blocking, kind, state, outcome, locations, issue, consequence, evidence, proposed comment and the GitLab note that comment replies to. Follow nextCursor with the same arguments for the rest. Only published versions are read: for a run with none, report is null and findings is empty."
+                "Reads the findings of one published report version of a review named in target: the lead agent's run, or the run of the session sessionKey names, at its current version or the older one receiptId names. state picks open findings, the ones the version shows, retired findings, the ones the version closed with an outcome such as fixed, or all, the default; kind picks functional or quality findings. Returns the version and its findings in ID order, each with its title, severity, blocking, kind, state, outcome, locations, issue, consequence, evidence, proposed comment and the {git_hosting} note that comment replies to. Follow nextCursor with the same arguments for the rest. Only published versions are read: for a run with none, report is null and findings is empty."
             }
             Self::ReadAgentTranscript => {
                 "Reads a reviewing agent's transcript a bounded page at a time, the lead's or the one sessionKey names. read.kind page reads entries from a cursor, direction or aroundId; search finds the entries whose text contains query, oldest first or, with direction older, newest first, and returns each match's entryId with the text around it, which a page read with that entry as aroundId shows in place; content reads one long entry by the ref a page returned. Follow the returned continuation for more."
@@ -166,56 +246,12 @@ impl Tool {
                 "Starts a review of target with the provider the user chose, only when the user asked for it. invocation, context, model and effort choose how the agent starts. submissionId is a new random UUID, reused only to retry this same call. Returns the new run and its dashboard link, or the saved attempt while it is still starting. When other launches fill every slot, its launch is still starting near the call's time limit, or a repeat finds it already starting, it returns with a status saying so and the launch goes on by itself; check it with get_review and launchSubmissionId."
             }
             Self::AnswerAgentQuestion => {
-                "Answers a question that a reviewing agent asked through its host's own question prompt: give that prompt's requestId and one answer per question. submissionId is a new random UUID, reused only to retry this same call. Only a Codex agent's prompt can be answered here; a Claude agent's question is answered in its terminal or in ReviewQ. A review paused with wait_for_user is not answered with this tool: send the agent a message with send_agent_message, or type the reply in its terminal."
+                "Answers a question that a reviewing agent asked through its host's own question prompt: give that prompt's requestId and one answer per question. submissionId is a new random UUID, reused only to retry this same call. Only a {answers_by_tool} agent's prompt can be answered here; a {answers_elsewhere} agent's question is answered in its terminal or in ReviewQ. A review paused with wait_for_user is not answered with this tool: send the agent a message with send_agent_message, or type the reply in its terminal."
             }
             Self::SetThreadFollowups => {
-                "Sets which GitLab discussions of a review ReviewQ follows up on for its lead agent, or pauses, resumes or runs those follow-ups now, only when the user asked for it. configure takes the threads to follow and their state; give the expectedGeneration you last read. submissionId is a new random UUID, reused only to retry this same call. A follow-up check reassesses the threads privately and posts nothing."
+                "Sets which {git_hosting} discussions of a review ReviewQ follows up on for its lead agent, or pauses, resumes or runs those follow-ups now, only when the user asked for it. configure takes the threads to follow and their state; give the expectedGeneration you last read. submissionId is a new random UUID, reused only to retry this same call. A follow-up check reassesses the threads privately and posts nothing."
             }
         }
-    }
-
-    /// The tool's input schema, the one every host registers and the validator checks, or
-    /// `None` for the action tool, whose schema the Claude plugin writes itself.
-    pub fn input_schema(self) -> Option<&'static Map<String, Value>> {
-        let index = TOOLS.iter().position(|tool| *tool == self)?;
-        INPUT_SCHEMAS[index].as_ref()
-    }
-
-    /// The deadline of a call of this tool and what the model reads when it passes.
-    pub fn deadline(self) -> deadlines::ToolDeadline {
-        deadlines::tool_deadline(self)
-    }
-
-    /// The tool a host registered as `name`.
-    pub fn from_name(name: &str) -> Option<Self> {
-        name.parse().ok()
-    }
-
-    /// The tool's input schema in the draft `settings` name, as the call's input is read, or
-    /// `None` for the action tool. The Claude plugin's draft 7 fallback is checked against it.
-    pub fn input_schema_in(self, settings: SchemaSettings) -> Option<Map<String, Value>> {
-        let mut schema = match self {
-            Self::SaveFinding => root::<reviewing::SaveFinding>(settings),
-            Self::SetFindingOutcome => root::<reviewing::SetFindingOutcome>(settings),
-            Self::SaveSection => root::<reviewing::SaveSection>(settings),
-            Self::ReadDraft => root::<reviewing::ReadDraft>(settings),
-            Self::SubmitReview => root::<reviewing::SubmitReview>(settings),
-            Self::WaitForUser => root::<reviewing::WaitForUser>(settings),
-            Self::TrackPosting => return None,
-            Self::SearchReviews => root::<managing::SearchReviews>(settings),
-            Self::GetReview => root::<managing::GetReview>(settings),
-            Self::GetFindings => root::<managing::GetFindings>(settings),
-            Self::ReadAgentTranscript => root::<managing::ReadAgentTranscript>(settings),
-            Self::SendAgentMessage => root::<managing::SendAgentMessage>(settings),
-            Self::StartReview => root::<managing::StartReview>(settings),
-            Self::AnswerAgentQuestion => root::<managing::AnswerAgentQuestion>(settings),
-            Self::SetThreadFollowups => root::<managing::SetThreadFollowups>(settings),
-        };
-        if matches!(self.group(), ToolGroup::Reviewing) {
-            adapt_strings(&mut schema);
-            schema = sorted(schema);
-        }
-        schema.as_object().cloned()
     }
 }
 
@@ -230,6 +266,67 @@ pub enum ToolGroup {
     Managing,
 }
 
+/// The provider names the tool texts give, and how an agent writes a note ID of the Git
+/// hosting provider. Core builds it once from the installed providers, and every text an agent
+/// reads from a tool takes it from there. Several providers of one kind are named together,
+/// joined with " or ".
+#[derive(Clone, Debug)]
+pub struct ToolNames {
+    /// The Git hosting provider, as in "posts nothing to GitLab".
+    pub git_hosting: String,
+    /// The issue tracker, as in "or change Jira".
+    pub issue_tracker: String,
+    /// The agents whose questions ReviewQ answers with a tool call.
+    pub answers_by_tool: String,
+    /// The agents whose questions are answered where they were asked.
+    pub answers_elsewhere: String,
+    /// The Git hosting provider's note ID form.
+    pub note_id: IdForm,
+}
+
+impl ToolNames {
+    /// `template` with each token in it replaced by its name. Only the exact tokens are
+    /// replaced: any other brace, such as a JSON example's, stays.
+    pub fn fill(&self, template: &str) -> String {
+        let mut text = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(start) = rest.find('{') {
+            text.push_str(&rest[..start]);
+            rest = &rest[start..];
+            match TOKENS.iter().position(|token| rest.starts_with(token)) {
+                Some(index) => {
+                    text.push_str(self.value(index));
+                    rest = &rest[TOKENS[index].len()..];
+                }
+                None => {
+                    text.push('{');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        text.push_str(rest);
+        text
+    }
+
+    /// The pattern of `save_finding`'s `replyToNote`: a note ID, or an empty string, which
+    /// removes it.
+    pub(crate) fn reply_to_note_pattern(&self) -> String {
+        format!("^({})?$", self.note_id.pattern)
+    }
+
+    /// The name the token `TOKENS[index]` stands for.
+    fn value(&self, index: usize) -> &str {
+        match index {
+            0 => &self.git_hosting,
+            1 => &self.issue_tracker,
+            2 => &self.answers_by_tool,
+            3 => &self.answers_elsewhere,
+            4 => self.note_id.example,
+            _ => self.note_id.hint,
+        }
+    }
+}
+
 /// One self-contained schema of `T` as it is read, which a host registers as a tool's input
 /// schema as is.
 fn root<T: JsonSchema>(settings: SchemaSettings) -> Value {
@@ -238,6 +335,24 @@ fn root<T: JsonSchema>(settings: SchemaSettings) -> Value {
         .into_generator()
         .into_root_schema_for::<T>()
         .to_value()
+}
+
+/// Fills the provider names into every description of `schema`.
+fn fill_descriptions(schema: &mut Value, names: &ToolNames) {
+    match schema {
+        Value::Object(object) => {
+            if let Some(Value::String(description)) = object.get_mut("description") {
+                *description = names.fill(description);
+            }
+            object
+                .values_mut()
+                .for_each(|value| fill_descriptions(value, names));
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|value| fill_descriptions(value, names)),
+        _ => (),
+    }
 }
 
 /// Native tool inputs arrive as UTF-8, so UTF-16 surrogates cannot reach these patterns, and
@@ -288,7 +403,8 @@ fn sorted(value: Value) -> Value {
     }
 }
 
-/// `save_finding`'s `replyToNote`: a note ID, or an empty string to remove it.
+/// `save_finding`'s `replyToNote`: a note ID, or an empty string to remove it. Its pattern
+/// comes from the Git hosting provider's note ID form (`ToolNames::reply_to_note_pattern`).
 pub(crate) fn reply_to_note_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string", "pattern": REPLY_TO_NOTE_PATTERN })
+    schemars::json_schema!({ "type": "string" })
 }

@@ -196,7 +196,9 @@ pub(super) async fn followups(
             let command = match other {
                 FollowupAction::Pause => MonitorCommand::Pause,
                 FollowupAction::Resume => MonitorCommand::Resume,
-                FollowupAction::ReviewNow if services.sends_allowed => MonitorCommand::ReviewNow,
+                FollowupAction::ReviewNow if services.core.sends_allowed() => {
+                    MonitorCommand::ReviewNow
+                }
                 _ => return Err(Error::Forbidden),
             };
             (command, explicit)
@@ -229,7 +231,7 @@ pub(super) async fn send(
     args: SendAgentMessage,
 ) -> Result<Value> {
     let core = services.core;
-    if !services.sends_allowed {
+    if !services.core.sends_allowed() {
         return Err(Error::Forbidden);
     }
     let (review, target_session) = match resolve(core, &actor, &args.target).await? {
@@ -559,6 +561,6 @@ fn unsaved_output(services: Services<'_>, review: &ReviewId, unsaved: Unsaved) -
         "session": null,
         "dashboard": dashboard(services, review, None),
         "receipt": null,
-        "status": unsaved_status(unsaved),
+        "status": unsaved_status(services.names, unsaved),
     })
 }

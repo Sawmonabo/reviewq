@@ -5,7 +5,6 @@
 use std::borrow::Cow;
 
 use reviewq_core::Error;
-use reviewq_core::reports::reminder::standing_rule;
 use reviewq_core::sessions::identity::LeadTarget;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::reply::{self, Success};
@@ -40,13 +39,14 @@ pub struct Linked {
 }
 
 impl Linked {
-    /// The reply to linking `lead`, with the rule and, when anything, `hooks_notice`.
-    pub fn new(lead: &LeadTarget, hooks_notice: Option<HooksNotice>) -> Self {
+    /// The reply to linking `lead`, with the standing `rule` and, when anything,
+    /// `hooks_notice`.
+    pub fn new(lead: &LeadTarget, rule: &str, hooks_notice: Option<HooksNotice>) -> Self {
         Self {
             review_id: lead.review_id().clone(),
             run_id: lead.run_id().clone(),
             lead_session_key: lead.session_key().clone(),
-            rule: Some(Cow::Borrowed(standing_rule())),
+            rule: Some(Cow::Owned(rule.to_owned())),
             hooks_notice,
         }
     }

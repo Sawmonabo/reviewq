@@ -8,13 +8,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ids::{FINDING_ID_PATTERN, GIT_SHA_PATTERN};
-use crate::tools::REPLY_TO_NOTE_PATTERN;
+use crate::tools::ToolNames;
 
 /// Field errors one reply lists before a single summary of the rest, which keeps a refusal
 /// short enough to read and far below the tool result limit.
 pub const MAX_FIELD_ERRORS: usize = 50;
 /// Longest unexpected field name an error repeats. Every schema field name is shorter.
 const MAX_ECHOED_NAME_BYTES: usize = 64;
+/// What a `replyToNote` its pattern refuses is answered with, with tokens for the Git hosting
+/// provider's name and its note ID hint.
+const REPLY_TO_NOTE_HINT: &str =
+    "Use the {git_hosting} note ID {note_id_hint}, or an empty string to remove it.";
 
 /// One refused field: its JSON Pointer and what to change.
 #[derive(
@@ -34,15 +38,33 @@ impl FieldError {
     }
 }
 
+/// `replyToNote`'s pattern and what a value it refuses is answered with, made once from the
+/// provider names.
+pub(crate) struct NoteHint {
+    pattern: String,
+    message: String,
+}
+
+impl NoteHint {
+    pub(crate) fn new(names: &ToolNames) -> Self {
+        Self {
+            pattern: names.reply_to_note_pattern(),
+            message: names.fill(REPLY_TO_NOTE_HINT),
+        }
+    }
+}
+
 /// Adds one error per field that `validator` refuses in `input`. A `oneOf` or `anyOf` failure
-/// reports the branch closest to the input's shape.
+/// reports the branch closest to the input's shape. A refused `replyToNote` is answered with
+/// `note`'s words.
 pub(crate) fn collect_schema_errors(
     validator: &Validator,
+    note: &NoteHint,
     input: &Value,
     errors: &mut BTreeSet<FieldError>,
 ) {
     for error in validator.iter_errors(input) {
-        collect(&error, errors);
+        collect(&error, note, errors);
     }
 }
 
@@ -66,7 +88,7 @@ fn hidden_errors(hidden: usize) -> String {
     }
 }
 
-fn collect(error: &ValidationError<'_>, errors: &mut BTreeSet<FieldError>) {
+fn collect(error: &ValidationError<'_>, note: &NoteHint, errors: &mut BTreeSet<FieldError>) {
     use ValidationErrorKind as Kind;
     let path = error.instance_path().to_string();
     match error.kind() {
@@ -96,7 +118,7 @@ fn collect(error: &ValidationError<'_>, errors: &mut BTreeSet<FieldError>) {
                 (shape_mismatch, branch.len())
             }) {
                 for error in branch {
-                    collect(error, errors);
+                    collect(error, note, errors);
                 }
             }
         }
@@ -113,19 +135,17 @@ fn collect(error: &ValidationError<'_>, errors: &mut BTreeSet<FieldError>) {
         }
         Kind::Maximum { limit } => record(errors, path, format!("Use at most {limit}.")),
         Kind::Minimum { limit } => record(errors, path, format!("Use at least {limit}.")),
-        Kind::Pattern { pattern } => record(errors, path, pattern_message(pattern)),
+        Kind::Pattern { pattern } => record(errors, path, pattern_message(pattern, note)),
         Kind::Type { .. } => record(errors, path, "Value has the wrong JSON type."),
         _ => record(errors, path, "Value does not match the tool schema."),
     }
 }
 
-fn pattern_message(pattern: &str) -> &'static str {
+fn pattern_message<'a>(pattern: &str, note: &'a NoteHint) -> &'a str {
     match pattern {
         FINDING_ID_PATTERN => "Use a finding ID such as F-01.",
         GIT_SHA_PATTERN => "Use the full 40- or 64-character SHA of a commit.",
-        REPLY_TO_NOTE_PATTERN => {
-            "Use the GitLab note ID in digits only, such as 123456, or an empty string to remove it."
-        }
+        _ if pattern == note.pattern => &note.message,
         _ => "Value does not match the required format.",
     }
 }

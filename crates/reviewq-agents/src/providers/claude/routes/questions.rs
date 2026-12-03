@@ -69,7 +69,7 @@ enum Outcome {
 /// the answers; `null` when the service stops first.
 pub(super) async fn watch(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
     let command: Watch = request.decode()?;
-    if !routes.sends_allowed {
+    if !routes.core.sends_allowed() {
         return Err(Error::Unavailable);
     }
     let address = command.address.checked()?;

@@ -32,6 +32,7 @@ pub(super) async fn reviewing(
     routes.proof.require(&request.headers, &session).await?;
     let result = reviewing::call(
         &routes.core,
+        &routes.dispatcher.prepared()?.validators,
         HostProvider::Claude,
         caller,
         tool,
@@ -45,6 +46,7 @@ pub(super) async fn reviewing(
 /// review, since the tools reach every configured project. Replies with the tool's result as
 /// `data`, as the reviewing routes reply, or the common error reply. The call waits for its
 /// turn and runs within its deadline as an MCP call does, and its result has the same bound.
+/// The result's text is the one the tool measured, written as it is.
 pub(super) async fn managing(
     routes: &ClaudeRoutes,
     request: RouteRequest,
@@ -54,11 +56,10 @@ pub(super) async fn managing(
         .filter(|tool| tool.group() == ToolGroup::Managing)
         .ok_or(Error::InvalidRequest)?;
     // The deadline runs from the request's arrival, before its body was read.
-    let result = routes
+    routes
         .dispatcher
         .manage(Actor::agent(), tool, call.input, request.arrived)
-        .await?;
-    reply(&result)
+        .await
 }
 
 /// The read-back text for a host's hook after compaction, which is empty when `session` is

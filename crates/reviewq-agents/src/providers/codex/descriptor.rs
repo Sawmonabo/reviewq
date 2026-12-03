@@ -8,7 +8,6 @@ use reviewq_core::providers::agents::descriptor::{
     AgentDescriptor, AgentHome, AgentMark, AgentTexts, Preselect,
 };
 use reviewq_core::reports::refusals::CODEX_NOT_LINKED;
-use reviewq_protocol::tools::managing::UNKNOWN_TOOL_CODEX;
 
 pub const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "codex",
@@ -33,7 +32,7 @@ pub const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     texts: AgentTexts {
         unusable: "Codex answered with an error or a reply ReviewQ cannot read. Check that Codex and ReviewQ are up to date.",
         install_unavailable: "Codex unavailable. Set codexCommand in runtime.json and retry install to enable its skill.",
-        outdated_tool_reply: UNKNOWN_TOOL_CODEX,
+        outdated_tool_reply: "This ReviewQ tool is not available; ask the user to restart this Codex session to load the current ReviewQ tools.",
         not_linked: CODEX_NOT_LINKED,
     },
     capabilities: AgentCapabilities {

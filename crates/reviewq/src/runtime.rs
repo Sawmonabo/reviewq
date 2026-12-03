@@ -266,15 +266,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         .map(Arc::new);
     // One dispatcher for every agent tool call: `/mcp` and Claude Code's managing route share
     // its places.
-    let dispatcher = Arc::new(Dispatcher::new(
-        Core::clone(&store),
-        sends_allowed,
-        endpoint.browser(),
-    ));
+    let dispatcher = Arc::new(Dispatcher::new(Core::clone(&store), endpoint.browser()));
     let claude_routes = claude::routes::RouteServices {
         core: Core::clone(&store),
         dispatcher: dispatcher.clone(),
-        sends_allowed,
         shutdown: wait.clone(),
     };
     // The registry holds every listed agent, in the list's order, and the same objects as the
@@ -316,6 +311,10 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
         issue_trackers,
         transcript_format,
     )?)?;
+    // The provider names every text an agent reads from a tool gives, built once and held by
+    // core; the dispatcher makes the validators and the MCP tool list from them.
+    store.install_tool_names(store.providers()?.tool_names()?)?;
+    dispatcher.prepare(store.tool_names()?)?;
     // One send loop for each agent ReviewQ sends to itself, while sends are allowed and the
     // agent has its program.
     let senders = store

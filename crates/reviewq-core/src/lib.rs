@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
 
+use reviewq_protocol::tools::ToolNames;
 use reviewq_protocol::tools::deadlines::LONG;
 use reviewq_store::events::{Subscription, Topic};
 use reviewq_store::{Schema, StoppedStore, Store, StoreIdentity};
@@ -65,6 +66,7 @@ impl Core {
         Ok(Self(Arc::new_cyclic(|inner| Inner {
             store,
             providers: OnceLock::new(),
+            tool_names: OnceLock::new(),
             cursor_key: options.cursor_key,
             sends_allowed: options.sends_allowed,
             sessions,
@@ -101,6 +103,15 @@ impl Core {
             .map_err(|_| Error::Internal)
     }
 
+    /// Holds the provider names every text an agent reads from a tool gives, which
+    /// `Registries::tool_names` builds once from the installed providers, and writes the
+    /// reports' rules with them. Called once at start-up, after `install_providers`; a second
+    /// call is `Internal`.
+    pub fn install_tool_names(&self, names: ToolNames) -> Result<(), Error> {
+        self.0.reports.install_rules(&names)?;
+        self.0.tool_names.set(names).map_err(|_| Error::Internal)
+    }
+
     pub fn store(&self) -> &Store {
         &self.0.store
     }
@@ -108,6 +119,11 @@ impl Core {
     /// The built providers; `Unavailable` before start-up installed them.
     pub fn providers(&self) -> Result<&providers::Registries, Error> {
         self.0.providers.get().ok_or(Error::Unavailable)
+    }
+
+    /// The provider names the tool texts give; `Unavailable` before start-up installed them.
+    pub fn tool_names(&self) -> Result<&ToolNames, Error> {
+        self.0.tool_names.get().ok_or(Error::Unavailable)
     }
 
     /// Whether this service may send to agents and post: not in a validation run, and only
@@ -141,6 +157,8 @@ struct Inner {
     store: Store,
     /// The agent, Git hosting and issue tracker registries, set once at start-up.
     providers: OnceLock<providers::Registries>,
+    /// The provider names the tool texts give, built once from the registries at start-up.
+    tool_names: OnceLock<ToolNames>,
     /// Seals page cursors.
     cursor_key: [u8; 32],
     /// Whether this service may send to agents and post.

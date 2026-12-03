@@ -1,7 +1,8 @@
 //! The eight managing tools: the one switch the MCP server and the Claude bridge's management
-//! route run, and the tools' own shaping: list and page sizes, what the tools read and call, the
-//! run a call reads, the dashboard address, the reply to an ambiguous target and what an agent
-//! reads of a launch with no saved attempt.
+//! route run, which answers with the result's JSON text, encoded and measured once, and the
+//! tools' own shaping: list and page sizes, what the tools read and call, the run a call reads,
+//! the dashboard address, the reply to an ambiguous target and what an agent reads of a launch
+//! with no saved attempt.
 
 use std::net::SocketAddr;
 
@@ -12,10 +13,13 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::timestamp::Timestamp;
-use reviewq_protocol::tools::Tool;
+use reviewq_protocol::tools::{Tool, ToolNames};
+use serde::Serialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
+use crate::mcp::server::fits;
 use crate::providers::AGENT_PROVIDERS;
 use crate::tools::{arguments, tool_error_text};
 
@@ -38,31 +42,34 @@ const LIST_SIZE: u16 = 25;
 /// The most findings or versions one page may ask for.
 const MAX_PAGE: u16 = 25;
 
-/// What the managing tools read and call: core, and the parts the service holds beside core
-/// until core holds them.
+/// What the managing tools read and call: core, the provider names their texts give, and the
+/// browser's address, which the service holds beside core.
 #[derive(Clone, Copy)]
 pub(crate) struct Services<'a> {
     pub(crate) core: &'a Core,
-    /// Whether this service may send to an agent: a message, an answer or a follow-up review.
-    pub(crate) sends_allowed: bool,
+    pub(crate) names: &'a ToolNames,
     /// The browser's address, which every dashboard link names.
     pub(crate) browser: SocketAddr,
 }
 
-/// Runs one managing call for `actor`, cut off unanswered at `until`, and returns its result.
+/// Runs one managing call for `actor`, cut off unanswered at `until`, and returns its result's
+/// JSON text, which fits a tool result. A paged result was measured as its page was fitted, and
+/// every other result is measured here.
+///
 /// Fails with `InvalidRequest` for a tool that is not a managing tool or an input the tool
-/// cannot read, and otherwise as the tool does.
+/// cannot read, with `PayloadTooLarge` for a result above `MAX_MANAGEMENT_RESULT_BYTES`, and
+/// otherwise as the tool does.
 pub(crate) async fn call(
     services: Services<'_>,
     actor: Actor,
     tool: Tool,
     input: Map<String, Value>,
     until: Instant,
-) -> Result<Value, Error> {
-    match tool {
-        Tool::SearchReviews => reviews::list(services, actor, arguments(input)?).await,
-        Tool::GetReview => reviews::get(services, actor, arguments(input)?).await,
-        Tool::GetFindings => reviews::findings(services, actor, arguments(input)?).await,
+) -> Result<Box<RawValue>, Error> {
+    let result = match tool {
+        Tool::SearchReviews => return reviews::list(services, actor, arguments(input)?).await,
+        Tool::GetReview => return reviews::get(services, actor, arguments(input)?).await,
+        Tool::GetFindings => return reviews::findings(services, actor, arguments(input)?).await,
         Tool::ReadAgentTranscript => agents::transcript(services, actor, arguments(input)?).await,
         Tool::SendAgentMessage => agents::send(services, actor, arguments(input)?).await,
         Tool::StartReview => agents::start(services, actor, arguments(input)?, until).await,
@@ -75,6 +82,23 @@ pub(crate) async fn call(
         | Tool::SubmitReview
         | Tool::WaitForUser
         | Tool::TrackPosting => Err(Error::InvalidRequest),
+    };
+    measured(&result?)
+}
+
+/// `value` as JSON text, encoded once. A `String` becomes the text without being copied,
+/// though the allocation is shrunk to its length.
+fn encoded(value: &impl Serialize) -> Result<Box<RawValue>, Error> {
+    serde_json::value::to_raw_value(value).map_err(|_| Error::Internal)
+}
+
+/// `value`'s JSON text, when it fits a tool result; otherwise `PayloadTooLarge`.
+fn measured(value: &impl Serialize) -> Result<Box<RawValue>, Error> {
+    let text = encoded(value)?;
+    if fits(&text)? {
+        Ok(text)
+    } else {
+        Err(Error::PayloadTooLarge)
     }
 }
 
@@ -170,10 +194,10 @@ async fn selection(
         .map(|lead| (lead.run_id().clone(), lead.session_key().clone())))
 }
 
-/// What an agent reads of a launch with no saved attempt.
-fn unsaved_status(unsaved: Unsaved) -> String {
+/// What an agent reads of a launch with no saved attempt, with the provider names of `names`.
+fn unsaved_status(names: &ToolNames, unsaved: Unsaved) -> String {
     match unsaved {
-        Unsaved::Queued(_, cause) => queued_status(cause),
+        Unsaved::Queued(_, cause) => queued_status(names, cause),
         Unsaved::Starting(_) => LAUNCH_STARTING.to_owned(),
         Unsaved::Refused(error) => format!(
             "Not started, and nothing was saved. {}",
@@ -210,11 +234,11 @@ fn page_limit(limit: Option<u16>, default: u16) -> Result<u16, Error> {
 }
 
 /// What an agent reads of a launch in line: what it waits for, as far as ReviewQ knows.
-fn queued_status(cause: Option<WaitCause>) -> String {
+fn queued_status(names: &ToolNames, cause: Option<WaitCause>) -> String {
     let waits = match cause {
         None => "Queued for a free slot; ReviewQ starts it by itself when one frees.".to_owned(),
         Some(WaitCause::Host(provider)) => busy(agent_name(provider)),
-        Some(WaitCause::GitLab) => busy("GitLab"),
+        Some(WaitCause::GitLab) => busy(&names.git_hosting),
         Some(WaitCause::ReviewQ) => {
             "Queued: ReviewQ was busy, so it waits and tries again by itself.".to_owned()
         }

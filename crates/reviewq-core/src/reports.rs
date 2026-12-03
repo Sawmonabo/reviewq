@@ -5,8 +5,9 @@
 //! Markdown rules (`field_checks`), the per-run limits, caller binding, revisions, duplicates
 //! and replay. Composing happens outside every transaction.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use reviewq_protocol::tools::ToolNames;
 use reviewq_store::{Cache, CacheSpec, Schema};
 
 pub use closing::submit_review;
@@ -49,6 +50,7 @@ pub use versions::{HistoryPosition, ReportHistoryRows};
 
 use crate::{Core, Error};
 use display_index::Builds;
+use reminder::Rules;
 
 mod artifacts;
 mod closing;
@@ -104,6 +106,14 @@ pub struct Reports<'a> {
     pub(crate) core: &'a Core,
 }
 
+impl<'a> Reports<'a> {
+    /// The standing rule and the private-work sentence; `Unavailable` before start-up gave
+    /// core the provider names.
+    pub fn rules(&self) -> Result<&'a Arc<Rules>, Error> {
+        self.core.0.reports.rules.get().ok_or(Error::Unavailable)
+    }
+}
+
 impl Core {
     pub fn reports(&self) -> Reports<'_> {
         Reports { core: self }
@@ -132,16 +142,25 @@ impl PageLimit {
 }
 
 /// Kept for the life of `Core`: the display index's two build slots, which hold its one
-/// side database.
+/// side database, and the rules written with the provider names.
 pub(crate) struct State {
     builds: Arc<Builds>,
+    rules: OnceLock<Arc<Rules>>,
 }
 
 impl State {
     pub(crate) fn new(cache: Cache) -> Self {
         Self {
             builds: Arc::new(Builds::new(cache)),
+            rules: OnceLock::new(),
         }
+    }
+
+    /// Writes the rules with `names`, once; a second call is `Internal`.
+    pub(crate) fn install_rules(&self, names: &ToolNames) -> Result<(), Error> {
+        self.rules
+            .set(Arc::new(Rules::new(names)))
+            .map_err(|_| Error::Internal)
     }
 }
 

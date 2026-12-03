@@ -21,7 +21,7 @@ pub(super) async fn send(
     ApiBytes(bytes): ApiBytes,
 ) -> Result<(StatusCode, Json<DeliveryReceiptResponse>), ApiError> {
     let actor = entry.auth.browser_actor(&headers, true)?;
-    if !entry.sends_allowed {
+    if !entry.core.sends_allowed() {
         return Err(Error::Forbidden.into());
     }
     let input: SendMessageRequest =

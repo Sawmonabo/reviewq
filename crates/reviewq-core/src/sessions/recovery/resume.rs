@@ -12,7 +12,7 @@ use super::{IN_SCOPE, emit, preferences};
 use crate::followups::adopt_resumed_turn;
 use crate::providers::git_hosting::MrIdentity;
 use crate::providers::git_hosting::provider::ReviewListing;
-use crate::reports::reminder::{append_rule, private_work};
+use crate::reports::reminder::Rules;
 use crate::rows::parse;
 use crate::sessions::identity::LeadTarget;
 use crate::sessions::readiness::admit_automatic_message;
@@ -43,7 +43,11 @@ const READY: &str = "
                 (SELECT automatic FROM followup_preferences WHERE singleton=1),0)=1)
        )))";
 
-pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) -> Result<(), Error> {
+pub(super) fn reserve(
+    tx: &mut WriteTransaction<'_>,
+    input: PreparedRecovery,
+    rules: &Rules,
+) -> Result<(), Error> {
     let PreparedRecovery {
         candidate,
         authorization,
@@ -95,10 +99,10 @@ pub(super) fn reserve(tx: &mut WriteTransaction<'_>, input: PreparedRecovery) ->
     }
     let mut prompt = format!(
         "Resume the interrupted private ReviewQ review using the previously established scope. Continue the unfinished analysis. {} Close the review with {} once it is complete.",
-        private_work(),
+        rules.private_work(),
         Tool::SubmitReview.as_str(),
     );
-    append_rule(&mut prompt);
+    rules.append(&mut prompt);
     let submission: SubmissionId = parse(&Uuid::new_v4().to_string())?;
     db.execute(
         "UPDATE recovery_episodes SET state='queued',revision=revision+1,reason=NULL,due_at_ms=NULL,

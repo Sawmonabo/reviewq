@@ -89,8 +89,8 @@ pub struct IdForm {
     pub description: &'static str,
 }
 
-/// One to `MAX_NOTE_ID_DIGITS` ASCII digits without a leading zero, the strings
-/// `REPLY_TO_NOTE_PATTERN` accepts apart from the empty one.
+/// One to `MAX_NOTE_ID_DIGITS` ASCII digits without a leading zero, the note IDs the Git
+/// host's `IdForm::pattern` accepts.
 pub(crate) fn valid_note_id(value: &str) -> bool {
     (1..=MAX_NOTE_ID_DIGITS).contains(&value.len())
         && !value.starts_with('0')

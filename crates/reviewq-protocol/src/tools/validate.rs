@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::sync::LazyLock;
 
 use jsonschema::{Keyword, ValidationError, Validator, paths::Location};
 use serde::Deserialize;
@@ -13,9 +12,9 @@ use super::reviewing::{
     MAX_DETAILS_BYTES, MAX_NOTE_BODY_BYTES, MAX_TITLE_CHARS, MAX_TOOL_INPUT_BYTES, ReadDraft,
     ReviewingInput, SaveFinding, SaveSection, SetFindingOutcome, SubmitReview, WaitForUser,
 };
-use super::{TOOLS, Tool, ToolGroup};
+use super::{TOOLS, Tool, ToolGroup, ToolNames};
 use crate::api::reports::{MAX_FINDING_TEXT_BYTES, NoteSection};
-use crate::tools::field_errors::{FieldError, collect_schema_errors};
+use crate::tools::field_errors::{FieldError, NoteHint, collect_schema_errors};
 
 /// The fields a finding saved without `id` must give.
 const NEW_FINDING_FIELDS: [&str; 7] = [
@@ -39,18 +38,44 @@ const FINDING_TEXT_LIMITS: [(&str, usize); 5] = [
     ("/details", MAX_DETAILS_BYTES),
 ];
 
-/// One compiled validator per reviewing tool, each compiled from the tool's input schema.
-static VALIDATORS: LazyLock<Vec<(Tool, Validator)>> = LazyLock::new(|| {
-    TOOLS
-        .into_iter()
-        .filter(|tool| tool.group() == ToolGroup::Reviewing)
-        .filter_map(|tool| {
-            let schema = Value::Object(tool.input_schema()?.clone());
-            let validator = compile(&schema).expect("the reviewing tool schemas compile");
-            Some((tool, validator))
-        })
-        .collect()
-});
+/// The one check of every reviewing tool's input: each tool's input schema compiled once, from
+/// the provider names it was made with, and what a refused note ID is answered with.
+pub struct Validators {
+    compiled: Vec<(Tool, Validator)>,
+    note: NoteHint,
+}
+
+impl Validators {
+    /// Compiles each reviewing tool's input schema with the provider names and note ID form of
+    /// `names`.
+    pub fn new(names: &ToolNames) -> Self {
+        let compiled = TOOLS
+            .into_iter()
+            .filter(|tool| tool.group() == ToolGroup::Reviewing)
+            .filter_map(|tool| {
+                let schema = Value::Object(tool.input_schema(names)?);
+                let validator = compile(&schema).expect("the reviewing tool schemas compile");
+                Some((tool, validator))
+            })
+            .collect();
+        Self {
+            compiled,
+            note: NoteHint::new(names),
+        }
+    }
+
+    /// Checks `input` for `tool` and returns it typed. A refusal lists every field that breaks
+    /// a rule, at its JSON Pointer within `input`, in field order and uncapped: the transport
+    /// caps the reply with `bounded_field_errors`. It reads no stored state, so a valid input
+    /// can still be refused later.
+    pub fn validate(&self, tool: Tool, input: &Value) -> Result<ReviewingInput, Vec<FieldError>> {
+        let Some((_, validator)) = self.compiled.iter().find(|(compiled, _)| *compiled == tool)
+        else {
+            return Err(vec![FieldError::new("", NOT_A_REVIEWING_TOOL)]);
+        };
+        check(tool, validator, &self.note, input)
+    }
+}
 
 /// The rules a flat schema cannot state: fields required or excluded by another field, text
 /// the reader cannot show, one-line and blank text, the title rule and the byte limits.
@@ -275,36 +300,6 @@ impl<'i> Keyword<'i> for MaxUtf8Bytes {
     }
 }
 
-/// Checks `input` for `tool` and returns it typed. A refusal lists every field that breaks a
-/// rule, at its JSON Pointer within `input`, in field order and uncapped: the transport caps
-/// the reply with `bounded_field_errors`. It reads no stored state, so a valid input can still
-/// be refused later.
-pub fn validate_reviewing_input(
-    tool: Tool,
-    input: &Value,
-) -> Result<ReviewingInput, Vec<FieldError>> {
-    let Some((_, validator)) = VALIDATORS.iter().find(|(compiled, _)| *compiled == tool) else {
-        return Err(vec![FieldError::new("", NOT_A_REVIEWING_TOOL)]);
-    };
-    check(tool, validator, input)
-}
-
-/// Checks `input` against a freshly generated `schema` for `tool`, so the schema exporter can
-/// prove its example before the schema is checked in.
-pub fn validate_against(
-    schema: &Value,
-    tool: Tool,
-    input: &Value,
-) -> Result<ReviewingInput, Vec<FieldError>> {
-    let validator = compile(schema).map_err(|error| {
-        vec![FieldError::new(
-            "",
-            format!("The schema does not compile: {error}"),
-        )]
-    })?;
-    check(tool, &validator, input)
-}
-
 /// The refusal of an input larger than `MAX_TOOL_INPUT_BYTES` as compact JSON. A host that
 /// cannot carry such an input as far as the validator refuses it with this same error.
 pub fn oversized_input() -> FieldError {
@@ -327,13 +322,14 @@ fn compile(schema: &Value) -> Result<Validator, ValidationError<'static>> {
 fn check(
     tool: Tool,
     validator: &Validator,
+    note: &NoteHint,
     input: &Value,
 ) -> Result<ReviewingInput, Vec<FieldError>> {
     if compact_length(input) > MAX_TOOL_INPUT_BYTES {
         return Err(vec![oversized_input()]);
     }
     let mut errors = BTreeSet::new();
-    collect_schema_errors(validator, input, &mut errors);
+    collect_schema_errors(validator, note, input, &mut errors);
     if let Some(object) = input.as_object() {
         let mut rules = Rules {
             input: object,

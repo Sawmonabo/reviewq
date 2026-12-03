@@ -1,6 +1,8 @@
 //! Recovery of a lead whose turn failed: episodes, the user's preferences, the failures an
 //! agent observes, and cancelling or completing an episode.
 
+use std::sync::Arc;
+
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::sessions::recovery::{
     CancelRecoveryResponse, Episode as WireEpisode, RecoveryPreferences,
@@ -157,8 +159,9 @@ impl RecoveryStore for Core {
 
     fn reserve_recovery(&self, input: PreparedRecovery) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
+            let rules = Arc::clone(self.reports().rules()?);
             self.store()
-                .write(move |tx| resume::reserve(tx, input))
+                .write(move |tx| resume::reserve(tx, input, &rules))
                 .await
         })
     }

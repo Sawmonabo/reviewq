@@ -76,7 +76,8 @@ impl CodexRoutes {
         }
         let linked = link_proven(&self.core, source.as_ref(), proof, command.target).await?;
         let notice = self.hooks_notice(&codex, thread).await;
-        reply(&Linked::new(&linked.value, notice))
+        let rules = self.core.reports().rules()?;
+        reply(&Linked::new(&linked.value, rules.standing_rule(), notice))
     }
 
     /// The registered lead of the conversation the body names, after Codex proves it.

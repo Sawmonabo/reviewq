@@ -3,6 +3,8 @@
 //! time it tries, and a failure there names the step's part, which a launch that waits it out
 //! tells as its cause.
 
+use std::sync::Arc;
+
 use reviewq_protocol::api::launch as dto;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::api::sessions::HostProviderDto;
@@ -18,7 +20,7 @@ use crate::error::ProblemKind;
 use crate::events::Snapshot;
 use crate::providers::agents::provider::{AgentLauncher, Model, SkillOption};
 use crate::providers::git_hosting::reviews::{ConfiguredProject, ReviewSource};
-use crate::reports::reminder::append_rule;
+use crate::reports::reminder::Rules;
 use crate::sessions::identity::HostProvider;
 use crate::settings::NativeSkill;
 use crate::settings::workspace::CheckoutBinding;
@@ -67,6 +69,8 @@ pub struct LaunchInput {
     pub effort: Option<String>,
     pub invocation: Invocation,
     pub context: Option<String>,
+    /// ReviewQ's rule for filing, which ends the prompt.
+    pub rules: Arc<Rules>,
 }
 
 impl LaunchInput {
@@ -94,7 +98,7 @@ impl LaunchInput {
             self.source.identity.iid(),
             self.source.head_sha,
         ));
-        append_rule(&mut text);
+        self.rules.append(&mut text);
         text
     }
 }
@@ -109,6 +113,7 @@ pub struct LaunchPreparation {
     pub default_skill: Option<NativeSkill>,
     pub models: Vec<Model>,
     pub skills: Vec<SkillOption>,
+    pub rules: Arc<Rules>,
 }
 
 impl LaunchPreparation {
@@ -158,6 +163,7 @@ impl LaunchPreparation {
             effort: selection.effort,
             invocation,
             context: selection.context,
+            rules: self.rules,
         })
     }
 }
@@ -280,6 +286,7 @@ impl Preparer {
             HostProvider::Codex => repository.default_skills.codex.clone(),
             HostProvider::Claude => repository.default_skills.claude.clone(),
         };
+        let rules = Arc::clone(self.core.reports().rules().on(WaitCause::ReviewQ)?);
         Ok(Snapshot {
             cursor: current.cursor,
             value: LaunchPreparation {
@@ -292,6 +299,7 @@ impl Preparer {
                 default_skill,
                 models,
                 skills,
+                rules,
             },
         })
     }

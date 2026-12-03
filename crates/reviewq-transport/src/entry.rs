@@ -68,7 +68,6 @@ pub(super) struct Entry {
     browser_desktop: Option<BrowserDesktop>,
     system: Option<Arc<dyn SystemControl>>,
     stopped_page: std::path::PathBuf,
-    sends_allowed: bool,
     commits: watch::Receiver<u64>,
     shutdown: watch::Receiver<bool>,
     startup: watch::Receiver<StartupState>,
@@ -132,7 +131,6 @@ pub struct ServiceRuntime<'a> {
 pub fn router(store: Arc<dyn Store>, runtime: ServiceRuntime<'_>) -> Result<Router, Error> {
     let entry = Arc::new(Entry {
         store,
-        sends_allowed: runtime.core.sends_allowed(),
         core: runtime.core,
         refresh_wakeup: Notify::new(),
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),

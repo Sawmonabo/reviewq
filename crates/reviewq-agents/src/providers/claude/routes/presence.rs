@@ -104,7 +104,7 @@ pub(super) async fn heartbeat(
     observation.validate()?;
     let (report, steps) = observation.into_steps(lead.session_key());
     let recorded = routes.core.report(lead.clone(), report, steps).await?;
-    let offer = if routes.sends_allowed {
+    let offer = if routes.core.sends_allowed() {
         routes
             .core
             .offer(lead, command.generation)

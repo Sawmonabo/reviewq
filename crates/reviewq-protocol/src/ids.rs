@@ -204,8 +204,9 @@ text_id!(
     opaque_id,
     "opaque_schema"
 );
+// The doc's token is the Git hosting provider's name, which a tool schema fills in.
 text_id!(
-    /// A GitLab discussion ID of a selected-thread batch.
+    /// A {git_hosting} discussion ID of a selected-thread batch.
     DiscussionId,
     |value: &str| bounded_line(value, MAX_DISCUSSION_ID_BYTES),
     "discussion_id_schema"

@@ -106,6 +106,43 @@ impl Registries {
     pub fn provider_lists(&self) -> &ProviderLists {
         &self.lists
     }
+
+    /// The provider names the texts an agent reads from a tool give, each kind by its short
+    /// names, and the Git hosting provider's note ID form. The agents are named by how their
+    /// questions are answered. `Internal` unless exactly one Git hosting provider is installed,
+    /// since the tools read one note ID form.
+    pub fn tool_names(&self) -> Result<reviewq_protocol::tools::ToolNames> {
+        use crate::providers::agents::capabilities::QuestionAnswers;
+        let mut hosts = self
+            .git_hosting
+            .iter()
+            .map(|provider| provider.descriptor());
+        let (Some(host), None) = (hosts.next(), hosts.next()) else {
+            return Err(Error::Internal);
+        };
+        let agents = |answers| {
+            let names: Vec<_> = self
+                .agents
+                .iter()
+                .map(|agent| agent.provider.descriptor())
+                .filter(|agent| agent.capabilities.question_answers == answers)
+                .map(|agent| agent.short_name)
+                .collect();
+            names.join(" or ")
+        };
+        let trackers: Vec<_> = self
+            .issue_trackers
+            .iter()
+            .map(|provider| provider.descriptor().short_name)
+            .collect();
+        Ok(reviewq_protocol::tools::ToolNames {
+            git_hosting: host.short_name.to_owned(),
+            issue_tracker: trackers.join(" or "),
+            answers_by_tool: agents(QuestionAnswers::Pending),
+            answers_elsewhere: agents(QuestionAnswers::Held),
+            note_id: host.note_id,
+        })
+    }
 }
 
 /// A provider's error sentences: one function that writes the sentence for each kind of

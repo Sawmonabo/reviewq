@@ -1,5 +1,5 @@
 //! The six reviewing tool inputs. Each is one flat object; its doc comments are the descriptions the
-//! model reads in the generated schema.
+//! model reads in the generated schema, with the provider names filled in for their tokens.
 
 use serde::{Deserialize, Serialize};
 
@@ -90,10 +90,10 @@ pub struct SaveFinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String", length(max = crate::api::reports::MAX_FINDING_TEXT_BYTES))]
     pub proposed_comment: Option<String>,
-    /// When the proposed comment answers an existing GitLab comment, that comment's note ID
-    /// on this merge request, such as `123456`; leave it out for a new comment. It needs a
-    /// proposed comment, saved before or in the same call, and removing the comment removes
-    /// it. An empty string removes it.
+    /// When the proposed comment answers an existing {git_hosting} comment, that comment's note
+    /// ID on this merge request, such as `{note_id_example}`; leave it out for a new comment.
+    /// It needs a proposed comment, saved before or in the same call, and removing the comment
+    /// removes it. An empty string removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "crate::tools::reply_to_note_schema")]
     pub reply_to_note: Option<String>,
@@ -119,7 +119,7 @@ pub struct SetFindingOutcome {
     /// One line saying what you checked.
     #[schemars(length(min = 1, max = crate::api::reports::MAX_REASON_CHARS))]
     pub reason: String,
-    /// The GitLab discussions this outcome answers.
+    /// The {git_hosting} discussions this outcome answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = MAX_DISCUSSION_IDS), extend("uniqueItems" = true))]
     pub discussion_ids: Vec<DiscussionId>,
@@ -217,7 +217,7 @@ pub struct WaitForUser {
     pub question: String,
 }
 
-/// One validated tool input, as `validate_reviewing_input` returns it.
+/// One validated tool input, as `Validators::validate` returns it.
 #[derive(Debug)]
 pub enum ReviewingInput {
     SaveFinding(SaveFinding),

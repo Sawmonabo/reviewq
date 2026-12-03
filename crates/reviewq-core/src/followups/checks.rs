@@ -23,7 +23,7 @@ use super::{
 use crate::Error;
 use crate::providers::git_hosting::provider::ReviewListing;
 use crate::queue;
-use crate::reports::reminder::{append_rule, private_work};
+use crate::reports::reminder::Rules;
 use crate::rows::{parse, stored, text};
 use crate::sessions::MessageBody;
 use crate::sessions::identity::LeadTarget;
@@ -158,7 +158,8 @@ impl Followups<'_> {
             }
         }
         for pending in store.read(move |db| due(db, DUE_BATCH)).await? {
-            match prepare(self.core, &pending, source).await {
+            let rules = self.core.reports().rules()?;
+            match prepare(self.core, &pending, source, rules).await {
                 Ok((checked_head, ready, prompt)) => {
                     let check = PreparedCheck {
                         pending,
@@ -328,6 +329,7 @@ async fn prepare(
     core: &Core,
     check: &PendingCheck,
     source: &dyn ReviewListing,
+    rules: &Rules,
 ) -> Result<(GitSha, ReadyWorkflow, MessageBody), HoldReason> {
     let source = source
         .workflow_snapshot(check.monitor.identity.clone())
@@ -381,7 +383,7 @@ async fn prepare(
         source.review.identity.iid(),
         source.review.head_sha,
         check.batch_id,
-        private_work(),
+        rules.private_work(),
         Tool::SubmitReview.as_str(),
     );
     if let Some(base) = &check.base {
@@ -411,7 +413,7 @@ async fn prepare(
             ));
         }
     }
-    append_rule(&mut prompt);
+    rules.append(&mut prompt);
     let prompt = MessageBody::new(&prompt).map_err(|_| HoldReason::PromptTooLarge)?;
     Ok((source.review.head_sha, ready, prompt))
 }

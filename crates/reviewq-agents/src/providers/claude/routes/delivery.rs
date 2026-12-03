@@ -193,7 +193,7 @@ enum Outcome {
 /// reference and its settings, when the lead may still take it.
 pub(super) async fn check(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
     let command: Check = request.decode()?;
-    if !routes.sends_allowed {
+    if !routes.core.sends_allowed() {
         return Err(Error::Unavailable);
     }
     let (lead, session) = routes.verified_context(command.context).await?;
@@ -218,7 +218,7 @@ pub(super) async fn check(routes: &ClaudeRoutes, request: RouteRequest) -> Resul
 /// that leads no review gets `{block:false}` and an empty text for those two.
 pub(super) async fn hook(routes: &ClaudeRoutes, request: RouteRequest) -> Result<Box<RawValue>> {
     let command: Hook = request.decode()?;
-    if !routes.sends_allowed && !command.sends_nothing() {
+    if !routes.core.sends_allowed() && !command.sends_nothing() {
         return Err(Error::Unavailable);
     }
     let headers = &request.headers;

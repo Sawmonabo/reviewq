@@ -9,7 +9,7 @@ use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, Req
 use reviewq_protocol::ids::{AgentSessionId, ResourceId, SessionKey, TurnId};
 use reviewq_protocol::tools::calls::{CallerBinding, ToolCallRequest};
 use reviewq_protocol::tools::managing::{
-    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManageRequest, UNKNOWN_TOOL_CLAUDE,
+    MAX_MANAGEMENT_REQUEST_BYTES, MAX_MANAGEMENT_RESULT_BYTES, ManageRequest,
 };
 use reviewq_protocol::tools::reviewing::MAX_TOOL_INPUT_BYTES;
 use reviewq_protocol::tools::validate::oversized_input;
@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 use super::{plugin_proof, session_key};
 use crate::commands::{Failure, read_within};
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::routes::{MANAGING, reviewing_path};
 use crate::tools::{field_error_text, tool_error_text, tool_refusal_text};
 
@@ -68,7 +69,8 @@ struct ManagingCall {
 /// gives Codex for the same refusal. It makes the signed status check and that one call,
 /// within the tool's deadline, and nothing else. A call too large to carry gets the
 /// validator's refusal without either request, and a call naming a tool ReviewQ does not
-/// serve, as a plugin loaded before an update can, gets `UNKNOWN_TOOL_CLAUDE` without them.
+/// serve, as a plugin loaded before an update can, gets Claude Code's `outdated_tool_reply`
+/// without them.
 /// Fails, with the message on stderr, when the call on stdin cannot be read, when the listener
 /// is not this installation's ready service, when ReviewQ cannot be reached or gives no
 /// readable reply, or with the tool's timeout sentence when its deadline passes.
@@ -83,7 +85,7 @@ pub(super) async fn reviewing_call(
     // A plugin loaded before an update can still call a tool by a name ReviewQ no longer serves.
     let reviewing = Tool::from_name(&call.tool).and_then(|tool| Some((tool, tool.route()?)));
     let Some((tool, route)) = reviewing else {
-        return print_refusal(UNKNOWN_TOOL_CLAUDE);
+        return print_refusal(DESCRIPTOR.texts.outdated_tool_reply);
     };
     let body = serde_json::to_vec(&ToolCallRequest {
         binding: CallerBinding {
@@ -118,7 +120,7 @@ pub(super) async fn managing_call(daemon: &dyn DaemonClient) -> Result<(), Failu
     let call: ManagingCall = serde_json::from_slice(&call)?;
     let managing = Tool::from_name(&call.tool).filter(|tool| tool.group() == ToolGroup::Managing);
     let Some(tool) = managing else {
-        return print_refusal(UNKNOWN_TOOL_CLAUDE);
+        return print_refusal(DESCRIPTOR.texts.outdated_tool_reply);
     };
     let body = serde_json::to_vec(&ManageRequest {
         tool: call.tool,

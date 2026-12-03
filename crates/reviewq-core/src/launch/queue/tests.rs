@@ -8,8 +8,9 @@ use futures_util::future::BoxFuture;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::numbers::{EventCursor, Revision};
-use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::provider::{IdForm, MergeRequestIid, ProjectId};
 use reviewq_protocol::ids::{DeliveryId, ReviewId, SubmissionId};
+use reviewq_protocol::tools::ToolNames;
 use reviewq_utils::fs::AbsolutePath;
 use rusqlite::params;
 
@@ -28,6 +29,7 @@ use crate::providers::agents::provider::{
 use crate::providers::agents::routes::Route;
 use crate::providers::git_hosting::reviews::ReviewSource;
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
+use crate::reports::reminder::Rules;
 use crate::sessions::ObservedInput;
 use crate::sessions::identity::{HostProvider, LeadTarget};
 use crate::settings::workspace::CheckoutBinding;
@@ -627,6 +629,19 @@ fn input() -> LaunchInput {
             prompt: "Review it.".into(),
         },
         context: None,
+        rules: Arc::new(Rules::new(&ToolNames {
+            git_hosting: "GitLab".into(),
+            issue_tracker: "Jira".into(),
+            answers_by_tool: "Codex".into(),
+            answers_elsewhere: "Claude".into(),
+            note_id: IdForm {
+                pattern: "[1-9][0-9]{0,18}",
+                example: "123456",
+                hint: "in digits only, such as 123456",
+                exact: "[1-9][0-9]{0,18}",
+                description: "A note ID.",
+            },
+        })),
     }
 }
 

@@ -6,13 +6,13 @@ use reviewq_core::providers::agents::commands::{DaemonClient, DaemonRequest, Req
 use reviewq_protocol::ids::AgentSessionId;
 use reviewq_protocol::reply::ErrorCode;
 use reviewq_protocol::tools::Tool;
-use reviewq_protocol::tools::managing::UNKNOWN_TOOL_CLAUDE;
 use reviewq_utils::text::with_full_stop;
 use serde::Deserialize;
 
 use super::tool_calls::{managing_call, reviewing_call};
 use super::{home, plugin_proof, session_key};
 use crate::commands::{Failure, read_input};
+use crate::providers::claude::descriptor::DESCRIPTOR;
 use crate::providers::claude::plugin_sessions::{
     ClaudeHost, ClaudeQuestionAnswers, claude_answer_digest,
 };
@@ -220,7 +220,7 @@ fn refused(what: &str, reply: &[u8]) -> String {
 /// What the model reads when ReviewQ refuses `track_posting`, from the refusal's error code:
 /// a declaration when `declare`, else a reconcile. A refused declaration stores nothing. A call
 /// the transcript records under another ReviewQ tool's name, from a plugin loaded before the
-/// current tools, reads `UNKNOWN_TOOL_CLAUDE`, as an unknown ledger tool does.
+/// current tools, reads Claude Code's `outdated_tool_reply`, as an unknown ledger tool does.
 fn action_refusal(declare: bool, reply: &[u8]) -> String {
     let code = serde_json::from_slice::<CodedRefusal>(reply).map(|refusal| refusal.error.code);
     let text = match (code, declare) {
@@ -235,7 +235,7 @@ fn action_refusal(declare: bool, reply: &[u8]) -> String {
         }
         // The call came from a ReviewQ tool by a name other than the current one: this session
         // still holds the tools of an earlier plugin.
-        (Ok(ErrorCode::OutdatedTool), _) => UNKNOWN_TOOL_CLAUDE,
+        (Ok(ErrorCode::OutdatedTool), _) => DESCRIPTOR.texts.outdated_tool_reply,
         (Ok(ErrorCode::Forbidden), _) => {
             "ReviewQ takes a publication action only in a turn that the user's latest instruction started, typed in this conversation or sent from ReviewQ. This turn did not start that way, so nothing was recorded. Ask the user for the instruction."
         }

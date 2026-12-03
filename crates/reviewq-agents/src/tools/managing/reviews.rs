@@ -1,7 +1,8 @@
 //! The managing tools that read reviews and their published reports: `search_reviews`,
 //! `get_review`, `get_findings`, the version list `get_review` reads with `report.kind`
 //! `versions`, and the offset and cursor pages they answer with. Each reads through the read
-//! the browser uses, so the actor's scope is the browser's.
+//! the browser uses, so the actor's scope is the browser's. A page is encoded once for each
+//! length tried while it is fitted, and the text that fits is the result.
 
 use reviewq_core::actor::Actor;
 use reviewq_core::launch::{LaunchFound, project_receipt};
@@ -22,13 +23,14 @@ use reviewq_protocol::tools::managing::{
     FindingState, GetFindings, GetReview, ReportRead, ReviewFilter, SearchReviews,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use super::{
     DEFAULT_FINDINGS, DEFAULT_VERSIONS, Services, alternatives, dashboard, dashboard_session,
-    list_limit, page_limit, run_summary, select, selection, unsaved_status,
+    encoded, list_limit, measured, page_limit, run_summary, select, selection, unsaved_status,
 };
-use crate::mcp::server::bounded;
+use crate::mcp::server::fits;
 use crate::tools::parse;
 
 /// Where the next page of findings starts: the version the first page read, so a newer
@@ -47,11 +49,11 @@ pub(super) async fn findings(
     services: Services<'_>,
     actor: Actor,
     args: GetFindings,
-) -> Result<Value> {
+) -> Result<Box<RawValue>> {
     let core = services.core;
     let (review, target_session) = match resolve(core, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        ResolvedReview::Alternatives(urls) => return measured(&alternatives(urls)),
     };
     let session = targets::session(
         target_session,
@@ -111,7 +113,7 @@ pub(super) async fn findings(
     // its summary as `report: null` too. A receipt the call names that does not exist was
     // refused by the read.
     let Some(report) = context.report else {
-        return Ok(page(Value::Null, Vec::new(), None));
+        return measured(&page(Value::Null, Vec::new(), None));
     };
     let mut items = Vec::with_capacity(context.items.len());
     for (item, key) in context.items {
@@ -133,18 +135,26 @@ pub(super) async fn findings(
     };
     let version =
         json!({"receiptId": report.receipt_id.as_str(), "sha256": report.sha256.as_str()});
-    cursor_page(&items, context.more, cursor, |findings, next| {
-        page(version.clone(), findings, next)
-    })
+    cursor_page(
+        &items,
+        context.more,
+        cursor,
+        |findings, next| encoded(&page(version.clone(), findings, next)),
+        |text| fits(text),
+    )
 }
 
 /// `get_review`: a review with its runs, and for the selected run its sessions, report,
 /// questions, action, message delivery and recovery.
-pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -> Result<Value> {
+pub(super) async fn get(
+    services: Services<'_>,
+    actor: Actor,
+    args: GetReview,
+) -> Result<Box<RawValue>> {
     let core = services.core;
     let (review, target_session) = match resolve(core, &actor, &args.target).await? {
         ResolvedReview::Review(id, session) => (id, session),
-        ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        ResolvedReview::Alternatives(urls) => return measured(&alternatives(urls)),
     };
     let session = targets::session(
         target_session,
@@ -163,7 +173,7 @@ pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -
                 LaunchFound::Saved(stored) => serde_json::to_value(project_receipt(stored.value)?)
                     .map_err(|_| Error::Internal)?,
                 LaunchFound::Unsaved(unsaved) => {
-                    json!({"status": unsaved_status(unsaved)})
+                    json!({"status": unsaved_status(services.names, unsaved)})
                 }
             },
         )
@@ -297,7 +307,7 @@ pub(super) async fn list(
     services: Services<'_>,
     actor: Actor,
     args: SearchReviews,
-) -> Result<Value> {
+) -> Result<Box<RawValue>> {
     let limit = list_limit(args.limit)?;
     let offset = args.offset.unwrap_or(0);
     let search = args.query.unwrap_or_default();
@@ -363,7 +373,8 @@ pub(super) async fn list(
 }
 
 /// The run's published versions, newest first, a page at a time, through the history read the
-/// browser's version list uses. The run is the one `get_review` selected.
+/// browser's version list uses. The run is the one `get_review` selected. The page sits inside
+/// `get_review`'s, so each length tried is encoded only to measure it.
 async fn versions(
     services: Services<'_>,
     actor: Actor,
@@ -404,45 +415,53 @@ async fn versions(
             &(position.published_at_ms, position.receipt_id.as_str()),
         )
     };
-    cursor_page(&items, history.more, cursor, |versions, next| {
-        json!({
-            "kind": "versions",
-            "value": {
-                "currentReceiptId": current,
-                "versions": versions,
-                "nextCursor": next,
-            }
-        })
-    })
+    cursor_page(
+        &items,
+        history.more,
+        cursor,
+        |versions, next| {
+            Ok(json!({
+                "kind": "versions",
+                "value": {
+                    "currentReceiptId": current,
+                    "versions": versions,
+                    "nextCursor": next,
+                }
+            }))
+        },
+        |page| fits(&encoded(page)?),
+    )
 }
 
-/// An offset page that fits a tool result: a shortened page continues after its last item.
+/// An offset page's JSON text that fits a tool result: a shortened page continues after its
+/// last item.
 fn offset_page(
     items: &[Value],
     offset: u32,
     total: u64,
     project: impl Fn(&[Value], Option<u32>) -> Value,
-) -> Result<Value> {
+) -> Result<Box<RawValue>> {
     fit_page(
         items.len(),
         |count| {
             let next = offset.checked_add(count as u32);
             let next = next.filter(|position| u64::from(*position) < total);
-            Ok(project(&items[..count], next))
+            encoded(&project(&items[..count], next))
         },
-        fits,
+        |text| fits(text),
     )
 }
 
-/// A cursor page that fits a tool result: a shortened page continues after its last item, so
+/// A cursor page that `fits` a tool result: a shortened page continues after its last item, so
 /// the continuation is always the position of the last item returned. Each item is
-/// `(value, position)`.
-fn cursor_page<P>(
+/// `(value, position)`, and `project` builds a page of them.
+fn cursor_page<P, T>(
     items: &[(Value, P)],
     more: bool,
     cursor: impl Fn(&P) -> Result<String>,
-    project: impl Fn(Vec<&Value>, Option<String>) -> Value,
-) -> Result<Value> {
+    project: impl Fn(Vec<&Value>, Option<String>) -> Result<T>,
+    fits: impl Fn(&T) -> Result<bool>,
+) -> Result<T> {
     fit_page(
         items.len(),
         |count| {
@@ -451,7 +470,7 @@ fn cursor_page<P>(
                 Some((_, position)) if more || count < items.len() => Some(cursor(position)?),
                 _ => None,
             };
-            Ok(project(kept.iter().map(|(value, _)| value).collect(), next))
+            project(kept.iter().map(|(value, _)| value).collect(), next)
         },
         fits,
     )
@@ -541,14 +560,4 @@ fn finding(item: PublishedFinding) -> Result<Value> {
         "replyToNote": details.reply_to_note,
         "card": source.map(|range| json!({"offset": range.offset, "length": range.length})),
     }))
-}
-
-/// Whether `page` fits a managing tool's result. Fails as `bounded` does, except for a page
-/// too large, which only does not fit.
-fn fits(page: &Value) -> Result<bool> {
-    match bounded(page) {
-        Ok(_) => Ok(true),
-        Err(Error::PayloadTooLarge) => Ok(false),
-        Err(error) => Err(error),
-    }
 }

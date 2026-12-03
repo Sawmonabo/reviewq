@@ -78,12 +78,10 @@ static REVIEWING: LazyLock<Vec<(Tool, String)>> = LazyLock::new(|| {
 });
 
 /// What Claude Code's routes call besides Claude Code itself: core, the tool calls'
-/// dispatcher, whether the service may send to a session, and the service's shutdown, which
-/// ends a held question.
+/// dispatcher, and the service's shutdown, which ends a held question.
 pub struct RouteServices {
     pub core: Core,
     pub dispatcher: Arc<Dispatcher>,
-    pub sends_allowed: bool,
     pub shutdown: watch::Receiver<bool>,
 }
 
@@ -93,7 +91,6 @@ struct ClaudeRoutes {
     core: Core,
     dispatcher: Arc<Dispatcher>,
     proof: PluginProof,
-    sends_allowed: bool,
     shutdown: watch::Receiver<bool>,
     claude: Option<Arc<Claude>>,
 }
@@ -119,7 +116,8 @@ impl ClaudeRoutes {
             .require_to_link(&request.headers, &proof.binding)
             .await?;
         let linked = link_proven(&self.core, source.as_ref(), proof, target).await?;
-        reply(&Linked::new(&linked.value, None))
+        let rules = self.core.reports().rules()?;
+        reply(&Linked::new(&linked.value, rules.standing_rule(), None))
     }
 
     /// The registered lead of the session the body names, or whether a launch may still become
@@ -331,14 +329,12 @@ pub(super) fn routes(services: RouteServices, claude: Option<Arc<Claude>>) -> Ve
     let RouteServices {
         core,
         dispatcher,
-        sends_allowed,
         shutdown,
     } = services;
     let routes = Arc::new(ClaudeRoutes {
         proof: PluginProof::new(AgentStore::new(&core)),
         core,
         dispatcher,
-        sends_allowed,
         shutdown,
         claude,
     });

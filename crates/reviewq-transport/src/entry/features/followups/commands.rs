@@ -98,7 +98,7 @@ pub(in crate::entry::features) async fn review_now(
     Path(review): Path<String>,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Receipt, ApiError> {
-    if !entry.sends_allowed {
+    if !entry.core.sends_allowed() {
         return Err(Error::Forbidden.into());
     }
     transition(&entry, &headers, &review, &bytes, MonitorCommand::ReviewNow).await

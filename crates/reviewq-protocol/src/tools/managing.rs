@@ -17,15 +17,6 @@ use crate::ids::numbers::SafeCount;
 use crate::ids::{GitSha, ResourceId, RunId, SessionKey, SubmissionId, TranscriptItemId};
 use crate::message_text::MessageText;
 
-/// What the model reads when a Claude session calls one of the plugin's ReviewQ tools by a
-/// name ReviewQ does not serve, as a session still running an older plugin does after an
-/// update.
-pub const UNKNOWN_TOOL_CLAUDE: &str = "This ReviewQ tool is not available; ask the user to run /reload-plugins to load the current ReviewQ tools.";
-
-/// What the model reads when a Codex session calls a ReviewQ tool by a name ReviewQ does not
-/// serve, as one still holding an older tool list does after an update.
-pub const UNKNOWN_TOOL_CODEX: &str = "This ReviewQ tool is not available; ask the user to restart this Codex session to load the current ReviewQ tools.";
-
 /// Largest request a management call arrives in: the MCP request body, or the bridge route's
 /// body. It is meant to exceed the arguments a model writes in one tool call, so every input a
 /// model sends reaches the handler and gets the handler's own refusal.

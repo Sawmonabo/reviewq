@@ -108,7 +108,12 @@ async fn interrupt_target(
     let turn = entry
         .core
         .sessions()
-        .interrupt_target(actor, parse(&run)?, parse(&session)?, entry.sends_allowed)
+        .interrupt_target(
+            actor,
+            parse(&run)?,
+            parse(&session)?,
+            entry.core.sends_allowed(),
+        )
         .await?;
     Ok(Json(success(
         InterruptTarget {
@@ -126,7 +131,7 @@ async fn interrupt(
     Path((run, session)): Path<(String, String)>,
     ApiBytes(bytes): ApiBytes,
 ) -> Result<Json<InterruptResponse>, ApiError> {
-    if !entry.sends_allowed {
+    if !entry.core.sends_allowed() {
         return Err(Error::Unavailable.into());
     }
     let actor = entry.auth.browser_actor(&headers, true)?;
