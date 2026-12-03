@@ -148,6 +148,7 @@ pub async fn run(options: Options) -> Result<(), Error> {
             sends_allowed,
             validation,
             stopping: wait.clone(),
+            agents: AGENT_PROVIDERS,
         })
         .await?,
     );

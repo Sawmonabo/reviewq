@@ -2,9 +2,9 @@ CREATE TABLE actions (
     action_id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id),
     lead_session_key TEXT NOT NULL,
-    native_turn_id TEXT NOT NULL,
-    native_call_id TEXT NOT NULL,
-    request_entry_id TEXT NOT NULL,
+    agent_turn_id TEXT NOT NULL,
+    agent_call_id TEXT NOT NULL,
+    request_item_id TEXT NOT NULL,
     source_generation TEXT NOT NULL,
     source_position INTEGER NOT NULL CHECK (source_position >= 0),
     settings_revision INTEGER NOT NULL CHECK (settings_revision >= 0),
@@ -15,7 +15,6 @@ CREATE TABLE actions (
     state TEXT NOT NULL CHECK (state IN ('working', 'checking', 'completed', 'retry_wait', 'needs_input', 'cancelled')),
     approval_state TEXT NOT NULL CHECK (approval_state IN ('not_requested', 'unknown', 'absent', 'confirmed')),
     approval_observed_at_ms INTEGER,
-    attempts INTEGER NOT NULL CHECK (attempts BETWEEN 0 AND 3),
     uncertainty_checks INTEGER NOT NULL DEFAULT 0 CHECK (uncertainty_checks BETWEEN 0 AND 4),
     revision INTEGER NOT NULL CHECK (revision > 0),
     due_at_ms INTEGER,
@@ -30,7 +29,7 @@ CREATE TABLE actions (
     FOREIGN KEY (run_id, lead_session_key) REFERENCES runs(run_id, lead_session_key)
 ) STRICT;
 
-CREATE UNIQUE INDEX action_native_call ON actions(run_id, lead_session_key, native_turn_id, native_call_id);
+CREATE UNIQUE INDEX action_agent_call ON actions(run_id, lead_session_key, agent_turn_id, agent_call_id);
 CREATE INDEX action_due ON actions(due_at_ms, action_id)
     WHERE state IN ('working', 'checking', 'retry_wait', 'needs_input');
 

@@ -254,6 +254,16 @@ pub trait HookTrust: Send + Sync {
 
 /// Polling one session for questions, permission prompts, failures and subagents.
 pub trait AttentionPoll: Send + Sync {
+    /// What the agent kept of its earlier polls of `session` in its own rows: the failed turn
+    /// it already reported, and where the next read of the session's subagents starts. Read
+    /// inside core's read of the page of tracked sessions; it makes no network or provider
+    /// call.
+    fn last_poll(
+        &self,
+        db: &Connection,
+        session: &SessionKey,
+    ) -> Result<(Option<TurnId>, Option<NativeChildCursor>)>;
+
     fn observe_attention(
         &self,
         tracked: TrackedSession,
@@ -422,6 +432,7 @@ impl SkillOption {
 /// One session an attention poll reads.
 pub struct TrackedSession {
     pub session: TranscriptSession,
+    /// What the agent's `last_poll` read for the session.
     pub known_failure: Option<TurnId>,
     pub child_cursor: Option<NativeChildCursor>,
     pub started_at_ms: i64,
@@ -440,19 +451,22 @@ pub struct NativeChildCursor {
     pub archived: bool,
 }
 
-/// The subagents one poll found, each proven, and where the next poll starts.
-pub struct DiscoveredChildren {
-    pub children: Vec<SessionProof>,
-    pub next: Option<NativeChildCursor>,
+/// A subagent one poll found, proven.
+pub struct DiscoveredChild {
+    /// ReviewQ's key for the subagent's session, in the agent's own form.
+    pub session_key: String,
+    pub proof: SessionProof,
 }
 
 /// What one attention poll found in a session.
 pub struct Attention {
     pub activity: Option<SessionActivity>,
     pub metadata: SessionMetadata,
-    pub children: Option<DiscoveredChildren>,
-    /// Writes the agent's own record of the poll, such as the failed turn it reported, in the
-    /// same write that records the notifications.
+    /// The subagents the poll read, when it read them.
+    pub children: Option<Vec<DiscoveredChild>>,
+    /// Writes the agent's own record of the poll, such as the failed turn it reported and
+    /// where its next read of subagents starts, in the same write that records the
+    /// notifications.
     pub record: AgentStep<()>,
     pub recoverable: Option<NativeFailure>,
     pub events: Vec<NativeOccurrence>,

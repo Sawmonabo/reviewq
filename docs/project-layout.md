@@ -43,7 +43,7 @@ An agent's folder also holds its release files: Codex's plugin and skill under `
 
 ## Where SQL lives
 
-Each feature keeps its tables in its own `tables.sql` beside its code, such as `crates/reviewq-core/src/reports/tables.sql`, and writes its queries in its own files. The store's own tables are in `crates/reviewq-store/src/schema.sql`. A few tables are still created from `crates/reviewq-core/src/sqlite/schema/`. The tables and how they relate are in [persistence](specs/persistence.md).
+Each feature keeps its tables in its own `tables.sql` beside its code, such as `crates/reviewq-core/src/reports/tables.sql`, and writes its queries in its own files. The store's own tables are in `crates/reviewq-store/src/schema.sql`. An agent keeps its own tables in `schema.sql` in its folder, such as `crates/reviewq-agents/src/providers/codex/schema.sql`, listed in its registration's `schema_steps`. The tables and how they relate are in [persistence](specs/persistence.md).
 
 ## Browser source
 

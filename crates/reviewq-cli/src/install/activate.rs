@@ -453,7 +453,7 @@ async fn stored(paths: &Folders, supported: bool) -> Result<Option<String>, Fail
         Ok(_) => {
             let path = AbsolutePath::from_canonical(database.clone())?;
             let identity = if supported {
-                Core::probe(path).await
+                Core::probe(path, reviewq_agents::AGENT_PROVIDERS).await
             } else {
                 Store::probe_identity(path).await
             }

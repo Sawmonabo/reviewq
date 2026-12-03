@@ -468,7 +468,7 @@ async fn select_thread(store: &Core, receipt: &str) {
             tx.execute(
                 "INSERT INTO followup_batches(batch_id,review_id,run_id,lead_session_key,generation,state,source_sha,
                    base_receipt_id,disposition_version,private_manifest,authority_verified,holds_slot,submission_id,
-                   native_turn_id,first_observed_at_ms,latest_observed_at_ms)
+                   agent_turn_id,first_observed_at_ms,latest_observed_at_ms)
                  VALUES('batch','review','run','claude:lead',1,'executing',?1,?2,1,?3,1,1,'submission','turn-1',0,0)",
                 rusqlite::params![SHA, receipt, manifest],
             )?;

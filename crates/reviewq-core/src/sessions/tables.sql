@@ -1,7 +1,6 @@
 -- Read by other features: runs, sessions, messages (not their bodies), agent_questions,
 -- recovery_episodes, session_presence, session_turns, active_sessions and the SQL functions
--- reviewq_presence_live and reviewq_presence_gone. claude_plugin_sessions is the Claude
--- agent's own table, kept here until that agent registers its own schema.
+-- reviewq_presence_live and reviewq_presence_gone.
 
 CREATE TABLE runs (
     run_id TEXT PRIMARY KEY,
@@ -18,7 +17,7 @@ CREATE UNIQUE INDEX runs_lead_scope ON runs(run_id, lead_session_key);
 CREATE TABLE sessions (
     session_key TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id),
-    provider TEXT NOT NULL CHECK (provider IN ('codex', 'claude')),
+    provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9-]*'),
     agent_home BLOB NOT NULL,
     agent_id TEXT NOT NULL,
     cwd BLOB NOT NULL,
@@ -30,8 +29,6 @@ CREATE TABLE sessions (
     agent_started_at_ms INTEGER,
     agent_model TEXT CHECK (length(CAST(agent_model AS BLOB)) BETWEEN 1 AND 256),
     agent_effort TEXT CHECK (length(CAST(agent_effort AS BLOB)) BETWEEN 1 AND 64),
-    child_scan_cursor TEXT CHECK (length(CAST(child_scan_cursor AS BLOB)) BETWEEN 1 AND 4096),
-    child_scan_archived INTEGER CHECK (child_scan_archived IN (0,1)),
     parent_session_key TEXT CHECK (parent_session_key <> session_key),
     -- What the session's agent is, stored when the row is made: whether ReviewQ sends its
     -- messages (direct) or the agent fetches them (polling), whether it reports presence,
@@ -45,7 +42,6 @@ CREATE TABLE sessions (
     permission_pending INTEGER NOT NULL DEFAULT 0 CHECK (permission_pending IN (0,1)),
     UNIQUE (run_id, session_key),
     UNIQUE (provider, agent_home, agent_id),
-    CHECK ((child_scan_cursor IS NULL) = (child_scan_archived IS NULL)),
     FOREIGN KEY (run_id, parent_session_key) REFERENCES sessions(run_id, session_key)
 ) STRICT;
 
@@ -141,30 +137,6 @@ CREATE TABLE session_presence (
     latest_user_item_id TEXT,
     latest_user_turn_id TEXT,
     CHECK (latest_user_turn_id IS NULL OR latest_user_item_id IS NOT NULL)
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE claude_plugin_sessions (
-    session_key TEXT PRIMARY KEY REFERENCES sessions(session_key),
-    permission_turn_id TEXT,
-    permission_step INTEGER,
-    -- A permission prompt that arrived while presence was neither live nor gone, which the
-    -- next report binds to the turn and step that report names.
-    permission_unbound INTEGER NOT NULL DEFAULT 0 CHECK (permission_unbound IN (0,1)),
-    latest_prompt_manual INTEGER NOT NULL CHECK (latest_prompt_manual IN (0,1)),
-    -- The process hosting this generation, as its heartbeats name it, since the first report
-    -- that named it; trusted once a report at least 5 seconds later named the same process.
-    host_pid INTEGER CHECK (host_pid > 0),
-    host_start INTEGER CHECK (host_start >= 0),
-    host_boot TEXT CHECK (length(CAST(host_boot AS BLOB)) BETWEEN 1 AND 64),
-    host_namespace TEXT CHECK (length(CAST(host_namespace AS BLOB)) BETWEEN 1 AND 64),
-    host_since_ms INTEGER,
-    trust_state TEXT NOT NULL DEFAULT 'untrusted' CHECK (trust_state IN ('untrusted','trusted')),
-    -- The SHA-256 of the proof this generation's first report carried; every later report of
-    -- the generation and every plugin request of the session must carry the same proof.
-    proof_sha256 BLOB NOT NULL CHECK (length(proof_sha256) = 32),
-    CHECK ((host_pid IS NULL) = (host_start IS NULL) AND (host_pid IS NULL) = (host_boot IS NULL)
-       AND (host_pid IS NULL) = (host_namespace IS NULL) AND (host_pid IS NULL) = (host_since_ms IS NULL)),
-    CHECK (trust_state = 'untrusted' OR host_pid IS NOT NULL)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE polling_leases (
@@ -278,15 +250,11 @@ CREATE TABLE recovery_episodes (
     attempted_count INTEGER NOT NULL DEFAULT 0 CHECK (attempted_count>=0),
     observed_at_ms INTEGER NOT NULL,
     due_at_ms INTEGER,
-    last_attempt_at_ms INTEGER,
     reason TEXT,
     account_hash TEXT CHECK (length(account_hash)=64),
     capacity_hash TEXT CHECK (length(capacity_hash)=64),
     model_provider TEXT,
     root_turn_id TEXT,
-    model TEXT,
-    effort TEXT,
-    submitted_entry_id TEXT,
     reviewer_id TEXT,
     submission_id TEXT,
     delivery_id TEXT REFERENCES messages(message_id),
@@ -295,7 +263,7 @@ CREATE TABLE recovery_episodes (
     FOREIGN KEY (run_id,lead_session_key) REFERENCES runs(run_id,lead_session_key),
     UNIQUE (run_id,lead_session_key,failed_turn_id),
     CHECK (state<>'queued' OR (submission_id IS NOT NULL AND root_turn_id IS NOT NULL AND account_hash IS NOT NULL
-      AND capacity_hash IS NOT NULL AND model_provider IS NOT NULL AND model IS NOT NULL AND effort IS NOT NULL))
+      AND capacity_hash IS NOT NULL AND model_provider IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX recovery_due ON recovery_episodes(due_at_ms,episode_id) WHERE state='waiting';

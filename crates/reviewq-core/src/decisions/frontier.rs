@@ -33,7 +33,8 @@ pub(crate) fn capture_frontier(
     let mut sessions = db.prepare_cached(
         "SELECT ordinal, notification_id, kind, label FROM notifications n
          WHERE n.review_id=?1 AND n.run_id=?2 AND n.session_key=?3
-            AND n.source=(SELECT s.provider FROM sessions s WHERE s.run_id=?2 AND s.session_key=?3)
+            AND n.source='agent'
+            AND n.provider=(SELECT s.provider FROM sessions s WHERE s.run_id=?2 AND s.session_key=?3)
             AND n.ordinal>coalesce((
                 SELECT ordinal FROM review_handled_sessions h
                 WHERE h.review_id=?1 AND h.run_id=?2 AND h.session_key=?3

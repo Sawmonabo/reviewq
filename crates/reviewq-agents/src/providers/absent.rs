@@ -11,8 +11,8 @@ use reviewq_core::providers::agents::identity::AgentIdentity;
 use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions, Attention,
-    AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model, PolledSend,
-    RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
+    AttentionPoll, DirectSend, HookApproval, HookTrust, LostSessionRecovery, Model,
+    NativeChildCursor, PolledSend, RequestProof, SkillOption, TrackedSession, TranscriptAnchor,
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::transcript::{LiveTranscript, TranscriptFormat};
@@ -28,8 +28,9 @@ use reviewq_core::transcripts::{
     Content, LiveContentRef, LiveSignal, LiveStamp, Navigation, NavigationQuery, Plan, Position,
     SourceAnchor, TranscriptSession, VisiblePage, document,
 };
-use reviewq_protocol::ids::{DeliveryId, InputId, TranscriptItemId, TurnId};
+use reviewq_protocol::ids::{DeliveryId, InputId, SessionKey, TranscriptItemId, TurnId};
 use reviewq_utils::fs::AbsolutePath;
+use rusqlite::Connection;
 use tokio::sync::broadcast;
 
 /// An agent whose home folder or program this installation does not have. Each agent's folder
@@ -239,6 +240,15 @@ impl HookTrust for AbsentPart {
 }
 
 impl AttentionPoll for AbsentPart {
+    /// Nothing, so the page of tracked sessions reads the same with the agent absent.
+    fn last_poll(
+        &self,
+        _: &Connection,
+        _: &SessionKey,
+    ) -> Result<(Option<TurnId>, Option<NativeChildCursor>), Error> {
+        Ok((None, None))
+    }
+
     fn observe_attention(
         &self,
         _: TrackedSession,

@@ -492,8 +492,8 @@ pub(in crate::sessions) fn current(
         ReadinessBinding::Action(action) => Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM action_heads h JOIN actions a USING(run_id,action_id)
              WHERE h.run_id=?1 AND a.action_id=?2 AND a.lead_session_key=?3
-               AND a.pending_submission_id=?4 AND a.reviewed_sha=?5 AND a.request_entry_id=?6
-               AND a.native_turn_id=?7 AND a.settings_revision=?8
+               AND a.pending_submission_id=?4 AND a.reviewed_sha=?5 AND a.request_item_id=?6
+               AND a.agent_turn_id=?7 AND a.settings_revision=?8
                AND a.state='retry_wait')",
             params![target.run_id().as_str(),action.as_str(),target.session_key().as_str(),
                 submission.as_str(),guard.head.as_str(),

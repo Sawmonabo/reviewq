@@ -8,7 +8,7 @@ use reviewq_protocol::api::notifications::{
     InboxView, NotificationDetail, NotificationKind, NotificationPage, NotificationSource,
     StateRequest, StateResult,
 };
-use reviewq_protocol::ids::{NotificationId, ReviewId, RunId, SessionKey};
+use reviewq_protocol::ids::{NotificationId, ProviderId, ReviewId, RunId, SessionKey};
 use reviewq_store::Schema;
 use reviewq_store::events::Topic;
 
@@ -143,6 +143,8 @@ impl Core {
 /// One notification to record: where it comes from, its occurrence, and what it says.
 pub struct Observation {
     pub source: NotificationSource,
+    /// The Git hosting provider or the agent; set for those two sources only.
+    pub provider: Option<ProviderId>,
     pub occurrence_id: String,
     pub kind: NotificationKind,
     pub review: ReviewId,
@@ -158,6 +160,7 @@ pub struct Observation {
 pub(crate) struct Notification {
     pub(crate) id: NotificationId,
     pub(crate) source: NotificationSource,
+    pub(crate) provider: Option<ProviderId>,
     pub(crate) kind: NotificationKind,
     pub(crate) review: ReviewId,
     pub(crate) run: Option<RunId>,

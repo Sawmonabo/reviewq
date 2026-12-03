@@ -58,7 +58,7 @@ CREATE TABLE review_handled_followup_results (
 
 CREATE VIEW unhandled_source_attention AS
     SELECT n.review_id, n.ordinal, n.notification_id, n.kind, n.label FROM notifications n
-    WHERE n.source='gitlab' AND n.ordinal>coalesce(
+    WHERE n.source='git_hosting' AND n.ordinal>coalesce(
         (SELECT source_ordinal FROM review_handled_frontiers WHERE review_id=n.review_id), 0);
 
 CREATE VIEW unhandled_reports AS

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::numbers::SafeCount;
 use crate::ids::provider::MergeRequestIid;
-use crate::ids::{ResourceId, ReviewId, RunId, SessionKey, TicketKey};
+use crate::ids::{ProviderId, ResourceId, ReviewId, RunId, SessionKey, TicketKey};
 use crate::labelled;
 use crate::reply::Page;
 use crate::timestamp::Timestamp;
@@ -44,11 +44,11 @@ labelled!(
 );
 
 labelled!(
-    /// Where a notification comes from.
+    /// Where a notification comes from. A notification from Git hosting or an agent also names
+    /// its provider.
     NotificationSource {
-        GitLab => "gitlab",
-        Codex => "codex",
-        Claude => "claude",
+        GitHosting => "git_hosting",
+        Agent => "agent",
         Report => "report",
         Action => "action",
         Followup => "followup",
@@ -83,6 +83,8 @@ labelled!(
 pub struct Notification {
     pub id: ResourceId,
     pub source: NotificationSource,
+    /// The Git hosting provider or the agent, for those two sources only.
+    pub provider: Option<ProviderId>,
     pub kind: NotificationKind,
     pub review_id: ReviewId,
     pub run_id: Option<RunId>,

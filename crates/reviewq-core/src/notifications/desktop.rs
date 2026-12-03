@@ -436,6 +436,7 @@ mod tests {
                     sends_allowed: false,
                     validation: false,
                     stopping: tokio::sync::watch::channel(false).1,
+                    agents: &[],
                 })
                 .await
                 .unwrap();
@@ -453,6 +454,7 @@ mod tests {
                         for occurrence in ["first", "second", "third"] {
                             let observation = Observation {
                                 source: NotificationSource::Report,
+                                provider: None,
                                 occurrence_id: occurrence.into(),
                                 kind: NotificationKind::ReportReady,
                                 review: "review".parse().unwrap(),

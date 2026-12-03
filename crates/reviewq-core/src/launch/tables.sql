@@ -6,7 +6,7 @@ CREATE TABLE launch_attempts (
     request_digest BLOB NOT NULL CHECK (length(request_digest) = 32),
     settings_revision INTEGER NOT NULL CHECK (settings_revision >= 0),
     source_sha TEXT NOT NULL,
-    provider TEXT NOT NULL CHECK (provider IN ('codex', 'claude')),
+    provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9-]*'),
     -- Whether the agent confirms a launch with the first turn of its session, written when the
     -- attempt is made.
     needs_turn INTEGER NOT NULL CHECK (needs_turn IN (0, 1)),

@@ -18,7 +18,7 @@ use super::passes::{self, RUN_TARGET};
 use super::records::sequence;
 use super::snapshot::for_project;
 use super::tool_calls::{self, submit_json};
-use super::{Composed, ReportEdits};
+use super::{Composed, ReportEdits, Reports};
 use crate::Core;
 use crate::Error;
 use crate::followups::{FrozenManifest, assessment_errors, complete_batch, edit_errors, frozen};
@@ -30,7 +30,7 @@ use crate::queue;
 use crate::reports::RevisionEvidence;
 use crate::reports::{ReportNotice, SnapshotGuard};
 use crate::rows::parse;
-use crate::sqlite::hosts::recovery::complete_turn;
+use crate::sessions::recovery::complete_recovery;
 use reviewq_protocol::api::reports::{Coverage, DiscussionAssessment, Verdict, VersionKind};
 use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::tools::field_errors::FieldError;
@@ -112,6 +112,42 @@ pub enum PublishOutcome {
     Stale,
     /// The assessments do not match the frozen batch. Nothing was written.
     Invalid(Vec<FieldError>),
+}
+
+impl Reports<'_> {
+    /// Commits a publish after rechecking its guard. A closing call whose call ID is already
+    /// stored is `Stale`, so the next snapshot replays its acknowledgement. Otherwise the first
+    /// rule that applies decides, and each but the last writes nothing:
+    ///
+    /// 1. A changed draft sequence, disposition revision, head or last closing call is
+    ///    `Stale`, even when the pass or batch changed too, so a closing call that lost a race
+    ///    recomposes instead of being refused.
+    /// 2. For an update, a pass opened after the snapshot is `Stale`: the next snapshot shows
+    ///    the pass, and settling then publishes nothing.
+    /// 3. A changed authority, or for a closing call a changed pass or frozen batch, is
+    ///    `Err(Conflict)`. The closing caller records `closing_refused`.
+    /// 4. Assessments that do not cover the frozen batch are `Invalid`.
+    /// 5. Otherwise, in one transaction: stores the text in `CHUNK_BYTES` chunks, appends the
+    ///    version with its finding, section and outcome rows, moves the head, binds the
+    ///    disposition revisions, closes the pass, completes the batch, resolves earlier
+    ///    failures, stores the closing acknowledgement for replay, inserts the notification
+    ///    and emits the change events. That is `Published`, or `Unchanged` for a closing
+    ///    commit without a version.
+    pub(crate) async fn commit_publish(
+        self,
+        commit: PublishCommit,
+    ) -> Result<PublishOutcome, Error> {
+        self.core
+            .store()
+            .write(move |tx| self::commit(tx, commit))
+            .await
+    }
+
+    /// Builds the reader's display index for a version that just committed. A failure
+    /// leaves the version readable, so callers may ignore it.
+    pub(crate) async fn index_version(self, run: RunId, receipt: ReceiptId) -> Result<(), Error> {
+        index(self.core, run, receipt).await
+    }
 }
 
 pub(crate) fn commit(
@@ -258,7 +294,7 @@ fn close(
         )?;
     }
     if let Some(turn) = &call.turn {
-        complete_turn(tx, &guard.lead, turn)?;
+        complete_recovery(tx, &guard.lead, turn)?;
     }
     finish(tx, &guard.lead, receipt.as_str(), time, ready)?;
     Ok(outcome)
@@ -442,6 +478,7 @@ fn finish(
                 tx,
                 Observation {
                     source: NotificationSource::Report,
+                    provider: None,
                     occurrence_id: occurrence.clone(),
                     kind: ready.kind(),
                     review: lead.review_id().clone(),

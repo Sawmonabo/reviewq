@@ -8,7 +8,9 @@ use reviewq_protocol::api::reports::{
 };
 use reviewq_protocol::ids::numbers::{RecordRevision, Revision};
 use reviewq_protocol::ids::provider::MergeRequestIid;
-use reviewq_protocol::ids::{FindingId, GitSha, ReceiptId, ReportHash, RunId, TicketKey, TurnId};
+use reviewq_protocol::ids::{
+    FindingId, GitSha, ProviderId, ReceiptId, ReportHash, RunId, TicketKey, TurnId,
+};
 use reviewq_protocol::tools::Tool;
 use reviewq_protocol::tools::reviewing::results::SubmitReceipt;
 use reviewq_utils::clock::unix_millis;
@@ -22,7 +24,7 @@ use super::record_rows::{
 use super::records::sequence;
 use super::refusals;
 use super::tool_calls::{self, submit_from};
-use super::{FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId, ReportLinks};
+use super::{FindingRecord, MAX_TICKET_LINKS, NoteRecord, OpenPass, PassId, ReportLinks, Reports};
 use crate::Error;
 use crate::providers::agents::identity::LeadTarget;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
@@ -189,6 +191,31 @@ pub struct ParentFinding {
     pub revision: RecordRevision,
     /// The lead's blocking value on the parent version.
     pub blocking: bool,
+}
+
+impl Reports<'_> {
+    /// Reads what `submit_review` composes from. A known call returns `Replayed`. A call from
+    /// a run's lead returns `Current`, or `Refused` when the run's workspace or
+    /// settings authority or its follow-up binding changed; the caller then records
+    /// `closing_refused` and refuses the call. A call from a child, or one tied to no run's
+    /// lead or child, is refused with its sentence; neither records a failure.
+    pub(crate) async fn closing_snapshot(
+        self,
+        provider: &ProviderId,
+        caller: CallerLookup,
+    ) -> Result<ClosingRead, Error> {
+        let agent = refusals::CallingAgent::new(self.core, provider);
+        self.core
+            .store()
+            .read(move |db| closing(db, &agent, &caller))
+            .await
+    }
+
+    /// Reads what an update composes from. `NotFound` for an unknown run, `Conflict` when it
+    /// has no current workspace or settings authority.
+    pub(crate) async fn update_snapshot(self, run: RunId) -> Result<DraftSnapshot, Error> {
+        self.core.store().read(move |db| update(db, &run)).await
+    }
 }
 
 /// `submit_review`'s read: a replay, the snapshot of a call from the run's lead, or a refusal

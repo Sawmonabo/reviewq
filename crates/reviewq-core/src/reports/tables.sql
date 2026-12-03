@@ -289,7 +289,7 @@ WHERE EXISTS(SELECT 1 FROM review_passes p WHERE p.run_id = u.run_id AND p.state
        WHERE l.run_id = u.run_id AND l.sequence > l.published_sequence));
 
 CREATE TABLE report_tool_calls (
-    provider TEXT NOT NULL CHECK (provider IN ('codex', 'claude')),
+    provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9-]*'),
     agent_session_id TEXT NOT NULL CHECK (length(CAST(agent_session_id AS BLOB)) BETWEEN 1 AND 512),
     call_id TEXT NOT NULL CHECK (length(CAST(call_id AS BLOB)) BETWEEN 1 AND 512),
     run_id TEXT NOT NULL REFERENCES runs(run_id),

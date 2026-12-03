@@ -36,6 +36,7 @@ pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {
     installer: &installer::INSTALLER,
     hidden_commands: &[commands::HOOK, commands::bridge::BRIDGE, commands::REGISTER],
     commands: &[],
+    schema_steps: &[include_str!("claude/schema.sql")],
     // No Claude Code command asks for the session it runs in.
     current_session: None,
     present: |runtime| runtime.home.is_some(),

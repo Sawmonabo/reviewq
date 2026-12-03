@@ -157,9 +157,10 @@ pub(crate) fn current(db: &Connection, run: &RunId) -> Result<Option<Action>, Er
 /// One action of the run, with its targets.
 pub(crate) fn by_id(db: &Connection, run: &RunId, action: &str) -> Result<Option<Action>, Error> {
     let mut statement = db.prepare_cached(
-        "SELECT a.action_id, a.request_entry_id, a.native_turn_id, a.native_call_id, a.reviewed_sha,
+        "SELECT a.action_id, a.request_item_id, a.agent_turn_id, a.agent_call_id, a.reviewed_sha,
             a.revision, a.intent, a.state, a.approval_state, a.approval_observed_at_ms,
-            a.attempts, a.pending_submission_id, a.last_executed_submission_id, a.last_executed_turn_id,
+            (SELECT count(*) FROM message_readiness w WHERE w.action_id=a.action_id),
+            a.pending_submission_id, a.last_executed_submission_id, a.last_executed_turn_id,
             a.due_at_ms, a.reason, a.checked_at_ms
          FROM actions a WHERE a.run_id=?1 AND a.action_id=?2",
     )?;
@@ -213,4 +214,81 @@ fn targets(db: &Connection, action: &ActionId) -> Result<Vec<Target>, Error> {
 
 fn resource(value: impl AsRef<str>) -> Result<ResourceId, Error> {
     ResourceId::new(value.as_ref()).map_err(|_| Error::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use reviewq_utils::fs::AbsolutePath;
+
+    use super::by_id;
+    use crate::{Core, Error};
+
+    /// One review with one lead, three actions, and four retry messages: none for the first
+    /// action, one for the second and three for the third.
+    const ROWS: &str = "
+        INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,head_sha,state,
+          updated_at_ms)
+          VALUES('review','https://git.example',1,7,'billing/api','Retries',printf('%040d',0),
+          'open',0);
+        INSERT INTO runs VALUES('run','review','lead',0);
+        INSERT INTO sessions(session_key,run_id,provider,agent_home,agent_id,cwd,state,delivery,
+          reports_presence,run_activity_holds_messages)
+          VALUES('lead','run','agent-a',CAST('/home' AS BLOB),'lead',CAST('/work' AS BLOB),'idle',
+          'polling',0,0);
+        INSERT INTO actions(action_id,run_id,lead_session_key,agent_turn_id,agent_call_id,
+          request_item_id,source_generation,source_position,settings_revision,declaration_sha256,
+          reviewed_sha,authenticated_actor_id,intent,state,approval_state,revision,created_at_ms,
+          updated_at_ms)
+          SELECT column1,'run','lead','turn',column1,'input','generation',0,0,printf('%064d',0),
+            printf('%040d',0),'reviewer','comments','retry_wait','not_requested',1,0,0
+          FROM (VALUES('none'),('one'),('three'));
+        INSERT INTO messages(message_id,submission_id,run_id,session_key,purpose,body,state,
+          created_at_ms,updated_at_ms)
+          SELECT column1,column1,'run','lead','publication','Retry the comments.','queued',0,0
+          FROM (VALUES('m1'),('m2'),('m3'),('m4'));
+        INSERT INTO message_readiness(delivery_id,review_id,action_id,settings_revision,
+          authority_revision,head_sha,model,effort,latest_user_item_id,latest_user_turn_id)
+          SELECT column1,'review',column2,0,1,printf('%040d',0),'model','high','input','turn'
+          FROM (VALUES('m1','one'),('m2','three'),('m3','three'),('m4','three'));";
+
+    /// An action's attempts are the retry messages admitted for it.
+    #[test]
+    fn attempts_count_the_retry_messages() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let temp = tempfile::tempdir().unwrap();
+                std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let core = Core::open(crate::Options {
+                    database: AbsolutePath::from_canonical(temp.path().join("a.sqlite3")).unwrap(),
+                    cursor_key: [0; 32],
+                    sends_allowed: false,
+                    validation: false,
+                    stopping: tokio::sync::watch::channel(false).1,
+                    agents: &[],
+                })
+                .await
+                .unwrap();
+                let attempts = core
+                    .store()
+                    .write(|tx| {
+                        tx.execute_batch(ROWS)?;
+                        let run = "run".parse().unwrap();
+                        let mut attempts = Vec::new();
+                        for action in ["none", "one", "three"] {
+                            let action = by_id(tx, &run, action)?.ok_or(Error::NotFound)?;
+                            attempts.push(action.attempts);
+                        }
+                        Ok::<_, Error>(attempts)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(attempts, [0, 1, 3]);
+            });
+    }
 }

@@ -255,8 +255,8 @@ fn replay(
     digest: &ReportHash,
 ) -> Result<Option<Action>, Error> {
     let previous = db.query_row(
-        "SELECT action_id, declaration_sha256, request_entry_id, source_generation, source_position
-         FROM actions WHERE run_id=?1 AND lead_session_key=?2 AND native_turn_id=?3 AND native_call_id=?4",
+        "SELECT action_id, declaration_sha256, request_item_id, source_generation, source_position
+         FROM actions WHERE run_id=?1 AND lead_session_key=?2 AND agent_turn_id=?3 AND agent_call_id=?4",
         params![call.lead.run_id().as_str(), call.lead.session_key().as_str(), call.turn_id.as_str(), call.call_id],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
                   row.get::<_, String>(3)?, row.get::<_, i64>(4)?)),
@@ -321,7 +321,7 @@ fn declare_action(
     // A declaration answers a later input than the head's, or the same one: calls under one
     // input share its position, and the later to arrive here replaces the head.
     let current_order: Option<(String, i64, String)> = db.query_row(
-        "SELECT a.source_generation,a.source_position,a.request_entry_id FROM action_heads h JOIN actions a USING(run_id,action_id)
+        "SELECT a.source_generation,a.source_position,a.request_item_id FROM action_heads h JOIN actions a USING(run_id,action_id)
          WHERE h.run_id=?1",
         [run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?;
@@ -346,11 +346,11 @@ fn declare_action(
         Approval::NotRequested
     };
     db.execute(
-        "INSERT INTO actions(action_id,run_id,lead_session_key,native_turn_id,native_call_id,request_entry_id,
+        "INSERT INTO actions(action_id,run_id,lead_session_key,agent_turn_id,agent_call_id,request_item_id,
             declaration_sha256,reviewed_sha,authenticated_actor_id,intent,state,
-            approval_state,attempts,revision,due_at_ms,created_at_ms,updated_at_ms,
+            approval_state,revision,due_at_ms,created_at_ms,updated_at_ms,
             source_generation,source_position,settings_revision)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,1,?13,?14,?14,?15,?16,?17)",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,1,?13,?14,?14,?15,?16,?17)",
         params![
             id, run, session, call.turn_id.as_str(), call.call_id, request.as_str(), digest.as_str(),
             input.reviewed_sha.as_str(), observed.authenticated_actor.to_string(),

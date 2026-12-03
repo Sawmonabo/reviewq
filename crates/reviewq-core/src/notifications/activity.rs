@@ -334,10 +334,17 @@ fn observe(
         NotificationKind::Reopened => "A review discussion was reopened",
         _ => return Err(Error::Internal),
     };
+    // The connection the activity was read through; gone when settings changed since.
+    let provider: Option<String> = db
+        .prepare_cached("SELECT provider FROM connections WHERE kind='git_hosting'")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    let provider = provider.ok_or(Error::StaleRevision)?;
     record_notification(
         db,
         Observation {
-            source: NotificationSource::GitLab,
+            source: NotificationSource::GitHosting,
+            provider: Some(parse(&provider)?),
             occurrence_id: format!("{review}:{identity}:{version}"),
             kind,
             review: review.clone(),

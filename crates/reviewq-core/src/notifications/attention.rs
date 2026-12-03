@@ -23,7 +23,7 @@ use crate::sessions::questions::remember_async;
 use crate::sessions::recovery::observe_failure;
 use crate::sessions::session_state::{activity_columns, record_metadata, record_session_state};
 use crate::sessions::subagents::record_discovered_subagents;
-use crate::sqlite::notifications::native::tracked;
+use crate::sessions::tracked_sessions;
 use crate::transcripts::{TranscriptSession, session};
 use crate::{Error, events, queue};
 
@@ -49,16 +49,15 @@ impl Notifications<'_> {
         after: Option<SessionKey>,
     ) -> Result<Option<SessionKey>, Error> {
         let agents = self.core.providers()?.agents();
-        let watched: Vec<&str> = agents
+        let watched: Vec<_> = agents
             .iter()
             .filter(|agent| agent.provider.attention().is_some())
-            .map(|agent| agent.id.as_str())
+            .map(|agent| (agent.id.clone(), agent.provider.clone()))
             .collect();
-        let watched = serde_json::to_string(&watched).map_err(|_| Error::Internal)?;
         let rows = self
             .core
             .store()
-            .read(move |db| tracked(db, &watched, after))
+            .read(move |db| tracked_sessions(db, &watched, after))
             .await?;
         let next = rows
             .last()
@@ -105,7 +104,6 @@ pub(crate) fn record_agent_attention(
         (NotificationKind::Quota, Some(label)) => label,
         _ => return Err(Error::InvalidRequest),
     };
-    let source: NotificationSource = provider.as_str().parse().map_err(|_| Error::Internal)?;
     let mut identity = Sha256::new();
     let kind = event.kind.to_string();
     let (scope, occurrence) = match (event.kind, event.desktop_episode.as_deref()) {
@@ -118,7 +116,8 @@ pub(crate) fn record_agent_attention(
     record_notification(
         db,
         Observation {
-            source,
+            source: NotificationSource::Agent,
+            provider: Some(provider.clone()),
             occurrence_id: ReportHash::from_sha256(identity.finalize().into()).to_string(),
             kind: event.kind,
             review: target.review_id().clone(),

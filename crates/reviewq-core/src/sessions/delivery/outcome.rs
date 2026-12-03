@@ -287,7 +287,7 @@ pub(super) fn advance_owner(
     }
     let resource = match &guard.binding {
         ReadinessBinding::Recovery(auth) => {
-            return recovery::advance(tx, target, submission, auth, outcome, timestamp);
+            return recovery::advance(tx, target, submission, auth, outcome);
         }
         ReadinessBinding::Followup(batch) => {
             apply_batch_delivery(tx, target, batch, submission, outcome, timestamp)?
@@ -321,14 +321,7 @@ fn uncertain(
 ) -> Result<(), Error> {
     let resource = match &guard.binding {
         ReadinessBinding::Recovery(auth) => {
-            return recovery::advance(
-                tx,
-                target,
-                submission,
-                auth,
-                &DeliveryOutcome::Uncertain,
-                time,
-            );
+            return recovery::advance(tx, target, submission, auth, &DeliveryOutcome::Uncertain);
         }
         ReadinessBinding::Action(action) => {
             apply_retry_delivery(tx, action, submission, &DeliveryOutcome::Uncertain, time)?

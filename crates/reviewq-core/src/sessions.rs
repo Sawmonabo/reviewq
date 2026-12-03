@@ -42,6 +42,7 @@ pub use session_state::{SessionActivity, SessionMetadata, SessionState};
 pub use subagents::ProvenSubagent;
 pub use turns::{HeldQuestion, TurnResult};
 
+pub(crate) use callbacks::tracked_sessions;
 pub(crate) use linking::{ReadScope, authorize_run, scope, session_in_run};
 
 mod callbacks;

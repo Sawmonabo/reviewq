@@ -7,6 +7,7 @@ import type {
   EventCursor,
   MergeRequestIid,
   PageCursor,
+  ProviderId,
   ResourceId,
   ReviewId,
   RunId,
@@ -91,12 +92,13 @@ export type NotificationKind =
   | "followup_ready"
   | "followup_needs_input";
 /**
- * Where a notification comes from.
+ * Where a notification comes from. A notification from Git hosting or an agent also names
+ * its provider.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "NotificationSource".
  */
-export type NotificationSource = "gitlab" | "codex" | "claude" | "report" | "action" | "followup" | "service";
+export type NotificationSource = "git_hosting" | "agent" | "report" | "action" | "followup" | "service";
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "Tab".
@@ -120,6 +122,10 @@ export interface Notification {
   label: string;
   notifiedAt: Timestamp | null;
   occurredAt: Timestamp;
+  /**
+   * The Git hosting provider or the agent, for those two sources only.
+   */
+  provider: ProviderId | null;
   readAt: Timestamp | null;
   reviewId: ReviewId;
   runId: RunId | null;

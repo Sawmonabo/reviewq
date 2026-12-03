@@ -9,7 +9,7 @@ use reviewq_core::providers::agents::identity::LeadTarget;
 use reviewq_core::providers::agents::provider::{
     ActiveCall, AgentInterrupts, AgentLauncher, AgentProvider, AgentQuestions, AgentSessions,
     Attention, AttentionPoll, CallerClaim, CallerLookup, DirectSend, HookApproval, HookTrust,
-    LostSessionRecovery, SessionProof, TrackedSession,
+    LostSessionRecovery, NativeChildCursor, SessionProof, TrackedSession,
 };
 use reviewq_core::providers::agents::routes::Route;
 use reviewq_core::providers::agents::services::AgentStore;
@@ -21,7 +21,8 @@ use reviewq_core::sessions::{DeliveryObservation, DispatchGuard, MessageBody, Re
 use reviewq_core::transcripts::TranscriptSession;
 use reviewq_core::{Error, WeakCore};
 use reviewq_protocol::api::sessions::TerminalHandoff;
-use reviewq_protocol::ids::{AgentSessionId, DeliveryId, TurnId};
+use reviewq_protocol::ids::{AgentSessionId, DeliveryId, SessionKey, TurnId};
+use rusqlite::Connection;
 
 use super::Codex;
 use super::caller::CodexSessions;
@@ -211,6 +212,14 @@ impl HookTrust for Codex {
 }
 
 impl AttentionPoll for Codex {
+    fn last_poll(
+        &self,
+        db: &Connection,
+        session: &SessionKey,
+    ) -> Result<(Option<TurnId>, Option<NativeChildCursor>), Error> {
+        super::polls::last_poll(db, session)
+    }
+
     fn observe_attention(
         &self,
         target: TrackedSession,

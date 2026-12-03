@@ -8,7 +8,9 @@ INSERT INTO inbox_revision(singleton) VALUES (1);
 CREATE TABLE notifications (
     ordinal INTEGER PRIMARY KEY,
     notification_id TEXT NOT NULL UNIQUE,
-    source TEXT NOT NULL CHECK (source IN ('gitlab', 'codex', 'claude', 'report', 'action', 'followup', 'service')),
+    source TEXT NOT NULL CHECK (source IN ('git_hosting', 'agent', 'report', 'action', 'followup', 'service')),
+    -- The Git hosting provider or the agent the notification comes from.
+    provider TEXT CHECK (length(provider) BETWEEN 1 AND 32 AND provider NOT GLOB '*[^a-z0-9-]*'),
     occurrence_id TEXT NOT NULL CHECK (length(CAST(occurrence_id AS BLOB)) BETWEEN 1 AND 512),
     kind TEXT NOT NULL CHECK (kind IN (
         'reply', 'edited_reply', 'resolved', 'reopened', 'new_head', 'approval_withdrawn',
@@ -27,10 +29,14 @@ CREATE TABLE notifications (
     UNIQUE (source, occurrence_id),
     FOREIGN KEY (review_id, run_id) REFERENCES runs(review_id, run_id),
     FOREIGN KEY (run_id, session_key) REFERENCES sessions(run_id, session_key),
-    CHECK (session_key IS NULL OR run_id IS NOT NULL)
+    CHECK (session_key IS NULL OR run_id IS NOT NULL),
+    CHECK ((provider IS NOT NULL) = (source IN ('git_hosting','agent')))
 ) STRICT;
 
-CREATE INDEX notifications_order ON notifications(occurred_at_ms DESC, source, notification_id DESC)
+-- The inbox's order: within one millisecond by provider or source, which gives one text order
+-- across both.
+CREATE INDEX notifications_order
+    ON notifications(occurred_at_ms DESC, coalesce(provider, source), notification_id DESC)
     WHERE dismissed=0;
 CREATE INDEX notifications_unread ON notifications(review_id, ordinal)
     WHERE dismissed=0 AND read_at_ms IS NULL;

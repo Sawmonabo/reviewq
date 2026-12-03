@@ -97,6 +97,7 @@ pub(crate) fn note(
             db,
             Observation {
                 source: NotificationSource::Report,
+                provider: None,
                 occurrence_id: occurrence.clone(),
                 kind: notice.kind(),
                 review: lead.review_id().clone(),

@@ -25,6 +25,9 @@ pub struct AgentRegistration {
     pub hidden_commands: &'static [AgentCommand],
     /// Its commands at the top level, which a person runs.
     pub commands: &'static [AgentCommand],
+    /// The steps that make the agent's own tables, run by the store after every feature's
+    /// steps under the agent's ID as their owner.
+    pub schema_steps: &'static [&'static str],
     /// The session this process runs in, read from the agent's own environment. `Err` carries
     /// the agent's sentence, printed as is. `None`: the agent has no such command.
     pub current_session: Option<fn() -> std::result::Result<TerminalClaim, &'static str>>,

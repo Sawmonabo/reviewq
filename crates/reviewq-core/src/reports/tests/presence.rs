@@ -15,9 +15,6 @@ pub(super) async fn restarted_presence(store: &Core) {
     let presence = "INSERT INTO session_presence(session_key,generation,sequence,seen_at_ms,
         turn_id) VALUES('claude:lead',printf('%032d',0),1,1000,'turn-1')";
     sql(store, presence).await;
-    let plugin = "INSERT INTO claude_plugin_sessions(session_key,latest_prompt_manual,proof_sha256)
-        VALUES('claude:lead',0,zeroblob(32))";
-    sql(store, plugin).await;
     activity(store, "working").await;
     assert_eq!(lead_idle(store).await, [false]);
     activity(store, "idle").await;

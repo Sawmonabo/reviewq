@@ -67,7 +67,7 @@ pub(crate) const LEAD_CONTEXT_READY: &str = "NOT EXISTS (
 /// An executing batch whose lead's idle turn lets go of its slot, over the batch `b` and its
 /// review `r`.
 pub(crate) const AWAITING_IDLE: &str = "
-    b.state='executing' AND b.authority_verified=1 AND b.native_turn_id IS NOT NULL
+    b.state='executing' AND b.authority_verified=1 AND b.agent_turn_id IS NOT NULL
     AND (r.state='open' AND b.holds_slot=1 AND b.hold_reason='followup_input_required'
          OR r.state IN ('closed','merged'))";
 
@@ -489,7 +489,7 @@ fn due(db: &Connection, limit: u16) -> Result<Vec<PendingCheck>, Error> {
 /// with the run's current lead.
 fn checks(db: &Connection) -> Result<Vec<ExecutingCheck>, Error> {
     let sql = format!(
-        "SELECT b.batch_id,b.run_id,b.lead_session_key,coalesce(b.continuation_turn_id,b.native_turn_id)
+        "SELECT b.batch_id,b.run_id,b.lead_session_key,coalesce(b.continuation_turn_id,b.agent_turn_id)
            FROM followup_batches b JOIN reviews r USING(review_id)
            WHERE {AWAITING_IDLE} ORDER BY b.holds_slot DESC,b.latest_observed_at_ms,b.batch_id LIMIT 8"
     );

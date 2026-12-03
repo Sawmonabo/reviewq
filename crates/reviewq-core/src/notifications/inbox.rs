@@ -45,7 +45,7 @@ const NOTIFICATION_COLUMNS: &str = "n.notification_id, n.source, n.kind, n.revie
     (SELECT d.state FROM desktop_members m JOIN desktop_receipts d USING(receipt_id)
      WHERE m.notification_id=n.notification_id),
     (SELECT d.reason FROM desktop_members m JOIN desktop_receipts d USING(receipt_id)
-     WHERE m.notification_id=n.notification_id)";
+     WHERE m.notification_id=n.notification_id), n.provider";
 
 /// The inbox's page cursor as it is sealed.
 #[derive(Deserialize, Serialize)]
@@ -56,7 +56,7 @@ struct InboxCursor {
     watermark: i64,
     revision: u64,
     occurred_at_ms: i64,
-    source: String,
+    sort_key: String,
     id: String,
 }
 
@@ -69,7 +69,7 @@ impl InboxCursor {
             watermark: self.watermark,
             revision: Revision::try_from(self.revision).map_err(|_| Error::CursorExpired)?,
             occurred_at_ms: self.occurred_at_ms,
-            source: self.source.parse().map_err(|_| Error::InvalidRequest)?,
+            sort_key: self.sort_key,
             id: self.id.parse().map_err(|_| Error::InvalidRequest)?,
         })
     }
@@ -85,7 +85,8 @@ struct InboxPosition {
     watermark: i64,
     revision: Revision,
     occurred_at_ms: i64,
-    source: NotificationSource,
+    /// The item's provider, or its source when it has none: the order within one millisecond.
+    sort_key: String,
     id: NotificationId,
 }
 
@@ -162,7 +163,7 @@ pub(super) async fn read_page(
                     watermark: position.watermark,
                     revision: position.revision.get(),
                     occurred_at_ms: position.occurred_at_ms,
-                    source: position.source.to_string(),
+                    sort_key: position.sort_key,
                     id: position.id.to_string(),
                 },
             )?;
@@ -307,7 +308,7 @@ pub(super) fn assign(
         "UPDATE notifications SET {field} WHERE dismissed=0 {only_if}
          AND notification_id IN (SELECT value FROM json_each(?1))
          RETURNING notification_id, source='{git_hosting}' AND kind IN ('{reply}','{edited}')",
-        git_hosting = NotificationSource::GitLab.as_str(),
+        git_hosting = NotificationSource::GitHosting.as_str(),
         reply = NotificationKind::Reply.as_str(),
         edited = NotificationKind::EditedReply.as_str(),
     );
@@ -344,7 +345,7 @@ fn inbox_item(db: &Connection, actor: Actor, id: NotificationId) -> Result<Inbox
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![scope_code, scope_id, id.as_str()])?;
     let row = rows.next()?.ok_or(Error::NotFound)?;
-    let (item, dismissed) = (decode(row)?, row.get(13)?);
+    let (item, dismissed) = (decode(row)?, row.get(14)?);
     drop(rows);
     let review_context = review_contexts(db, std::slice::from_ref(&item), i64::MAX)?
         .pop()
@@ -377,7 +378,7 @@ fn page(
     digest.update(settings::revision(db)?.get().to_be_bytes());
     let scope_key: [u8; 32] = digest.finalize().into();
     let revision = inbox_revision(db)?;
-    let (watermark, time, source, id) = if let Some(position) = &after {
+    let (watermark, time, sort_key, id) = if let Some(position) = &after {
         if position.scope != scope_key
             || position.revision != revision
             || position.limit != limit
@@ -388,7 +389,7 @@ fn page(
         (
             position.watermark,
             Some(position.occurred_at_ms),
-            position.source.to_string(),
+            position.sort_key.as_str(),
             position.id.as_str(),
         )
     } else {
@@ -397,15 +398,17 @@ fn page(
             [],
             |row| row.get(0),
         )?;
-        (watermark, None, String::new(), "")
+        (watermark, None, "", "")
     };
     let sql = format!(
         "SELECT {NOTIFICATION_COLUMNS}
          {JOIN_SCOPE} AND {SCOPE_PREDICATE}
            AND (?4 OR n.read_at_ms IS NULL)
            AND (?5 IS NULL OR n.occurred_at_ms<?5 OR
-             (n.occurred_at_ms=?5 AND (n.source>?6 OR (n.source=?6 AND n.notification_id<?7))))
-         ORDER BY n.occurred_at_ms DESC, n.source ASC, n.notification_id DESC LIMIT ?8"
+             (n.occurred_at_ms=?5 AND (coalesce(n.provider,n.source)>?6
+               OR (coalesce(n.provider,n.source)=?6 AND n.notification_id<?7))))
+         ORDER BY n.occurred_at_ms DESC, coalesce(n.provider,n.source) ASC, n.notification_id DESC
+         LIMIT ?8"
     );
     let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![
@@ -414,7 +417,7 @@ fn page(
         watermark,
         view == InboxView::All,
         time,
-        source,
+        sort_key,
         id,
         limit + 1,
     ])?;
@@ -429,7 +432,11 @@ fn page(
                 watermark,
                 revision,
                 occurred_at_ms: item.occurred_at_ms,
-                source: item.source,
+                sort_key: item
+                    .provider
+                    .as_ref()
+                    .map_or(item.source.as_str(), |provider| provider.as_str())
+                    .to_owned(),
                 id: item.id.clone(),
             });
             break;
@@ -478,7 +485,7 @@ fn review_contexts(
          FROM json_each(?1) p JOIN reviews r ON r.review_id=p.value
          JOIN review_activity_evidence e ON e.review_id=r.review_id
          ORDER BY p.key",
-        git_hosting = NotificationSource::GitLab.as_str(),
+        git_hosting = NotificationSource::GitHosting.as_str(),
         reply = NotificationKind::Reply.as_str(),
         edited = NotificationKind::EditedReply.as_str(),
     );
@@ -528,6 +535,7 @@ fn decode(row: &Row<'_>) -> Result<Notification, Error> {
         event_ref: row.get(10)?,
         desktop_status: parsed_optional(row, 11)?,
         desktop_reason: parsed_optional(row, 12)?,
+        provider: parsed_optional(row, 13)?,
     })
 }
 
@@ -555,6 +563,7 @@ fn project_notification(value: Notification) -> Result<dto::Notification, Error>
     Ok(dto::Notification {
         id: ResourceId::new(value.id.as_str()).map_err(|_| Error::Internal)?,
         source: value.source,
+        provider: value.provider,
         kind: value.kind,
         review_id: value.review,
         run_id: value.run,
@@ -619,4 +628,108 @@ fn project_counts(value: UnreadCounts) -> Result<dto::UnreadCounts, Error> {
 
 fn count(value: u64) -> Result<SafeCount, Error> {
     SafeCount::new(value).ok_or(Error::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use reviewq_protocol::api::notifications::{InboxView, NotificationKind, NotificationSource};
+    use reviewq_utils::fs::AbsolutePath;
+
+    use crate::actor::Actor;
+    use crate::notifications::{Observation, record_notification};
+    use crate::{Core, Error};
+
+    /// Notifications of one millisecond page in the order of their provider, or their source
+    /// when they have none, then newest ID first, two to a page with the page cursor. The
+    /// provider IDs sort among the sources as the providers' own do.
+    #[test]
+    fn one_millisecond_pages_by_provider_or_source() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let temp = tempfile::tempdir().unwrap();
+                std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let core = Core::open(crate::Options {
+                    database: AbsolutePath::from_canonical(temp.path().join("n.sqlite3")).unwrap(),
+                    cursor_key: [0; 32],
+                    sends_allowed: false,
+                    validation: false,
+                    stopping: tokio::sync::watch::channel(false).1,
+                    agents: &[],
+                })
+                .await
+                .unwrap();
+                let sources = [
+                    (NotificationSource::Agent, Some("charlie"), "agent-two"),
+                    (NotificationSource::Report, None, "report-one"),
+                    (NotificationSource::GitHosting, Some("hosting"), "hosting"),
+                    (NotificationSource::Action, None, "action"),
+                    (NotificationSource::Agent, Some("bravo"), "agent-one"),
+                    (NotificationSource::Report, None, "report-two"),
+                ];
+                let mut expected = core
+                    .store()
+                    .write(move |tx| {
+                        tx.execute(
+                            "INSERT INTO reviews(review_id,origin,project_id,iid,project_path,title,
+                               head_sha,state,updated_at_ms)
+                             VALUES('review','https://git.example',1,7,'billing/api','Retries',
+                               printf('%040d',0),'open',0)",
+                            [],
+                        )?;
+                        let mut recorded = Vec::new();
+                        for (source, provider, occurrence) in sources {
+                            let observation = Observation {
+                                source,
+                                provider: provider.map(|id| id.parse().unwrap()),
+                                occurrence_id: occurrence.into(),
+                                kind: NotificationKind::ReportReady,
+                                review: "review".parse().unwrap(),
+                                run: None,
+                                session: None,
+                                event_ref: None,
+                                label: occurrence.into(),
+                                occurred_at_ms: 5,
+                                desktop_episode: None,
+                            };
+                            let id = record_notification(tx, observation)?.unwrap();
+                            let key = provider.unwrap_or(source.as_str());
+                            recorded.push((key.to_owned(), id.to_string()));
+                        }
+                        Ok::<_, Error>(recorded)
+                    })
+                    .await
+                    .unwrap();
+                expected.sort_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)));
+                let expected: Vec<String> = expected.into_iter().map(|(_, id)| id).collect();
+
+                let mut seen = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = core
+                        .notifications()
+                        .inbox(Actor::local_operator(), InboxView::All, Some(2), cursor)
+                        .await
+                        .unwrap();
+                    let page = serde_json::to_value(page.value).unwrap();
+                    let items = page["items"].as_array().unwrap();
+                    assert!(items.len() <= 2);
+                    seen.extend(
+                        items
+                            .iter()
+                            .map(|item| item["id"].as_str().unwrap().to_owned()),
+                    );
+                    match page["nextCursor"].as_str() {
+                        Some(next) => cursor = Some(next.to_owned()),
+                        None => break,
+                    }
+                }
+                assert_eq!(seen, expected);
+            });
+    }
 }

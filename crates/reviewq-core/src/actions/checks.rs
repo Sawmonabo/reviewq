@@ -113,6 +113,7 @@ pub(crate) fn emit(
             tx,
             Observation {
                 source: NotificationSource::Action,
+                provider: None,
                 occurrence_id: action.to_owned(),
                 kind: NotificationKind::ActionNeedsInput,
                 review: target.review_id().clone(),
@@ -435,7 +436,7 @@ fn record_action_check(
     db.execute(
         "UPDATE actions SET state=?2,reason=?3,revision=?4,checked_at_ms=?5,updated_at_ms=max(updated_at_ms,?5),
             due_at_ms=?6,uncertainty_checks=?7,
-            pending_submission_id=coalesce(?8,pending_submission_id),attempts=attempts+CASE WHEN ?8 IS NULL THEN 0 ELSE 1 END
+            pending_submission_id=coalesce(?8,pending_submission_id)
          WHERE action_id=?1 AND state=?9 AND revision=?10",
         params![id,state.as_str(),reason.map(ActionReason::as_str),revision,checked,next,next_uncertainty,
             submission.as_ref().map(|id|id.as_str()),action.state.as_str(),action.revision.as_sqlite_integer()],

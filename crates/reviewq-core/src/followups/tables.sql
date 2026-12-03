@@ -82,7 +82,7 @@ CREATE TABLE followup_batches (
     manual_requested INTEGER NOT NULL DEFAULT 0 CHECK (manual_requested IN (0, 1)),
     hold_reason TEXT CHECK (length(CAST(hold_reason AS BLOB)) <= 1024),
     submission_id TEXT,
-    native_turn_id TEXT,
+    agent_turn_id TEXT,
     continuation_turn_id TEXT,
     due_at_ms INTEGER,
     first_observed_at_ms INTEGER NOT NULL,

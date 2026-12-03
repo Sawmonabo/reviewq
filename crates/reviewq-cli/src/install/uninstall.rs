@@ -318,7 +318,7 @@ fn delete_data(paths: &Folders, expected: Option<&str>) -> Result<Vec<Left>, Fai
     let held = if exists(&paths.data_dir)? {
         let database = AbsolutePath::from_canonical(paths.data_dir.join("reviewq.sqlite3"))?;
         // ReviewQ is already removed here, so no `reviewq` command is left to run again.
-        let held = Core::hold_stopped(&database)?.ok_or_else(|| {
+        let held = Core::hold_stopped(&database, reviewq_agents::AGENT_PROVIDERS)?.ok_or_else(|| {
             refused(format!(
                 "Another ReviewQ process, such as `reviewq serve`, still has the data open, so {nothing}. Stop it, then delete {} yourself.",
                 folders(paths)

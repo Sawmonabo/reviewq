@@ -175,6 +175,7 @@ mod tests {
             sends_allowed: false,
             validation: false,
             stopping: tokio::sync::watch::channel(false).1,
+            agents: AGENT_PROVIDERS,
         })
         .await
         .unwrap();

@@ -33,6 +33,7 @@ async fn a_codex_call_binds_by_its_thread() {
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,
+        agents: crate::AGENT_PROVIDERS,
     })
     .await
     .unwrap();

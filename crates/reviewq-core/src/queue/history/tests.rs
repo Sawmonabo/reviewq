@@ -46,6 +46,7 @@ fn saved_pages_keep_the_newest_update_and_join_up() {
             sends_allowed: false,
             validation: false,
             stopping: tokio::sync::watch::channel(false).1,
+            agents: &[],
         })
         .await
         .unwrap();

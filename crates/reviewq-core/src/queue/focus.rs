@@ -49,7 +49,7 @@ pub(super) fn hydrate<'a>(
                 )),
                 (SELECT count(*) FROM notifications n WHERE n.review_id=(p.value->>1)
                     AND n.read_at_ms IS NULL AND n.dismissed=0
-                    AND NOT (n.source='gitlab' AND n.kind IN ('reply','edited_reply'))), lead.agent_name
+                    AND NOT (n.source='git_hosting' AND n.kind IN ('reply','edited_reply'))), lead.agent_name
          FROM json_each(?1) p
          LEFT JOIN runs r ON r.run_id=(p.value->>2) AND r.review_id=(p.value->>1)
          LEFT JOIN sessions s ON s.session_key=(p.value->>3) AND s.run_id=r.run_id

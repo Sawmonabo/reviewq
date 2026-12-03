@@ -509,7 +509,7 @@ pub(crate) fn apply_batch_delivery(
     let changed = match outcome {
         DeliveryOutcome::Started(input) => tx.execute(
             &format!(
-                "UPDATE followup_batches SET state='{state}',native_turn_id=?3,hold_reason=?4
+                "UPDATE followup_batches SET state='{state}',agent_turn_id=?3,hold_reason=?4
                  WHERE batch_id=?1 AND state='{reserved}' AND submission_id=?2 AND authority_verified=1"
             ),
             params![batch, submission.as_str(), input.turn_id.as_str(), hold],
@@ -560,7 +560,7 @@ pub(crate) fn adopt_resumed_turn(
         &format!(
             "UPDATE followup_batches AS b SET continuation_turn_id=?4,holds_slot={held},hold_reason=NULL
              WHERE review_id=?1 AND run_id=?2 AND lead_session_key=?3 AND state='{state}'
-               AND authority_verified=1 AND coalesce(continuation_turn_id,native_turn_id)=?5
+               AND authority_verified=1 AND coalesce(continuation_turn_id,agent_turn_id)=?5
                AND EXISTS(SELECT 1 FROM followup_monitors m WHERE m.review_id=b.review_id AND m.run_id=b.run_id
                  AND m.generation=b.generation AND m.binding_verified=1 AND {allows})",
             held = slot.flag(),
@@ -653,7 +653,7 @@ pub(crate) fn settle_idle_batch(
             &format!(
                 "SELECT r.state IN ('{closed_state}','{merged}') FROM followup_batches b JOIN reviews r USING(review_id)
                  WHERE b.batch_id=?1 AND b.run_id=?2 AND b.lead_session_key=?3
-                   AND coalesce(b.continuation_turn_id,b.native_turn_id)=?4 AND {AWAITING_IDLE}",
+                   AND coalesce(b.continuation_turn_id,b.agent_turn_id)=?4 AND {AWAITING_IDLE}",
                 closed_state = MergeRequestState::Closed.as_str(),
                 merged = MergeRequestState::Merged.as_str(),
             ),

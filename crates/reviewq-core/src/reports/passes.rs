@@ -117,6 +117,24 @@ pub(crate) struct PassRow {
     question: Option<String>,
 }
 
+impl Reports<'_> {
+    /// Holds the run's open pass for `wait_for_user` until the lead's next turn starts, and
+    /// returns `None` with no pass open. A child is refused. A known call returns its
+    /// stored result. Completes no assessment.
+    pub(crate) async fn hold_pass(
+        self,
+        provider: &ProviderId,
+        caller: CallerLookup,
+        question: String,
+    ) -> Result<Option<HoldReceipt>, Error> {
+        let agent = refusals::CallingAgent::new(self.core, provider);
+        self.core
+            .store()
+            .write(move |tx| hold_pass(tx, &agent, &caller, &question))
+            .await
+    }
+}
+
 /// Holds the run's open pass with `question`, the question the user must answer, until the
 /// lead's next turn starts. Completes no assessment and lets the turn end.
 ///
@@ -516,6 +534,7 @@ pub(crate) fn hold_pass(
             db,
             Observation {
                 source: NotificationSource::Report,
+                provider: None,
                 occurrence_id: occurrence.clone(),
                 kind: notice.kind(),
                 review: lead.review_id().clone(),

@@ -23,8 +23,9 @@ pub(crate) fn record_notification(
     let id = uuid::Uuid::new_v4().to_string();
     let changed = db.execute(
         "INSERT INTO notifications(notification_id, source, occurrence_id, kind, review_id, run_id,
-                                    session_key, event_ref, label, occurred_at_ms, desktop_episode)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                    session_key, event_ref, label, occurred_at_ms, desktop_episode,
+                                    provider)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(source, occurrence_id) DO NOTHING",
         params![
             id,
@@ -38,6 +39,7 @@ pub(crate) fn record_notification(
             input.label,
             input.occurred_at_ms,
             input.desktop_episode,
+            input.provider.as_ref().map(|v| v.as_str()),
         ],
     )?;
     (changed == 1).then(|| parse(&id)).transpose()

@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::Codex;
 use super::connection::Reach;
-use super::polls::record_failed_turn;
+use super::polls::record_poll;
 use super::session::ThreadState;
 use super::session::{Turn, TurnState};
 use super::transcript::questions::observe_async_questions;
@@ -142,13 +142,17 @@ impl Codex {
                 terminal_failure = Some(id);
             }
         }
-        let children = self
+        let (children, next) = match self
             .children(&target.session, target.child_cursor.as_ref())
             .await
-            .ok();
-        let record = record_failed_turn(
+        {
+            Ok((children, next)) => (Some(children), Some(next)),
+            Err(_) => (None, None),
+        };
+        let record = record_poll(
             target.session.target.session_key().clone(),
             terminal_failure,
+            next,
         );
         let async_questions =
             observe_async_questions(target.session, target.started_at_ms, target.questions)
@@ -214,7 +218,7 @@ impl Codex {
         if !free {
             return Err(Error::Unavailable);
         }
-        let record = record_failed_turn(target.session.target.session_key().clone(), None);
+        let record = record_poll(target.session.target.session_key().clone(), None, None);
         let async_questions =
             observe_async_questions(target.session, target.started_at_ms, target.questions)
                 .await

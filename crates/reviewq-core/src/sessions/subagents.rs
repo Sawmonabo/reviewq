@@ -12,12 +12,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::Error;
 use crate::providers::agents::capabilities::Metadata;
 use crate::providers::agents::identity::{AgentBinding, LeadTarget};
-use crate::providers::agents::provider::DiscoveredChildren;
+use crate::providers::agents::provider::DiscoveredChild;
 use crate::queue;
 use crate::rows::parse;
 use crate::sessions::linking::{bytes, ensure_lead};
 use crate::sessions::session_state::{SessionFacts, activity_columns, record_metadata};
-use crate::sqlite::hosts::children::child_session_key;
 use crate::transcripts::TranscriptSession;
 
 /// A subagent the agent reported and proved from its lead's transcript.
@@ -36,7 +35,7 @@ pub struct ProvenSubagent {
 pub(crate) fn record_discovered_subagents(
     db: &Connection,
     parent: &TranscriptSession,
-    page: DiscoveredChildren,
+    children: Vec<DiscoveredChild>,
 ) -> Result<Vec<SessionKey>, Error> {
     let parent_key = parent.target.session_key().as_str();
     let run = parent.target.run_id().as_str();
@@ -45,7 +44,11 @@ pub(crate) fn record_discovered_subagents(
     let provider = owner.provider().as_str();
     let facts = SessionFacts::stored(db, parent_key)?;
     let mut updates = Vec::new();
-    for child in page.children {
+    for DiscoveredChild {
+        session_key,
+        proof: child,
+    } in children
+    {
         let native = child.binding.identity();
         if native.provider() != owner.provider()
             || native.agent_home() != owner.agent_home()
@@ -54,7 +57,6 @@ pub(crate) fn record_discovered_subagents(
             continue;
         }
         let id = native.agent_session_id().as_str();
-        let session_key = child_session_key(profile, id);
         let cwd = bytes(child.binding.cwd());
         let (phase, questions) = activity_columns(child.activity);
         let source = child.source.as_ref().map(bytes);
@@ -87,13 +89,6 @@ pub(crate) fn record_discovered_subagents(
             updates.push(parse(&key)?);
         }
     }
-    let next = page.next.as_ref().map(|next| next.cursor.as_str());
-    let archived = page.next.as_ref().map(|next| next.archived);
-    db.execute(
-        "UPDATE sessions SET child_scan_cursor=?2,child_scan_archived=?3 WHERE session_key=?1
-           AND (child_scan_cursor,child_scan_archived) IS DISTINCT FROM (?2,?3)",
-        params![parent_key, next, archived],
-    )?;
     Ok(updates)
 }
 

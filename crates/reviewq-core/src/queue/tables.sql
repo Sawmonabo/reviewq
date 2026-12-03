@@ -212,7 +212,7 @@ CREATE VIEW review_activity_evidence AS
       coalesce(r.author_id=(SELECT identity_id FROM connections WHERE kind='git_hosting')
          OR EXISTS (SELECT 1 FROM settings_reviewers u WHERE u.reviewer_id=r.author_id),0) AS own,
       s.personal_approval, coalesce(s.our_comments,0) AS our_comments,
-      (SELECT count(*) FROM notifications n WHERE n.review_id=r.review_id AND n.source='gitlab'
+      (SELECT count(*) FROM notifications n WHERE n.review_id=r.review_id AND n.source='git_hosting'
          AND n.kind IN ('reply','edited_reply') AND n.read_at_ms IS NULL AND n.dismissed=0) AS unread_replies,
       (EXISTS (SELECT 1 FROM active_sessions n JOIN runs nr USING(run_id)
          WHERE nr.review_id=r.review_id AND n.questions_pending=1
@@ -246,7 +246,7 @@ CREATE VIEW review_activity_evidence AS
           ORDER BY k.observed_at_ms DESC,k.episode_id DESC LIMIT 1) AS recovery_state,
       EXISTS (SELECT 1 FROM notifications n WHERE n.review_id=r.review_id AND n.kind='approval_withdrawn'
          AND n.ordinal > coalesce(handled.source_ordinal,0)) AS approval_withdrawn,
-      EXISTS (SELECT 1 FROM notifications n WHERE n.review_id=r.review_id AND n.source='gitlab'
+      EXISTS (SELECT 1 FROM notifications n WHERE n.review_id=r.review_id AND n.source='git_hosting'
          AND n.kind IN ('reply','edited_reply','reopened','resolved','approval_withdrawn')
          AND n.ordinal > coalesce(handled.source_ordinal,0)) AS pending_source,
       EXISTS (SELECT 1 FROM report_heads h JOIN report_versions v USING(run_id,receipt_id)

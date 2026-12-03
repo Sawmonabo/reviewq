@@ -15,6 +15,7 @@ use tokio::sync::watch;
 pub use error::{Error, Result};
 pub use sessions::WATCH_TICK;
 
+use crate::providers::agents::registry::AgentRegistration;
 use crate::reports::DISPLAY_CACHE;
 
 pub mod access;
@@ -39,17 +40,8 @@ mod rows;
 pub mod search;
 pub mod sessions;
 pub mod settings;
-mod sqlite;
 pub mod system;
 pub mod transcripts;
-
-/// The one step of the owner `sqlite`: the tables of every feature without an owner of its
-/// own, in today's order. The store runs its own tables before it.
-const SQLITE_STEPS: &[&str] = &[concat!(
-    include_str!("sqlite/schema/notifications.sql"),
-    "\n\n",
-    include_str!("sqlite/schema/projection_evidence.sql"),
-)];
 
 /// The running core. Cheap to clone; every clone is the same core.
 #[derive(Clone)]
@@ -61,7 +53,12 @@ impl Core {
     /// returned unchanged, because `reviewq serve` prints it.
     pub async fn open(options: Options) -> Result<Self, reviewq_store::Error> {
         let sessions = sessions::State::new();
-        let store = Store::open(options.database, schemas(Some(&sessions)), LONG).await?;
+        let store = Store::open(
+            options.database,
+            schemas(Some(&sessions), options.agents),
+            LONG,
+        )
+        .await?;
         let reports = reports::State::new(store.cache(DISPLAY_CACHE));
         let directory = store.folder().path().parent().map(Path::to_owned);
         Ok(Self(Arc::new_cyclic(|inner| Inner {
@@ -82,18 +79,23 @@ impl Core {
         })))
     }
 
-    /// Whether a stopped database opens with this build, without building any feature's
-    /// memory. The store's own error, so the installer can tell another build's data apart.
-    pub async fn probe(database: AbsolutePath) -> Result<StoreIdentity, reviewq_store::Error> {
-        Store::probe(database, schemas(None)).await
+    /// Whether a stopped database opens with this build and its `agents`, without building any
+    /// feature's memory. The store's own error, so the installer can tell another build's data
+    /// apart.
+    pub async fn probe(
+        database: AbsolutePath,
+        agents: &'static [AgentRegistration],
+    ) -> Result<StoreIdentity, reviewq_store::Error> {
+        Store::probe(database, schemas(None, agents)).await
     }
 
     /// The uninstaller's hold on a stopped data directory, checked against the same owners and
     /// steps as `probe`.
     pub fn hold_stopped(
         database: &AbsolutePath,
+        agents: &'static [AgentRegistration],
     ) -> Result<Option<StoppedStore>, reviewq_store::Error> {
-        Store::hold_stopped(database, &schemas(None))
+        Store::hold_stopped(database, &schemas(None, agents))
     }
 
     /// Holds the built providers. Called once at start-up, before any route or job starts; a
@@ -209,6 +211,8 @@ pub struct Options {
     /// Turns true when the service begins to stop, before the store closes: a launch that ends
     /// then keeps its saved place, so the next start resumes it.
     pub stopping: watch::Receiver<bool>,
+    /// Every agent this build registers, whose own tables the store makes after the features'.
+    pub agents: &'static [AgentRegistration],
 }
 
 /// A core that what it holds reaches without keeping it open: its own memory, and the agents
@@ -226,9 +230,10 @@ impl WeakCore {
 /// Every owner's schema after the store's own, in run order. With `sessions`, the owners
 /// carry their SQL functions; a connection that only inspects a file needs none. `settings`,
 /// `queue`, `sessions`, `launch`, `reports`, `followups`, `actions`, `decisions`,
-/// `notifications` and `transcripts` run before `sqlite`: none of them makes an index or
-/// trigger on another's tables, and a view or a foreign key may name a table a later step makes.
-fn schemas(state: Option<&sessions::State>) -> Vec<Schema> {
+/// `notifications` and `transcripts` run first, then each of `agents` in list order under its
+/// ID: none of them makes an index or trigger on another's tables, and a view or a foreign key
+/// may name a table a later step makes.
+fn schemas(state: Option<&sessions::State>, agents: &'static [AgentRegistration]) -> Vec<Schema> {
     let queue = queue::SCHEMA;
     let sessions = sessions::SCHEMA;
     let (queue, sessions) = match state {
@@ -238,7 +243,7 @@ fn schemas(state: Option<&sessions::State>) -> Vec<Schema> {
         ),
         None => (queue, sessions),
     };
-    vec![
+    let features = [
         settings::SCHEMA,
         queue,
         sessions,
@@ -249,8 +254,11 @@ fn schemas(state: Option<&sessions::State>) -> Vec<Schema> {
         decisions::SCHEMA,
         notifications::SCHEMA,
         transcripts::SCHEMA,
-        Schema::new("sqlite", SQLITE_STEPS),
-    ]
+    ];
+    let agents = agents
+        .iter()
+        .map(|agent| Schema::new(agent.descriptor.id, agent.schema_steps));
+    features.into_iter().chain(agents).collect()
 }
 
 #[cfg(test)]
@@ -462,6 +470,7 @@ mod tests {
                 sends_allowed: false,
                 validation: false,
                 stopping: tokio::sync::watch::channel(false).1,
+                agents: &[],
             })
             .await
             .unwrap();

@@ -7,7 +7,6 @@ import type {
   Notification,
   NotificationAction,
   NotificationKind,
-  NotificationSource,
   ReviewContext,
 } from "../../api/generated/notifications";
 import { assignNotifications, readNotification, readNotifications } from "../../api/workspace";
@@ -453,7 +452,7 @@ export function AttentionView({
           const context = contexts.get(reviewId);
           const unread = items.filter((item) => !item.readAt).map((item) => item.id);
           const { gitHosting } = providers();
-          const mrUpdates = items.filter((item) => item.source === gitHosting.id).length;
+          const mrUpdates = items.filter((item) => item.source === "git_hosting").length;
           const agentUpdates = items.length - mrUpdates;
           const updates = [
             mrUpdates > 0 &&
@@ -490,7 +489,7 @@ export function AttentionView({
                         <ReviewBadges review={context} />
                       </span>
                     ) : (
-                      <span className="inbox-source">{notificationSource(latest.source)}</span>
+                      <span className="inbox-source">{notificationSource(latest)}</span>
                     )}
                     <span className={unread.length ? "inbox-unread" : "inbox-source"}>
                       {unread.length ? `${unread.length} unread` : "Read"}
@@ -604,7 +603,7 @@ function InboxEvent({
           </span>
         )}
         <span>
-          {notificationSource(item.source)} · {eventLabels[item.kind] ?? readable(item.kind)}
+          {notificationSource(item)} · {eventLabels[item.kind] ?? readable(item.kind)}
           {dismissed ? " · Dismissed" : context && item.readAt ? " · Read" : ""}
         </span>
         <strong>{item.label}</strong>
@@ -675,15 +674,21 @@ function quantity(count: number, singular: string) {
 function compareNotifications(left: Notification, right: Notification) {
   return (
     right.occurredAt.localeCompare(left.occurredAt) ||
-    left.source.localeCompare(right.source) ||
+    (left.provider ?? left.source).localeCompare(right.provider ?? right.source) ||
     right.id.localeCompare(left.id)
   );
 }
 
-// An agent's source reads as its short name and a Git hosting service's as its name.
-function notificationSource(source: NotificationSource): string {
+// A notification from an agent reads as the agent's short name, one from Git hosting as the
+// service's name, and any other as its source.
+function notificationSource(item: Notification): string {
+  if (!item.provider) return readable(item.source);
   const lists = providers();
-  return lists.agentFor(source)?.shortName ?? lists.nameOf(source) ?? readable(source);
+  return (
+    lists.agentFor(item.provider)?.shortName ??
+    lists.nameOf(item.provider) ??
+    readable(item.provider)
+  );
 }
 
 function group(items: readonly Notification[]) {

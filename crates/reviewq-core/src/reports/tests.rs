@@ -43,6 +43,7 @@ async fn open(path: AbsolutePath) -> Core {
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,
+        agents: &[],
     })
     .await
     .unwrap();

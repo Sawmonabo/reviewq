@@ -153,6 +153,7 @@ async fn open(path: std::path::PathBuf) -> Core {
         sends_allowed: false,
         validation: false,
         stopping: tokio::sync::watch::channel(false).1,
+        agents: crate::AGENT_PROVIDERS,
     })
     .await
     .unwrap();

@@ -44,6 +44,7 @@ pub(crate) const REGISTRATION: AgentRegistration = AgentRegistration {
     installer: &installer::INSTALLER,
     hidden_commands: &[commands::HOOK],
     commands: &[commands::LINK],
+    schema_steps: &[include_str!("codex/schema.sql")],
     current_session: Some(commands::current_session),
     present: |runtime| program_and_home(runtime).is_some(),
     build: Codex::build,

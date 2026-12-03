@@ -36,7 +36,7 @@ const READY: &str = "
        WHERE h.run_id=e.run_id AND a.state IN ('working','checking','retry_wait'))
    AND NOT EXISTS(SELECT 1 FROM followup_batches b WHERE b.run_id=e.run_id AND b.authority_verified=1
        AND (b.state='reserved' OR b.state='executing' AND (
-          coalesce(b.continuation_turn_id,b.native_turn_id)<>e.failed_turn_id OR
+          coalesce(b.continuation_turn_id,b.agent_turn_id)<>e.failed_turn_id OR
           NOT EXISTS(SELECT 1 FROM followup_monitors monitor WHERE monitor.review_id=b.review_id
              AND monitor.run_id=b.run_id AND monitor.generation=b.generation AND monitor.state='enabled'
              AND monitor.binding_verified=1 AND coalesce(monitor.policy_override,
@@ -106,12 +106,10 @@ pub(super) fn reserve(
     let submission: SubmissionId = parse(&Uuid::new_v4().to_string())?;
     db.execute(
         "UPDATE recovery_episodes SET state='queued',revision=revision+1,reason=NULL,due_at_ms=NULL,
-          submission_id=?2,capacity_hash=?3,model_provider=?4,root_turn_id=?5,model=?6,effort=?7,reviewer_id=?8,
-          submitted_entry_id=?9
+          submission_id=?2,capacity_hash=?3,model_provider=?4,root_turn_id=?5,reviewer_id=?6
          WHERE episode_id=?1",
         params![candidate.episode.id,submission.as_str(),authorization.capacity.as_str(),authorization.model_provider,
-            authorization.root_turn.as_str(),ready.model,ready.effort,reviewer.to_string(),
-            ready.latest_user_entry_id.as_ref().map(|item|item.as_str())],
+            authorization.root_turn.as_str(),reviewer.to_string()],
     )?;
     let delivery = admit_automatic_message(
         tx,
@@ -231,7 +229,6 @@ pub(in crate::sessions) fn advance(
     submission: &SubmissionId,
     auth: &RecoveryAuthorization,
     result: &DeliveryOutcome,
-    at: i64,
 ) -> Result<(), Error> {
     let (state, reason, turn) = match result {
         DeliveryOutcome::Started(input) => ("started", None, Some(input.turn_id.as_str())),
@@ -243,10 +240,9 @@ pub(in crate::sessions) fn advance(
         "UPDATE recovery_episodes SET state=CASE WHEN state IN ('cancelled','disabled','complete') THEN state ELSE ?3 END,
             reason=CASE WHEN state IN ('cancelled','disabled','complete') THEN reason ELSE ?4 END,
             resumed_turn_id=coalesce(resumed_turn_id,?5),due_at_ms=NULL,revision=revision+1,
-            attempted_count=attempted_count+CASE WHEN ?5 IS NOT NULL AND resumed_turn_id IS NULL THEN 1 ELSE 0 END,
-            last_attempt_at_ms=max(coalesce(last_attempt_at_ms,0),?6)
+            attempted_count=attempted_count+CASE WHEN ?5 IS NOT NULL AND resumed_turn_id IS NULL THEN 1 ELSE 0 END
          WHERE episode_id=?1 AND submission_id=?2 AND (state IS NOT ?3 OR reason IS NOT ?4 OR resumed_turn_id IS NOT ?5)",
-        params![auth.episode,submission.as_str(),state,reason,turn,at],
+        params![auth.episode,submission.as_str(),state,reason,turn],
     )?;
     if let Some(turn) = turn {
         let resumed: bool = tx.query_row(
