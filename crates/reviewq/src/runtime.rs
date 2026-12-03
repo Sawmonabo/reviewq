@@ -352,7 +352,6 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             launches_allowed: !options.validation,
             claude,
             claude_sessions: Arc::new(claude::provider::ClaudeSessions),
-            codex_sessions: Arc::new(codex::CodexSessions),
             browser_desktop: browser_desktop.clone(),
             system: Some(Arc::new(system::System::new(
                 &profile,

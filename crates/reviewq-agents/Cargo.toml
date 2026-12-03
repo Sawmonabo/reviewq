@@ -8,11 +8,12 @@ publish.workspace = true
 [dependencies]
 data-encoding.workspace = true
 futures-util = { version = "0.3.32", default-features = false, features = ["sink", "std"] }
+http = "1.5"
 reviewq-core.workspace = true
 reviewq-platform.workspace = true
 reviewq-protocol = { path = "../reviewq-protocol" }
 reviewq-utils.workspace = true
-rmcp = { version = "=3.11.0", default-features = false }
+rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.43", default-features = false }
 rustix = { workspace = true, features = ["fs", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }

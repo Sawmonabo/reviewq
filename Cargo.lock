@@ -1977,6 +1977,7 @@ version = "0.1.0"
 dependencies = [
  "data-encoding",
  "futures-util",
+ "http",
  "reviewq-core",
  "reviewq-platform",
  "reviewq-protocol",
@@ -2130,7 +2131,6 @@ dependencies = [
  "reviewq-platform",
  "reviewq-protocol",
  "reviewq-utils",
- "rmcp",
  "serde",
  "serde_json",
  "sha2",

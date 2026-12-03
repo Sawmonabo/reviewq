@@ -1,6 +1,7 @@
-//! The managing tools' own shaping: list and page sizes, what the tools read and call, the run
-//! a call reads, the dashboard address, the reply to an ambiguous target and what an agent reads
-//! of a launch with no saved attempt.
+//! The eight managing tools: the one switch the MCP server and the Claude bridge's management
+//! route run, and the tools' own shaping: list and page sizes, what the tools read and call, the
+//! run a call reads, the dashboard address, the reply to an ambiguous target and what an agent
+//! reads of a launch with no saved attempt.
 
 use std::net::SocketAddr;
 
@@ -11,16 +12,18 @@ use reviewq_core::sessions::identity::HostProvider;
 use reviewq_core::{Core, Error, launch, settings, transcripts};
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey};
 use reviewq_protocol::timestamp::Timestamp;
-use serde_json::{Value, json};
+use reviewq_protocol::tools::Tool;
+use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use crate::providers::AGENT_PROVIDERS;
-use crate::tools::tool_error_text;
+use crate::tools::{arguments, tool_error_text};
 
-pub mod agents;
-pub mod reviews;
+mod agents;
+mod reviews;
 
 /// Runs read when a call names no session and the review may have several to choose from.
-pub const CHOICE_RUNS: u16 = 10;
+const CHOICE_RUNS: u16 = 10;
 /// Findings per page when the call names no limit; a finding with its full text can run to
 /// about 40 KiB, so a default page stays near the size of a transcript page.
 const DEFAULT_FINDINGS: u16 = 10;
@@ -38,29 +41,58 @@ const MAX_PAGE: u16 = 25;
 /// What the managing tools read and call: core, and the parts the service holds beside core
 /// until core holds them.
 #[derive(Clone, Copy)]
-pub struct Services<'a> {
-    pub core: &'a Core,
-    pub settings: &'a settings::State,
-    pub launch: &'a launch::State,
-    pub transcripts: &'a transcripts::State,
+pub(crate) struct Services<'a> {
+    pub(crate) core: &'a Core,
+    pub(crate) settings: &'a settings::State,
+    pub(crate) launch: &'a launch::State,
+    pub(crate) transcripts: &'a transcripts::State,
     /// Whether this service may send to an agent: a message, an answer or a follow-up review.
-    pub sends_allowed: bool,
+    pub(crate) sends_allowed: bool,
     /// The browser's address, which every dashboard link names.
-    pub browser: SocketAddr,
+    pub(crate) browser: SocketAddr,
+}
+
+/// Runs one managing call for `actor`, cut off unanswered at `until`, and returns its result.
+/// Fails with `InvalidRequest` for a tool that is not a managing tool or an input the tool
+/// cannot read, and otherwise as the tool does.
+pub(crate) async fn call(
+    services: Services<'_>,
+    actor: Actor,
+    tool: Tool,
+    input: Map<String, Value>,
+    until: Instant,
+) -> Result<Value, Error> {
+    match tool {
+        Tool::SearchReviews => reviews::list(services, actor, arguments(input)?).await,
+        Tool::GetReview => reviews::get(services, actor, arguments(input)?).await,
+        Tool::GetFindings => reviews::findings(services, actor, arguments(input)?).await,
+        Tool::ReadAgentTranscript => agents::transcript(services, actor, arguments(input)?).await,
+        Tool::SendAgentMessage => agents::send(services, actor, arguments(input)?).await,
+        Tool::StartReview => agents::start(services, actor, arguments(input)?, until).await,
+        Tool::AnswerAgentQuestion => agents::answer(services, actor, arguments(input)?).await,
+        Tool::SetThreadFollowups => agents::followups(services, actor, arguments(input)?).await,
+        Tool::SaveFinding
+        | Tool::SetFindingOutcome
+        | Tool::SaveSection
+        | Tool::ReadDraft
+        | Tool::SubmitReview
+        | Tool::WaitForUser
+        | Tool::TrackPosting => Err(Error::InvalidRequest),
+    }
 }
 
 /// The reply to a target that names more than one review: the reviews' addresses to choose from.
-pub fn alternatives(urls: Vec<String>) -> Value {
+fn alternatives(urls: Vec<String>) -> Value {
     json!({"state":"ambiguous", "choices": urls})
 }
 
 /// The dashboard address of `review`, at `run`'s agent tab when a run is named.
-pub fn dashboard(services: Services<'_>, review: &ReviewId, run: Option<&RunId>) -> String {
+fn dashboard(services: Services<'_>, review: &ReviewId, run: Option<&RunId>) -> String {
     dashboard_session(services, review, run, None)
 }
 
 /// `dashboard`, with `session` selected.
-pub fn dashboard_session(
+fn dashboard_session(
     services: Services<'_>,
     review: &ReviewId,
     run: Option<&RunId>,
@@ -83,7 +115,7 @@ pub fn dashboard_session(
 
 /// The size of a list of reviews or runs: `value`, or `LIST_SIZE` when the call names none.
 /// `InvalidRequest` outside 1 to `LIST_SIZE`.
-pub fn list_limit(value: Option<u16>) -> Result<u16, Error> {
+fn list_limit(value: Option<u16>) -> Result<u16, Error> {
     let value = value.unwrap_or(LIST_SIZE);
     (1..=LIST_SIZE)
         .contains(&value)
@@ -92,7 +124,7 @@ pub fn list_limit(value: Option<u16>) -> Result<u16, Error> {
 }
 
 /// One run of `review` as a list of runs shows it.
-pub fn run_summary(services: Services<'_>, review: &ReviewId, run: &RunSummary) -> Value {
+fn run_summary(services: Services<'_>, review: &ReviewId, run: &RunSummary) -> Value {
     json!({
         "runId":run.run_id.as_str(),
         "leadSessionKey":run.lead_session_key.as_str(),
@@ -104,7 +136,7 @@ pub fn run_summary(services: Services<'_>, review: &ReviewId, run: &RunSummary) 
 }
 
 /// `selection`, for a call that needs a run.
-pub async fn select(
+async fn select(
     services: Services<'_>,
     actor: &Actor,
     id: ReviewId,
@@ -117,7 +149,7 @@ pub async fn select(
 
 /// The run a call on review `id` reads: the run of `session`, or the lead's, which a review
 /// with no registered lead lacks.
-pub async fn selection(
+async fn selection(
     services: Services<'_>,
     actor: &Actor,
     id: ReviewId,
@@ -142,7 +174,7 @@ pub async fn selection(
 }
 
 /// What an agent reads of a launch with no saved attempt.
-pub fn unsaved_status(unsaved: Unsaved) -> String {
+fn unsaved_status(unsaved: Unsaved) -> String {
     match unsaved {
         Unsaved::Queued(_, cause) => queued_status(cause),
         Unsaved::Starting(_) => LAUNCH_STARTING.to_owned(),

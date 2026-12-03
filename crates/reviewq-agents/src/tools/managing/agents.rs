@@ -1,7 +1,7 @@
 //! The managing tools that act on the agents of a review: `read_agent_transcript`,
-//! `send_agent_message`, `start_review` and `set_thread_followups`. Each reads and calls
-//! through the core reads and commands the browser uses, so the actor's scope and the
-//! session's checks are the browser's.
+//! `send_agent_message`, `start_review`, `answer_agent_question` and `set_thread_followups`.
+//! Each reads and calls through the core reads and commands the browser uses, so the actor's
+//! scope and the session's checks are the browser's.
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use reviewq_core::launch::{LaunchCommand, LaunchQueueState, LaunchReceipt, Start
 use reviewq_core::providers::agents::services::Presence;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::sessions::messages::{feedback_reference, project};
-use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay};
+use reviewq_core::sessions::{DeliveryReceipt, MessageBody, MessageReplay, Submission};
 use reviewq_core::transcripts::{ContentRequest, PageRequest};
 use reviewq_core::{Error, Result};
 use reviewq_protocol::api::followups::{EnrollmentState, MonitorState};
@@ -23,8 +23,8 @@ use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::api::transcripts::Direction;
 use reviewq_protocol::ids::{ReviewId, RunId, SessionKey, SubmissionId};
 use reviewq_protocol::tools::managing::{
-    FollowupAction, ReadAgentTranscript, SendAgentMessage, SetThreadFollowups, StartReview,
-    TranscriptRead,
+    AnswerAgentQuestion, FollowupAction, ReadAgentTranscript, SendAgentMessage, SetThreadFollowups,
+    StartReview, TranscriptRead,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -47,9 +47,70 @@ const NAMED_PAGE_BUDGET: usize = 32 * 1024;
 /// The bytes of a transcript page when the call names no limit.
 const PAGE_BUDGET: usize = 16 * 1024;
 
+/// `answer_agent_question`: answers a question of the session the call names, or of the only
+/// run's lead.
+pub(super) async fn answer(
+    services: Services<'_>,
+    actor: Actor,
+    args: AnswerAgentQuestion,
+) -> Result<Value> {
+    let core = services.core;
+    let (review, target_session) =
+        match resolve(core, services.settings, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
+    let session = targets::session(
+        target_session,
+        args.session_key.as_ref().map(|key| key.as_str()),
+    )?;
+    let (run, session) = if let Some(session) = session {
+        let run = core
+            .sessions()
+            .run_for_session(actor.clone(), review.clone(), session.clone())
+            .await?;
+        (run, session)
+    } else {
+        let choices = core
+            .queue()
+            .management_runs(actor.clone(), review.clone(), 0, CHOICE_RUNS)
+            .await?
+            .value;
+        if choices.total > 1 {
+            let choices: Vec<_> = choices
+                .runs
+                .iter()
+                .map(|run| run_summary(services, &review, run))
+                .collect();
+            return Ok(
+                json!({"state":"ambiguous","choices":choices,"dashboard":dashboard(services,&review,None)}),
+            );
+        }
+        let selected = choices.runs.into_iter().next().ok_or(Error::NotFound)?;
+        (selected.run_id, selected.lead_session_key)
+    };
+    let result = core
+        .sessions()
+        .answer_question(
+            actor,
+            run,
+            session,
+            Submission {
+                request: args.request_id.as_str().to_owned(),
+                id: parse(args.submission_id.as_str())?,
+                answers: args.answers,
+                address: None,
+            },
+            services.transcripts,
+            services.sends_allowed,
+        )
+        .await?;
+    serde_json::to_value(result.value).map_err(|_| Error::Internal)
+}
+
 /// `set_thread_followups`: configures, pauses, resumes or runs now the follow-up review of the
 /// threads of a run's lead.
-pub async fn followups(
+pub(super) async fn followups(
     services: Services<'_>,
     actor: Actor,
     args: SetThreadFollowups,
@@ -167,7 +228,11 @@ pub async fn followups(
 
 /// `send_agent_message`: sends a message to the lead of the run the call names or the only
 /// run of the review, and answers with its delivery receipt.
-pub async fn send(services: Services<'_>, actor: Actor, args: SendAgentMessage) -> Result<Value> {
+pub(super) async fn send(
+    services: Services<'_>,
+    actor: Actor,
+    args: SendAgentMessage,
+) -> Result<Value> {
     let core = services.core;
     if !services.sends_allowed {
         return Err(Error::Forbidden);
@@ -241,7 +306,7 @@ pub async fn send(services: Services<'_>, actor: Actor, args: SendAgentMessage) 
 
 /// `read_agent_transcript`: a page, one part's content, or a search of the selected session's
 /// transcript.
-pub async fn transcript(
+pub(super) async fn transcript(
     services: Services<'_>,
     actor: Actor,
     args: ReadAgentTranscript,
@@ -329,7 +394,7 @@ pub async fn transcript(
 
 /// `start_review`: starts the review `args` asks for. The call ends by `until`, when the
 /// agent's call is cut off unanswered.
-pub async fn start(
+pub(super) async fn start(
     services: Services<'_>,
     actor: Actor,
     args: StartReview,

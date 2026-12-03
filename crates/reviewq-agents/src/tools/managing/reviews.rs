@@ -1,9 +1,10 @@
 //! The managing tools that read reviews and their published reports: `search_reviews`,
-//! `get_findings`, the version list `get_review` reads with `report.kind` `versions`, and the
-//! offset and cursor pages they answer with. Each reads through the read the browser uses, so
-//! the actor's scope is the browser's.
+//! `get_review`, `get_findings`, the version list `get_review` reads with `report.kind`
+//! `versions`, and the offset and cursor pages they answer with. Each reads through the read
+//! the browser uses, so the actor's scope is the browser's.
 
 use reviewq_core::actor::Actor;
+use reviewq_core::launch::{LaunchFound, project_receipt};
 use reviewq_core::page_fit::fit_page;
 use reviewq_core::queue::resolve::{self as targets, ResolvedReview, resolve};
 use reviewq_core::queue::{ManagementFilter, project_review, queue_sync};
@@ -11,17 +12,21 @@ use reviewq_core::reports::{
     Collection, ContextKey, ContextPosition, ContextRequest, FindingSelection, HistoryPosition,
     PageLimit, PublishedFinding,
 };
+use reviewq_core::sessions::messages::{self, recorded_state};
 use reviewq_core::{Error, Result};
 use reviewq_protocol::api::reports::ReportReference;
 use reviewq_protocol::ids::numbers::Revision;
-use reviewq_protocol::ids::{ReceiptId, RunId};
-use reviewq_protocol::tools::managing::{FindingState, GetFindings, ReviewFilter, SearchReviews};
+use reviewq_protocol::ids::{ReceiptId, RunId, SessionKey, SubmissionId};
+use reviewq_protocol::timestamp::Timestamp;
+use reviewq_protocol::tools::managing::{
+    FindingState, GetFindings, GetReview, ReportRead, ReviewFilter, SearchReviews,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    DEFAULT_FINDINGS, DEFAULT_VERSIONS, Services, alternatives, dashboard, list_limit, page_limit,
-    select,
+    DEFAULT_FINDINGS, DEFAULT_VERSIONS, Services, alternatives, dashboard, dashboard_session,
+    list_limit, page_limit, run_summary, select, selection, unsaved_status,
 };
 use crate::mcp::server::bounded;
 use crate::tools::parse;
@@ -38,7 +43,11 @@ struct FindingsCursor {
 
 /// `get_findings`: a page of the findings of the version the call names, or the current one,
 /// of the run `get_review` would return a report for.
-pub async fn findings(services: Services<'_>, actor: Actor, args: GetFindings) -> Result<Value> {
+pub(super) async fn findings(
+    services: Services<'_>,
+    actor: Actor,
+    args: GetFindings,
+) -> Result<Value> {
     let core = services.core;
     let (review, target_session) =
         match resolve(core, services.settings, &actor, &args.target).await? {
@@ -130,27 +139,174 @@ pub async fn findings(services: Services<'_>, actor: Actor, args: GetFindings) -
     })
 }
 
-/// An offset page that fits a tool result: a shortened page continues after its last item.
-pub fn offset_page(
-    items: &[Value],
-    offset: u32,
-    total: u64,
-    project: impl Fn(&[Value], Option<u32>) -> Value,
-) -> Result<Value> {
-    fit_page(
-        items.len(),
-        |count| {
-            let next = offset.checked_add(count as u32);
-            let next = next.filter(|position| u64::from(*position) < total);
-            Ok(project(&items[..count], next))
-        },
-        fits,
-    )
+/// `get_review`: a review with its runs, and for the selected run its sessions, report,
+/// questions, action, message delivery and recovery.
+pub(super) async fn get(services: Services<'_>, actor: Actor, args: GetReview) -> Result<Value> {
+    let core = services.core;
+    let (review, target_session) =
+        match resolve(core, services.settings, &actor, &args.target).await? {
+            ResolvedReview::Review(id, session) => (id, session),
+            ResolvedReview::Alternatives(urls) => return Ok(alternatives(urls)),
+        };
+    let session = targets::session(
+        target_session,
+        args.session_key.as_ref().map(|key| key.as_str()),
+    )?;
+    let limit = list_limit(args.limit)?;
+    let offset = args.offset.unwrap_or(0);
+    let launch = if let Some(id) = args.launch_submission_id {
+        let submission: SubmissionId = parse(id.as_str())?;
+        Some(
+            match core
+                .launch()
+                .find(services.launch, actor.clone(), &review, &submission)
+                .await?
+            {
+                LaunchFound::Saved(stored) => serde_json::to_value(project_receipt(stored.value)?)
+                    .map_err(|_| Error::Internal)?,
+                LaunchFound::Unsaved(unsaved) => {
+                    json!({"status": unsaved_status(unsaved)})
+                }
+            },
+        )
+    } else {
+        None
+    };
+    let selected = selection(services, &actor, review.clone(), session).await?;
+    let question_id = args.question_id.map(|id| id.as_str().to_owned());
+    let (report, questions, action, sessions, recovery, delivery) =
+        if let Some((run, session)) = &selected {
+            let detail = core
+                .sessions()
+                .run_detail(
+                    actor.clone(),
+                    run.clone(),
+                    args.session_cursor.as_ref().map(|id| id.as_str()),
+                    list_limit(args.session_limit)?,
+                )
+                .await?
+                .value;
+            let lead: SessionKey = parse(detail.lead_session_key.as_str())?;
+            let recovery = core
+                .sessions()
+                .recovery(actor.clone(), run.clone(), lead.clone())
+                .await?
+                .data;
+            let delivery = if let Some(submission) = args.message_submission_id {
+                let stored = core
+                    .sessions()
+                    .receipt(
+                        actor.clone(),
+                        run.clone(),
+                        lead.clone(),
+                        parse(submission.as_str())?,
+                    )
+                    .await?;
+                json!({"receipt":messages::project(stored)?.data})
+            } else {
+                let last = core
+                    .sessions()
+                    .read_messages(actor.clone(), run.clone(), lead, None, 1)
+                    .await?
+                    .value
+                    .items
+                    .into_iter()
+                    .next();
+                last.map_or(Value::Null, |value| {
+                    json!({
+                        "submissionId":value.submission_id.as_str(),
+                        "state": recorded_state(value.state),
+                        "serviceAdmitted":value.service_admitted,
+                        "updatedAt":Timestamp::from_unix_milliseconds(value.updated_at_ms),
+                        "outcomeDetail":value.outcome_detail,
+                    })
+                })
+            };
+            let report = read_report(services, actor.clone(), run.clone(), args.report).await?;
+            let questions = core
+                .sessions()
+                .questions(
+                    actor.clone(),
+                    run.clone(),
+                    session.clone(),
+                    question_id,
+                    services.transcripts,
+                    services.sends_allowed,
+                )
+                .await?
+                .value;
+            let action = core
+                .actions()
+                .current(actor.clone(), run.clone())
+                .await?
+                .value;
+            (
+                report,
+                Some(questions),
+                action,
+                Some(detail.sessions),
+                recovery,
+                delivery,
+            )
+        } else {
+            if args.report.is_some()
+                || question_id.is_some()
+                || args.session_cursor.is_some()
+                || args.message_submission_id.is_some()
+            {
+                return Err(Error::NotFound);
+            }
+            (Value::Null, None, None, None, None, Value::Null)
+        };
+    let followups = core
+        .followups()
+        .enrollment(actor.clone(), review.clone())
+        .await?
+        .value;
+    let page = core
+        .queue()
+        .management_runs(actor, review.clone(), offset, limit)
+        .await?
+        .value;
+    let runs: Vec<Value> = page
+        .runs
+        .iter()
+        .map(|run| run_summary(services, &review, run))
+        .collect();
+    let active = services.settings.current().await?;
+    if active.revision != page.settings {
+        return Err(Error::StaleRevision);
+    }
+    let sync = queue_sync(&active, page.sync);
+    let item = project_review(&page.item)?;
+    offset_page(&runs, offset, page.total, |runs, next| {
+        json!({
+            "review": item,
+            "runs":runs, "total":page.total,
+            "nextOffset": next,
+            "lastSyncAt":sync.last_success_at, "syncFailed":sync.error.is_some(),
+            "dashboard":dashboard_session(services,&review,selected.as_ref().map(|(run,_)|run),
+                selected.as_ref().map(|(_,key)|key)),
+            "selectedSessionKey": selected.as_ref().map(|(_, key)| key.as_str()),
+            "launch": launch,
+            "questions": questions,
+            "report": report,
+            "followups": followups,
+            "action": action,
+            "sessions": sessions,
+            "delivery": delivery,
+            "recovery": recovery,
+        })
+    })
 }
 
 /// `search_reviews`: a page of the reviews the filter and search select, with the queue's sync
 /// state.
-pub async fn list(services: Services<'_>, actor: Actor, args: SearchReviews) -> Result<Value> {
+pub(super) async fn list(
+    services: Services<'_>,
+    actor: Actor,
+    args: SearchReviews,
+) -> Result<Value> {
     let limit = list_limit(args.limit)?;
     let offset = args.offset.unwrap_or(0);
     let search = args.query.unwrap_or_default();
@@ -217,7 +373,7 @@ pub async fn list(services: Services<'_>, actor: Actor, args: SearchReviews) -> 
 
 /// The run's published versions, newest first, a page at a time, through the history read the
 /// browser's version list uses. The run is the one `get_review` selected.
-pub async fn versions(
+async fn versions(
     services: Services<'_>,
     actor: Actor,
     run: RunId,
@@ -269,6 +425,24 @@ pub async fn versions(
     })
 }
 
+/// An offset page that fits a tool result: a shortened page continues after its last item.
+fn offset_page(
+    items: &[Value],
+    offset: u32,
+    total: u64,
+    project: impl Fn(&[Value], Option<u32>) -> Value,
+) -> Result<Value> {
+    fit_page(
+        items.len(),
+        |count| {
+            let next = offset.checked_add(count as u32);
+            let next = next.filter(|position| u64::from(*position) < total);
+            Ok(project(&items[..count], next))
+        },
+        fits,
+    )
+}
+
 /// A cursor page that fits a tool result: a shortened page continues after its last item, so
 /// the continuation is always the position of the last item returned. Each item is
 /// `(value, position)`.
@@ -290,6 +464,49 @@ fn cursor_page<P>(
         },
         fits,
     )
+}
+
+/// The report part `get_review` reads of `run`: the summary of the version the call names or
+/// the current one, a window of its text, or a page of its versions.
+async fn read_report(
+    services: Services<'_>,
+    actor: Actor,
+    run: RunId,
+    report: Option<ReportRead>,
+) -> Result<Value> {
+    match report.unwrap_or(ReportRead::Summary { receipt_id: None }) {
+        ReportRead::Summary { receipt_id } => {
+            let receipt = receipt_id.map(|id| parse(id.as_str())).transpose()?;
+            let stored = services
+                .core
+                .reports()
+                .read_version(actor, run, receipt, false)
+                .await?;
+            Ok(json!({"kind":"summary","value":stored.value}))
+        }
+        ReportRead::Section {
+            receipt_id,
+            offset,
+            characters,
+        } => {
+            let receipt = receipt_id.map(|id| parse(id.as_str())).transpose()?;
+            let stored = services
+                .core
+                .reports()
+                .read_section(
+                    actor,
+                    run,
+                    receipt,
+                    offset.map_or(0, |size| size.get()),
+                    characters.unwrap_or(6000),
+                )
+                .await?;
+            Ok(json!({"kind":"section","value":stored.value}))
+        }
+        ReportRead::Versions { cursor, limit } => {
+            versions(services, actor, run, cursor, limit).await
+        }
+    }
 }
 
 /// One finding as `get_findings` returns it. `card` is the range of its card in this

@@ -1,43 +1,38 @@
+//! The two doors of the agent tools: `/mcp`, the MCP service the agents crate builds, mounted
+//! behind the memory admission and the agent key check; and the Claude bridge's management
+//! route. Both run their calls through the dispatcher.
+
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::request::Parts;
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reviewq_agents::Dispatcher;
-use reviewq_agents::mcp::{Arrived, MAX_REQUEST_BODY_BYTES, server};
-use reviewq_agents::tools::managing::Services;
-use reviewq_agents::tools::tool_error_text;
+use reviewq_agents::mcp::{Arrived, MAX_REQUEST_BODY_BYTES, service};
 use reviewq_core::Error;
 use reviewq_core::actor::Actor;
+use reviewq_protocol::reply::Success;
 use reviewq_protocol::tools::deadlines::ADMISSION_LIMIT;
-use reviewq_protocol::tools::managing::UNKNOWN_TOOL_CODEX;
-use reviewq_protocol::tools::{self, ToolGroup};
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, RequestMetaObject, ServerCapabilities, ServerConfig,
-    Tool,
-};
-use rmcp::service::RequestContext;
-use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
-use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData, RoleServer, ServerHandler};
+use reviewq_protocol::tools::managing::{MAX_MANAGEMENT_REQUEST_BYTES, ManageRequest};
+use reviewq_protocol::tools::{Tool, ToolGroup};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
+use super::auth::Bridge;
+use super::error::ApiBytes;
+use super::pages::success;
 use super::{ApiError, Entry};
 
-mod ledger;
-pub(super) mod manage;
-mod operations;
-mod workflow;
-
+/// Largest bridge route body: the largest MCP request body, which holds the same input, with
+/// room for the tool's name.
+const MAX_ROUTE_BODY_BYTES: usize = MAX_MANAGEMENT_REQUEST_BYTES + 4096;
 /// The memory MCP requests may hold at once, waiting or running. A request is charged its body
 /// (its `Content-Length`, or the largest body when it names none) plus `REQUEST_COST` for what
 /// it holds besides; one waits for its share before its body is read, so a request still
@@ -55,30 +50,10 @@ struct Admission {
     memory: Arc<Semaphore>,
 }
 
-#[derive(Clone)]
-struct Server {
-    entry: Arc<Entry>,
-    tools: Arc<[Tool]>,
-}
-
 /// Mounts `/mcp`, admitting a request only with `agent`, the SHA-256 verifier of the
 /// installation's agent key.
 pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
-    let config = StreamableHttpServerConfig::default()
-        .with_allowed_hosts(entry.auth.endpoint.hosts())
-        .enforce_origin_validation()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES);
-    let application = Server {
-        entry: entry.clone(),
-        tools: server::tools(),
-    };
-    let sdk = StreamableHttpService::new(
-        move || Ok(application.clone()),
-        NeverSessionManager::default().into(),
-        config,
-    );
+    let sdk = service(entry.dispatcher.clone(), entry.auth.endpoint.hosts());
     let admission = Admission {
         verifier: agent,
         memory: Arc::new(Semaphore::new(REQUEST_MEMORY)),
@@ -86,6 +61,15 @@ pub(super) fn mount(entry: Arc<Entry>, agent: [u8; 32]) -> Router<Arc<Entry>> {
     Router::new()
         .route_service("/mcp", sdk)
         .layer(middleware::from_fn_with_state(admission, authenticate))
+}
+
+/// The bridge route `POST /native/manage`. It requires the bridge credential and nothing else:
+/// no companion proof and no linked review, since the tools reach every configured project.
+pub(super) fn manage_routes() -> Router<Arc<Entry>> {
+    Router::new().route(
+        "/native/manage",
+        post(manage).layer(DefaultBodyLimit::max(MAX_ROUTE_BODY_BYTES)),
+    )
 }
 
 /// Admits one MCP request: it waits for its share of `REQUEST_MEMORY` before its body is read,
@@ -155,18 +139,6 @@ fn verify_bearer(value: &str) -> Option<[u8; 32]> {
     Some(Sha256::digest(key).into())
 }
 
-/// What the managing tools read and call, from what the service holds.
-fn services(entry: &Entry) -> Services<'_> {
-    Services {
-        core: &entry.core,
-        settings: &entry.source,
-        launch: &entry.launch,
-        transcripts: &entry.transcripts,
-        sends_allowed: entry.sends_allowed,
-        browser: entry.auth.endpoint.browser(),
-    }
-}
-
 fn challenge() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -175,85 +147,22 @@ fn challenge() -> Response {
         .into_response()
 }
 
-impl ServerHandler for Server {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("reviewq", env!("CARGO_PKG_VERSION")))
-    }
-
-    /// Lists every tool: the management tools and the ledger tools.
-    async fn list_tools(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        if request.is_some_and(|page| page.cursor.is_some()) {
-            return Err(ErrorData::invalid_params("invalid tool cursor", None));
-        }
-        Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
-    }
-
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tools.iter().find(|tool| tool.name == name).cloned()
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let actor = context
-            .extensions
-            .get::<Parts>()
-            .and_then(|parts| parts.extensions.get::<Actor>())
-            .cloned()
-            .ok_or_else(|| ErrorData::invalid_request("agent authorization required", None))?;
-        let arrived = context
-            .extensions
-            .get::<Parts>()
-            .and_then(|parts| parts.extensions.get::<Arrived>())
-            .map_or_else(Instant::now, |arrived| arrived.0);
-        let meta = context.meta;
-        let cancelled = context.ct;
-        let name = request.name.clone();
-        let answered = self.entry.dispatcher.in_turn(
-            &name,
-            arrived,
-            self.call(request, meta, actor, Dispatcher::cut(&name, arrived)),
-        );
-        let text = tokio::select! {
-            _ = cancelled.cancelled() => return Err(ErrorData::internal_error("request cancelled", None)),
-            result = answered => match result {
-                Ok(output) => return Ok(output.into()),
-                Err(error) => tool_error_text(error),
-            },
-        };
-        Ok(CallToolResult::error(vec![ContentBlock::text(text)]).into())
-    }
-}
-
-impl Server {
-    /// Runs one tool call. A reviewing tool binds its caller from the request's `_meta`. A
-    /// name the server does not list gets the sentence asking for the current tools, which a
-    /// Codex session still holding an older tool list needs after an update.
-    async fn call(
-        &self,
-        request: CallToolRequestParams,
-        meta: RequestMetaObject,
-        actor: Actor,
-        until: Instant,
-    ) -> Result<CallToolResult, Error> {
-        let input = request.arguments.unwrap_or_default();
-        let tool = tools::Tool::from_name(&request.name);
-        if let Some(tool) = tool.filter(|tool| tool.group() == ToolGroup::Reviewing) {
-            return ledger::call(&self.entry, tool, meta, input).await;
-        }
-        let Some(tool) = tool.filter(|tool| tool.group() == ToolGroup::Managing) else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                UNKNOWN_TOOL_CODEX,
-            )]));
-        };
-        let result = manage::call(&self.entry, actor, tool, input, until).await?;
-        server::bounded(&result)
-    }
+/// `{tool,input}` from the Claude plugin's bridge. Replies with the tool's result as `data`, as
+/// the ledger tool routes reply, or the common error reply. The call waits for its turn and
+/// runs within its deadline as an MCP call does, and its result has the same bound.
+async fn manage(
+    State(entry): State<Arc<Entry>>,
+    bridge: Bridge,
+    ApiBytes(bytes): ApiBytes,
+) -> Result<Json<Success<Value>>, ApiError> {
+    let request: ManageRequest = bridge.command(&bytes, MAX_ROUTE_BODY_BYTES)?;
+    let tool = Tool::from_name(&request.tool)
+        .filter(|tool| tool.group() == ToolGroup::Managing)
+        .ok_or(Error::InvalidRequest)?;
+    // The deadline runs from the request's arrival, before its body was read.
+    let result = entry
+        .dispatcher
+        .manage(Actor::agent(), tool, request.input, bridge.arrived)
+        .await?;
+    Ok(Json(success(result, entry.committed()?)?))
 }

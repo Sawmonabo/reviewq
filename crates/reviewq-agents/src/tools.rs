@@ -11,12 +11,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 pub mod draft_cursor;
-pub mod managing;
+pub(crate) mod managing;
 pub mod reviewing;
 
 /// A tool's input as its argument type. Fails with `InvalidRequest` when the input does not
 /// read as that type.
-pub fn arguments<T: DeserializeOwned>(object: Map<String, Value>) -> Result<T, Error> {
+pub(crate) fn arguments<T: DeserializeOwned>(object: Map<String, Value>) -> Result<T, Error> {
     serde_json::from_value(Value::Object(object)).map_err(|_| Error::InvalidRequest)
 }
 

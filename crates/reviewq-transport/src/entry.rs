@@ -71,17 +71,15 @@ pub(super) struct Entry {
     core: Core,
     source: Arc<reviewq_core::settings::State>,
     /// The line of launches and what a launch reads from.
-    launch: reviewq_core::launch::State,
+    launch: Arc<reviewq_core::launch::State>,
     refresh_wakeup: Notify,
     /// Codex, for what its link route asks beyond the agent contract.
     host: Option<Arc<dyn NativeHost>>,
     claude: Option<Arc<dyn ClaudeCompanion>>,
     /// Who made a Claude Code tool call.
     claude_sessions: Arc<dyn AgentSessions>,
-    /// Who made a Codex tool call.
-    codex_sessions: Arc<dyn AgentSessions>,
     /// The transcript reads: the agent's file, the live transcript and the change watchers.
-    transcripts: reviewq_core::transcripts::State,
+    transcripts: Arc<reviewq_core::transcripts::State>,
     drawings: diagrams::Cache,
     browser_desktop: Option<BrowserDesktop>,
     system: Option<Arc<dyn SystemControl>>,
@@ -93,8 +91,8 @@ pub(super) struct Entry {
     event_slots: Arc<Semaphore>,
     auth: Auth,
     codex_hook_reports: hosts::CodexHookReports,
-    /// The places of agent tool calls, shared by `/mcp` and the bridge's management route.
-    dispatcher: Dispatcher,
+    /// The way in for agent tool calls, shared by `/mcp` and the bridge's management route.
+    dispatcher: Arc<Dispatcher>,
 }
 
 #[derive(Serialize)]
@@ -141,7 +139,6 @@ pub struct ServiceRuntime<'a> {
     pub launches_allowed: bool,
     pub claude: Option<Arc<dyn ClaudeCompanion>>,
     pub claude_sessions: Arc<dyn AgentSessions>,
-    pub codex_sessions: Arc<dyn AgentSessions>,
     pub drawing_renderer: Option<Arc<dyn DrawingRenderer>>,
     pub browser_desktop: Option<BrowserDesktop>,
     pub system: Option<Arc<dyn SystemControl>>,
@@ -159,22 +156,33 @@ pub fn router(
     live_transcript: Option<Arc<dyn LiveTranscript>>,
     runtime: ServiceRuntime<'_>,
 ) -> Result<Router, Error> {
-    let transcripts = reviewq_core::transcripts::State::new(file_transcripts, live_transcript);
+    let transcripts = Arc::new(reviewq_core::transcripts::State::new(
+        file_transcripts,
+        live_transcript,
+    ));
+    let launch = Arc::new(reviewq_core::launch::State::new(
+        runtime.launches_allowed,
+        runtime.shutdown.clone(),
+        source.clone(),
+        runtime.sends_allowed,
+    ));
+    let dispatcher = Arc::new(Dispatcher::new(
+        runtime.core.clone(),
+        source.clone(),
+        launch.clone(),
+        transcripts.clone(),
+        runtime.sends_allowed,
+        runtime.endpoint.browser(),
+    ));
     let entry = Arc::new(Entry {
         store,
         core: runtime.core,
-        launch: reviewq_core::launch::State::new(
-            runtime.launches_allowed,
-            runtime.shutdown.clone(),
-            source.clone(),
-            runtime.sends_allowed,
-        ),
+        launch,
         source,
         refresh_wakeup: Notify::new(),
         host,
         claude: runtime.claude,
         claude_sessions: runtime.claude_sessions,
-        codex_sessions: runtime.codex_sessions,
         transcripts,
         drawings: diagrams::Cache::new(runtime.drawing_renderer, runtime.shutdown.clone()),
         browser_desktop: runtime.browser_desktop,
@@ -187,7 +195,7 @@ pub fn router(
         event_slots: Arc::new(Semaphore::new(32)),
         auth: Auth::new(runtime.endpoint)?,
         codex_hook_reports: hosts::CodexHookReports::default(),
-        dispatcher: Dispatcher::default(),
+        dispatcher,
     });
     let web = runtime.web;
     tokio::spawn(resume_saved_launches(
@@ -299,7 +307,7 @@ pub fn router(
             post(hosts::claude_registration),
         )
         .merge(features::routes())
-        .merge(mcp::manage::routes())
+        .merge(mcp::manage_routes())
         .merge(system::routes())
         .merge(history::routes())
         .route(
