@@ -40,7 +40,7 @@ pub(super) fn routes(core: &Core) -> Result<Router<Arc<ApiState>>, Error> {
         for route in agent.provider.routes() {
             if !paths.insert(route.path) {
                 return Err(Error::Provider(ProviderProblem {
-                    provider: agent.provider.descriptor().id,
+                    provider: agent.id.clone(),
                     kind: ProblemKind::Unusable,
                     message: Cow::Borrowed("The agent declares a route another agent declares."),
                     retry_after: None,

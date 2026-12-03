@@ -1,5 +1,6 @@
 //! Every text ID once, checked when it is made and when a body that carries it is decoded.
 
+use std::borrow::Cow;
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
@@ -9,20 +10,23 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 pub mod numbers;
 pub mod provider;
 
-/// Makes a text ID: a checked newtype over `Box<str>` that serializes as its text and refuses
-/// a bad text while a body is decoded.
+/// Makes a text ID: a checked newtype over `Box<str>`, or over the text type given last, that
+/// serializes as its text and refuses a bad text while a body is decoded.
 macro_rules! text_id {
     ($(#[$doc:meta])* $name:ident, $check:expr, $schema:literal) => {
+        text_id!($(#[$doc])* $name, $check, $schema, Box<str>);
+    };
+    ($(#[$doc:meta])* $name:ident, $check:expr, $schema:literal, $text:ty) => {
         $(#[$doc])*
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, schemars::JsonSchema)]
         #[serde(transparent)]
-        pub struct $name(#[schemars(schema_with = $schema)] Box<str>);
+        pub struct $name(#[schemars(schema_with = $schema)] $text);
 
         impl $name {
             /// The ID this text names, or `InvalidId` when the text breaks the ID's rule.
             pub fn new(value: &str) -> Result<Self, InvalidId> {
                 if ($check)(value) {
-                    Ok(Self(value.into()))
+                    Ok(Self(value.to_owned().into()))
                 } else {
                     Err(InvalidId)
                 }
@@ -229,13 +233,6 @@ text_id!(
     valid_etag,
     "etag_schema"
 );
-text_id!(
-    /// The ID a provider declares, unique across agents, Git hosts and issue trackers: 1 to 32
-    /// bytes of lowercase letters, digits and `-`.
-    ProviderId,
-    provider_id,
-    "provider_id_schema"
-);
 
 /// An ID or counter is outside its supported representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -304,6 +301,31 @@ impl<'de> Deserialize<'de> for GitSha {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Box::<str>::deserialize(deserializer)?;
         Self::new(&value).map_err(|_| de::Error::custom("invalid GitSha"))
+    }
+}
+
+text_id!(
+    /// The ID a provider declares, unique across agents, Git hosts and issue trackers: 1 to 32
+    /// bytes of lowercase letters, digits and `-`.
+    ProviderId,
+    provider_id,
+    "provider_id_schema",
+    Cow<'static, str>
+);
+
+impl ProviderId {
+    /// The ID a provider declares in its code, kept without a copy, so a `static` or `const`
+    /// can hold it and a clone allocates nothing.
+    ///
+    /// # Panics
+    ///
+    /// When `value` breaks the ID's rule. In a `static` or `const` that stops the build.
+    pub const fn from_static(value: &'static str) -> Self {
+        assert!(
+            provider_id(value),
+            "A provider ID is 1 to 32 bytes of a-z, 0-9 and -."
+        );
+        Self(Cow::Borrowed(value))
     }
 }
 
@@ -432,11 +454,21 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
-fn provider_id(value: &str) -> bool {
-    (1..=MAX_PROVIDER_ID_BYTES).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+/// Whether `value` is 1 to 32 bytes of `a-z`, `0-9` and `-`; `const` so that
+/// [`ProviderId::from_static`] checks a declared ID while the build runs.
+const fn provider_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_PROVIDER_ID_BYTES {
+        return false;
+    }
+    let mut index = 0;
+    while index < bytes.len() {
+        if !matches!(bytes[index], b'a'..=b'z' | b'0'..=b'9' | b'-') {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 fn valid_etag(value: &str) -> bool {

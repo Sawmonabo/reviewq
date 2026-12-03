@@ -430,7 +430,8 @@ legend {
 }
 /* The status dot, in the colour of its label. */
 .activity-status::before,
-.session-menu-status::before {
+.session-menu-status::before,
+.settings-state[data-active]::before {
   width: 5px;
   height: 5px;
   border-radius: 50%;

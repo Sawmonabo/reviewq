@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
+use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::labelled::UnknownValue;
 use reviewq_protocol::reply::{ErrorBody, ErrorCode};
 use reviewq_protocol::tools::field_errors::FieldError;
@@ -246,7 +247,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct ProviderProblem {
     /// The provider's stored name, its ID, so a stored failure can be shown in that
     /// provider's words later.
-    pub provider: &'static str,
+    pub provider: ProviderId,
     pub kind: ProblemKind,
     pub message: Cow<'static, str>,
     /// Only with [`ProblemKind::RateLimited`], when the provider named how long to wait.

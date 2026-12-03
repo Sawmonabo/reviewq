@@ -137,10 +137,11 @@ impl Registries {
 /// A provider's error sentences: one function that writes the sentence for each kind of
 /// problem, with the wait when the provider named one. A kind the provider never raises gives
 /// core's "ReviewQ could not complete this request."
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ProviderTexts {
-    /// The provider's stored name, its ID.
-    pub provider: &'static str,
+    /// The provider's stored name, its ID, made with [`ProviderId::from_static`] so every
+    /// problem clones it without a copy.
+    pub provider: ProviderId,
     pub sentence: fn(ProblemKind, Option<Duration>) -> Cow<'static, str>,
 }
 
@@ -149,7 +150,7 @@ impl ProviderTexts {
     /// problem keeps `retry_after`.
     pub fn problem(&self, kind: ProblemKind, retry_after: Option<Duration>) -> ProviderProblem {
         ProviderProblem {
-            provider: self.provider,
+            provider: self.provider.clone(),
             kind,
             message: (self.sentence)(kind, retry_after),
             retry_after: retry_after.filter(|_| kind == ProblemKind::RateLimited),

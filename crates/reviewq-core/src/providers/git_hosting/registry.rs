@@ -31,9 +31,7 @@ impl GitHostingRegistry {
         for registration in registrations {
             let descriptor = registration.descriptor;
             let id = ProviderId::new(descriptor.id).map_err(|_| Error::Internal)?;
-            if descriptor.texts.provider != descriptor.id
-                || providers.iter().any(|(known, _)| *known == id)
-            {
+            if descriptor.texts.provider != id || providers.iter().any(|(known, _)| *known == id) {
                 return Err(Error::Internal);
             }
             providers.push((id, (registration.build)(services.clone())));

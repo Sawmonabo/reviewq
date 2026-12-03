@@ -6,9 +6,9 @@ use std::sync::Mutex;
 
 use futures_util::future::BoxFuture;
 use reviewq_protocol::api::queue::MergeRequestState;
-use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::numbers::Revision;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
+use reviewq_protocol::ids::{ProviderId, TicketKey};
 
 use super::ReviewResolution;
 use super::resolve_ticket;
@@ -28,7 +28,7 @@ use crate::settings::workspace::CheckoutBinding;
 
 /// The sentences of the Git host held in memory.
 static TEXTS: ProviderTexts = ProviderTexts {
-    provider: "host",
+    provider: ProviderId::from_static("host"),
     sentence: |_, _| "".into(),
 };
 const KEY: &str = "RQ-41";

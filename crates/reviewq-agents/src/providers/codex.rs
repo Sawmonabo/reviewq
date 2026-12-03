@@ -57,7 +57,7 @@ pub(crate) const MCP_SERVER: &str = "reviewq";
 /// Codex answered with an error or a reply ReviewQ cannot read, so asking again gets the same
 /// answer.
 const UNUSABLE: Error = Error::Provider(ProviderProblem {
-    provider: DESCRIPTOR.id,
+    provider: reviewq_protocol::ids::ProviderId::from_static(DESCRIPTOR.id),
     kind: ProblemKind::Unusable,
     message: Cow::Borrowed(DESCRIPTOR.texts.unusable),
     retry_after: None,

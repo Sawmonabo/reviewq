@@ -95,12 +95,9 @@ impl SourceFailure {
                 | ProblemKind::BotCheck
                 | ProblemKind::RefusedPage
                 | ProblemKind::Refused
-                | ProblemKind::RateLimited => match ProviderId::new(problem.provider) {
-                    Ok(provider) => Self::Source {
-                        provider,
-                        kind: problem.kind,
-                    },
-                    Err(_) => Self::Unavailable,
+                | ProblemKind::RateLimited => Self::Source {
+                    provider: problem.provider.clone(),
+                    kind: problem.kind,
                 },
                 ProblemKind::InvalidAddress
                 | ProblemKind::Rejected

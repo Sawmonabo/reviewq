@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Url;
 use reqwest::header::HeaderMap;
+use reviewq_protocol::ids::ProviderId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::{Instant, timeout};
@@ -15,8 +16,8 @@ use crate::error::{ProblemKind, ProviderProblem};
 use crate::providers::ProviderTexts;
 
 /// A provider whose sentences name no service.
-const TEXTS: ProviderTexts = ProviderTexts {
-    provider: "example",
+static TEXTS: ProviderTexts = ProviderTexts {
+    provider: ProviderId::from_static("example"),
     sentence: |_, _| Cow::Borrowed("The example service refused the request."),
 };
 
@@ -39,7 +40,7 @@ async fn rate_window_pauses_only_when_spent() {
 
     let waited = client.bounded(request(url), 64).await;
     let Some(Error::Provider(ProviderProblem {
-        provider: "example",
+        provider,
         kind: ProblemKind::RateLimited,
         retry_after: Some(left),
         ..
@@ -47,6 +48,7 @@ async fn rate_window_pauses_only_when_spent() {
     else {
         panic!("the paused call did not fail with the provider's wait and its length");
     };
+    assert_eq!(provider.as_str(), "example");
     assert!(left > Duration::from_secs(500));
     assert_eq!(served.load(Ordering::SeqCst), 2);
 }

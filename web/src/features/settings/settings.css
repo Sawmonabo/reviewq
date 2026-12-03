@@ -291,13 +291,6 @@
   background: var(--green-bg);
   color: var(--green);
 }
-.settings-state[data-active]::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
 .settings-fields,
 .settings-default-skills {
   display: grid;

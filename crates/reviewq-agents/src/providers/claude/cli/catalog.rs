@@ -19,7 +19,7 @@ use crate::providers::claude::descriptor::DESCRIPTOR;
 
 /// A catalogue Claude Code answered that ReviewQ cannot read.
 const UNREADABLE: Error = Error::Provider(ProviderProblem {
-    provider: DESCRIPTOR.id,
+    provider: reviewq_protocol::ids::ProviderId::from_static(DESCRIPTOR.id),
     kind: ProblemKind::Unusable,
     message: Cow::Borrowed(DESCRIPTOR.texts.unusable),
     retry_after: None,

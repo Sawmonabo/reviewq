@@ -6,10 +6,11 @@ use std::time::Duration;
 use reviewq_core::Error;
 use reviewq_core::error::{ProblemKind, in_words};
 use reviewq_core::providers::ProviderTexts;
+use reviewq_protocol::ids::ProviderId;
 
 /// Jira's error sentences, under its provider ID.
 pub(crate) static TEXTS: ProviderTexts = ProviderTexts {
-    provider: "jira",
+    provider: ProviderId::from_static("jira"),
     sentence,
 };
 
