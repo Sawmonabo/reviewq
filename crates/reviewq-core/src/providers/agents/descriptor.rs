@@ -2,11 +2,10 @@
 //! capabilities. Each agent holds one as a constant in its own folder.
 
 use reviewq_protocol::ids::{AgentSessionId, InvalidId, ProviderId, SessionKey};
+use reviewq_protocol::providers::Preselect;
 
 use crate::Error;
 use crate::providers::agents::capabilities::AgentCapabilities;
-
-pub use reviewq_protocol::providers::Preselect;
 
 /// An agent's declared data. Every value is fixed when ReviewQ is built.
 #[derive(Clone, Copy, Debug, PartialEq)]

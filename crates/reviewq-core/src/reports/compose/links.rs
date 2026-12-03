@@ -1,25 +1,27 @@
-//! The web addresses a composed report links to, and the one copy of the Git hosting link
-//! rules the provider's `link` also uses and of the ticket link the issue tracker uses. Each is built with the `url` crate from the origins
-//! ReviewQ stores, so every path segment is percent-encoded.
+//! The web addresses a composed report links to. The stored origins are parsed once per
+//! snapshot, and the Git hosting and issue tracker providers build each link under them.
 
 use reviewq_protocol::ids::provider::MergeRequestIid;
 use reviewq_protocol::ids::{GitSha, TicketKey};
 use url::Url;
 
-use crate::Error;
-use crate::providers::git_hosting::GitHostingOrigin;
 use crate::providers::git_hosting::links::LinkTarget;
+use crate::providers::git_hosting::provider::GitHostingProvider;
+use crate::providers::issue_trackers::provider::IssueTrackerProvider;
+use crate::providers::link_base;
+use crate::settings::{git_hosting, issue_tracker};
+use crate::{Core, Error};
 
 /// Most ticket links the report's first line holds.
 pub const MAX_TICKET_LINKS: usize = 3;
 
-/// The project, merge request and issue tracker site that a version's links point into.
+/// The Git hosting origin, project and merge request, and the issue tracker site, that a
+/// version's links point into.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReportLinks {
-    /// `{origin}/{project path}`.
-    project: Url,
-    /// `{project}/-/merge_requests/{iid}`.
-    merge_request: Url,
+    origin: Url,
+    project_path: String,
+    iid: MergeRequestIid,
     /// The issue tracker's site, when one is configured.
     ticket_site: Option<Url>,
 }
@@ -34,14 +36,61 @@ impl ReportLinks {
         iid: &MergeRequestIid,
         ticket_site: Option<&str>,
     ) -> Result<Self, Error> {
-        let project = project(&base(origin)?, project_path);
-        let merge_request = merge_request(&project, iid);
-        let ticket_site = ticket_site.map(base).transpose()?;
         Ok(Self {
-            project,
-            merge_request,
-            ticket_site,
+            origin: link_base(origin)?,
+            project_path: project_path.to_owned(),
+            iid: iid.clone(),
+            ticket_site: ticket_site.map(link_base).transpose()?,
         })
+    }
+}
+
+/// The built Git hosting and issue tracker providers, which build a report's links.
+#[derive(Clone, Copy)]
+pub(crate) struct LinkProviders<'a> {
+    git_hosting: &'a dyn GitHostingProvider,
+    issue_tracker: &'a dyn IssueTrackerProvider,
+}
+
+impl<'a> LinkProviders<'a> {
+    /// The providers start-up built; `Unavailable` before they are installed.
+    pub(crate) fn of(core: &'a Core) -> Result<Self, Error> {
+        Ok(Self {
+            git_hosting: git_hosting(core)?.as_ref(),
+            issue_tracker: issue_tracker(core)?.as_ref(),
+        })
+    }
+}
+
+impl LinkForms for LinkProviders<'_> {
+    fn link(&self, origin: &Url, target: LinkTarget<'_>) -> Url {
+        self.git_hosting.link(origin, target)
+    }
+
+    fn ticket_link(&self, site: &Url, key: &TicketKey) -> Url {
+        self.issue_tracker.ticket_link(site, key)
+    }
+}
+
+/// A report's links while it is composed: the project's and the merge request's built once,
+/// every other one when compose writes it.
+pub(super) struct Links<'a> {
+    stored: &'a ReportLinks,
+    forms: &'a dyn LinkForms,
+    project: Url,
+    merge_request: Url,
+}
+
+impl<'a> Links<'a> {
+    pub(super) fn new(stored: &'a ReportLinks, forms: &'a dyn LinkForms) -> Self {
+        let path = stored.project_path.as_str();
+        let iid = &stored.iid;
+        Self {
+            project: forms.link(&stored.origin, LinkTarget::Project { path }),
+            merge_request: forms.link(&stored.origin, LinkTarget::MergeRequest { path, iid }),
+            stored,
+            forms,
+        }
     }
 
     pub(super) fn project(&self) -> &Url {
@@ -52,112 +101,46 @@ impl ReportLinks {
         &self.merge_request
     }
 
-    /// `{site}/browse/{key}`, or `None` when no issue tracker site is stored.
+    /// The ticket's link, or `None` when no issue tracker site is stored.
     pub(super) fn ticket(&self, key: &TicketKey) -> Option<Url> {
-        self.ticket_site.as_ref().map(|site| ticket(site, key))
+        let site = self.stored.ticket_site.as_ref()?;
+        Some(self.forms.ticket_link(site, key))
     }
 
-    /// The file at `path` in commit `sha`, at `line` when given.
-    pub(super) fn blob(&self, sha: &GitSha, path: &str, line: Option<u32>) -> Url {
-        file(&self.project, sha, path, line)
+    /// The file at `file` in commit `sha`, at `line` when given.
+    pub(super) fn blob(&self, sha: &GitSha, file: &str, line: Option<u32>) -> Url {
+        self.link(LinkTarget::File {
+            path: &self.stored.project_path,
+            sha,
+            file,
+            line,
+        })
     }
 
     pub(super) fn commit(&self, sha: &GitSha) -> Url {
-        commit(&self.project, sha)
+        self.link(LinkTarget::Commit {
+            path: &self.stored.project_path,
+            sha,
+        })
     }
 
     /// The merge request's note `note`, a note ID of ASCII digits.
     pub(super) fn note(&self, note: &str) -> Url {
-        note_in(&self.merge_request, note)
+        self.link(LinkTarget::Note {
+            path: &self.stored.project_path,
+            iid: &self.stored.iid,
+            note,
+        })
+    }
+
+    fn link(&self, target: LinkTarget<'_>) -> Url {
+        self.forms.link(&self.stored.origin, target)
     }
 }
 
-/// The web address of `target` on `origin`, by the same rules as a report's links. Fails with
-/// `Internal` when `origin` is not a URL that can hold a path.
-pub fn web_link(origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<Url, Error> {
-    let base = base(origin.as_str())?;
-    Ok(match target {
-        LinkTarget::Project { path } => project(&base, path),
-        LinkTarget::MergeRequest { path, iid } => merge_request(&project(&base, path), iid),
-        LinkTarget::Note { path, iid, note } => {
-            note_in(&merge_request(&project(&base, path), iid), note)
-        }
-        LinkTarget::Commit { path, sha } => commit(&project(&base, path), sha),
-        LinkTarget::File {
-            path,
-            sha,
-            file: name,
-            line,
-        } => file(&project(&base, path), sha, name, line),
-    })
-}
-
-/// The web address of ticket `key` on the issue tracker `site`, by the same rule as a
-/// report's ticket links. Fails with `Internal` when `site` is not a URL that can hold a path.
-pub fn ticket_link(site: &str, key: &TicketKey) -> Result<Url, Error> {
-    Ok(ticket(&base(site)?, key))
-}
-
-/// `origin` parsed, or `Internal` when it is not a URL that can hold a path.
-fn base(origin: &str) -> Result<Url, Error> {
-    Url::parse(origin)
-        .ok()
-        .filter(|url| !url.cannot_be_a_base())
-        .ok_or(Error::Internal)
-}
-
-/// `{origin}/{project path}`.
-fn project(base: &Url, path: &str) -> Url {
-    appended(base, path.split('/'))
-}
-
-/// `{project}/-/merge_requests/{iid}`.
-fn merge_request(project: &Url, iid: &MergeRequestIid) -> Url {
-    appended(project, ["-", "merge_requests", iid.as_str()])
-}
-
-/// `{merge request}#note_{note}`.
-fn note_in(merge_request: &Url, note: &str) -> Url {
-    let mut url = merge_request.clone();
-    url.set_fragment(Some(&format!("note_{note}")));
-    url
-}
-
-/// `{site}/browse/{key}`.
-fn ticket(site: &Url, key: &TicketKey) -> Url {
-    appended(site, ["browse", key.as_str()])
-}
-
-/// `{project}/-/commit/{sha}`.
-fn commit(project: &Url, sha: &GitSha) -> Url {
-    appended(project, ["-", "commit", sha.as_str()])
-}
-
-/// `{project}/-/blob/{sha}/{path}#L{line}`, without the fragment when no line is given.
-fn file(project: &Url, sha: &GitSha, path: &str, line: Option<u32>) -> Url {
-    let mut url = appended(
-        project,
-        ["-", "blob", sha.as_str()]
-            .into_iter()
-            .chain(path.split('/')),
-    );
-    if let Some(line) = line {
-        url.set_fragment(Some(&format!("L{line}")));
-    }
-    url
-}
-
-/// `url` with `segments` appended after its path, each percent-encoded, and no empty segment
-/// left between them by a trailing `/`. `url` can always hold a path, because `base` refuses
-/// any other, so the append always happens.
-fn appended<I>(url: &Url, segments: I) -> Url
-where
-    I: IntoIterator,
-    I::Item: AsRef<str>,
-{
-    let mut url = url.clone();
-    if let Ok(mut path) = url.path_segments_mut() {
-        path.pop_if_empty().extend(segments);
-    }
-    url
+/// What builds a report's links under its stored origins: the built providers, or a test's
+/// own forms.
+pub(crate) trait LinkForms {
+    fn link(&self, origin: &Url, target: LinkTarget<'_>) -> Url;
+    fn ticket_link(&self, site: &Url, key: &TicketKey) -> Url;
 }

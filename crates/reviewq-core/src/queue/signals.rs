@@ -11,7 +11,7 @@ use reviewq_store::WriteTransaction;
 use rusqlite::{Connection, params};
 
 use crate::Error;
-use crate::providers::git_hosting::provider::{DiscussionNoteTime, WorkflowSnapshot};
+use crate::providers::git_hosting::provider::WorkflowSnapshot;
 
 pub(crate) struct ObservedComments {
     count: i64,
@@ -39,7 +39,10 @@ pub(crate) fn observe_source(
         source.discussions.iter().map(|thread| {
             (
                 thread.resolution,
-                thread.notes.iter().map(DiscussionNoteTime::from),
+                thread
+                    .notes
+                    .iter()
+                    .map(|note| (&note.author, note.created_at_ms)),
             )
         }),
         reviewers,
@@ -62,7 +65,9 @@ pub(crate) fn observe_source(
     )
 }
 
-pub(crate) fn count_discussions<A: IntoIterator<Item = DiscussionNoteTime>>(
+/// Our notes and threads among `threads`, each a resolution and its notes' authors and
+/// creation times.
+pub(crate) fn count_discussions<'a, A: IntoIterator<Item = (&'a UserId, i64)>>(
     threads: impl Iterator<Item = (reviewq_protocol::api::changes::DiscussionResolution, A)>,
     reviewers: &BTreeSet<UserId>,
 ) -> ObservedComments {
@@ -75,12 +80,12 @@ pub(crate) fn count_discussions<A: IntoIterator<Item = DiscussionNoteTime>>(
     };
     for (resolution, notes) in threads {
         let mut ours = 0;
-        for note in notes
+        for (_, created_at_ms) in notes
             .into_iter()
-            .filter(|note| reviewers.contains(&note.author))
+            .filter(|(author, _)| reviewers.contains(*author))
         {
             ours += 1;
-            result.latest_at = result.latest_at.max(Some(note.created_at_ms));
+            result.latest_at = result.latest_at.max(Some(created_at_ms));
         }
         if ours == 0 {
             continue;

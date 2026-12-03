@@ -5,8 +5,8 @@ use super::InvalidId;
 use super::numbers::read_decimal;
 
 /// Makes a provider ID: a newtype over `Box<str>` of 1 to 255 bytes of `A-Z`, `a-z`, `0-9`, `-`,
-/// `.`, `_` and `~`, written on the wire as its text and refused while a body is decoded when
-/// it breaks that shape.
+/// `.`, `_` and `~`, other than `.` and `..`, written on the wire as its text and refused while
+/// a body is decoded when it breaks that shape.
 macro_rules! provider_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -147,9 +147,11 @@ pub struct IdForm {
 }
 
 /// 1 to `MAX_ID_BYTES` bytes of `A-Z`, `a-z`, `0-9`, `-`, `.`, `_` and `~`: RFC 3986's
-/// unreserved characters, so an ID needs no escaping in a query value.
+/// unreserved characters, so an ID needs no escaping in a query value. Exactly `.` and `..`
+/// are refused: a URL builder drops or resolves such a path segment.
 fn valid_id(value: &str) -> bool {
-    (1..=MAX_ID_BYTES).contains(&value.len())
+    !matches!(value, "." | "..")
+        && (1..=MAX_ID_BYTES).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))

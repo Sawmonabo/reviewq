@@ -6,12 +6,11 @@ use std::collections::BTreeMap;
 
 use reviewq_protocol::api::settings::{self as dto, ConnectionKind};
 use reviewq_protocol::ids::ProviderId;
+use reviewq_protocol::providers::FieldInput;
 
 use crate::Error;
 use crate::providers::Registries;
-use crate::providers::connections::{
-    Connection, FieldInput, SecretToken, SettingsField, TokenChange,
-};
+use crate::providers::connections::{Connection, SecretToken, SettingsField, TokenChange};
 
 /// The kind of connection `provider` makes and the fields it declares, from the registry that
 /// holds it; `InvalidRequest` when neither registry does.

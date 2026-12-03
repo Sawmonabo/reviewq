@@ -7,8 +7,8 @@ use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::{
-    CatalogPage, CatalogQuery, Connection, ConnectionAuthority, FieldChoice, FieldInput,
-    SavedConnection, SecretToken, SettingsField, VerifiedAccount,
+    CatalogPage, CatalogQuery, Connection, ConnectionAuthority, FieldChoice, SavedConnection,
+    SecretToken, SettingsField, VerifiedAccount,
 };
 use reviewq_core::providers::issue_trackers::descriptor::IssueTrackerDescriptor;
 use reviewq_core::providers::issue_trackers::provider::{
@@ -19,6 +19,9 @@ use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::providers::{check_account, origin};
 use reviewq_core::settings::ConnectionLease;
 use reviewq_core::settings::workspace::{BoardSelectionDraft, WorkspaceDraft};
+use reviewq_protocol::ids::TicketKey;
+use reviewq_protocol::providers::FieldInput;
+use url::Url;
 
 use boards::valid_estimate_field;
 use client::{Jira, Site, canonical_number};
@@ -255,8 +258,22 @@ impl IssueTrackerProvider for JiraProvider {
     fn is_key(&self, text: &str) -> bool {
         valid_issue_key(text)
     }
+
+    fn ticket_link(&self, site: &Url, key: &TicketKey) -> Url {
+        ticket_link(site, key)
+    }
 }
 
 fn build(services: IssueTrackerServices) -> Arc<dyn IssueTrackerProvider> {
     Arc::new(JiraProvider { services })
+}
+
+/// `{site}/browse/{key}`, the key percent-encoded as a path segment. `site` can always hold a
+/// path, so the append always happens.
+fn ticket_link(site: &Url, key: &TicketKey) -> Url {
+    let mut url = site.clone();
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.pop_if_empty().extend(["browse", key.as_str()]);
+    }
+    url
 }

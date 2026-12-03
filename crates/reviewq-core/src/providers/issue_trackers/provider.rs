@@ -8,6 +8,7 @@ use futures_util::future::BoxFuture;
 use reviewq_protocol::api::settings::BoardType;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::{BoardId, CommentId, IssueId, SprintId, StatusId};
+use url::Url;
 
 use super::descriptor::IssueTrackerDescriptor;
 use crate::Result;
@@ -62,6 +63,10 @@ pub trait IssueTrackerProvider: Send + Sync {
 
     /// Whether `text` is a key the tracker could issue.
     fn is_key(&self, text: &str) -> bool;
+
+    /// The web link to ticket `key` under `site`, parsed once by
+    /// [`crate::providers::link_base`].
+    fn ticket_link(&self, site: &Url, key: &TicketKey) -> Url;
 }
 
 /// A board-filtered issue with provider-verified fields.

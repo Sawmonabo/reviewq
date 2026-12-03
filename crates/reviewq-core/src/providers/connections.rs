@@ -6,10 +6,9 @@ use std::fmt;
 
 use reviewq_protocol::ids::ProviderId;
 use reviewq_protocol::ids::provider::{BoardId, UserId};
+use reviewq_protocol::providers::FieldInput;
 
 use crate::Error;
-
-pub use reviewq_protocol::providers::FieldInput;
 
 /// One field of a connection a provider declares, in the order the settings page draws it.
 #[derive(Clone, Copy, Debug)]

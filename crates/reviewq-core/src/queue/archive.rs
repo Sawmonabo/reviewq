@@ -220,7 +220,7 @@ impl Queue<'_> {
                 };
                 Ok(dto::archive::ArchiveItem {
                     card: dto::runs::RunCard {
-                        review: project_review(&item.card.review)?,
+                        review: project_review(item.card.review)?,
                         run_ids: item.card.runs.into_iter().collect(),
                     },
                     latest_matching_review_at: item

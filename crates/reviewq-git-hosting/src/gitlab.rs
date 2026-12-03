@@ -8,9 +8,8 @@ use reviewq_core::changes::discussions::observations::DiscussionCache;
 use reviewq_core::error::ProblemKind;
 use reviewq_core::providers::connections::{
     CatalogKind, CatalogPage, CatalogQuery, Connection, ConnectionAuthority, FieldChoice,
-    FieldInput, ProjectView, SavedConnection, SettingsField, VerifiedAccount,
+    ProjectView, SavedConnection, SettingsField, VerifiedAccount,
 };
-use reviewq_core::providers::git_hosting::GitHostingOrigin;
 use reviewq_core::providers::git_hosting::descriptor::{
     GitHostingDescriptor, LinkRule, ProfileLink,
 };
@@ -21,13 +20,14 @@ use reviewq_core::providers::git_hosting::provider::{
 use reviewq_core::providers::git_hosting::registry::GitHostingRegistration;
 use reviewq_core::providers::git_hosting::services::GitHostingServices;
 use reviewq_core::providers::{check_account, origin};
-use reviewq_core::reports::web_link;
 use reviewq_core::settings::workspace::{
     CheckoutBinding, RepositoryBinding, RepositoryDraft, WorkspaceDraft,
 };
 use reviewq_core::settings::{ConnectionLease, read_checkout};
 use reviewq_protocol::ids::provider::{IdForm, ProjectId, UserId};
+use reviewq_protocol::providers::FieldInput;
 use reviewq_utils::fs::AbsolutePath;
+use url::Url;
 
 use client::{GitLab, canonical_number};
 
@@ -36,6 +36,7 @@ mod change_reads;
 mod client;
 mod diffs;
 mod discussions;
+mod links;
 mod lookup;
 mod merge_requests;
 mod paths;
@@ -261,8 +262,8 @@ impl GitHostingProvider for GitLabProvider {
         canonical_number(text)
     }
 
-    fn link(&self, origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<String, Error> {
-        web_link(origin, target).map(String::from)
+    fn link(&self, origin: &Url, target: LinkTarget<'_>) -> Url {
+        links::link(origin, target)
     }
 }
 

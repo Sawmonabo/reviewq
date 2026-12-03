@@ -11,6 +11,7 @@ use reviewq_protocol::api::queue::MergeRequestState;
 use reviewq_protocol::ids::provider::{MergeRequestIid, NoteId, ProjectId, UserId};
 use reviewq_protocol::ids::{GitSha, ReportHash, TicketKey};
 use reviewq_utils::fs::AbsolutePath;
+use url::Url;
 
 use super::descriptor::GitHostingDescriptor;
 use super::diffs::{DiffPageResponse, DiffReader, DiffRevision, PatchPathCursor, PatchPathPage};
@@ -80,8 +81,9 @@ pub trait GitHostingProvider: Send + Sync {
     /// one. No network.
     fn canonical_id(&self, kind: GitHostingIdKind, text: &str) -> Option<String>;
 
-    /// A web link to a project, merge request, note, commit or file on `origin`.
-    fn link(&self, origin: &GitHostingOrigin, target: LinkTarget<'_>) -> Result<String>;
+    /// A web link to a project, merge request, note, commit or file under `origin`, parsed once
+    /// by [`crate::providers::link_base`].
+    fn link(&self, origin: &Url, target: LinkTarget<'_>) -> Url;
 }
 
 /// One saved connection, open: finding and listing merge requests, and one merge request's

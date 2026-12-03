@@ -1,8 +1,9 @@
 //! One open GitLab connection: its origin, token, lease and account, and the reads every part of
 //! the GitLab folder shares.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::str::FromStr;
+use std::str::{self, FromStr};
 use std::sync::Arc;
 
 use reviewq_core::Error;
@@ -25,6 +26,8 @@ use super::problems;
 pub(super) const METADATA_LIMIT: usize = 1024 * 1024;
 /// The longest project path ReviewQ keeps.
 const MAX_PROJECT_PATH_BYTES: usize = 512;
+/// The digits of the largest `u64`.
+const DECIMAL_DIGITS: usize = 20;
 
 /// A GitLab client pinned to one configured, verified transport origin.
 pub(super) struct GitLab {
@@ -77,9 +80,11 @@ impl GitLab {
     }
 
     pub(super) async fn project(&self, project_id: &ProjectId) -> Result<Project, Error> {
+        // A text that is not this host's number never reaches a path.
+        let id = number(project_id.as_str())?;
         let url = self.url(&format!("api/v4/projects/{project_id}"))?;
         let project = self.project_metadata(url).await?;
-        if number(project_id.as_str())? != project.id {
+        if id != project.id {
             return Err(Error::Conflict);
         }
         Ok(project)
@@ -116,13 +121,15 @@ impl GitLab {
     }
 
     /// `api/v4/projects/{project}/merge_requests/{iid}`, then each of `leaf`, where `project` is
-    /// the project's ID or full path. Each part is one path segment.
+    /// the project's ID or full path. Each part is one path segment. An `iid` that is not this
+    /// host's number is `NotFound` before it reaches the path.
     pub(super) fn mr_url(
         &self,
         project: &str,
         iid: &MergeRequestIid,
         leaf: &[&str],
     ) -> Result<Url, Error> {
+        number(iid.as_str())?;
         let mut url = self.url("api/v4/projects/")?;
         url.path_segments_mut()
             .map_err(|_| Error::Internal)?
@@ -208,12 +215,20 @@ pub(super) fn valid_id(id: u64) -> bool {
 }
 
 /// GitLab's numeric ID `id` as the text ID ReviewQ keeps, or `Unavailable` when GitLab sent a
-/// number ReviewQ does not keep.
+/// number ReviewQ does not keep. The decimal is written on the stack, so the ID's own text is
+/// the one allocation.
 pub(super) fn gitlab_id<T: FromStr>(id: u64) -> Result<T, Error> {
     if !valid_id(id) {
         return Err(Error::Unavailable);
     }
-    id.to_string().parse().map_err(|_| Error::Unavailable)
+    let mut digits = [0_u8; DECIMAL_DIGITS];
+    let mut rest = &mut digits[..];
+    write!(rest, "{id}").map_err(|_| Error::Internal)?;
+    let written = DECIMAL_DIGITS - rest.len();
+    str::from_utf8(&digits[..written])
+        .map_err(|_| Error::Internal)?
+        .parse()
+        .map_err(|_| Error::Unavailable)
 }
 
 /// `text` as an ID when it is written as GitLab writes its IDs, or `InvalidRequest`.

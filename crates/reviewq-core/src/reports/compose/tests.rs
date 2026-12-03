@@ -3,12 +3,13 @@
 use reviewq_protocol::api::reports::{
     Coverage, FindingConclusion, FindingKind, Publication, Verdict, VersionKind,
 };
-use reviewq_protocol::ids::FindingId;
 use reviewq_protocol::ids::numbers::RecordRevision;
 use reviewq_protocol::ids::provider::MergeRequestIid;
+use reviewq_protocol::ids::{FindingId, TicketKey};
 
 use super::*;
 use crate::markdown::DisplayIndex;
+use crate::providers::git_hosting::links::LinkTarget;
 use crate::reports::build_report_display_index;
 use crate::reports::{
     Author, FindingFields, FindingRecord, NoteKey, ParentFinding, ReportLinks, Span,
@@ -20,6 +21,55 @@ const WORKED: &str = include_str!("../../../tests/fixtures/worked.md");
 const REVIEWED: &str = "4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a4f3c2b1a";
 const TARGET: &str = "9e8d7c6b9e8d7c6b9e8d7c6b9e8d7c6b9e8d7c6b";
 const FIXED_AT: &str = "17a2b3c417a2b3c417a2b3c417a2b3c417a2b3c4";
+
+/// The link forms `worked.md` was written with: a project, merge request, note, commit and
+/// file under the Git hosting origin, and a ticket under the issue tracker site.
+struct WorkedLinks;
+
+impl LinkForms for WorkedLinks {
+    fn link(&self, origin: &Url, target: LinkTarget<'_>) -> Url {
+        let (path, rest, fragment): (_, Vec<&str>, _) = match target {
+            LinkTarget::Project { path } => (path, Vec::new(), None),
+            LinkTarget::MergeRequest { path, iid } => {
+                (path, vec!["-", "merge_requests", iid.as_str()], None)
+            }
+            LinkTarget::Note { path, iid, note } => (
+                path,
+                vec!["-", "merge_requests", iid.as_str()],
+                Some(format!("note_{note}")),
+            ),
+            LinkTarget::Commit { path, sha } => (path, vec!["-", "commit", sha.as_str()], None),
+            LinkTarget::File {
+                path,
+                sha,
+                file,
+                line,
+            } => (
+                path,
+                ["-", "blob", sha.as_str()]
+                    .into_iter()
+                    .chain(file.split('/'))
+                    .collect(),
+                line.map(|line| format!("L{line}")),
+            ),
+        };
+        let mut url = origin.clone();
+        url.path_segments_mut()
+            .expect("an origin that holds a path")
+            .extend(path.split('/'))
+            .extend(rest);
+        url.set_fragment(fragment.as_deref());
+        url
+    }
+
+    fn ticket_link(&self, site: &Url, key: &TicketKey) -> Url {
+        let mut url = site.clone();
+        url.path_segments_mut()
+            .expect("a site that holds a path")
+            .extend(["browse", key.as_str()]);
+        url
+    }
+}
 
 fn sha(text: &str) -> GitSha {
     text.parse().expect("a full SHA")
@@ -354,7 +404,8 @@ fn composed_worked_set_matches() {
         checked_at_ms: 1_795_615_387_250,
         new_attention: true,
     };
-    let composed = compose(&cover, &facts, &worked_findings(), &worked_notes()).unwrap();
+    let notes = worked_notes();
+    let composed = compose(&cover, &facts, &worked_findings(), &notes, &WorkedLinks).unwrap();
     assert_eq!(composed.text, WORKED);
 
     // A note F-01 names for its comment to reply to wins over its monitored thread, D9's note
@@ -370,7 +421,7 @@ fn composed_worked_set_matches() {
         1,
     );
     assert!(WORKED.contains(&monitored) && expected != WORKED);
-    let replied = compose(&cover, &facts, &named, &worked_notes()).unwrap();
+    let replied = compose(&cover, &facts, &named, &notes, &WorkedLinks).unwrap();
     assert_eq!(replied.text, expected);
 
     let sections = line_starts("## ");
@@ -413,7 +464,7 @@ fn composed_worked_set_matches() {
     // Among blocking cards severity decides before the ID: F-04 raised to P0 leads F-01's P1.
     let mut raised = worked_findings();
     raised[3].record.fields.severity = Severity::P0;
-    let raised_ids: Vec<String> = compose(&cover, &facts, &raised, &worked_notes())
+    let raised_ids: Vec<String> = compose(&cover, &facts, &raised, &notes, &WorkedLinks)
         .unwrap()
         .cards
         .iter()

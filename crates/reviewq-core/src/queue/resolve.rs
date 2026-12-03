@@ -115,7 +115,8 @@ pub async fn resolve_review(
                 texts: host.texts,
                 short_name: host.short_name,
             };
-            resolve_ticket(core, source, projects, key).await
+            let web_url = |review: &ReviewSource| review.web_url(core);
+            resolve_ticket(core, source, projects, key, &web_url).await
         }
         ReviewTarget::MergeRequest(address) => {
             let review = match core.queue().known_review(address.clone()).await? {
@@ -146,13 +147,14 @@ pub fn session(
 }
 
 /// The ticket's one open merge request in `projects`, or its one closed or merged one when
-/// none is open. Several matches come back as their URLs, most recently updated first.
-/// `source` holds the Git hosting provider's sentences.
+/// none is open. Several matches come back as their URLs, which `web_url` builds, most
+/// recently updated first. `source` holds the Git hosting provider's sentences.
 async fn resolve_ticket(
     store: &(impl ProjectHistoryStore + ?Sized),
     source: HistorySource<'_>,
     projects: Vec<ConfiguredProject>,
     key: TicketKey,
+    web_url: &(dyn Fn(&ReviewSource) -> Result<String, Error> + Sync),
 ) -> Result<ReviewResolution, Error> {
     let texts = source.texts;
     let saved = AtomicBool::new(false);
@@ -180,7 +182,7 @@ async fn resolve_ticket(
     found
         .iter()
         .take(MAX_CANDIDATES)
-        .map(ReviewSource::web_url)
+        .map(web_url)
         .collect::<Result<_, _>>()
         .map(ReviewResolution::Ambiguous)
 }

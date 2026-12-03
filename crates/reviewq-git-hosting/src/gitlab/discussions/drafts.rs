@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use super::super::client::{GitLab, gitlab_id, number};
 use super::{
-    MAX_DISCUSSION_BYTES, Position, UpstreamDiscussion, content_fingerprint, outdated, project,
-    valid_discussion_id,
+    MAX_DISCUSSION_BYTES, MergeRequestNumbers, Position, UpstreamDiscussion, content_fingerprint,
+    outdated, project, valid_discussion_id,
 };
 
 const MAX_DRAFTS: usize = 250;
@@ -116,7 +116,8 @@ impl GitLab {
                     return Err(Error::CursorExpired);
                 }
                 DiscussionTarget::Published(
-                    project(row, identity, revision)?.ok_or(Error::NotFound)?,
+                    project(row, MergeRequestNumbers::of(identity), revision)?
+                        .ok_or(Error::NotFound)?,
                 )
             }
             NoteAddress::Draft(id) => {
@@ -138,7 +139,8 @@ impl GitLab {
                         .await
                     {
                         Ok(row) if &row.id == parent => {
-                            if let Some(thread) = project(row, identity, revision)? {
+                            let numbers = MergeRequestNumbers::of(identity);
+                            if let Some(thread) = project(row, numbers, revision)? {
                                 personal.anchor = thread.anchor;
                                 personal.outdated = thread.outdated;
                             }

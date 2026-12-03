@@ -126,7 +126,8 @@ pub(super) async fn collect(
         }
         observation.issues.extend(issues.into_values());
     }
-    let mut open = HashSet::new();
+    // The boards and keys an open merge request matched, the boards borrowed from the scope.
+    let mut open = HashMap::<&BoardId, HashSet<TicketKey>>::new();
     let mut matches = 0;
     for project in &projects {
         if let Some(keys) = requirements.get(&project.project_id) {
@@ -141,12 +142,12 @@ pub(super) async fn collect(
             .await
             .map_err(by_git_hosting)?;
             for found in listed {
+                for key in &found.keys {
+                    for board in keys.get(key).into_iter().flatten() {
+                        open.entry(*board).or_default().insert(key.clone());
+                    }
+                }
                 let exact = matches_for(&found, keys);
-                open.extend(
-                    exact
-                        .iter()
-                        .map(|selection| (selection.board.clone(), selection.key.clone())),
-                );
                 add_match(&mut observation, found.review, exact, &mut matches)?;
             }
         }
@@ -154,7 +155,7 @@ pub(super) async fn collect(
     for project in projects {
         if let Some(mut keys) = requirements.remove(&project.project_id) {
             keys.retain(|key, boards| {
-                boards.retain(|board| !open.contains(&((*board).clone(), key.clone())));
+                boards.retain(|board| !open.get(board).is_some_and(|open| open.contains(key)));
                 !boards.is_empty()
             });
             // Run with no key left too: that moves the stored history on a little, so lookups

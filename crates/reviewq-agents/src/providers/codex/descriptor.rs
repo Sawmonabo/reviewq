@@ -1,12 +1,12 @@
 //! What Codex declares about itself.
 
 use reviewq_core::providers::agents::capabilities::{
-    AgentCapabilities, DeliveredMessages, LaunchConfirmation, Metadata, QuestionAnswers,
-    ToolTransport,
+    AgentCapabilities, LaunchConfirmation, Metadata, QuestionAnswers, ToolTransport,
 };
 use reviewq_core::providers::agents::descriptor::{
-    AgentDescriptor, AgentHome, AgentMark, AgentTexts, Preselect,
+    AgentDescriptor, AgentHome, AgentMark, AgentTexts,
 };
+use reviewq_protocol::providers::{DeliveredMessages, Preselect};
 
 pub(crate) const DESCRIPTOR: AgentDescriptor = AgentDescriptor {
     id: "codex",

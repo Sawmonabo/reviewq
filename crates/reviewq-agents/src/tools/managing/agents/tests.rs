@@ -22,6 +22,8 @@ use reviewq_core::providers::issue_trackers::services::IssueTrackerServices;
 use reviewq_core::reports::{save_finding, save_section, set_finding_outcome, submit_review};
 use reviewq_core::sessions::run_lead;
 use reviewq_core::{Core, Error, Options};
+use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
+use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_protocol::api::followups::MonitorState;
 use reviewq_protocol::api::launch::LaunchState;
 use reviewq_protocol::ids::ProviderId;
@@ -179,7 +181,8 @@ async fn each_managing_reply_keeps_its_bytes() {
     );
 }
 
-/// Opens core with no agent, sends allowed, and one review with two runs.
+/// Opens core with no agent, the built Git host and issue tracker, sends allowed, and one review
+/// with two runs.
 async fn open(path: std::path::PathBuf) -> Core {
     let core = Core::open(Options {
         database: AbsolutePath::from_canonical(path).unwrap(),
@@ -204,8 +207,8 @@ async fn open(path: std::path::PathBuf) -> Core {
     };
     let registries = Registries::new(
         AgentRegistry::new(Vec::new()).unwrap(),
-        GitHostingRegistry::new(&[], &hosting).unwrap(),
-        IssueTrackerRegistry::new(&[], &trackers).unwrap(),
+        GitHostingRegistry::new(GIT_HOSTING_PROVIDERS, &hosting).unwrap(),
+        IssueTrackerRegistry::new(ISSUE_TRACKER_PROVIDERS, &trackers).unwrap(),
     );
     core.install_providers(registries.unwrap()).unwrap();
     let seed = "INSERT INTO settings_projects VALUES('https://git.example',1);

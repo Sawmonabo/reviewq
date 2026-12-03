@@ -19,6 +19,7 @@ use reviewq_protocol::tools::reviewing::{self, results::SubmitReceipt};
 use reviewq_protocol::tools::{Tool, ToolNames};
 use uuid::Uuid;
 
+use super::compose::links::{LinkForms, LinkProviders};
 use super::compose::{self, checked_revision, recorded_outcome, state};
 use super::passes::FrozenBatch;
 use super::records::given;
@@ -33,9 +34,9 @@ use super::{
     FindingEdit, NewVersion, PublishCommit, PublishOutcome, ReportEdits, Reports, RevisionEvidence,
     SnapshotFinding, SnapshotGuard, VersionFacts,
 };
-use crate::Error;
 use crate::providers::agents::provider::{CallerLookup, ToolCaller};
 use crate::rows::parse;
+use crate::{Core, Error};
 
 /// Recomposes after a stale snapshot before a publish gives up.
 pub(super) const MAX_RECOMPOSES: usize = 3;
@@ -189,7 +190,7 @@ async fn close(
         };
         let prepared = match answer {
             Some(answer) => answered(closing, answer),
-            None => prepare_closing(closing, input, uncommented)?,
+            None => prepare_closing(closing, input, uncommented, reports.core)?,
         };
         match reports.commit_publish(prepared.commit).await {
             Ok(PublishOutcome::Published(receipt)) => {
@@ -305,12 +306,13 @@ fn restates_version(summary: &ReportSummary, input: &ClosingCall) -> bool {
 }
 
 /// Runs the closing checks, with `uncommented`, the comment error `close` already found, and
-/// composes the version the call publishes, or decides that a selected-thread pass completes
-/// `unchanged` without one.
+/// composes the version the call publishes with `core`'s providers' links, or decides that a
+/// selected-thread pass completes `unchanged` without one.
 fn prepare_closing(
     closing: ClosingSnapshot,
     input: &ClosingCall,
     uncommented: Option<FieldError>,
+    core: &Core,
 ) -> Result<PreparedClosing, Error> {
     let ClosingSnapshot {
         caller, snapshot, ..
@@ -382,7 +384,7 @@ fn prepare_closing(
         let ack = acknowledgement(&snapshot, ResultKind::Unchanged, receipt, sha256)?;
         (ack, None)
     } else {
-        let version = new_version(&snapshot, facts)?
+        let version = new_version(&snapshot, facts, &LinkProviders::of(core)?)?
             .map_err(|too_large| Error::InvalidFields(vec![too_large.field_error()]))?;
         let sha256 = version.composed.sha256.clone();
         let ack = acknowledgement(&snapshot, ResultKind::Final, &version.receipt, sha256)?;
@@ -543,12 +545,19 @@ pub(super) fn update_facts(
 }
 
 /// Composes the version and its changes under a new receipt, or refuses text over
-/// `MAX_COMPOSED_BYTES`.
+/// `MAX_COMPOSED_BYTES`. `forms` builds the version's links.
 pub(super) fn new_version(
     snapshot: &DraftSnapshot,
     facts: VersionFacts,
+    forms: &dyn LinkForms,
 ) -> Result<Result<NewVersion, TooLarge>, Error> {
-    let composed = compose::compose(&snapshot.cover, &facts, &snapshot.findings, &snapshot.notes)?;
+    let composed = compose::compose(
+        &snapshot.cover,
+        &facts,
+        &snapshot.findings,
+        &snapshot.notes,
+        forms,
+    )?;
     if composed.text.len() > MAX_COMPOSED_BYTES {
         return Ok(Err(TooLarge::of(snapshot, composed.text.len())));
     }

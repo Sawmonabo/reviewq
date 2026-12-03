@@ -80,28 +80,28 @@ impl UpdateSeek {
             .is_some_and(|(_, iid)| at_boundary != Some(iid))
     }
 
-    /// Where the read after one from here starts, given its rows' update times and IIDs in list
-    /// order, the IID found at [`Self::boundary`] after them, and [`Self::smaller`] as the reader
-    /// left it for this page. Rows out of order, or with one from before where they were asked
-    /// to start, are not the list that was asked for: `Conflict`.
+    /// Where the read after one from here starts, given its rows' update times in list order,
+    /// the IID of the last of them, the IID found at [`Self::boundary`] after them, and
+    /// [`Self::smaller`] as the reader left it for this page. Rows out of order, or with one
+    /// from before where they were asked to start, are not the list that was asked for:
+    /// `Conflict`.
     pub fn next(
         self,
-        rows: impl IntoIterator<Item = (i64, MergeRequestIid)>,
+        times: impl IntoIterator<Item = i64>,
+        last: Option<MergeRequestIid>,
         at_boundary: Option<MergeRequestIid>,
         smaller: Option<(u32, u32)>,
     ) -> Result<Self, Error> {
         let mut newest = None;
-        let mut last = None;
         let mut read = 0_u32;
         // Rows not read before: a page from just before the last read's newest update holds
         // that update's rows again.
         let mut fresh = 0_u32;
-        for (at, iid) in rows {
+        for at in times {
             if at < newest.or(self.since).unwrap_or(i64::MIN) {
                 return Err(Error::Conflict);
             }
             newest = Some(at);
-            last = Some(iid);
             read = read.saturating_add(1);
             if self.skip > 0 || self.since.is_none_or(|since| at > since.saturating_add(1)) {
                 fresh = fresh.saturating_add(1);

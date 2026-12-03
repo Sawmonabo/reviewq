@@ -33,7 +33,8 @@ fn read(list: &[(u64, i64)], seek: UpdateSeek) -> (Vec<(u64, i64)>, bool, Update
     let moved = seek.moved(at_boundary.as_ref());
     let next = seek
         .next(
-            page.iter().map(|(iid, at)| (*at, number(*iid))),
+            page.iter().map(|(_, at)| *at),
+            page.last().map(|(iid, _)| number(*iid)),
             at_boundary,
             None,
         )

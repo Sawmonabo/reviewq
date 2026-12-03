@@ -129,11 +129,31 @@ impl TryFrom<Context> for PageContext {
     }
 }
 
-/// One listed review as the queue, run and archive pages and the agent tools reply with it.
-pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
-    let source = &item.source;
-    let mr_state = source.state;
-    let signals = &item.signals;
+/// One listed review as the queue, run and archive pages and the agent tools reply with it,
+/// its text moved into the row.
+pub fn project_review(item: QueueItem) -> Result<dto::MergeRequestRow, Error> {
+    let QueueItem {
+        review_id,
+        source,
+        tickets,
+        registered_lead_count,
+        decision,
+        signals,
+    } = item;
+    let ReviewSource {
+        identity,
+        project_path,
+        title,
+        head_sha,
+        state: mr_state,
+        updated_at_ms,
+        author,
+        draft,
+    } = source;
+    let (_, project_id, iid) = identity.into_parts();
+    let current_disposition = decision
+        .disposition
+        .filter(|_| decision.reviewed_sha.as_ref() == Some(&head_sha));
     let (run_stage, reason_kind) = match signals
         .stage_reason
         .as_deref()
@@ -154,27 +174,28 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
         }
         None => (None, None),
     };
+    let last_activity_at = signals
+        .run
+        .as_ref()
+        .and_then(|_| Timestamp::from_unix_milliseconds(signals.last_activity_ms));
     Ok(dto::MergeRequestRow {
-        review_id: item.review_id.clone(),
-        project_id: source.identity.project_id().clone(),
-        project_path: source.project_path.clone(),
-        iid: source.identity.iid().clone(),
-        title: source.title.clone(),
-        tickets: item
-            .tickets
-            .iter()
-            .map(|ticket| {
-                Ok(dto::CompactTicket {
-                    key: ticket.key.clone(),
-                    title: ticket.title.clone(),
-                })
+        review_id,
+        project_id,
+        project_path,
+        iid,
+        title,
+        tickets: tickets
+            .into_iter()
+            .map(|ticket| dto::CompactTicket {
+                key: ticket.key,
+                title: ticket.title,
             })
-            .collect::<Result<_, Error>>()?,
-        author: source.author.as_ref().map(|author| dto::Named {
-            id: author.id.clone(),
-            label: author.username.clone(),
+            .collect(),
+        author: author.map(|author| dto::Named {
+            id: author.id,
+            label: author.username,
         }),
-        source_sha: source.head_sha.clone(),
+        source_sha: head_sha,
         mr_state,
         queue_state: match signals.queue_state.as_str() {
             "archive" => dto::QueueStatus::Archive,
@@ -184,55 +205,45 @@ pub fn project_review(item: &QueueItem) -> Result<dto::MergeRequestRow, Error> {
             "waiting_author" => dto::QueueStatus::WaitingAuthor,
             _ => return Err(Error::Internal),
         },
-        updated_at: Timestamp::from_unix_milliseconds(source.updated_at_ms)
-            .ok_or(Error::Internal)?,
-        draft: source.draft,
+        updated_at: Timestamp::from_unix_milliseconds(updated_at_ms).ok_or(Error::Internal)?,
+        draft,
         own: signals.own,
         our_comments: SafeCount::new(signals.our_comments).ok_or(Error::Internal)?,
         unread_replies: SafeCount::new(signals.unread_replies).ok_or(Error::Internal)?,
         personal_approval: signals.personal_approval,
-        registered_lead_count: SafeCount::new(item.registered_lead_count).ok_or(Error::Internal)?,
+        registered_lead_count: SafeCount::new(registered_lead_count).ok_or(Error::Internal)?,
         run_stage,
         reason_kind,
         has_agent_questions: signals.has_questions,
-        focused_run_id: signals.run.clone(),
-        focus_session_key: signals.focus.clone(),
-        focused_provider: signals.focused_provider.clone(),
+        focused_run_id: signals.run,
+        focus_session_key: signals.focus,
+        focused_provider: signals.focused_provider,
         focused_activity: signals.focused_activity.map(|phase| match phase {
             SessionState::Idle => dto::FocusedActivity::Idle,
             SessionState::Working => dto::FocusedActivity::Working,
             SessionState::Blocked => dto::FocusedActivity::Blocked,
             SessionState::Failed => dto::FocusedActivity::Failed,
         }),
-        registered_providers: signals.registered_providers.clone(),
+        registered_providers: signals.registered_providers,
         unread_non_reply_count: SafeCount::new(signals.unread_non_reply_count)
             .ok_or(Error::Internal)?,
-        current_disposition: item
-            .decision
-            .disposition
-            .filter(|_| item.decision.reviewed_sha.as_ref() == Some(&source.head_sha)),
-        focused_lead_name: signals.focused_lead_name.clone(),
-        focused_launch: signals
-            .focused_launch
-            .as_ref()
-            .map(|launch| dto::FocusedLaunch {
-                observed_model: launch.observed_model.clone(),
-                observed_effort: launch.observed_effort.clone(),
-                requested_model: launch.requested_model.clone(),
-                requested_effort: launch.requested_effort.clone(),
-            }),
-        focused_report_reviewed_sha: signals.focused_report_reviewed_sha.clone(),
-        full_mr_reviewed_sha: signals.full_mr_reviewed_sha.clone(),
+        current_disposition,
+        focused_lead_name: signals.focused_lead_name,
+        focused_launch: signals.focused_launch.map(|launch| dto::FocusedLaunch {
+            observed_model: launch.observed_model,
+            observed_effort: launch.observed_effort,
+            requested_model: launch.requested_model,
+            requested_effort: launch.requested_effort,
+        }),
+        focused_report_reviewed_sha: signals.focused_report_reviewed_sha,
+        full_mr_reviewed_sha: signals.full_mr_reviewed_sha,
         coverage: match signals.coverage.as_deref() {
             Some("full_mr") => Some(Coverage::FullMr),
             Some("selected_threads") => Some(Coverage::SelectedThreads),
             None => None,
             _ => return Err(Error::Internal),
         },
-        last_activity_at: signals
-            .run
-            .as_ref()
-            .and_then(|_| Timestamp::from_unix_milliseconds(signals.last_activity_ms)),
+        last_activity_at,
     })
 }
 

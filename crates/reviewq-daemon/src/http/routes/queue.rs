@@ -145,7 +145,6 @@ pub(crate) async fn overview(
         core.decisions()
             .remember_checkpoint(actor, id, value.settings_revision, value.frontier)?;
     let data = ReviewOverview {
-        review: project_review(&value.item)?,
         our_discussions: value
             .our_discussions
             .map(|value| {
@@ -155,9 +154,10 @@ pub(crate) async fn overview(
                 })
             })
             .transpose()?,
-        web_url: value.item.source.web_url()?,
+        web_url: value.item.source.web_url(core)?,
         decision_revision: value.item.decision.revision,
         decision: Some(project(&value.item.decision)?),
+        review: project_review(value.item)?,
         attention: Some(attention),
         settings_revision: value.settings_revision,
         checkpoint_id: Some(checkpoint),

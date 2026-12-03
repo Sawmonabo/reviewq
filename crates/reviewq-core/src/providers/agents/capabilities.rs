@@ -1,7 +1,7 @@
 //! What an agent can do, declared once in its descriptor, so that no reader asks which agent a
 //! session belongs to.
 
-pub use reviewq_protocol::providers::DeliveredMessages;
+use reviewq_protocol::providers::DeliveredMessages;
 
 /// The abilities that differ between agents. Each field answers one question a reader would
 /// otherwise answer by naming the agent.

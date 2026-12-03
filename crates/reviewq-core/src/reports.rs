@@ -11,7 +11,7 @@ use reviewq_protocol::tools::ToolNames;
 use reviewq_store::{Cache, CacheSpec, Schema};
 
 pub use closing::submit_review;
-pub use compose::links::{MAX_TICKET_LINKS, ReportLinks, ticket_link, web_link};
+pub use compose::links::{MAX_TICKET_LINKS, ReportLinks};
 pub use compose::{CardSpan, Composed, SectionSpan, Span};
 pub(crate) use delivery_failures::unresolved_alerts;
 pub use delivery_failures::{FailureRecord, ReportFailureState};

@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 
 use super::client::{GitLab, gitlab_id, valid_id};
 use super::discussions::{
-    MAX_DISCUSSION_BYTES, UpstreamDiscussion, belongs_to, valid_discussion_id, visible,
+    MAX_DISCUSSION_BYTES, MergeRequestNumbers, UpstreamDiscussion, belongs_to, valid_discussion_id,
+    visible,
 };
 
 const MAX_WORKFLOW_DISCUSSIONS: usize = 2_000;
@@ -116,6 +117,7 @@ impl GitLab {
         let mut fingerprints = Vec::new();
         let mut discussion_ids = HashSet::new();
         let mut note_ids = HashSet::new();
+        let numbers = MergeRequestNumbers::of(identity);
         let (mut page, mut limit) = (1, 40);
         loop {
             let result = self
@@ -186,7 +188,7 @@ impl GitLab {
                         .parse::<jiff::Timestamp>()
                         .map_err(|_| Error::Unavailable)?;
                     if !valid_id(note.id)
-                        || !belongs_to(&note, identity)
+                        || !belongs_to(&note, numbers)
                         || !note_ids.insert(note.id)
                     {
                         return Err(Error::Unavailable);

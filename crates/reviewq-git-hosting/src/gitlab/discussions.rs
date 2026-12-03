@@ -41,6 +41,23 @@ impl UpstreamDiscussion {
     }
 }
 
+/// The numbers of the merge request a note must be on, read once from its identity. A text
+/// that is not a number GitLab writes is `None`, which no note matches.
+#[derive(Clone, Copy)]
+pub(super) struct MergeRequestNumbers {
+    project: Option<u64>,
+    iid: Option<u64>,
+}
+
+impl MergeRequestNumbers {
+    pub(super) fn of(identity: &MrIdentity) -> Self {
+        Self {
+            project: number(identity.project_id().as_str()).ok(),
+            iid: number(identity.iid().as_str()).ok(),
+        }
+    }
+}
+
 /// One note as GitLab sends it. Its fields and their order are part of the stored
 /// fingerprints.
 #[derive(Deserialize, Serialize)]
@@ -158,10 +175,11 @@ impl GitLab {
                 MAX_DISCUSSION_BYTES,
             )
             .await?;
+        let numbers = MergeRequestNumbers::of(identity);
         let rows = rows
             .into_iter()
             .map(|row| {
-                let discussion = project(row, identity, revision)?;
+                let discussion = project(row, numbers, revision)?;
                 Ok(DiscussionRow {
                     fingerprint: discussion.as_ref().map(|item| item.fingerprint),
                     discussion,
@@ -172,10 +190,11 @@ impl GitLab {
     }
 }
 
-/// The thread as ReviewQ shows it, or `None` when it has no visible note.
+/// The thread as ReviewQ shows it, or `None` when it has no visible note. Each note must be
+/// on the merge request `numbers` names.
 pub(super) fn project(
     row: UpstreamDiscussion,
-    identity: &MrIdentity,
+    numbers: MergeRequestNumbers,
     revision: &DiffRevision,
 ) -> Result<Option<Discussion>, Error> {
     if !valid_discussion_id(&row.id) {
@@ -202,7 +221,7 @@ pub(super) fn project(
     let notes = std::iter::once(first)
         .chain(notes)
         .filter_map(|note| {
-            if !belongs_to(&note, identity) || note.author.username.len() > 256 {
+            if !belongs_to(&note, numbers) || note.author.username.len() > 256 {
                 return Some(Err(Error::Unavailable));
             }
             let id = match gitlab_id(note.id) {
@@ -264,12 +283,10 @@ pub(super) fn visible(note: &UpstreamNote) -> bool {
     !note.system && !note.confidential
 }
 
-/// Whether the note is on the merge request `identity` names.
-pub(super) fn belongs_to(note: &UpstreamNote, identity: &MrIdentity) -> bool {
-    number(identity.project_id().as_str()) == Ok(note.project_id)
-        && note
-            .noteable_iid
-            .is_none_or(|iid| number(identity.iid().as_str()) == Ok(iid))
+/// Whether the note is on the merge request `numbers` names.
+pub(super) fn belongs_to(note: &UpstreamNote, numbers: MergeRequestNumbers) -> bool {
+    numbers.project == Some(note.project_id)
+        && note.noteable_iid.is_none_or(|iid| numbers.iid == Some(iid))
 }
 
 /// Whether a note placed on `base`, `start` and `head` is on a revision other than `revision`.

@@ -194,7 +194,8 @@ pub(super) struct HistorySource<'a> {
 /// that name one of them, as each was read last.
 struct Changes<'a> {
     watch: &'a HashSet<TicketKey>,
-    open: BTreeMap<MergeRequestIid, HistoryCandidate>,
+    /// Each noted merge request's watched keys and update time, by IID.
+    open: BTreeMap<MergeRequestIid, (Vec<TicketKey>, i64)>,
 }
 
 impl<'a> Changes<'a> {
@@ -227,14 +228,8 @@ impl<'a> Changes<'a> {
             if named.is_empty() {
                 self.open.remove(&row.iid);
             } else {
-                self.open.insert(
-                    row.iid.clone(),
-                    HistoryCandidate {
-                        iid: row.iid.clone(),
-                        keys: named,
-                        updated_at_ms: row.updated_at_ms,
-                    },
-                );
+                self.open
+                    .insert(row.iid.clone(), (named, row.updated_at_ms));
             }
         }
         Ok(observed)
@@ -249,8 +244,17 @@ impl<'a> Changes<'a> {
         if self.open.is_empty() {
             return Ok(Vec::new());
         }
+        let candidates = self
+            .open
+            .into_iter()
+            .map(|(iid, (keys, updated_at_ms))| HistoryCandidate {
+                iid,
+                keys,
+                updated_at_ms,
+            })
+            .collect();
         source
-            .verify_history_candidates(project.clone(), self.open.into_values().collect())
+            .verify_history_candidates(project.clone(), candidates)
             .await
     }
 }

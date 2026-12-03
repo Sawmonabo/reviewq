@@ -228,7 +228,7 @@ impl Queue<'_> {
             .into_iter()
             .map(|item| match item {
                 QueueListItem::Review(item) => {
-                    project_review(&item).map(|row| dto::QueueRow::Mr(Box::new(row)))
+                    project_review(*item).map(|row| dto::QueueRow::Mr(Box::new(row)))
                 }
                 QueueListItem::Unmatched(item) => {
                     Ok(dto::QueueRow::UnmatchedTicket(dto::UnmatchedTicket {

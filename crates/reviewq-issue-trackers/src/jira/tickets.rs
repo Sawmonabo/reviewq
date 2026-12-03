@@ -9,7 +9,6 @@ use reviewq_core::providers::issue_trackers::provider::{
     CommentOrder, TicketComment, TicketCommentPage, TicketDetail, TicketIdentity, TicketOpening,
 };
 use reviewq_core::providers::safe_label;
-use reviewq_core::reports::ticket_link;
 use reviewq_protocol::ids::TicketKey;
 use reviewq_protocol::ids::provider::IssueId;
 use serde::Deserialize;
@@ -19,6 +18,7 @@ use super::boards::{numeric_id, valid_estimate_field};
 use super::client::{Jira, METADATA_LIMIT, jira_id, number};
 use super::issues::optional_label;
 use super::keys::{split_key, valid_issue_key};
+use super::ticket_link;
 use super::wiki::to_markdown;
 
 pub(super) use cache::Cache;
@@ -252,7 +252,7 @@ impl Jira {
         {
             return Err(Error::CursorExpired);
         }
-        let url = ticket_link(self.site.as_str(), key)?;
+        let url = ticket_link(&self.site, key);
         let mut comments = Vec::with_capacity(page.comments.len());
         let mut ids = HashSet::with_capacity(page.comments.len());
         for item in page.comments {

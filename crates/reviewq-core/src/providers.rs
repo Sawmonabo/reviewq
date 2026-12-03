@@ -27,6 +27,8 @@ pub mod git_hosting;
 pub mod http;
 pub mod ids;
 pub mod issue_trackers;
+#[cfg(test)]
+pub(crate) mod stand_ins;
 
 /// The built providers of all three kinds, which core features look a provider up in, and what
 /// the browser is told about them.
@@ -226,6 +228,15 @@ pub fn origin(value: &str, fixture: bool) -> Result<Url, Error> {
         return Err(Error::InvalidRequest);
     }
     Ok(url)
+}
+
+/// A stored origin or site parsed once, for a provider to build web links under; `Internal`
+/// when it is not a URL that can hold a path.
+pub fn link_base(value: &str) -> Result<Url, Error> {
+    Url::parse(value)
+        .ok()
+        .filter(|url| !url.cannot_be_a_base())
+        .ok_or(Error::Internal)
 }
 
 /// A label a service sent, kept when it is not blank, at most `max` bytes and free of

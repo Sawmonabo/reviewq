@@ -34,6 +34,7 @@ use layout::{
     PUBLICATION_LABEL, REPLY_IN, REPLY_THREAD, SEPARATOR, SHORT_SHA_CHARS, THREAD_LINK,
     THREADS_HEADER, UNKNOWN_REVISION, blocking_word, outcome_label, scope, verdict_line,
 };
+use links::{LinkForms, Links};
 use reviewq_protocol::api::reports::FindingLocation;
 
 pub(super) mod layout;
@@ -49,7 +50,7 @@ const BLOCK_OVERHEAD_BYTES: usize = 256;
 /// headings and the lines of empty sections.
 const FRAME_BYTES: usize = 2048;
 /// Bytes reserved per link beyond the URL it starts from and the text it encodes: its marks,
-/// the `/-/blob/{sha}/`, `/-/commit/{sha}` or `#note_{id}` part and its text.
+/// the part the provider adds for a file, a commit or a note, and its text.
 const LINK_BYTES: usize = 160;
 
 /// The composed report text and where each card and section sits in it.
@@ -87,6 +88,7 @@ pub struct Span {
 
 struct Report<'a> {
     cover: &'a CoverFacts,
+    links: Links<'a>,
     facts: &'a VersionFacts,
     findings: &'a [SnapshotFinding],
     notes: &'a [NoteRecord],
@@ -98,7 +100,7 @@ impl Report<'_> {
     /// quote adds two bytes to every line.
     fn reserve(&self) -> usize {
         let cover = self.cover;
-        let link = cover.links.project().as_str().len() + LINK_BYTES;
+        let link = self.links.project().as_str().len() + LINK_BYTES;
         let findings: usize = self
             .findings
             .iter()
@@ -135,7 +137,7 @@ impl Report<'_> {
             .tickets
             .iter()
             .map(|key| {
-                let built = cover.links.ticket(key).map_or(0, |url| url.as_str().len());
+                let built = self.links.ticket(key).map_or(0, |url| url.as_str().len());
                 key.as_str().len() + built + LINK_BYTES
             })
             .sum();
@@ -208,7 +210,7 @@ impl Report<'_> {
     /// a link to it on the issue tracker's site, or its key as text without one.
     fn identity(&self, out: &mut Output) -> fmt::Result {
         let cover = self.cover;
-        let links = &cover.links;
+        let links = &self.links;
         out.block()?;
         write_link(out, file_name(&cover.project_path), links.project())?;
         out.write_str(SEPARATOR)?;
@@ -233,7 +235,7 @@ impl Report<'_> {
             .thread_notes
             .get(discussion)
             .filter(|note| !note.is_empty() && note.bytes().all(|byte| byte.is_ascii_digit()))
-            .map(|note| self.cover.links.note(note))
+            .map(|note| self.links.note(note))
     }
 
     fn counts(&self, out: &mut Output) -> fmt::Result {
@@ -373,7 +375,7 @@ impl Report<'_> {
                 cell.write_str(SEPARATOR)?;
             }
             let short = &sha.as_str()[..SHORT_SHA_CHARS];
-            write_link(&mut cell, short, &self.cover.links.commit(sha))?;
+            write_link(&mut cell, short, &self.links.commit(sha))?;
             parts += 1;
         }
         if parts == 0 {
@@ -456,7 +458,7 @@ impl Report<'_> {
         let Some(sha) = self.facts.reviewed.exact() else {
             return write_code(out, &location.path, location.line);
         };
-        let url = self.cover.links.blob(sha, &location.path, location.line);
+        let url = self.links.blob(sha, &location.path, location.line);
         let name = file_name(&location.path);
         match location.line {
             Some(line) => write_link(out, format_args!("{name}:{line}"), &url),
@@ -480,7 +482,7 @@ impl Report<'_> {
         let thread = body
             .reply_to_note
             .as_deref()
-            .map(|note| self.cover.links.note(note))
+            .map(|note| self.links.note(note))
             .or_else(|| {
                 finding
                     .discussion_ids
@@ -553,15 +555,18 @@ impl Report<'_> {
 /// order) and notes (fixed sections in layout order, then extra notes in the order first
 /// saved). Returns the text with one span per active finding's card and per section, its
 /// SHA-256 and its line statistics. Every field was checked when it was saved, so the only
-/// failure is `Internal` for a count past the largest exact JSON integer.
+/// failure is `Internal` for a count past the largest exact JSON integer. `forms` builds each
+/// link.
 pub(super) fn compose(
     cover: &CoverFacts,
     facts: &VersionFacts,
     findings: &[SnapshotFinding],
     notes: &[NoteRecord],
+    forms: &dyn LinkForms,
 ) -> Result<Composed, Error> {
     let report = Report {
         cover,
+        links: Links::new(&cover.links, forms),
         facts,
         findings,
         notes,

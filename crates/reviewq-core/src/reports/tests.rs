@@ -37,8 +37,8 @@ fn run(test: impl std::future::Future<Output = ()>) {
         .block_on(test);
 }
 
-/// Opens the store with stand-in provider names and, on a fresh database, registers one
-/// agent's lead on one review.
+/// Opens the store with stand-in providers and provider names and, on a fresh database,
+/// registers one agent's lead on one review.
 async fn open(path: AbsolutePath) -> Core {
     let store = Core::open(crate::Options {
         database: path,
@@ -50,6 +50,9 @@ async fn open(path: AbsolutePath) -> Core {
     })
     .await
     .unwrap();
+    store
+        .install_providers(crate::providers::stand_ins::registries())
+        .unwrap();
     store
         .install_tool_names(ToolNames {
             git_hosting: "Host".into(),

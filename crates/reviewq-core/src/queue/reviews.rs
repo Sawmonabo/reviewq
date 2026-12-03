@@ -10,21 +10,24 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use crate::Error;
+use crate::providers::git_hosting::links::LinkTarget;
 use crate::providers::git_hosting::reviews::{ReviewAuthor, ReviewSource};
 use crate::providers::git_hosting::{GitHostingOrigin, MrIdentity};
+use crate::providers::link_base;
 use crate::rows::{parse, parsed, parsed_optional, text};
 use crate::sessions::ReadScope;
+use crate::settings::git_hosting;
+use crate::{Core, Error};
 
 impl ReviewSource {
-    pub fn web_url(&self) -> Result<String, Error> {
-        let mut url =
-            url::Url::parse(self.identity.origin().as_str()).map_err(|_| Error::Internal)?;
-        url.path_segments_mut()
-            .map_err(|_| Error::Internal)?
-            .extend(self.project_path.split('/'))
-            .extend(["-", "merge_requests", self.identity.iid().as_str()]);
-        Ok(url.into())
+    /// The merge request's web link, as the Git hosting provider builds it.
+    pub fn web_url(&self, core: &Core) -> Result<String, Error> {
+        let origin = link_base(self.identity.origin().as_str())?;
+        let target = LinkTarget::MergeRequest {
+            path: &self.project_path,
+            iid: self.identity.iid(),
+        };
+        Ok(git_hosting(core)?.link(&origin, target).into())
     }
 }
 

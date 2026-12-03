@@ -139,7 +139,7 @@ impl Queue<'_> {
             .into_iter()
             .map(|item| {
                 Ok(dto::runs::RunCard {
-                    review: project_review(&item.review)?,
+                    review: project_review(item.review)?,
                     run_ids: item.runs.into_iter().collect(),
                 })
             })

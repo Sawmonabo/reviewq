@@ -13,6 +13,7 @@ use reviewq_protocol::reply::{Page, Success};
 use reviewq_protocol::timestamp::Timestamp;
 use reviewq_protocol::tools::deadlines::LONG;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::notes::Scope;
 use super::revision::{PatchRevision, revision_from_refs};
@@ -29,7 +30,7 @@ use crate::providers::git_hosting::discussions::{
 };
 use crate::providers::git_hosting::links::LinkTarget;
 use crate::providers::git_hosting::provider::GitHostingProvider;
-use crate::providers::git_hosting::reviews::ReviewSource;
+use crate::providers::link_base;
 use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
 use crate::settings;
 use crate::{Core, Error};
@@ -249,12 +250,13 @@ impl Changes<'_> {
         };
         let next = cursor(response.next_page.and_then(|_| position.next()))?;
         let previous_cursor = cursor(position.previous())?;
-        let web_url = source.value.web_url()?;
+        let web_url = source.value.web_url(self.core)?;
         let provider = settings::git_hosting(self.core)?;
+        let origin = link_base(source.value.identity.origin().as_str())?;
         let items = anchor
             .iter()
             .chain(response.items.iter())
-            .map(|row| discussion(row, &source, provider.as_ref(), &web_url))
+            .map(|row| discussion(row, &source, provider.as_ref(), &origin, &web_url))
             .collect::<Result<Vec<_>, _>>()?;
         let text_projections = if include_text_projection {
             text::project_page(&items).await
@@ -425,15 +427,27 @@ pub(super) fn loses_access(error: &Error) -> bool {
     error.refuses_access() || *error == Error::NotFound
 }
 
+/// The thread as the page shows it, with each note's link built by `provider` under `origin`,
+/// the review's origin parsed once.
 pub(super) fn discussion(
     discussion: &Discussion,
     source: &SelectedSource,
     provider: &dyn GitHostingProvider,
+    origin: &Url,
     mr_web_url: &str,
 ) -> Result<dto::PatchDiscussion, Error> {
     let context = &source.context;
+    let note_link = |note: &NoteId| {
+        let review = &source.value;
+        let target = LinkTarget::Note {
+            path: &review.project_path,
+            iid: review.identity.iid(),
+            note: note.as_str(),
+        };
+        String::from(provider.link(origin, target))
+    };
     let web_url = match discussion.notes.first() {
-        Some(first) => note_link(provider, &source.value, &first.id)?,
+        Some(first) => note_link(&first.id),
         None => mr_web_url.to_string(),
     };
     let ours = |id: Option<&UserId>| {
@@ -456,23 +470,21 @@ pub(super) fn discussion(
     let notes = discussion
         .notes
         .iter()
-        .map(|row| {
-            Ok(dto::PatchDiscussionNote {
-                note_id: row.id.to_string(),
-                web_url: note_link(provider, &source.value, &row.id)?,
-                author: row.author.clone(),
-                author_id: row.author_id.clone(),
-                ours: ours(row.author_id.as_ref()),
-                body: row.body.clone(),
-                created_at: row
-                    .created_at_ms
-                    .and_then(Timestamp::from_unix_milliseconds),
-                resolvable: row.resolvable,
-                resolved: row.resolved,
-                resolved_by: row.resolved_by.clone(),
-            })
+        .map(|row| dto::PatchDiscussionNote {
+            note_id: row.id.to_string(),
+            web_url: note_link(&row.id),
+            author: row.author.clone(),
+            author_id: row.author_id.clone(),
+            ours: ours(row.author_id.as_ref()),
+            body: row.body.clone(),
+            created_at: row
+                .created_at_ms
+                .and_then(Timestamp::from_unix_milliseconds),
+            resolvable: row.resolvable,
+            resolved: row.resolved,
+            resolved_by: row.resolved_by.clone(),
         })
-        .collect::<Result<_, Error>>()?;
+        .collect();
     Ok(dto::PatchDiscussion {
         discussion_id: discussion.id.clone(),
         anchor,
@@ -482,22 +494,6 @@ pub(super) fn discussion(
         resolution,
         notes,
     })
-}
-
-/// The web link of note `note` on `review`, as the Git hosting provider builds it.
-fn note_link(
-    provider: &dyn GitHostingProvider,
-    review: &ReviewSource,
-    note: &NoteId,
-) -> Result<String, Error> {
-    provider.link(
-        review.identity.origin(),
-        LinkTarget::Note {
-            path: &review.project_path,
-            iid: review.identity.iid(),
-            note: note.as_str(),
-        },
-    )
 }
 
 pub(super) fn project_anchor(

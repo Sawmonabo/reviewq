@@ -15,6 +15,7 @@ use reviewq_utils::clock::unix_millis;
 use rusqlite::Connection;
 
 use super::closing::{MAX_RECOMPOSES, new_version, uncommented, update_facts};
+use super::compose::links::LinkProviders;
 use super::delivery_failures::{self, Noted};
 use super::passes::findings_saved;
 use super::passes::{self, EFFECTIVE_STATE};
@@ -163,7 +164,7 @@ async fn publish_update(
             return Ok(());
         }
         let facts = update_facts(&snapshot, None, None)?;
-        let version = match new_version(&snapshot, facts)? {
+        let version = match new_version(&snapshot, facts, &LinkProviders::of(reports.core)?)? {
             Ok(version) => version,
             Err(too_large) => {
                 return update_failed(reports, run, sequence, too_large.to_string()).await;

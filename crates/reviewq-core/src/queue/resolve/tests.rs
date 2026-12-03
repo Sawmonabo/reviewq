@@ -145,9 +145,8 @@ impl ReviewListing for Host {
         }
         let next = seek
             .next(
-                changed
-                    .iter()
-                    .map(|held| (held.updated_at_ms, iid(held.iid))),
+                changed.iter().map(|held| held.updated_at_ms),
+                changed.last().map(|held| iid(held.iid)),
                 None,
                 None,
             )
@@ -342,6 +341,16 @@ fn iid_number(iid: &MergeRequestIid) -> u64 {
     iid.as_str().parse().expect("a decimal IID")
 }
 
+/// The merge request's web link as the Git host held in memory writes it.
+fn web_url(review: &ReviewSource) -> Result<String, Error> {
+    let identity = &review.identity;
+    let (origin, path) = (identity.origin().as_str(), &review.project_path);
+    Ok(format!(
+        "{origin}/{path}/-/merge_requests/{}",
+        identity.iid()
+    ))
+}
+
 fn found(resolution: ReviewResolution) -> u64 {
     match resolution {
         ReviewResolution::Found(review) => iid_number(review.identity.iid()),
@@ -375,7 +384,7 @@ async fn an_open_merge_request_the_lists_moved_is_still_found() {
         None,
     );
     let store = Store::default();
-    let resolved = resolve_ticket(&store, host.source(), vec![project()], key())
+    let resolved = resolve_ticket(&store, host.source(), vec![project()], key(), &web_url)
         .await
         .expect("an answer");
     let ReviewResolution::Ambiguous(urls) = resolved else {
@@ -418,7 +427,7 @@ async fn a_merge_request_named_only_in_its_branch_is_found_without_stored_histor
     );
     let store = Store::default();
     for _ in 0..2 {
-        let resolved = resolve_ticket(&store, host.source(), vec![project()], key())
+        let resolved = resolve_ticket(&store, host.source(), vec![project()], key(), &web_url)
             .await
             .expect("an answer");
         assert_eq!(found(resolved), 5);
@@ -454,7 +463,7 @@ async fn a_merge_request_reopened_after_the_open_pass_is_found() {
         stored.0 = Some(STORED);
         stored.1.insert(8, STORED - 1_000);
     }
-    let resolved = resolve_ticket(&store, host.source(), vec![project()], key())
+    let resolved = resolve_ticket(&store, host.source(), vec![project()], key(), &web_url)
         .await
         .expect("an answer");
     assert_eq!(found(resolved), 8);

@@ -18,6 +18,7 @@ use super::{Changes, SelectedSource, parse_review, patch_revision, read_source, 
 use crate::actor::Actor;
 use crate::markdown::displayed_markdown;
 use crate::providers::git_hosting::discussions::{DiscussionDraft, DiscussionTarget, NoteAddress};
+use crate::providers::link_base;
 use crate::queue::{DiscussionInvalidation, discussion_epoch, invalidate_discussions};
 use crate::search::TextMatch;
 use crate::settings;
@@ -250,7 +251,7 @@ fn resolve(
     witness: &Witness,
     source: &SelectedSource,
 ) -> Result<Destination, Error> {
-    let mr_url = source.value.web_url()?;
+    let mr_url = source.value.web_url(core)?;
     match (target, &witness.address) {
         (DiscussionTarget::Published(thread), Address::Published { thread: id, note })
             if &thread.id == id && thread.fingerprint == witness.fingerprint =>
@@ -262,11 +263,13 @@ fn resolve(
                 .ok_or(Error::CursorExpired)?;
             verify_occurrence(&confirmed.body, witness)?;
             let kind = note_kind(thread.outdated, thread.anchor.is_some());
+            let origin = link_base(source.value.identity.origin().as_str())?;
             Ok((
                 discussion(
                     &thread,
                     source,
                     settings::git_hosting(core)?.as_ref(),
+                    &origin,
                     &mr_url,
                 )?,
                 note.to_string(),

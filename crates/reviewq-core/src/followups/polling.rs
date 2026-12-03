@@ -242,9 +242,13 @@ fn record_discovery(
             .map(|actors| actors.into_iter().any(|actor| reviewers.contains(&actor)));
         let comments = value.discussions.map(|threads| {
             queue::count_discussions(
-                threads
-                    .into_iter()
-                    .map(|thread| (thread.resolution, thread.notes)),
+                threads.iter().map(|thread| {
+                    let notes = thread.notes.iter();
+                    (
+                        thread.resolution,
+                        notes.map(|note| (&note.author, note.created_at_ms)),
+                    )
+                }),
                 &reviewers,
             )
         });

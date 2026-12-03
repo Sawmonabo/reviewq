@@ -75,4 +75,9 @@ impl MrIdentity {
     pub fn iid(&self) -> &MergeRequestIid {
         &self.iid
     }
+
+    /// The origin, the project ID and the IID, moved out.
+    pub fn into_parts(self) -> (GitHostingOrigin, ProjectId, MergeRequestIid) {
+        (self.origin, self.project_id, self.iid)
+    }
 }

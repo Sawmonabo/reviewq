@@ -381,7 +381,7 @@ pub(super) async fn get(
         return Err(Error::StaleRevision);
     }
     let sync = queue_sync(core.providers()?, &active, page.sync);
-    let item = project_review(&page.item)?;
+    let item = project_review(page.item)?;
     offset_page(&runs, offset, page.total, |runs, next| {
         encoded(&json!({
             "review": item,
@@ -436,7 +436,7 @@ pub(super) async fn list(
         .await?
         .value;
     let mut values = Vec::with_capacity(page.items.len());
-    for item in &page.items {
+    for item in page.items {
         let matched = page
             .findings
             .iter()
@@ -450,8 +450,8 @@ pub(super) async fn list(
                 current_version: found.current,
             });
         values.push(ListedReview {
-            summary: project_review(item)?,
             dashboard: dashboard(services, &item.review_id, None),
+            summary: project_review(item)?,
             matched_finding: matched,
         });
     }

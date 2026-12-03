@@ -11,7 +11,7 @@ use reviewq_protocol::ids::GitSha;
 use reviewq_protocol::ids::provider::{MergeRequestIid, ProjectId};
 use serde::Deserialize;
 
-use super::client::{Author, GitLab, METADATA_LIMIT, gitlab_id, next_page, number};
+use super::client::{Author, GitLab, METADATA_LIMIT, gitlab_id, next_page, number, valid_id};
 use super::diffs::DiffRefs;
 
 #[cfg(test)]
@@ -146,13 +146,21 @@ impl GitLab {
                 .transpose()?,
             None => None,
         };
-        let rows = page
+        // Every row's IID is checked as it was read; only the last one's is kept.
+        let times = page
             .rows
             .iter()
-            .map(|row| Ok((row.updated_at_ms()?, gitlab_id(row.iid)?)))
+            .map(|row| {
+                let at = row.updated_at_ms()?;
+                if !valid_id(row.iid) {
+                    return Err(Error::Unavailable);
+                }
+                Ok(at)
+            })
             .collect::<Result<Vec<_>, Error>>()?;
+        let last = page.rows.last().map(|row| gitlab_id(row.iid)).transpose()?;
         let more = page.more || seek.moved(at_boundary.as_ref());
-        let next = seek.next(rows, at_boundary, page.smaller)?;
+        let next = seek.next(times, last, at_boundary, page.smaller)?;
         Ok((MergeRequestPage { more, ..page }, next))
     }
 
