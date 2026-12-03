@@ -4,13 +4,13 @@ use reviewq_core::transcripts::{
     TranscriptSession, VisibleKind, VisiblePage,
 };
 
-use super::Codex;
+use crate::providers::codex::Codex;
 
 const PAGES: u16 = 16;
 const ITEMS: u16 = 24;
 
 impl Codex {
-    pub(super) async fn read_prompt_navigation(
+    pub(in crate::providers::codex) async fn read_prompt_navigation(
         &self,
         session: TranscriptSession,
         query: NavigationQuery,

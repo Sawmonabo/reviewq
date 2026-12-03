@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use reviewq_core::Error;
 use reviewq_protocol::ids::TurnId;
 
-use super::Codex;
-use super::history::Turn;
-use super::session::Thread;
+use crate::providers::codex::Codex;
+use crate::providers::codex::session::Thread;
+use crate::providers::codex::session::Turn;
 
 const MAX_LOOKUPS: usize = 64;
 const KEEP_PROGRESS: Duration = Duration::from_secs(10 * 60);
@@ -15,7 +15,7 @@ const KEEP_PROGRESS: Duration = Duration::from_secs(10 * 60);
 type Key = (String, TurnId);
 
 #[derive(Default)]
-pub(super) struct TurnLookups(Mutex<HashMap<Key, Position>>);
+pub(in crate::providers::codex) struct TurnLookups(Mutex<HashMap<Key, Position>>);
 
 struct Position {
     generation: String,
@@ -24,7 +24,7 @@ struct Position {
 }
 
 impl Codex {
-    pub(super) async fn original_turn(
+    pub(in crate::providers::codex) async fn original_turn(
         &self,
         thread: &Thread,
         id: &TurnId,

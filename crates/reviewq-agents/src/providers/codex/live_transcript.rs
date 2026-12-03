@@ -1,104 +1,123 @@
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
+use futures_util::future::BoxFuture;
 use reviewq_core::Error;
+use reviewq_core::providers::agents::transcript::LiveTranscript;
 use reviewq_core::transcripts::{
     Position, TranscriptSession, TurnWindow, VisibleItem, VisibleKind, VisiblePage, VisiblePart,
     VisiblePartKind,
 };
 use reviewq_protocol::ids::{InputId, TurnId};
-use serde::Deserialize;
+use reviewq_utils::fs::AbsolutePath;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use self::reads::ItemWindow;
 use super::Codex;
-use super::history_reads::ItemWindow;
-use super::session::Thread;
+use super::session::{Content, Item, Thread, Turns};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Turns {
-    pub data: Vec<Turn>,
-    pub(super) next_cursor: Option<String>,
-    backwards_cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Turn {
-    pub id: String,
-    pub root_turn_id: Option<String>,
-    pub status: String,
-    pub(super) completed_at: Option<i64>,
-    pub(super) error: Option<TurnError>,
-    pub items: Vec<Item>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TurnError {
-    pub(super) codex_error_info: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub(super) enum Item {
-    UserMessage {
-        id: String,
-        client_id: Option<String>,
-        content: Vec<Content>,
-    },
-    AgentMessage {
-        id: String,
-        text: String,
-        questions: Option<Vec<serde_json::Value>>,
-    },
-    CommandExecution {
-        id: String,
-        command: String,
-        source: Option<String>,
-        status: String,
-        aggregated_output: Option<String>,
-    },
-    Plan {
-        id: String,
-        text: String,
-    },
-    McpToolCall {
-        id: String,
-        server: String,
-        tool: String,
-        status: String,
-        arguments: Option<serde_json::Value>,
-        result: Option<serde_json::Value>,
-    },
-    CollabAgentToolCall {
-        id: String,
-        tool: String,
-        status: String,
-        sender_thread_id: Option<String>,
-    },
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub(super) enum Content {
-    Text {
-        text: String,
-    },
-    #[serde(other)]
-    Other,
-}
+pub(super) mod navigation;
+pub(super) mod reads;
+pub(super) mod search;
+pub(super) mod signals;
+pub(super) mod turn_lookup;
 
 pub(super) struct ProjectedHistory {
     pub(super) page: VisiblePage,
     pub(super) partial: bool,
+}
+
+impl LiveTranscript for Codex {
+    fn page(
+        &self,
+        session: TranscriptSession,
+        position: Position,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<VisiblePage, Error>> {
+        Box::pin(self.read_history(session, position, limit))
+    }
+
+    fn content(
+        &self,
+        session: TranscriptSession,
+        reference: reviewq_core::transcripts::LiveContentRef,
+        offset: u64,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Content, Error>> {
+        Box::pin(self.read_item_content(session, reference, offset, limit))
+    }
+
+    fn document(
+        &self,
+        session: TranscriptSession,
+        reference: reviewq_core::transcripts::LiveContentRef,
+        query: reviewq_core::transcripts::document::Query,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::document::Window, Error>> {
+        Box::pin(self.read_item_document(session, reference, query))
+    }
+
+    fn stamp(
+        &self,
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::LiveStamp, Error>> {
+        Box::pin(self.read_history_stamp(session, false))
+    }
+
+    fn search_stamp(
+        &self,
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::LiveStamp, Error>> {
+        Box::pin(self.read_history_stamp(session, true))
+    }
+
+    fn search(
+        &self,
+        session: TranscriptSession,
+        query: reviewq_core::transcripts::search::LiveSearchQuery,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::search::LiveSearchPage, Error>> {
+        Box::pin(self.search_rpc_history(session, query))
+    }
+
+    fn signals(
+        &self,
+        session: TranscriptSession,
+        file: Option<(AbsolutePath, reviewq_core::transcripts::SourceAnchor)>,
+        generation: String,
+    ) -> BoxFuture<
+        '_,
+        Result<
+            Option<tokio::sync::broadcast::Receiver<reviewq_core::transcripts::LiveSignal>>,
+            Error,
+        >,
+    > {
+        Box::pin(self.open_history_signals(session, file, generation))
+    }
+
+    fn plan(
+        &self,
+        session: TranscriptSession,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Plan, Error>> {
+        Box::pin(self.read_current_plan(session))
+    }
+
+    fn navigation(
+        &self,
+        session: TranscriptSession,
+        query: reviewq_core::transcripts::NavigationQuery,
+    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Navigation, Error>> {
+        Box::pin(self.read_prompt_navigation(session, query))
+    }
+
+    fn around(
+        &self,
+        session: TranscriptSession,
+        item: InputId,
+        anchor: Option<(Position, String)>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<VisiblePage, Error>> {
+        Box::pin(self.read_around_item(session, item, anchor, limit))
+    }
 }
 
 impl Codex {
@@ -262,7 +281,7 @@ impl Codex {
                 .map(|entry| {
                     entry.map(|entry| {
                         if previews {
-                            super::history_reads::preview(entry, &generation)
+                            reads::preview(entry, &generation)
                         } else {
                             entry
                         }
@@ -482,7 +501,7 @@ fn rpc_tool(
     result: Option<String>,
 ) -> Option<Vec<VisiblePart>> {
     let call: InputId = id.parse().ok()?;
-    let state = reviewq_agents::providers::codex::transcript::status_state(Some(&status));
+    let state = crate::providers::codex::transcript::status_state(Some(&status));
     let mut parts = vec![VisiblePart {
         index: 0,
         kind: VisiblePartKind::ToolCall {

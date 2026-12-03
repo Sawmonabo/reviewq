@@ -9,11 +9,11 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use data_encoding::HEXLOWER;
+use reviewq_agents::providers::codex::{HookRevocation, revoke_hooks};
 use reviewq_core::Core;
 use reviewq_platform::desktop::{DesktopOutcome, notify_send_arguments};
 use reviewq_platform::folders::find_executable;
 use reviewq_platform::systemd;
-use reviewq_providers::HookRevocation;
 use reviewq_utils::fs::AbsolutePath;
 use reviewq_utils::text::{clip, with_full_stop};
 use sha2::Digest;
@@ -545,7 +545,7 @@ async fn retire_agent_tools(paths: &Paths) -> Result<(), Failure> {
 async fn revoke_codex_hooks(paths: &Paths) -> Result<HookRevocation, Failure> {
     let executable = codex_executable(paths).ok_or("Codex is unavailable")?;
     let command = codex_hook::command(paths)?;
-    Ok(reviewq_providers::revoke_codex_hooks(&executable, &paths.codex_home, &command).await?)
+    Ok(revoke_hooks(&executable, &paths.codex_home, &command).await?)
 }
 
 /// Removes ReviewQ's Codex hooks while uninstalling and returns the `hooks.json` files that

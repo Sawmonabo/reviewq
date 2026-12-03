@@ -13,8 +13,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::Codex;
 use super::connection::CallError;
-use super::history::Item;
-use super::session::{ThreadStatus, canonical_cwd};
+use super::session::{Item, ThreadState, TurnState, canonical_cwd};
 
 /// The part of a delivery attempt kept after the native submit must be written: up to
 /// `DEADLINE` for the write, as much for its reply, and the rest for the readback that finds
@@ -153,13 +152,13 @@ impl Codex {
         };
         // A conversation resumed here whose tools failed stays loaded without them until
         // Codex unloads it, so a delivery waits for that and resumes it again.
-        if self.connection.held_without_tools(
-            &thread.id,
-            !matches!(thread.status, ThreadStatus::NotLoaded),
-        ) {
+        if self
+            .connection
+            .held_without_tools(&thread.id, !matches!(thread.status, ThreadState::NotLoaded))
+        {
             return Err(DeliveryObservation::NotSubmitted);
         }
-        if matches!(thread.status, ThreadStatus::NotLoaded) {
+        if matches!(thread.status, ThreadState::NotLoaded) {
             // The resume ends with the rest of the preparing, by the submit's own bound.
             let load_by = guard.deadline() - AFTER_SUBMIT;
             let resumed = match guard.workflow() {
@@ -271,9 +270,9 @@ impl Codex {
                 }
             };
             let expected_status = if recovery.is_some() {
-                "failed"
+                TurnState::Failed
             } else {
-                "completed"
+                TurnState::Completed
             };
             if let Some(recovery) = recovery {
                 params["rootTurnId"] = json!(recovery.root_turn.as_str());
@@ -289,7 +288,7 @@ impl Codex {
             };
             if check.data.first().is_none_or(|latest| {
                 latest.id != previous.as_str() || latest.status != expected_status
-            }) || !matches!(current.status, ThreadStatus::Idle)
+            }) || !matches!(current.status, ThreadState::Idle)
                 || (followup && (current.path != thread.path || !current.is_lead()))
             {
                 if followup {
@@ -306,7 +305,7 @@ impl Codex {
             ("turn/start", guard)
         } else {
             let method = match thread.status {
-                ThreadStatus::Active { active_flags } if active_flags.is_empty() => {
+                ThreadState::Active { active_flags } if active_flags.is_empty() => {
                     if self.turn_settings.as_ref().is_some_and(|(model, effort)| {
                         thread.model.as_ref() != Some(model)
                             || thread.reasoning_effort.as_ref() != Some(effort)
@@ -316,14 +315,17 @@ impl Codex {
                     let Ok(mut turns) = self.turns(&thread.id, None, false, 1, false).await else {
                         return Err(DeliveryObservation::NotSubmitted);
                     };
-                    let Some(turn) = turns.data.pop().filter(|row| row.status == "inProgress")
+                    let Some(turn) = turns
+                        .data
+                        .pop()
+                        .filter(|row| row.status == TurnState::InProgress)
                     else {
                         return Err(DeliveryObservation::NotSubmitted);
                     };
                     params["expectedTurnId"] = json!(turn.id);
                     "turn/steer"
                 }
-                ThreadStatus::Idle => {
+                ThreadState::Idle => {
                     if let Some((model, effort)) = &self.turn_settings {
                         params["model"] = json!(model);
                         params["effort"] = json!(effort);
@@ -416,7 +418,7 @@ pub(super) async fn proved_new_turn(
         return false;
     };
     matches!(
-        reviewq_agents::providers::codex::transcript::turns::codex_turn_started(
+        crate::providers::codex::transcript::turns::codex_turn_started(
             lead.binding().clone(),
             path,
             turn,

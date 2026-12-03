@@ -3,7 +3,6 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use reviewq_agents::providers::codex::transcript::questions::observe_async_questions;
 use reviewq_core::Error;
 use reviewq_core::notifications::NativeOccurrence;
 use reviewq_core::providers::agents::provider::{Attention, TrackedSession};
@@ -19,8 +18,9 @@ use uuid::Uuid;
 
 use super::Codex;
 use super::connection::Reach;
-use super::history::Turn;
-use super::session::ThreadStatus;
+use super::session::ThreadState;
+use super::session::{Turn, TurnState};
+use super::transcript::questions::observe_async_questions;
 
 /// How long after a daemon starts a thread it has not loaded may still be one it is restoring.
 pub(super) const RESTORE_GRACE: Duration = Duration::from_secs(120);
@@ -40,7 +40,7 @@ impl Codex {
         let mut events = Vec::new();
         let mut terminal_failure = None;
         let mut recoverable = None;
-        if let (Some(activity), ThreadStatus::Active { active_flags }) =
+        if let (Some(activity), ThreadState::Active { active_flags }) =
             (&mut activity, &thread.status)
         {
             for form in self.connection.questions(&thread.id, None)? {
@@ -55,7 +55,11 @@ impl Codex {
             }
             if active_flags.iter().any(|flag| flag == "waitingOnApproval") {
                 let page = self.turns(&thread.id, None, false, 1, false).await?;
-                if let Some(turn) = page.data.first().filter(|turn| turn.status == "inProgress") {
+                if let Some(turn) = page
+                    .data
+                    .first()
+                    .filter(|turn| turn.status == TurnState::InProgress)
+                {
                     events.push(occurrence(
                         NotificationKind::AgentPermission,
                         turn.id.clone(),
@@ -68,10 +72,10 @@ impl Codex {
                 // Only a lead whose idleness settling waits on is worth reading the saved turns
                 // for. Without a readable turn the thread is unknown; its stored state is
                 // replaced, not kept, because another process may have started a turn since.
-                ThreadStatus::NotLoaded if !target.idle_decides => None,
+                ThreadState::NotLoaded if !target.idle_decides => None,
                 // The writer is probed after the turn is read, so a process that opens the
                 // thread in between holds it by the probe and the turn still counts as running.
-                ThreadStatus::NotLoaded => {
+                ThreadState::NotLoaded => {
                     let read = self.turns(&thread.id, None, false, 1, false).await;
                     let latest = read.ok().and_then(|page| page.data.into_iter().next());
                     activity = match &latest {
@@ -93,7 +97,7 @@ impl Codex {
                     .next(),
             };
             if let Some(activity) = &mut activity
-                && let Some(turn) = latest.filter(|turn| turn.status == "failed")
+                && let Some(turn) = latest.filter(|turn| turn.status == TurnState::Failed)
             {
                 let id = turn.id.parse().map_err(|_| Error::Unavailable)?;
                 if target.known_failure.as_ref() != Some(&id) {
@@ -320,8 +324,8 @@ async fn saved_turn_activity(
     turn: &Turn,
     writer_gone: impl Future<Output = bool>,
 ) -> Option<HostActivity> {
-    let phase = match (turn.status.as_str(), turn.completed_at) {
-        ("failed", _) => SessionState::Failed,
+    let phase = match (&turn.status, turn.completed_at) {
+        (TurnState::Failed, _) => SessionState::Failed,
         (_, Some(_)) => SessionState::Idle,
         (_, None) if writer_gone.await => SessionState::Idle,
         (_, None) => return None,

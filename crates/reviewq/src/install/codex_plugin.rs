@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
+use reviewq_agents::providers::codex::MCP_SERVER;
 use reviewq_platform::process::run_command;
 use reviewq_utils::fs::{open_regular, write_atomic};
 use reviewq_utils::process::TextOutput;
@@ -134,7 +135,7 @@ impl Wanted {
         let helper = format!("{}mcp-headers", codex_hook::own_prefix(paths)?);
         let mut servers = serde_json::Map::new();
         servers.insert(
-            reviewq_providers::CODEX_MCP_SERVER.to_owned(),
+            MCP_SERVER.to_owned(),
             serde_json::json!({"type": "http", "url": mcp_url, "http_headers_helper": helper}),
         );
         let servers = serde_json::json!({ "mcpServers": servers });

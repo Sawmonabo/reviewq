@@ -66,7 +66,7 @@ impl Connection {
     /// Starts a launch's new conversation with `params`. The place is waited for without a
     /// deadline: the launch already waited its turn in the line of launches, and each load
     /// ahead holds its place only through steps that end by their own bounds.
-    pub(in crate::codex) async fn start_thread<T: DeserializeOwned>(
+    pub(in crate::providers::codex) async fn start_thread<T: DeserializeOwned>(
         &self,
         params: Value,
         progress: LaunchProgress,
@@ -86,7 +86,7 @@ impl Connection {
     /// tools, which leaves room to let it go. A conversation whose tools failed, or did not
     /// finish starting by then, is let go and held back from deliveries until Codex unloaded
     /// it, and the resume fails `Unavailable`, so the delivery is tried again later.
-    pub(in crate::codex) async fn resume_thread<T: DeserializeOwned>(
+    pub(in crate::providers::codex) async fn resume_thread<T: DeserializeOwned>(
         &self,
         thread: &str,
         followup: Option<FollowupResume>,
@@ -131,7 +131,11 @@ impl Connection {
     /// Whether `thread`, which Codex just showed `loaded` or not, was resumed with its tools
     /// failed and is still loaded so: a delivery then waits until Codex unloaded it and it can
     /// be resumed again. Seen unloaded, it is held no more.
-    pub(in crate::codex) fn held_without_tools(&self, thread: &str, loaded: bool) -> bool {
+    pub(in crate::providers::codex) fn held_without_tools(
+        &self,
+        thread: &str,
+        loaded: bool,
+    ) -> bool {
         let Ok(mut left) = self.loads.left.lock() else {
             return false;
         };
@@ -154,7 +158,7 @@ impl Connection {
     /// Lets go of the conversation `thread`: once no connection subscribes to it, Codex
     /// unloads it after its unload delay. A plain request, since it changes nothing saved,
     /// written within `LET_GO_LIMIT` so it never holds a launch or delivery for long.
-    pub(in crate::codex) async fn let_go(&self, thread: &str) {
+    pub(in crate::providers::codex) async fn let_go(&self, thread: &str) {
         let params = json!({"threadId":thread});
         let write_by = Some(Instant::now() + LET_GO_LIMIT);
         let _ = self

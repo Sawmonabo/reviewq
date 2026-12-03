@@ -9,54 +9,20 @@ use std::time::{Duration, SystemTime};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::HookApproval;
 use reviewq_utils::text::with_full_stop;
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
-use super::Codex;
-use super::connection::{FRAME_LIMIT, accept_initialize, initialize_params, rpc_result};
-use super::hook_reload::reload_open_conversations;
+use crate::providers::codex::Codex;
+use crate::providers::codex::connection::{
+    FRAME_LIMIT, accept_initialize, initialize_params, rpc_result,
+};
+use crate::providers::codex::hooks::reload::reload_open_conversations;
+use crate::providers::codex::hooks::{Hook, Listed, TrustStatus, is_own};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
-
-/// One entry of `hooks/list`, as far as choosing ReviewQ's hooks needs it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Hook {
-    key: String,
-    source_path: Option<PathBuf>,
-    source: Option<String>,
-    handler_type: Option<String>,
-    command: Option<String>,
-    is_managed: Option<bool>,
-    current_hash: Option<String>,
-    pub(super) trust_status: Option<String>,
-}
-
-/// A `hooks/list` reply.
-#[derive(Deserialize)]
-pub(super) struct Listed {
-    data: Vec<DirectoryHooks>,
-}
-
-impl Listed {
-    /// The hooks of every working directory the reply covers.
-    pub(super) fn hooks(self) -> Vec<Hook> {
-        self.data
-            .into_iter()
-            .flat_map(|layer| layer.hooks)
-            .collect()
-    }
-}
-
-/// The hooks `hooks/list` reports for one working directory.
-#[derive(Deserialize)]
-struct DirectoryHooks {
-    hooks: Vec<Hook>,
-}
 
 /// What `revoke_hooks` did with Codex's trust in ReviewQ's own hooks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,18 +48,18 @@ struct Own {
 }
 
 /// The last completed check, with the state of the files that decide it when it ended.
-pub(super) type LastCheck = tokio::sync::Mutex<Option<(Stamps, HookApproval)>>;
+pub(in crate::providers::codex) type LastCheck = tokio::sync::Mutex<Option<(Stamps, HookApproval)>>;
 
 /// Where ReviewQ keeps when it last wrote Codex's trust in its own hooks.
-pub(super) struct TrustRecord {
-    pub(super) read: Box<dyn Fn() -> Option<SystemTime> + Send + Sync>,
-    pub(super) note: Box<dyn Fn(SystemTime) + Send + Sync>,
+pub(in crate::providers::codex) struct TrustRecord {
+    pub(in crate::providers::codex) read: Box<dyn Fn() -> Option<SystemTime> + Send + Sync>,
+    pub(in crate::providers::codex) note: Box<dyn Fn(SystemTime) + Send + Sync>,
 }
 
 /// Modification time and length of the profile's `hooks.json` and `config.toml` and of the
 /// Codex executable; `None` for a file that cannot be read.
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct Stamps([Option<(SystemTime, u64)>; 3]);
+pub(in crate::providers::codex) struct Stamps([Option<(SystemTime, u64)>; 3]);
 
 impl Stamps {
     fn read(executable: &Path, profile: &Path) -> Self {
@@ -111,7 +77,7 @@ impl Stamps {
 
 impl Codex {
     /// When ReviewQ last wrote Codex's trust in its hooks, when its record says.
-    pub(super) fn trusted_at(&self) -> Option<SystemTime> {
+    pub(in crate::providers::codex) fn trusted_at(&self) -> Option<SystemTime> {
         self.trust_record
             .as_ref()
             .and_then(|record| (record.read)())
@@ -124,7 +90,9 @@ impl Codex {
     /// remembered. An approval that wrote trust is noted in the trust record, when there is
     /// one. Without a hook command, as in a service other than the installed one,
     /// nothing is ReviewQ's to trust.
-    pub(super) async fn approve_own_hooks(&self) -> Result<HookApproval, Error> {
+    pub(in crate::providers::codex) async fn approve_own_hooks(
+        &self,
+    ) -> Result<HookApproval, Error> {
         let Some(command) = &self.hook_command else {
             return Ok(HookApproval::NotListed);
         };
@@ -186,7 +154,7 @@ pub async fn approve_hooks(
         let edit = json!({"keyPath":"hooks.state","value":own.untrusted,"mergeStrategy":"upsert"});
         server.write(vec![edit]).await?;
         server
-            .confirm(&keys, hooks_file, command, "trusted")
+            .confirm(&keys, hooks_file, command, TrustStatus::Trusted)
             .await?;
         Ok(HookApproval::Approved(keys.len()))
     })
@@ -225,7 +193,7 @@ pub async fn revoke_hooks(
             .collect();
         server.write(edits).await?;
         server
-            .confirm(&own.recorded, hooks_file, command, "untrusted")
+            .confirm(&own.recorded, hooks_file, command, TrustStatus::Untrusted)
             .await?;
         Ok(HookRevocation::Revoked(own.recorded.len()))
     })
@@ -318,14 +286,14 @@ impl Server {
         keys: &[String],
         hooks_file: &Path,
         command: &str,
-        status: &str,
+        status: TrustStatus,
     ) -> Result<(), Error> {
         let listed = self.list().await?;
         let settled = |key: &String| {
             listed.iter().any(|hook| {
                 hook.key == *key
                     && is_own(hook, hooks_file, command)
-                    && hook.trust_status.as_deref() == Some(status)
+                    && hook.trust_status == Some(status)
             })
         };
         if !keys.iter().all(settled) {
@@ -390,13 +358,13 @@ fn own_hooks(hooks: &[Hook], hooks_file: &Path, command: &str) -> Option<Own> {
         .filter(|hook| is_own(hook, hooks_file, command))
     {
         own.listed = true;
-        let status = hook.trust_status.as_deref();
-        if matches!(status, Some("trusted" | "modified")) {
+        let status = hook.trust_status;
+        if matches!(status, Some(TrustStatus::Trusted | TrustStatus::Modified)) {
             own.recorded.push(hook.key.clone());
         }
         match (status, &hook.current_hash) {
-            (Some("trusted"), _) => {}
-            (Some("untrusted" | "modified"), Some(hash)) => {
+            (Some(TrustStatus::Trusted), _) => {}
+            (Some(TrustStatus::Untrusted | TrustStatus::Modified), Some(hash)) => {
                 own.untrusted
                     .insert(hook.key.clone(), json!({"trusted_hash": hash}));
             }
@@ -406,16 +374,6 @@ fn own_hooks(hooks: &[Hook], hooks_file: &Path, command: &str) -> Option<Own> {
     own.recorded.sort();
     own.recorded.dedup();
     Some(own)
-}
-
-/// Whether `hook` is one ReviewQ installed: an unmanaged user command hook in `hooks_file`
-/// that runs exactly `command`.
-pub(super) fn is_own(hook: &Hook, hooks_file: &Path, command: &str) -> bool {
-    hook.source_path.as_deref() == Some(hooks_file)
-        && hook.source.as_deref() == Some("user")
-        && hook.handler_type.as_deref() == Some("command")
-        && hook.is_managed == Some(false)
-        && hook.command.as_deref() == Some(command)
 }
 
 #[cfg(test)]

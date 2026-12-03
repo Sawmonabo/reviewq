@@ -20,8 +20,8 @@ use tokio::time::{Instant, sleep};
 use super::Codex;
 use super::connection::{CallError, Tools};
 use super::delivery::proved_new_turn;
-use super::history::Item;
-use super::session::{Thread, ThreadStatus, canonical_cwd};
+use super::session::Item;
+use super::session::{Thread, ThreadState, canonical_cwd};
 
 /// The first pause before sending a first turn refused as busy again; each later pause
 /// doubles, up to `TURN_RETRY_LAST_PAUSE`.
@@ -180,7 +180,7 @@ impl Codex {
         if !self
             .verified_thread(&lead)
             .await
-            .is_ok_and(|thread| matches!(thread.status, ThreadStatus::Idle))
+            .is_ok_and(|thread| matches!(thread.status, ThreadState::Idle))
         {
             return NativeLaunchResult::NeverStarted;
         }
@@ -342,7 +342,7 @@ impl Codex {
         let Ok(thread) = self.read_thread(identity.native_id()).await else {
             return false;
         };
-        matches!(thread.status, ThreadStatus::Idle | ThreadStatus::NotLoaded)
+        matches!(thread.status, ThreadState::Idle | ThreadState::NotLoaded)
             && self
                 .turns(&thread.id, None, false, 1, false)
                 .await

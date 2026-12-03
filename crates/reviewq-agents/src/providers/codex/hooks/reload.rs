@@ -18,9 +18,9 @@ use reviewq_protocol::ids::AgentSessionId;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
-use super::Codex;
-use super::connection::{Served, request_once, rpc_result};
-use super::hook_trust::{Hook, Listed, is_own};
+use crate::providers::codex::Codex;
+use crate::providers::codex::connection::{Served, request_once, rpc_result};
+use crate::providers::codex::hooks::{Hook, Listed, TrustStatus, is_own};
 
 /// How long the reload after a trust change may take, discovery and handshake included.
 const RELOAD_DEADLINE: Duration = Duration::from_secs(2);
@@ -54,7 +54,10 @@ fn reload_request() -> (&'static str, Value) {
 /// conversations it holds, once, right after ReviewQ changed that trust. Starts no daemon:
 /// with none running there is nothing to reload. A failure only leaves those conversations
 /// as they were, so it is ignored.
-pub(super) async fn reload_open_conversations(executable: &Path, profile: &Path) {
+pub(in crate::providers::codex) async fn reload_open_conversations(
+    executable: &Path,
+    profile: &Path,
+) {
     let Ok(profile) = profile.canonicalize() else {
         return;
     };
@@ -103,7 +106,10 @@ impl Codex {
     /// a few times. When the deadline ends the lists, the last one after a pause stands.
     /// `Unconfirmed` whenever it cannot show either, saying whether the conversation was
     /// created before ReviewQ last wrote Codex's trust in them.
-    pub(super) async fn own_hooks_live(&self, thread: &AgentSessionId) -> LiveHooks {
+    pub(in crate::providers::codex) async fn own_hooks_live(
+        &self,
+        thread: &AgentSessionId,
+    ) -> LiveHooks {
         let mut shown = None;
         if let Some(command) = self.hook_command.as_deref() {
             let _ = timeout(
@@ -211,9 +217,9 @@ impl Codex {
     }
 }
 
-/// When Codex created the conversation `id`, read from the ID itself. Codex makes a thread ID
-/// as a UUID version 7 (`ThreadId::new` calls `Uuid::now_v7` in `codex-rs/protocol`), whose
-/// first 48 bits are the Unix time in milliseconds. `None` for an ID of any other version.
+/// When Codex created the conversation `id`, read from the ID itself: the first 48 bits of a
+/// version 7 UUID, the Unix time in milliseconds (`connection::daemon` names the source).
+/// `None` for an ID of any other version.
 fn created_at(id: &str) -> Option<SystemTime> {
     let uuid = uuid::Uuid::parse_str(id).ok()?;
     if uuid.get_version_num() != 7 {
@@ -239,7 +245,7 @@ fn judge(hooks: &[Hook], hooks_file: &Path, scoped: bool, command: &str) -> Opti
         return Some(ThreadHooks::Stale);
     }
     Some(
-        if own.all(|hook| hook.trust_status.as_deref() == Some("trusted")) {
+        if own.all(|hook| hook.trust_status == Some(TrustStatus::Trusted)) {
             ThreadHooks::Live
         } else {
             ThreadHooks::Stale

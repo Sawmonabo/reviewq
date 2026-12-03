@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 /// What the latest attempt to connect learned about the profile's Codex daemon.
 #[derive(Clone, Copy, Default)]
-pub(in crate::codex) enum Reach {
+pub(in crate::providers::codex) enum Reach {
     /// No daemon was reached. That alone does not show that none runs.
     #[default]
     Unknown,
@@ -19,13 +19,13 @@ pub(in crate::codex) enum Reach {
 /// How long a daemon's socket has been bound: credited once when this connection first
 /// reaches that socket, and counted on the monotonic clock from then on.
 #[derive(Clone, Copy)]
-pub(in crate::codex) struct BoundAge {
+pub(in crate::providers::codex) struct BoundAge {
     credit: Duration,
     sighted: Instant,
 }
 
 impl BoundAge {
-    pub(in crate::codex) fn elapsed(&self) -> Duration {
+    pub(in crate::providers::codex) fn elapsed(&self) -> Duration {
         self.credit + self.sighted.elapsed()
     }
 }

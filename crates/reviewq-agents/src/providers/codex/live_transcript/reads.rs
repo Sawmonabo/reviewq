@@ -13,25 +13,26 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::Codex;
-use super::history::{Item, visible};
+use crate::providers::codex::Codex;
+use crate::providers::codex::live_transcript::visible;
+use crate::providers::codex::session::Item;
 
-pub(super) struct PreparedDocument {
+pub(in crate::providers::codex) struct PreparedDocument {
     index: Index,
     hash: ReportHash,
     touched: Instant,
 }
 
-pub(super) struct ItemWindow<'a> {
-    pub(super) forward: bool,
-    pub(super) cursor: Option<&'a str>,
-    pub(super) anchor: Option<&'a InputId>,
-    pub(super) limit: u16,
-    pub(super) defer: bool,
+pub(in crate::providers::codex) struct ItemWindow<'a> {
+    pub(in crate::providers::codex) forward: bool,
+    pub(in crate::providers::codex) cursor: Option<&'a str>,
+    pub(in crate::providers::codex) anchor: Option<&'a InputId>,
+    pub(in crate::providers::codex) limit: u16,
+    pub(in crate::providers::codex) defer: bool,
 }
 
 impl Codex {
-    pub(super) async fn item_page(
+    pub(in crate::providers::codex) async fn item_page(
         &self,
         thread: &str,
         turn: &TurnId,
@@ -54,7 +55,7 @@ impl Codex {
         .await
     }
 
-    pub(super) async fn read_item_window(
+    pub(in crate::providers::codex) async fn read_item_window(
         &self,
         thread: &str,
         turn: &TurnId,
@@ -99,7 +100,7 @@ impl Codex {
         Ok(page)
     }
 
-    pub(super) async fn read_item_content(
+    pub(in crate::providers::codex) async fn read_item_content(
         &self,
         session: TranscriptSession,
         reference: LiveContentRef,
@@ -122,7 +123,7 @@ impl Codex {
         })
     }
 
-    pub(super) async fn read_item_document(
+    pub(in crate::providers::codex) async fn read_item_document(
         &self,
         session: TranscriptSession,
         reference: LiveContentRef,
@@ -140,7 +141,7 @@ impl Codex {
         self.project_item_document(text, hash, query, false).await
     }
 
-    pub(super) async fn project_item_document(
+    pub(in crate::providers::codex) async fn project_item_document(
         &self,
         text: String,
         hash: ReportHash,
@@ -245,7 +246,7 @@ impl Codex {
         Ok((generation, text))
     }
 
-    pub(super) async fn exact_item(
+    pub(in crate::providers::codex) async fn exact_item(
         &self,
         thread: &str,
         turn: &TurnId,
@@ -268,7 +269,7 @@ impl Codex {
         Ok(item)
     }
 
-    pub(super) async fn read_around_item(
+    pub(in crate::providers::codex) async fn read_around_item(
         &self,
         session: TranscriptSession,
         id: InputId,
@@ -322,7 +323,7 @@ impl Codex {
         Err(Error::Unavailable)
     }
 
-    pub(super) async fn read_history_stamp(
+    pub(in crate::providers::codex) async fn read_history_stamp(
         &self,
         session: TranscriptSession,
         find: bool,
@@ -393,7 +394,7 @@ impl Codex {
             format!(
                 "{}:{}:{}",
                 turn.id,
-                turn.status,
+                turn.status.as_str(),
                 if gap { "unavailable" } else { "empty" }
             )
         };
@@ -403,7 +404,7 @@ impl Codex {
         })
     }
 
-    pub(super) async fn read_current_plan(
+    pub(in crate::providers::codex) async fn read_current_plan(
         &self,
         session: TranscriptSession,
     ) -> Result<Plan, Error> {
@@ -436,7 +437,10 @@ impl Codex {
     }
 }
 
-pub(super) fn preview(mut entry: VisibleItem, generation: &str) -> VisibleItem {
+pub(in crate::providers::codex) fn preview(
+    mut entry: VisibleItem,
+    generation: &str,
+) -> VisibleItem {
     let Some(turn) = entry.turn.as_ref() else {
         return entry;
     };
@@ -465,7 +469,7 @@ pub(super) fn preview(mut entry: VisibleItem, generation: &str) -> VisibleItem {
     entry
 }
 
-pub(super) fn digest(value: &str) -> ReportHash {
+pub(in crate::providers::codex) fn digest(value: &str) -> ReportHash {
     ReportHash::from_sha256(Sha256::digest(value.as_bytes()).into())
 }
 
@@ -475,19 +479,19 @@ struct ItemResponse {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ItemEntry {
+pub(in crate::providers::codex) struct ItemEntry {
     turn_id: String,
-    pub(super) item: Item,
+    pub(in crate::providers::codex) item: Item,
     #[serde(default)]
-    pub(super) output_deferred: bool,
-    pub(super) started_at_ms: Option<i64>,
-    pub(super) completed_at_ms: Option<i64>,
+    pub(in crate::providers::codex) output_deferred: bool,
+    pub(in crate::providers::codex) started_at_ms: Option<i64>,
+    pub(in crate::providers::codex) completed_at_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ItemPage {
-    pub(super) data: Vec<ItemEntry>,
-    pub(super) next_cursor: Option<String>,
-    pub(super) backwards_cursor: Option<String>,
+pub(in crate::providers::codex) struct ItemPage {
+    pub(in crate::providers::codex) data: Vec<ItemEntry>,
+    pub(in crate::providers::codex) next_cursor: Option<String>,
+    pub(in crate::providers::codex) backwards_cursor: Option<String>,
 }

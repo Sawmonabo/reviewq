@@ -9,13 +9,13 @@ use reviewq_utils::fs::AbsolutePath;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use super::Codex;
+use crate::providers::codex::Codex;
 
 const MAX_DELTA_BYTES: usize = 8 * 1024;
 const PENDING_DELTAS: usize = 4;
 
 #[derive(Default)]
-pub(super) struct Live(Mutex<HashMap<String, Source>>);
+pub(in crate::providers::codex) struct Live(Mutex<HashMap<String, Source>>);
 
 struct Source {
     generation: String,
@@ -30,7 +30,7 @@ struct ActiveItem {
 }
 
 impl Codex {
-    pub(super) async fn open_history_signals(
+    pub(in crate::providers::codex) async fn open_history_signals(
         &self,
         source: TranscriptSession,
         file: Option<(AbsolutePath, SourceAnchor)>,
@@ -45,10 +45,8 @@ impl Codex {
             if thread.path.as_deref() != Some(path.as_path()) || anchor.generation != generation {
                 return Err(Error::Conflict);
             }
-            reviewq_agents::providers::codex::transcript::verify_codex_live_source(
-                source, path, anchor,
-            )
-            .await?;
+            crate::providers::codex::transcript::verify_codex_live_source(source, path, anchor)
+                .await?;
         } else if self.history_generation(&thread).await? != generation {
             return Err(Error::CursorExpired);
         }
@@ -70,7 +68,7 @@ impl Codex {
 }
 
 impl Live {
-    pub(super) fn active(&self) -> bool {
+    pub(in crate::providers::codex) fn active(&self) -> bool {
         let Ok(mut sources) = self.0.lock() else {
             return false;
         };
@@ -78,7 +76,7 @@ impl Live {
         !sources.is_empty()
     }
 
-    pub(super) fn disconnect(&self) {
+    pub(in crate::providers::codex) fn disconnect(&self) {
         if let Ok(mut sources) = self.0.lock() {
             for source in sources.values_mut() {
                 source.reset();
@@ -88,7 +86,7 @@ impl Live {
         }
     }
 
-    pub(super) fn frame(&self, frame: &Value) {
+    pub(in crate::providers::codex) fn frame(&self, frame: &Value) {
         let Some(method @ ("item/started" | "item/completed" | "item/agentMessage/delta")) =
             frame.get("method").and_then(Value::as_str)
         else {

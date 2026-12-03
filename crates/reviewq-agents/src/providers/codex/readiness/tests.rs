@@ -16,7 +16,7 @@ use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    Codex, Error, LeadTarget, NativeWorkflowProof, Readiness, ReadinessHold, ThreadStatus,
+    Codex, Error, LeadTarget, NativeWorkflowProof, Readiness, ReadinessHold, ThreadState,
     verify_resumed_followup,
 };
 
@@ -115,7 +115,6 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     // The synthetic daemon has just started; it restores nothing.
     codex.restore_grace = std::time::Duration::ZERO;
     let codex = Arc::new(codex);
-    let readers = crate::workflow::Workflows::new(Some(codex.clone()));
     let profile = AbsolutePath::from_canonical(profile).unwrap();
     let lead = LeadTarget::new(
         SessionTarget::new(
@@ -178,10 +177,10 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
     *latest_turn.lock().unwrap() = ("completed", Some(1));
 
     assert!(matches!(
-        readers.dispatch_readiness(lead.clone()).await.unwrap(),
+        codex.dispatch_readiness(lead.clone()).await.unwrap(),
         Readiness::Held(ReadinessHold::SessionNotLoaded)
     ));
-    let Readiness::Ready(expected) = readers.followup_readiness(lead.clone()).await.unwrap() else {
+    let Readiness::Ready(expected) = codex.followup_readiness(lead.clone()).await.unwrap() else {
         panic!("saved followup is ready without a resume");
     };
     assert_eq!(expected.model, "gpt-test");
@@ -222,7 +221,7 @@ async fn only_followup_can_prepare_and_resume_the_exact_saved_lead() {
         .await
         .unwrap();
     verify_resumed_followup(&saved, &loaded).unwrap();
-    assert!(matches!(loaded.status, ThreadStatus::Idle));
+    assert!(matches!(loaded.status, ThreadState::Idle));
     assert!(
         matches!(codex.idle_readiness(&lead, &loaded).await.unwrap(), Readiness::Ready(ready) if ready == expected)
     );

@@ -2,6 +2,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use reviewq_agents::providers::claude::descriptor::DESCRIPTOR as CLAUDE;
+use reviewq_agents::providers::codex::approve_hooks;
 use reviewq_agents::providers::codex::commands::HOOKS_PENDING;
 use reviewq_agents::providers::codex::descriptor::DESCRIPTOR as CODEX;
 use reviewq_core::Core;
@@ -521,8 +522,7 @@ pub(crate) async fn install(bundle_path: &Path) -> Result<(), Failure> {
 async fn approve_codex_hooks(paths: &Paths, executable: &Path) -> Result<HookApproval, Failure> {
     let command = codex_hook::command(paths)?;
     let asked = std::time::SystemTime::now();
-    let approval =
-        reviewq_providers::approve_codex_hooks(executable, &paths.codex_home, &command).await?;
+    let approval = approve_hooks(executable, &paths.codex_home, &command).await?;
     if let HookApproval::Approved(_) = approval {
         // A time that could not be written stays as it was, which can only keep a notice away.
         let _ = codex_hook::note_trusted(paths, asked);

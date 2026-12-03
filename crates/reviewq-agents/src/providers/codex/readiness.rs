@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use futures_util::future::BoxFuture;
-use reviewq_agents::providers::codex::transcript::{proof, turns};
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::ActiveCall;
 use reviewq_core::sessions::DispatchGuard;
@@ -13,8 +12,9 @@ use reviewq_protocol::ids::{InputId, TurnId};
 use tokio::time::Instant;
 
 use super::Codex;
-use super::history::{Item, Turn};
-use super::session::{Thread, ThreadStatus};
+use super::session::{Item, Turn, TurnState};
+use super::session::{Thread, ThreadState};
+use super::transcript::{proof, turns};
 
 #[cfg(test)]
 mod tests;
@@ -31,19 +31,16 @@ impl NativeWorkflowProof for Codex {
     fn ended_and_idle(&self, lead: LeadTarget, turn: TurnId) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async move {
             let thread = self.retained_thread(&lead).await?;
-            if !matches!(thread.status, ThreadStatus::Idle) {
+            if !matches!(thread.status, ThreadState::Idle) {
                 return Ok(false);
             }
             let Some(exact) = self.original_turn(&thread, &turn).await? else {
                 return Ok(false);
             };
             Ok(matches!(
-                exact.status.as_str(),
-                "completed" | "interrupted" | "failed"
-            ) && matches!(
-                self.retained_thread(&lead).await?.status,
-                ThreadStatus::Idle
-            ))
+                exact.status,
+                TurnState::Completed | TurnState::Interrupted | TurnState::Failed
+            ) && matches!(self.retained_thread(&lead).await?.status, ThreadState::Idle))
         })
     }
 
@@ -104,7 +101,7 @@ impl Codex {
         if !thread.is_lead() {
             return Ok(Held(ReadinessHold::ProviderUnavailable));
         }
-        if !matches!(thread.status, ThreadStatus::NotLoaded) {
+        if !matches!(thread.status, ThreadState::NotLoaded) {
             return self.idle_readiness(lead, thread).await;
         }
         // The daemon can attest to the saved turn without loading the session.
@@ -127,7 +124,7 @@ impl Codex {
         let current = self.verified_thread(lead).await?;
         if !current.is_lead()
             || current.path != thread.path
-            || !matches!(current.status, ThreadStatus::NotLoaded)
+            || !matches!(current.status, ThreadState::NotLoaded)
         {
             return Err(Error::StaleRevision);
         }
@@ -144,7 +141,7 @@ impl Codex {
         thread: &Thread,
         expected: &ReadyWorkflow,
     ) -> Result<(), Error> {
-        if !matches!(thread.status, ThreadStatus::NotLoaded)
+        if !matches!(thread.status, ThreadState::NotLoaded)
             || !matches!(self.followup_thread_readiness(lead, thread).await?,
                 Readiness::Ready(ready) if ready == *expected)
         {
@@ -159,7 +156,7 @@ impl Codex {
         turn: Option<&TurnId>,
     ) -> Result<(Thread, Turn), Error> {
         let thread = self.verified_thread(lead).await?;
-        if !matches!(thread.status, ThreadStatus::Active { .. }) {
+        if !matches!(thread.status, ThreadState::Active { .. }) {
             return Err(Error::NotFound);
         }
         let active = self
@@ -168,7 +165,8 @@ impl Codex {
             .data
             .pop()
             .filter(|native| {
-                native.status == "inProgress" && turn.is_none_or(|turn| native.id == turn.as_str())
+                native.status == TurnState::InProgress
+                    && turn.is_none_or(|turn| native.id == turn.as_str())
             })
             .ok_or(Error::NotFound)?;
         Ok((thread, active))
@@ -189,13 +187,13 @@ impl Codex {
     ) -> Result<Readiness, Error> {
         use Readiness::Held;
         match &thread.status {
-            ThreadStatus::Idle => {}
-            ThreadStatus::NotLoaded => return Ok(Held(ReadinessHold::SessionNotLoaded)),
-            ThreadStatus::Active { active_flags } if active_flags.is_empty() => {
+            ThreadState::Idle => {}
+            ThreadState::NotLoaded => return Ok(Held(ReadinessHold::SessionNotLoaded)),
+            ThreadState::Active { active_flags } if active_flags.is_empty() => {
                 return Ok(Held(ReadinessHold::ActiveWork));
             }
-            ThreadStatus::Active { .. } => return Ok(Held(ReadinessHold::PendingInput)),
-            ThreadStatus::SystemError => return Ok(Held(ReadinessHold::ProviderUnavailable)),
+            ThreadState::Active { .. } => return Ok(Held(ReadinessHold::PendingInput)),
+            ThreadState::SystemError => return Ok(Held(ReadinessHold::ProviderUnavailable)),
         }
         self.workflow_context(lead, thread, failed).await
     }
@@ -212,10 +210,12 @@ impl Codex {
             return Ok(Held(ReadinessHold::UnknownSettings));
         };
         match failed {
-            Some(id) if turn.id != id.as_str() || turn.status != "failed" => {
+            Some(id) if turn.id != id.as_str() || turn.status != TurnState::Failed => {
                 return Err(Error::StaleRevision);
             }
-            None if turn.status != "completed" => return Ok(Held(ReadinessHold::ActiveWork)),
+            None if turn.status != TurnState::Completed => {
+                return Ok(Held(ReadinessHold::ActiveWork));
+            }
             _ => {}
         }
         let mut latest: Option<InputId> = None;
@@ -271,7 +271,7 @@ impl Codex {
 fn verify_resumed_followup(saved: &Thread, resumed: &Thread) -> Result<(), Error> {
     if !resumed.is_lead()
         || resumed.path != saved.path
-        || !matches!(resumed.status, ThreadStatus::Idle)
+        || !matches!(resumed.status, ThreadState::Idle)
     {
         return Err(Error::Conflict);
     }

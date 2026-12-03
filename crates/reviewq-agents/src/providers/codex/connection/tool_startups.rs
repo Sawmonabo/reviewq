@@ -16,7 +16,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
-use crate::codex::MCP_SERVER;
+use crate::providers::codex::MCP_SERVER;
 
 /// How long a state is kept unread. A load reads its conversation's state within its own
 /// wait after its reply, which is shorter, so an older state is never needed; one of a
@@ -38,7 +38,7 @@ enum Seen {
 }
 
 /// What a load learned of ReviewQ's tools in the conversation it loaded.
-pub(in crate::codex) enum Tools {
+pub(in crate::providers::codex) enum Tools {
     Ready,
     /// Codex reported the start failed or cancelled, or reported it starting and no end of it
     /// in time: the conversation keeps no ReviewQ tools.
@@ -49,7 +49,7 @@ pub(in crate::codex) enum Tools {
 }
 
 #[derive(Default)]
-pub(in crate::codex) struct ToolStartups {
+pub(in crate::providers::codex) struct ToolStartups {
     /// The last state of each conversation, with when it came.
     seen: Mutex<HashMap<String, (Instant, Seen)>>,
     /// Changed at each state, and set once the session ends.

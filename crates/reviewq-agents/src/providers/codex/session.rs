@@ -1,20 +1,12 @@
 use std::path::PathBuf;
 
-use futures_util::future::BoxFuture;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::identity::{AgentBinding, AgentIdentity};
-use reviewq_core::providers::agents::provider::{
-    AgentInterrupts, DirectSend, HookApproval, HookTrust, SessionProof,
-};
-use reviewq_core::providers::agents::transcript::LiveTranscript;
+use reviewq_core::providers::agents::provider::SessionProof;
 use reviewq_core::sessions::identity::{HostProvider, LeadTarget};
-use reviewq_core::sessions::interrupt::{InterruptClaim, InterruptGuard, InterruptState};
-use reviewq_core::sessions::{
-    DeliveryObservation, DispatchGuard, FollowupResume, HostActivity, LiveHooks, MessageBody,
-    NativeHost, ReportRef, SessionMetadata, SessionState,
-};
-use reviewq_core::transcripts::{Position, TranscriptSession, VisiblePage};
-use reviewq_protocol::ids::{AgentSessionId, DeliveryId, InputId, TurnId};
+use reviewq_core::sessions::{FollowupResume, HostActivity, SessionMetadata, SessionState};
+use reviewq_core::transcripts::TranscriptSession;
+use reviewq_protocol::ids::AgentSessionId;
 use reviewq_utils::fs::AbsolutePath;
 use serde::Deserialize;
 use serde_json::json;
@@ -22,6 +14,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::Codex;
+use super::recovery::CodexErrorInfo;
 
 #[derive(Deserialize)]
 pub(super) struct ThreadRead {
@@ -36,7 +29,7 @@ pub(super) struct Thread {
     pub(super) parent_thread_id: Option<String>,
     source: Option<serde_json::Value>,
     pub path: Option<PathBuf>,
-    pub status: ThreadStatus,
+    pub status: ThreadState,
     pub model: Option<String>,
     pub model_provider: Option<String>,
     pub reasoning_effort: Option<String>,
@@ -52,171 +45,145 @@ pub(super) struct Thread {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub(super) enum ThreadStatus {
+pub(super) enum ThreadState {
     Idle,
     NotLoaded,
     SystemError,
     Active { active_flags: Vec<String> },
 }
 
-impl LiveTranscript for Codex {
-    fn page(
-        &self,
-        session: TranscriptSession,
-        position: Position,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<VisiblePage, Error>> {
-        Box::pin(self.read_history(session, position, limit))
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Turns {
+    pub data: Vec<Turn>,
+    pub(super) next_cursor: Option<String>,
+    pub(super) backwards_cursor: Option<String>,
+}
 
-    fn content(
-        &self,
-        session: TranscriptSession,
-        reference: reviewq_core::transcripts::LiveContentRef,
-        offset: u64,
-        limit: u32,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Content, Error>> {
-        Box::pin(self.read_item_content(session, reference, offset, limit))
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Turn {
+    pub id: String,
+    pub root_turn_id: Option<String>,
+    pub status: TurnState,
+    pub(super) completed_at: Option<i64>,
+    pub(super) error: Option<TurnError>,
+    pub items: Vec<Item>,
+}
 
-    fn document(
-        &self,
-        session: TranscriptSession,
-        reference: reviewq_core::transcripts::LiveContentRef,
-        query: reviewq_core::transcripts::document::Query,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::document::Window, Error>> {
-        Box::pin(self.read_item_document(session, reference, query))
-    }
+/// Where a turn is, read once from the turn's `status`. A status ReviewQ does not know keeps
+/// its text, so what is built from the text reads as before, and it matches no other state.
+#[derive(Deserialize, PartialEq)]
+#[serde(from = "String")]
+pub(super) enum TurnState {
+    InProgress,
+    Completed,
+    Interrupted,
+    Failed,
+    Unknown(String),
+}
 
-    fn stamp(
-        &self,
-        session: TranscriptSession,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::LiveStamp, Error>> {
-        Box::pin(self.read_history_stamp(session, false))
-    }
-
-    fn search_stamp(
-        &self,
-        session: TranscriptSession,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::LiveStamp, Error>> {
-        Box::pin(self.read_history_stamp(session, true))
-    }
-
-    fn search(
-        &self,
-        session: TranscriptSession,
-        query: reviewq_core::transcripts::search::LiveSearchQuery,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::search::LiveSearchPage, Error>> {
-        Box::pin(self.search_rpc_history(session, query))
-    }
-
-    fn signals(
-        &self,
-        session: TranscriptSession,
-        file: Option<(AbsolutePath, reviewq_core::transcripts::SourceAnchor)>,
-        generation: String,
-    ) -> BoxFuture<
-        '_,
-        Result<
-            Option<tokio::sync::broadcast::Receiver<reviewq_core::transcripts::LiveSignal>>,
-            Error,
-        >,
-    > {
-        Box::pin(self.open_history_signals(session, file, generation))
-    }
-
-    fn plan(
-        &self,
-        session: TranscriptSession,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Plan, Error>> {
-        Box::pin(self.read_current_plan(session))
-    }
-
-    fn navigation(
-        &self,
-        session: TranscriptSession,
-        query: reviewq_core::transcripts::NavigationQuery,
-    ) -> BoxFuture<'_, Result<reviewq_core::transcripts::Navigation, Error>> {
-        Box::pin(self.read_prompt_navigation(session, query))
-    }
-
-    fn around(
-        &self,
-        session: TranscriptSession,
-        item: InputId,
-        anchor: Option<(Position, String)>,
-        limit: u16,
-    ) -> BoxFuture<'_, Result<VisiblePage, Error>> {
-        Box::pin(self.read_around_item(session, item, anchor, limit))
+impl TurnState {
+    /// The status as Codex wrote it.
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            Self::InProgress => "inProgress",
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+            Self::Unknown(status) => status,
+        }
     }
 }
 
-impl NativeHost for Codex {
-    fn prove(&self, native_id: AgentSessionId) -> BoxFuture<'_, Result<SessionProof, Error>> {
-        Box::pin(async move {
-            validate_native_id(&native_id)?;
-            let thread = self.read_thread(&native_id).await?;
-            if !thread.is_lead() {
-                return Err(Error::Conflict);
-            }
-            self.proof(thread, native_id).await
-        })
-    }
-
-    fn interruptible_turn(
-        &self,
-        target: LeadTarget,
-    ) -> BoxFuture<'_, Result<Option<TurnId>, Error>> {
-        Box::pin(async move { self.active_managed_turn(&target).await })
-    }
-
-    fn hooks_live(&self, thread: AgentSessionId) -> BoxFuture<'_, Result<LiveHooks, Error>> {
-        Box::pin(async move { Ok(self.own_hooks_live(&thread).await) })
+impl From<String> for TurnState {
+    fn from(status: String) -> Self {
+        match status.as_str() {
+            "inProgress" => Self::InProgress,
+            "completed" => Self::Completed,
+            "interrupted" => Self::Interrupted,
+            "failed" => Self::Failed,
+            _ => Self::Unknown(status),
+        }
     }
 }
 
-impl AgentInterrupts for Codex {
-    fn interrupt(&self, guard: InterruptGuard) -> BoxFuture<'_, Result<InterruptState, Error>> {
-        let claim = guard.claim();
-        Box::pin(self.stop_exact_turn(claim.target.clone(), claim.turn.clone()))
-    }
-
-    fn observe_interrupt(&self, claim: InterruptClaim) -> BoxFuture<'_, Result<bool, Error>> {
-        Box::pin(self.observe_exact_interrupt(claim.target, claim.turn))
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TurnError {
+    pub(super) codex_error_info: Option<CodexErrorInfo>,
 }
 
-impl DirectSend for Codex {
-    fn dispatch(
-        &self,
-        target: LeadTarget,
-        delivery: DeliveryId,
-        body: MessageBody,
-        report: Option<ReportRef>,
-        guard: DispatchGuard,
-    ) -> BoxFuture<'_, DeliveryObservation> {
-        Box::pin(self.send_to_thread(target, delivery, body, report, guard))
-    }
-
-    fn observe(
-        &self,
-        target: LeadTarget,
-        delivery: DeliveryId,
-        cursor: Option<String>,
-        require_new_turn: bool,
-        latest_only: bool,
-    ) -> BoxFuture<'_, DeliveryObservation> {
-        Box::pin(self.find_input(target, delivery, cursor, require_new_turn, latest_only))
-    }
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(super) enum Item {
+    UserMessage {
+        id: String,
+        client_id: Option<String>,
+        content: Vec<Content>,
+    },
+    AgentMessage {
+        id: String,
+        text: String,
+        questions: Option<Vec<serde_json::Value>>,
+    },
+    CommandExecution {
+        id: String,
+        command: String,
+        source: Option<String>,
+        status: String,
+        aggregated_output: Option<String>,
+    },
+    Plan {
+        id: String,
+        text: String,
+    },
+    McpToolCall {
+        id: String,
+        server: String,
+        tool: String,
+        status: String,
+        arguments: Option<serde_json::Value>,
+        result: Option<serde_json::Value>,
+    },
+    CollabAgentToolCall {
+        id: String,
+        tool: String,
+        status: String,
+        sender_thread_id: Option<String>,
+    },
+    #[serde(other)]
+    Other,
 }
 
-impl HookTrust for Codex {
-    fn approve_hooks(&self) -> BoxFuture<'_, Result<HookApproval, Error>> {
-        Box::pin(self.approve_own_hooks())
-    }
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(super) enum Content {
+    Text {
+        text: String,
+    },
+    #[serde(other)]
+    Other,
 }
 
 impl Codex {
+    /// Proves that `native_id` is a lead thread of this Codex: `Conflict` for a subagent's.
+    pub(super) async fn prove_lead(
+        &self,
+        native_id: AgentSessionId,
+    ) -> Result<SessionProof, Error> {
+        validate_native_id(&native_id)?;
+        let thread = self.read_thread(&native_id).await?;
+        if !thread.is_lead() {
+            return Err(Error::Conflict);
+        }
+        self.proof(thread, native_id).await
+    }
+
     pub(super) async fn proof(
         &self,
         thread: Thread,
@@ -249,7 +216,7 @@ impl Codex {
         );
         let source = match thread.path {
             Some(path) => {
-                reviewq_agents::providers::codex::transcript::verified_codex_source(
+                crate::providers::codex::transcript::verified_codex_source(
                     binding.clone(),
                     path,
                     parent,
@@ -416,7 +383,7 @@ impl Thread {
     }
 }
 
-impl ThreadStatus {
+impl ThreadState {
     fn label(&self) -> &'static str {
         match self {
             Self::Idle => "idle",

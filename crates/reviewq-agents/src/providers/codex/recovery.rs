@@ -13,16 +13,31 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::Codex;
-use super::session::ThreadStatus;
+use super::session::{ThreadState, TurnState};
 
-pub(super) fn classify(error: &Value) -> Option<RecoveryKind> {
-    match error.as_str() {
-        Some("usageLimitExceeded") => Some(RecoveryKind::UsageLimit),
-        Some("serverOverloaded" | "flexUnavailable" | "policyCapacityUnavailable") => {
-            Some(RecoveryKind::ModelCapacity)
+/// The kind of error Codex names in a failed turn's `codexErrorInfo`, read once from any
+/// value: one that is not one of these texts, or not a text, is `Other`.
+#[derive(Deserialize)]
+#[serde(from = "Value")]
+pub(super) enum CodexErrorInfo {
+    UsageLimitExceeded,
+    ServerOverloaded,
+    FlexUnavailable,
+    PolicyCapacityUnavailable,
+    Unauthorized,
+    Other,
+}
+
+impl From<Value> for CodexErrorInfo {
+    fn from(value: Value) -> Self {
+        match value.as_str() {
+            Some("usageLimitExceeded") => Self::UsageLimitExceeded,
+            Some("serverOverloaded") => Self::ServerOverloaded,
+            Some("flexUnavailable") => Self::FlexUnavailable,
+            Some("policyCapacityUnavailable") => Self::PolicyCapacityUnavailable,
+            Some("unauthorized") => Self::Unauthorized,
+            _ => Self::Other,
         }
-        Some("unauthorized") => Some(RecoveryKind::Access),
-        _ => None,
     }
 }
 
@@ -69,7 +84,7 @@ impl Codex {
         }
         let mut page = self.turns(&thread.id, None, false, 1, false).await?;
         let turn = page.data.pop().ok_or(Error::Unavailable)?;
-        if turn.id != failed_turn.as_str() || turn.status != "failed" {
+        if turn.id != failed_turn.as_str() || turn.status != TurnState::Failed {
             return Err(Error::StaleRevision);
         }
         if turn
@@ -149,7 +164,7 @@ impl Codex {
         Ok(self
             .original_turn(&thread, &id)
             .await?
-            .is_some_and(|turn| turn.status == "interrupted"))
+            .is_some_and(|turn| turn.status == TurnState::Interrupted))
     }
 
     pub(super) async fn active_managed_turn(
@@ -158,15 +173,15 @@ impl Codex {
     ) -> Result<Option<TurnId>, Error> {
         let thread = self.verified_thread(lead).await?;
         match thread.status {
-            ThreadStatus::Active { .. } => {}
-            ThreadStatus::Idle => return Ok(None),
+            ThreadState::Active { .. } => {}
+            ThreadState::Idle => return Ok(None),
             _ => return Err(Error::Unavailable),
         }
         let latest = self.turns(&thread.id, None, false, 1, false).await?;
         latest
             .data
             .first()
-            .filter(|turn| turn.status == "inProgress")
+            .filter(|turn| turn.status == TurnState::InProgress)
             .map(|turn| turn.id.parse().map_err(|_| Error::Unavailable))
             .transpose()
     }
@@ -205,7 +220,7 @@ impl Codex {
             if found
                 .data
                 .first()
-                .is_some_and(|turn| turn.id == id.as_str() && turn.status == "interrupted")
+                .is_some_and(|turn| turn.id == id.as_str() && turn.status == TurnState::Interrupted)
             {
                 return Ok(InterruptState::Interrupted);
             }
@@ -336,6 +351,17 @@ impl Usage {
             bucket.as_bytes(),
             boundaries.as_slice(),
         ]))
+    }
+}
+
+pub(super) fn classify(error: &CodexErrorInfo) -> Option<RecoveryKind> {
+    match error {
+        CodexErrorInfo::UsageLimitExceeded => Some(RecoveryKind::UsageLimit),
+        CodexErrorInfo::ServerOverloaded
+        | CodexErrorInfo::FlexUnavailable
+        | CodexErrorInfo::PolicyCapacityUnavailable => Some(RecoveryKind::ModelCapacity),
+        CodexErrorInfo::Unauthorized => Some(RecoveryKind::Access),
+        CodexErrorInfo::Other => None,
     }
 }
 

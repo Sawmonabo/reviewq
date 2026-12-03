@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use reviewq_agents::providers::codex::Codex;
 use reviewq_core::Error;
 use reviewq_core::providers::agents::provider::{
     ActiveCall, Attention, AttentionPoll, LostSessionRecovery, TrackedSession,
@@ -13,8 +14,6 @@ use reviewq_core::sessions::readiness::{
 };
 use reviewq_core::sessions::recovery::{Candidate, RecoveryAuthorization};
 use reviewq_protocol::ids::TurnId;
-
-use crate::Codex;
 
 pub struct Workflows {
     codex: Option<Arc<Codex>>,
@@ -68,19 +67,10 @@ impl LostSessionRecovery for Workflows {
         &self,
         candidate: &Candidate,
     ) -> BoxFuture<'_, Result<(RecoveryAuthorization, ReadyWorkflow), Error>> {
-        let lead = candidate.lead.clone();
-        let id = candidate.episode.id.clone();
-        let turn = candidate.episode.turn.clone();
-        let kind = candidate.episode.kind;
-        let account = candidate.account.clone();
-        let provider = candidate.model_provider.clone();
-        Box::pin(async move {
-            self.codex
-                .as_ref()
-                .ok_or(Error::Unavailable)?
-                .prepare_continuation(&lead, id, turn, kind, (account, provider), false)
-                .await
-        })
+        match self.codex.as_ref() {
+            Some(codex) => codex.prepare_recovery(candidate),
+            None => Box::pin(async { Err(Error::Unavailable) }),
+        }
     }
 }
 
@@ -95,7 +85,7 @@ impl AttentionPoll for Workflows {
                     self.codex
                         .as_ref()
                         .ok_or(Error::Unavailable)?
-                        .attention(target)
+                        .observe_attention(target)
                         .await
                 }
                 HostProvider::Claude => Ok(None),

@@ -27,7 +27,7 @@ use reviewq_core::{Core, Options};
 use reviewq_git_hosting::GIT_HOSTING_PROVIDERS;
 use reviewq_issue_trackers::ISSUE_TRACKER_PROVIDERS;
 use reviewq_platform::{folders, process, wsl};
-use reviewq_providers::{Codex, CodexSessions, Terminal, TerminalProvider, Workflows};
+use reviewq_providers::{Terminal, TerminalProvider, Workflows};
 use reviewq_store::events::Subscription;
 use reviewq_transport::{
     BrowserDesktop, DrawingRenderer, ServiceEndpoint, ServiceIdentity, StartupState,
@@ -202,7 +202,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             }
             let hook_command = installed.as_ref().and_then(install::codex_hook_command);
             Some(Arc::new(
-                Codex::new(executable.clone(), home.clone(), None)?
+                codex::Codex::new(executable.clone(), home.clone(), None)?
                     .with_hook_command(hook_command)
                     .with_trust_record(installed.clone().map(install::codex_trust_record)),
             ))
@@ -326,7 +326,7 @@ pub(crate) async fn serve(profile: PathBuf, options: Serve) -> Result<(), Failur
             claude,
             claude_interrupt,
             claude_sessions: Arc::new(claude::provider::ClaudeSessions),
-            codex_sessions: Arc::new(CodexSessions),
+            codex_sessions: Arc::new(codex::CodexSessions),
             terminal,
             browser_desktop: browser_desktop.clone(),
             system: Some(Arc::new(system::System::new(

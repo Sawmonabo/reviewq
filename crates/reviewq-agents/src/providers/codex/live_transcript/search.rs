@@ -19,15 +19,15 @@ use reviewq_protocol::tools::deadlines::LONG;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use super::Codex;
-use super::history_reads::digest;
+use crate::providers::codex::Codex;
+use crate::providers::codex::live_transcript::reads::digest;
 
 const INPUT_ITEMS: u16 = 4;
 const BODY_BLOCK: usize = 16 * 1024;
 static READS: Semaphore = Semaphore::const_new(2);
 
 impl Codex {
-    pub(super) async fn search_rpc_history(
+    pub(in crate::providers::codex) async fn search_rpc_history(
         &self,
         session: TranscriptSession,
         query: LiveSearchQuery,

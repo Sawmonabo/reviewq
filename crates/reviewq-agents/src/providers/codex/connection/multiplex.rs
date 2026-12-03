@@ -16,11 +16,13 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
-use super::super::live::Live;
+use super::super::live_transcript::signals::Live;
 use super::super::questions::Questions;
+use super::frame::{receive_frame, send};
+use super::queue::{AnswerRequest, Guarded, Inbox, Rpc};
 use super::{
-    AnswerError, AnswerRequest, CHECK_LIMIT, CallError, DEADLINE, Effect, Guarded, IDLE_TIME,
-    Inbox, PLAIN_LIMIT, Pending, Reply, Rpc, Served, Socket, receive_frame, send,
+    AnswerError, CHECK_LIMIT, CallError, DEADLINE, Effect, IDLE_TIME, PLAIN_LIMIT, Pending, Reply,
+    Served, Socket,
 };
 
 /// The request that opened a session.
@@ -62,7 +64,7 @@ enum Checked {
 }
 
 /// One guard check in flight. It owns its request, so a loop that ends first drops it, and
-/// its caller, whose mark was never taken for a write, reads that nothing was sent.
+/// its caller, whose request was never taken for a write, reads that nothing was sent.
 type Check<'a> = BoxFuture<'a, (Checked, Outcome)>;
 
 /// The loop's state for one daemon session.
@@ -251,7 +253,7 @@ impl<'a> Work<'a> {
         }
         // The one step that decides a write: a caller that withdrew first, or whose future
         // was dropped, keeps its request unwritten.
-        if !request.mark.write() {
+        if !request.state.write() {
             return Ok(());
         }
         *self.id = self.id.wrapping_add(1).max(2);
@@ -280,14 +282,14 @@ impl<'a> Work<'a> {
             answer,
             form,
             write_by,
-            mark,
+            state,
             reply,
         } = request;
         if Instant::now() >= write_by {
             let _ = reply.send(Err(AnswerError::BeforeSend));
             return Ok(());
         }
-        if !mark.write() {
+        if !state.write() {
             return Ok(());
         }
         let prepared = self

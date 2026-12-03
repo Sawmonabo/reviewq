@@ -1,11 +1,7 @@
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use reviewq_core::Error;
 use reviewq_core::launch::LaunchProgress;
 use reviewq_core::sessions::{DispatchGuard, FollowupResume, QuestionAnswer, QuestionForm};
@@ -14,36 +10,36 @@ use reviewq_protocol::tools::deadlines::LONG;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, timeout, timeout_at};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::{WebSocketStream, client_async_with_config};
+use tokio::time::{Instant, timeout_at};
+use tokio_tungstenite::WebSocketStream;
 
+use self::daemon::Daemon;
+pub(super) use self::daemon::home_owner;
+use self::frame::{receive_frame, send};
+use self::queue::{AnswerRequest, Guarded, Inbox, RequestWrite, Rpc, Withdraw, answer_by};
+pub(super) use self::reach::Reach;
+pub(super) use self::served::{Reply, Served};
+pub(super) use self::tool_startups::Tools;
+
+use super::UNUSABLE;
+use super::live_transcript::signals::Live;
+use super::questions::Questions;
+
+mod daemon;
+mod frame;
 mod loads;
 mod multiplex;
+mod queue;
 mod reach;
 mod served;
 mod tool_startups;
-
-pub(super) use reach::Reach;
-use reach::Sightings;
-
-pub(super) use served::{Reply, Served};
-pub(super) use tool_startups::Tools;
-
-use super::UNUSABLE;
-use super::live::Live;
-use super::questions::Questions;
 
 /// How many plain requests, those without a guard, may wait for their reply at once. Guarded
 /// requests have `CHECK_LIMIT` places of their own, so at most `PLAIN_LIMIT + CHECK_LIMIT`
 /// written requests wait for a reply at once.
 const PLAIN_LIMIT: usize = 8;
-const DISCOVERY_LIMIT: u64 = 16 * 1024;
 pub(super) const FRAME_LIMIT: usize = 2 * 1024 * 1024;
 /// How long a written request waits for its reply, and how long one write may take.
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -70,92 +66,6 @@ pub(super) struct Connection {
     loads: loads::Loads,
 }
 
-/// The loop's two queues: plain requests, and those written only once their check passes.
-struct Inbox {
-    plain: mpsc::Receiver<Rpc>,
-    guarded: mpsc::Receiver<Guarded>,
-}
-
-/// A queued request that is written only once its check passes.
-enum Guarded {
-    Rpc(Rpc, Effect),
-    Answer(AnswerRequest),
-}
-
-/// A queued request. The loop writes it only by `write_by`, the same time its caller's wait
-/// for a place and for the guard check end; past it the request is answered `BeforeSend`
-/// with `Busy`, unsent.
-struct Rpc {
-    method: &'static str,
-    params: Value,
-    write_by: Instant,
-    mark: Mark,
-    reply: oneshot::Sender<Result<Reply, CallError>>,
-}
-
-/// A queued answer, written only by `write_by` as an `Rpc` is.
-struct AnswerRequest {
-    answer: QuestionAnswer,
-    form: QuestionForm,
-    write_by: Instant,
-    mark: Mark,
-    reply: oneshot::Sender<Result<QuestionForm, AnswerError>>,
-}
-
-/// Whether the loop began writing a request, shared with its caller. A caller that stops
-/// waiting withdraws a request that was never written, so the loop never writes it, and so
-/// `Uncertain` means on every path that the request may have been sent.
-#[derive(Clone, Default)]
-struct Mark(Arc<AtomicU8>);
-
-impl Mark {
-    const QUEUED: u8 = 0;
-    const WRITTEN: u8 = 1;
-    const WITHDRAWN: u8 = 2;
-
-    /// Taken by the loop just before it writes: false when the caller withdrew the request.
-    fn write(&self) -> bool {
-        self.0
-            .compare_exchange(
-                Self::QUEUED,
-                Self::WRITTEN,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-
-    /// Taken by a caller that stops waiting: true when the request was never written, and now
-    /// never will be.
-    fn withdraw(&self) -> bool {
-        self.0
-            .compare_exchange(
-                Self::QUEUED,
-                Self::WITHDRAWN,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    }
-}
-
-/// A caller's hold on its request's `Mark`. Dropped with the caller's future, it withdraws a
-/// request not yet written, so the loop never writes a request nobody waits for; one already
-/// written stays written, and its dropped caller reports nothing.
-struct Withdraw(Mark);
-
-impl Drop for Withdraw {
-    fn drop(&mut self) {
-        self.0.withdraw();
-    }
-}
-
-/// How long a caller waits for the loop's answer: the loop writes a request by `write_by` or
-/// answers it unsent, a write takes at most `DEADLINE`, and so does the wait for its reply.
-fn answer_by(write_by: Instant) -> Instant {
-    write_by + DEADLINE + DEADLINE
-}
-
 struct Pending {
     reply: oneshot::Sender<Result<Reply, CallError>>,
     deadline: Instant,
@@ -178,7 +88,7 @@ impl Effect {
             Self::Delivery(guard, question_source) => {
                 if let Some(question) = guard.async_question() {
                     let path = question_source.ok_or(Error::Unavailable)?;
-                    if !reviewq_agents::providers::codex::transcript::questions::verify_pending_async_question(
+                    if !crate::providers::codex::transcript::questions::verify_pending_async_question(
                         question.session.clone(),
                         path,
                         question.question.clone(),
@@ -233,20 +143,6 @@ impl CallError {
         }
     }
 }
-struct Daemon {
-    executable: PathBuf,
-    profile: PathBuf,
-    owner: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Discovery {
-    status: String,
-    socket_path: PathBuf,
-    app_server_version: Option<String>,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Initialized {
@@ -362,7 +258,7 @@ impl Connection {
             .round_trip(method, params, None, write_by)
             .await
             .map_err(CallError::app)?;
-        super::catalog::passing_error(&frame).map_or(Ok(()), Err)?;
+        frame::passing_error(&frame).map_or(Ok(()), Err)?;
         let value = rpc_result(frame).map_err(|error| match error {
             Error::Unavailable => UNUSABLE,
             error => error,
@@ -426,12 +322,12 @@ impl Connection {
     ) -> Result<Reply, CallError> {
         let write_by = write_by.unwrap_or_else(|| Instant::now() + LONG);
         let (reply, receive) = oneshot::channel();
-        let mark = Withdraw(Mark::default());
+        let mark = Withdraw(RequestWrite::default());
         let request = Rpc {
             method,
             params,
             write_by,
-            mark: mark.0.clone(),
+            state: mark.0.clone(),
             reply,
         };
         let queued = match guard {
@@ -476,12 +372,12 @@ impl AnswerSlot {
     ) -> Result<QuestionForm, AnswerError> {
         let write_by = self.write_by;
         let (reply, result) = oneshot::channel();
-        let mark = Withdraw(Mark::default());
+        let mark = Withdraw(RequestWrite::default());
         self.permit.send(Guarded::Answer(AnswerRequest {
             answer,
             form,
             write_by,
-            mark: mark.0.clone(),
+            state: mark.0.clone(),
             reply,
         }));
         match timeout_at(answer_by(write_by), result).await {
@@ -490,216 +386,6 @@ impl AnswerSlot {
             Ok(Err(_)) | Err(_) => Err(AnswerError::Uncertain),
         }
     }
-}
-
-impl Daemon {
-    async fn run(
-        self,
-        mut inbox: Inbox,
-        questions: Arc<Mutex<Questions>>,
-        live: Arc<Live>,
-        reach: Arc<Mutex<Reach>>,
-        served: Arc<Mutex<Option<Arc<Served>>>>,
-    ) {
-        let mut id = 1_u64;
-        let mut sightings = Sightings::new();
-        loop {
-            // A session starts for the first request that needs one. An answer needs a question
-            // the open session showed, so one that comes with no session open is unsent.
-            let first = tokio::select! {
-                request = inbox.plain.recv() => match request {
-                    Some(request) => multiplex::First::Plain(request),
-                    None => break,
-                },
-                request = inbox.guarded.recv() => match request {
-                    Some(Guarded::Rpc(request, guard)) => {
-                        multiplex::First::Guarded(Box::new((request, guard)))
-                    }
-                    Some(Guarded::Answer(answer)) => {
-                        let _ = answer.reply.send(Err(AnswerError::BeforeSend));
-                        continue;
-                    }
-                    None => break,
-                },
-            };
-            if first.reply().is_closed() {
-                continue;
-            }
-            let connected = timeout(DEADLINE, async {
-                let (stream, bound) = self.open().await?;
-                Ok::<_, Error>((self.handshake(stream).await, bound))
-            })
-            .await;
-            let (reached, connected) = match connected {
-                Ok(Ok((socket, bound))) => (
-                    Reach::Bound(bound.map(|bound| sightings.age(bound))),
-                    socket,
-                ),
-                Ok(Err(error)) => (Reach::Unknown, Err(error)),
-                Err(_) => (Reach::Unknown, Err(Error::Unavailable)),
-            };
-            if let Ok(mut current) = reach.lock() {
-                *current = reached;
-            }
-            let Ok((mut socket, home)) = connected else {
-                let _ = first
-                    .into_reply()
-                    .send(Err(CallError::BeforeSend(Error::Unavailable)));
-                continue;
-            };
-            let session = Arc::new(Served::new(home.join("hooks.json")));
-            if let Ok(mut current) = served.lock() {
-                *current = Some(session.clone());
-            }
-            multiplex::run(
-                &mut socket,
-                first,
-                &mut inbox,
-                &questions,
-                &live,
-                &session,
-                &mut id,
-            )
-            .await;
-            live.disconnect();
-            session.tools.end();
-            if let Ok(mut current) = served.lock() {
-                *current = None;
-            }
-
-            if let Ok(mut cache) = questions.lock() {
-                cache.disconnect();
-            }
-        }
-    }
-
-    /// Connects to the profile's daemon socket and reads when it was bound.
-    async fn open(&self) -> Result<(UnixStream, Option<SystemTime>), Error> {
-        let discovery = self.discover().await?;
-        let socket_path = self.verified_socket(&discovery.socket_path).await?;
-        let bound = tokio::fs::metadata(&socket_path)
-            .await
-            .ok()
-            .and_then(|socket| socket.modified().ok());
-        let stream = UnixStream::connect(socket_path)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        Ok((stream, bound))
-    }
-
-    /// Opens the session on `stream` and returns it with the Codex home the daemon names.
-    async fn handshake(&self, stream: UnixStream) -> Result<(Socket, PathBuf), Error> {
-        if stream.peer_cred().map_err(|_| Error::Unavailable)?.uid() != self.owner {
-            return Err(Error::Forbidden);
-        }
-
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(FRAME_LIMIT))
-            .max_frame_size(Some(FRAME_LIMIT))
-            .max_write_buffer_size(256 * 1024);
-        let (mut ws, _) = client_async_with_config("ws://localhost/", stream, Some(config))
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        let result = exchange(&mut ws, 1, "initialize", initialize_params())
-            .await
-            .map_err(|_| Error::Unavailable)??;
-        let (home, initialized) = accept_initialize(result, &self.profile)?;
-        send(&mut ws, initialized)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        Ok((ws, home))
-    }
-
-    async fn verified_socket(&self, locator: &Path) -> Result<PathBuf, Error> {
-        let parent = locator.parent().ok_or(Error::Forbidden)?;
-        if !parent.starts_with(&self.profile)
-            || tokio::fs::canonicalize(parent).await.ok().as_deref() != Some(parent)
-        {
-            return Err(Error::Forbidden);
-        }
-        let metadata = tokio::fs::symlink_metadata(locator)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        if metadata.uid() != self.owner {
-            return Err(Error::Forbidden);
-        }
-        if metadata.file_type().is_socket() {
-            return Ok(locator.into());
-        }
-        if !metadata.is_symlink() {
-            return Err(Error::Forbidden);
-        }
-        // Codex uses a private short socket path when it publishes a Unix locator.
-        let target = tokio::fs::canonicalize(locator)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        let target_parent = target.parent().ok_or(Error::Forbidden)?;
-        let directory = tokio::fs::metadata(target_parent)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        let socket = tokio::fs::symlink_metadata(&target)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        if directory.uid() != self.owner
-            || directory.mode() & 0o777 != 0o700
-            || socket.uid() != self.owner
-            || !socket.file_type().is_socket()
-        {
-            return Err(Error::Forbidden);
-        }
-        Ok(target)
-    }
-
-    async fn discover(&self) -> Result<Discovery, Error> {
-        let mut child = Command::new(&self.executable)
-            .args(["app-server", "daemon", "version"])
-            .current_dir(Path::new("/"))
-            .env("CODEX_HOME", &self.profile)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| Error::Unavailable)?;
-        let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
-        let mut bytes = Vec::new();
-        stdout
-            .take(DISCOVERY_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        if bytes.len() as u64 > DISCOVERY_LIMIT
-            || !child
-                .wait()
-                .await
-                .map_err(|_| Error::Unavailable)?
-                .success()
-        {
-            return Err(Error::Unavailable);
-        }
-        let discovery: Discovery =
-            serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if discovery.status != "running"
-            || discovery
-                .app_server_version
-                .as_deref()
-                .is_none_or(str::is_empty)
-        {
-            return Err(Error::Unavailable);
-        }
-        Ok(discovery)
-    }
-}
-
-/// The user whose Codex daemon ReviewQ may talk to for the Codex home `profile`, a real
-/// path: its owner, and only for a folder no other user can write to. The one rule for both
-/// ways ReviewQ talks to a daemon, the service's connection and a single request.
-pub(super) fn home_owner(profile: &Path) -> Result<u32, Error> {
-    let metadata = std::fs::metadata(profile).map_err(|_| Error::Unavailable)?;
-    if !metadata.is_dir() || metadata.mode() & 0o022 != 0 {
-        return Err(Error::Forbidden);
-    }
-    Ok(metadata.uid())
 }
 
 /// Sends one request to the running daemon of the Codex home `profile`, a real path, on a
@@ -775,25 +461,6 @@ pub(super) fn rpc_result(mut frame: Value) -> Result<Value, Error> {
         Some(-32600 | -32602) => Error::NotFound,
         _ => Error::Unavailable,
     })
-}
-
-async fn send(socket: &mut Socket, value: Value) -> Result<(), ()> {
-    socket
-        .send(Message::Text(value.to_string().into()))
-        .await
-        .map_err(|_| ())
-}
-
-async fn receive_frame(socket: &mut Socket) -> Result<Option<Value>, ()> {
-    match socket.next().await.ok_or(())?.map_err(|_| ())? {
-        Message::Text(text) => serde_json::from_str(&text).map(Some).map_err(|_| ()),
-        Message::Ping(_) => {
-            socket.flush().await.map_err(|_| ())?;
-            Ok(None)
-        }
-        Message::Close(_) => Err(()),
-        _ => Ok(None),
-    }
 }
 
 #[cfg(test)]
